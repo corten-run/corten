@@ -737,7 +737,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
   const observer = join(stand.directory, "observe.mjs");
   writeFileSync(observer, `
 import commands from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const start = performance.now();
 const spawn = commands.spawn;
@@ -747,7 +747,9 @@ commands.spawn = (command, [isolated, ...args], options) => {
   const child = spawn(command, [isolated, ${JSON.stringify(fixture)}, ...args], options);
   child.once("exit", (code, signal) => {
     const elapsed = performance.now() - start;
-    writeFileSync(process.env.STAND_IN + "/exit.json", JSON.stringify({ pid: child.pid, code, signal, elapsed }));
+    // Renamed into place, so the test never reads a partly written record.
+    writeFileSync(process.env.STAND_IN + "/exit.part", JSON.stringify({ pid: child.pid, code, signal, elapsed }));
+    renameSync(process.env.STAND_IN + "/exit.part", process.env.STAND_IN + "/exit.json");
   });
   return child;
 };
@@ -758,18 +760,32 @@ syncBuiltinESMExports();
   });
 }
 
-/** @param {string} pid */
-function assertTerminated(pid) {
+/** @param {string} pid @returns {string | undefined} the state of a process that is still running */
+function liveState(pid) {
   // An outer subreaper can retain a dead orphan until it calls wait().
   let stat;
   try {
     stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   } catch (error) {
-    if (["ENOENT", "ESRCH"].includes(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) return;
+    if (["ENOENT", "ESRCH"].includes(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) return undefined;
     throw error;
   }
   const state = stat[stat.lastIndexOf(")") + 2];
-  assert.ok(state === "Z" || state === "X", `surviving PID ${pid} (state ${state})`);
+  return state === "Z" || state === "X" ? undefined : state;
+}
+
+// Supervisor death must stop its window promptly. The grace ends long before the
+// stalled helper's own 30-second exit, so a window that merely outlives the
+// supervisor until that exit cannot pass.
+/** @param {string[]} pids @param {number} grace */
+async function assertTerminatedWithin(pids, grace) {
+  const limit = performance.now() + grace;
+  for (;;) {
+    const alive = pids.map(pid => [pid, liveState(pid)]).filter(([, state]) => state);
+    if (!alive.length) return;
+    assert.ok(performance.now() < limit, `surviving ${alive.map(([pid, state]) => `PID ${pid} (state ${state})`).join(", ")} ${grace} ms after the supervisor died`);
+    await sleep(10);
+  }
 }
 
 for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
@@ -788,14 +804,17 @@ for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
       const owner = parent(driver);
       assert.equal(parent(owner), String(run.pid));
       writeFileSync(join(stand.directory, "cue"), "");
-      assert.deepEqual(await ended, [0, null]);
+      const exit = join(stand.directory, "exit.json");
+      const observed = performance.now() + 10_000;
+      while (!existsSync(exit) && performance.now() < observed) await sleep(10);
       const { pid, code, signal, elapsed } = stand.notes("exit.json");
       assert.equal(pid, Number(owner));
       assert.deepEqual([code, signal], death === "exit" ? [0, null] : [null, death]);
       assert.ok(elapsed < 10_000, `supervisor exited after ${elapsed} ms, too close to the 15 s deadline`);
+      await assertTerminatedWithin([driver, probe], 5000);
+      assert.deepEqual(await ended, [0, null]);
       assert.match(stdout, /\| `get` \| unavailable: [a-z ]+ \| unavailable: [a-z ]+ \|/);
       assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
-      for (const child of [driver, probe]) assertTerminated(child);
     } finally {
       if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
       await ended;
