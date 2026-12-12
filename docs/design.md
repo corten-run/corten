@@ -8047,6 +8047,9 @@ rules something out.
     and keeps the grid points distinct and round-trippable in binary64. The fixed
     scale must also fit within 18 fractional places. Whole operands can share a
     positive scale: on `0 .. 1e21` by `1e21` the grid coefficients are 0 and 1.
+    The cap only clamps, so it is floored to that scale and its own digits never
+    refine it: `0 .. 1.0000000000000001e21` by `1e21` is the same two-point grid.
+    A long fixed cap that an engine truncates still lies above the same last point.
     At a zero origin use at most 23 shared trailing zeroes so the typed check can
     still reconstruct the point in units in signed `i128`. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
     uses decimal arithmetic too. This guarantees room for exact grid points, not identical
@@ -8054,8 +8057,10 @@ rules something out.
     server check refuses, or block an equivalent spelling of a permitted point. From
     `0.0000000000000000003e1` on the native grid starting at `1e-18` by `2e-18`,
     Chromium and WebKit can even step backward on Arrow Up. For a noncanonical
-    entry the widget compares the native step from the draft and the shortest spelling
-    of the parsed number on a detached input. It repairs the step only if the readings
+    entry the widget compares the native step from the draft and from the same exact
+    decimal with one digit before the point, on a detached input. A binary64 reading is
+    not the reference: an integer field reads `9007199254740990.5` exactly, and its
+    native Arrow Down to `9007199254740990` is correct. It repairs the step only if the readings
     differ; ordinary arrow keys keep native spelling and trusted events. It does not
     search for a spelling that passes validation or change manual submissions.
 
@@ -8109,7 +8114,10 @@ rules something out.
     point below a cap, grids for `2.9e-18`, `2.9e-17` and `2.91e-17`, and a working native
     18-place grid whose native validation stays enabled. A generated sweep repeats the
     typed POSTs for multiple decimal scales and origins, with both signs and with aligned,
-    unaligned and rounded caps.
+    unaligned and rounded caps. A native-key differential compares every key from six
+    or more start and caret states with main's rule on 25 native grids, including caps
+    one binary64 step beside coarse points and fractional drafts on `i64` and `f64`
+    fields just below 2^53.
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit

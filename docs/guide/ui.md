@@ -85,11 +85,13 @@ Other grids keep their native hints, which may still differ from the handler's c
 Without script, Chromium and WebKit can block an exact native grid point in one
 spelling but accept it in another. For example, both accept `3e-18` but block
 `0.0000000000000000003e1` on a grid starting at `1e-18` with step `2e-18`.
-If the browser would step differently from the parsed number's shortest spelling,
-the widget repairs that step. Otherwise the input's arrow keys keep their native
+If the browser would step differently from the same decimal written with one digit
+before the point, the widget repairs that step; rounding the draft to a binary64
+first is not a reason to, so an integer field steps from `9007199254740990.5` exactly. Otherwise the input's arrow keys keep their native
 spelling and events, including from an empty field. A key the page has already
 cancelled does nothing. Whole operands can share trailing zeroes: on `0 .. 1e21`
-by `1e21` the browser can step even without script. On a navigable grid, Home
+by `1e21` the browser can step even without script, and a cap's own digits
+(`1.0000000000000001e21`) do not make the grid finer. On a navigable grid, Home
 and End select an endpoint even when already there, rather than moving the caret.
 On a grid too wide for the widget to navigate, they still move the caret.
 No spelling is rewritten on submission.

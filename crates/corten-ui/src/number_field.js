@@ -163,16 +163,17 @@ function step(input, by, wide, arrow = false) {
   if (fine || by === Infinity) return;
   if (by === -Infinity) input.value = input.min;
   else {
-    // Compare on a detached input. A different spelling alone is not a reason
-    // to replace a native key (including its trusted input/change events).
-    const shortest = String(v);
-    if (!wide && before && before !== shortest) {
+    // Compare on a detached input with the same exact decimal, normalized: an engine
+    // can misread leading fractional zeros. A different spelling, or a binary64
+    // reading that rounds the draft, is no reason to replace a native key.
+    const exact = normal(before);
+    if (!wide && exact && before !== exact) {
       const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
       // A physical arrow won't move farther out of range; stepDown/stepUp can
       // instead snap to the bound, even when the draft only *looks* outside.
       const outward = by > 0 ? input.validity.rangeOverflow : input.validity.rangeUnderflow;
       const native = arrow && outward ? v : nativeStep(probe, by);
-      probe.value = shortest;
+      probe.value = exact;
       const next = nativeStep(probe, by);
       if (native !== next) {
         if (by * (next - v) <= 0) return arrow && native !== v;
@@ -247,6 +248,16 @@ function stepped(input, before) {
 }
 
 const decimal = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
+
+/** The same decimal with one digit before the point, `-1.25e-3`. @param {string} text */
+function normal(text) {
+  const m = decimal.exec(text);
+  if (!m || !(m[2] || m[3])) return;
+  const fraction = m[3] ?? "", all = (m[2] + fraction).replace(/^0+/, ""), digits = all.replace(/0+$/, "");
+  if (!digits) return "0";
+  const power = Number(m[4] ?? 0) - fraction.length + all.length - 1;
+  return m[1] + digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + power;
+}
 
 /** The integer floor and whether a decimal lies strictly above it, in grid-scale units.
  * @param {string} text @param {number} [places] */

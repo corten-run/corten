@@ -611,9 +611,10 @@ fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
     // Whole operands can share trailing zeroes: 0..1e21 by 1e21 has
     // coefficients 0, 1 and 1. Zero itself imposes no precision, but the
     // server reconstructs a zero-origin point in units (15 + 23 digits fit i128).
+    // The cap only clamps: floored to this scale, its finer digits select no point
+    // (an engine truncating a long fixed cap stays above the same last point).
     let e = if min.digits == 0 { step.exponent.min(23) } else { min.exponent.min(step.exponent) };
-    let e = if max.digits == 0 { e } else { e.min(max.exponent.max(0)) };
-    if e < -(NATIVE_DECIMAL_PLACES as i32) || max.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
+    if e < -(NATIVE_DECIMAL_PLACES as i32) {
         return false;
     }
     let (Some(lo), Some(hi), Some(gap)) = (min.at(e), max.floor_at(e), step.at(e)) else { return false };
@@ -1320,6 +1321,11 @@ mod tests {
         assert!(!native_f64_grid(0.0, 0.01, 2.9e-17)); // Scale fits, coefficient doesn't.
         assert!(!native_f64_grid(0.0, 1e-9, 2.9e-18)); // Coefficient fits, scale doesn't.
         assert!(!native_f64_grid(-0.001, 0.01, 2.9e-17));
+        // A cap's own digits don't refine a coarse grid.
+        for (min, max, step) in [(0.0, 1e21, 1e21), (0.0, 1.0000000000000001e21, 1e21), (-1e15, 2.0000000000000002e15, 1e15)] {
+            assert!(native_f64_grid(min, max, step), "{max:e}");
+        }
+        assert!(native_f64_grid(0.0, 1.9999999999999997e21, 1e21) && native_f64_grid(0.0, 1.5e-19, 1.0));
     }
 
     #[test]
