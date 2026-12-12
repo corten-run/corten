@@ -522,6 +522,8 @@ async fn planned_json_compression_matches_the_layered_service() {
 async fn half_close_bytes(server: &Served, request: &str) -> Vec<u8> {
     let mut client = TcpStream::connect(server.addr).await.unwrap();
     client.write_all(request.as_bytes()).await.unwrap();
+    // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+    assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
     client.shutdown().await.unwrap();
     let (reply, closed) = read_bytes(&mut client, SOON).await;
     assert!(closed, "{request:?}");
