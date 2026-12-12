@@ -885,9 +885,21 @@ impl Entry {
 }
 
 impl Kept {
+    /// An identity GET of a kept answer needs the same validator as HEAD (RFC 9111
+    /// section 4.3.5). Request the normal tag stage unless its finished tag can stand in.
+    pub(crate) fn request_tag(res: &Response, has: &mut Option<Vec<HeaderValue>>, public: bool) -> Option<HeaderValue> {
+        let kept = res.extensions().get::<Self>()?;
+        let conditions = has.get_or_insert_with(Vec::new);
+        if public && conditions.is_empty() {
+            kept.public_tag(res)
+        } else {
+            None
+        }
+    }
+
     /// Only reuse the finished validator on the original representation. A middleware may
     /// change the body, add a field or mark, or reorder the lines included in the hash.
-    pub(crate) fn public_tag(&self, res: &Response) -> Option<HeaderValue> {
+    fn public_tag(&self, res: &Response) -> Option<HeaderValue> {
         if res.status() != StatusCode::OK || res.extensions().len() != 1 {
             return None;
         }

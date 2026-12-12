@@ -4111,7 +4111,7 @@ impl<S: Steps> Layer<S> {
         } else {
             credentials.personal(|| headers.contains_key(header::AUTHORIZATION))
         };
-        let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
+        let mut has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
         #[cfg(feature = "compress")]
@@ -4193,31 +4193,20 @@ impl<S: Steps> Layer<S> {
         let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller);
         // Compare the handler's lines before security adds its own. A conditional request
         // needs the ordinary tag stage's match, not just the stored header value.
-        let kept = if !ready
-            && self.shared.kept.is_some()
+        let public_tag = if self.shared.kept.is_some()
+            && !ready
             && !own
             && mount.is_none()
             && matches!(page.target.method, http::Method::GET | http::Method::HEAD)
         {
-            res.extensions().get::<crate::kept::Kept>()
+            crate::kept::Kept::request_tag(
+                &res,
+                &mut has,
+                !personal && !caller && !drew_key && mode == Mode::Document && !fetched && scope.beside_a_tag.holds(),
+            )
         } else {
             None
         };
-        let tag_kept = kept.is_some();
-        let public_tag = kept.and_then(|kept| {
-            if has.as_ref().is_none_or(Vec::is_empty)
-                && !personal
-                && !caller
-                && !drew_key
-                && mode == Mode::Document
-                && !fetched
-                && scope.beside_a_tag.holds()
-            {
-                kept.public_tag(&res)
-            } else {
-                None
-            }
-        });
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -4240,11 +4229,10 @@ impl<S: Steps> Layer<S> {
         }
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
-        let public_tag = public_tag.filter(|_| !nonced);
-        let tagged = public_tag.is_some();
-        if let Some(tag) = public_tag {
+        if let Some(tag) = public_tag.filter(|_| !nonced) {
             res.headers_mut().append(header::VARY, http::HeaderValue::from_static("cookie"));
             res.headers_mut().insert(header::ETAG, tag);
+            has = None;
         } else if !ready {
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key);
         }
@@ -4259,15 +4247,13 @@ impl<S: Steps> Layer<S> {
         #[cfg(feature = "compress")]
         let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
-        if !nonced && !tagged {
-            // A HEAD needs a validator so it cannot freshen a stale same-length GET (RFC 9111
-            // 4.3.5). Give a kept GET the same validator, even without a coding offer.
-            if let Some(has) = has.as_deref().or(tag_kept.then_some(&[])) {
+        if !nonced {
+            if let Some(has) = has {
                 #[cfg(feature = "compress")]
                 {
                     given = None;
                 }
-                res = cache::tag(res, has, ready.then_some(&scope.beside_a_tag)).await;
+                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag)).await;
             }
         }
         // CORS adds no line that blocks coding.
