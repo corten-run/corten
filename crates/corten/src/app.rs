@@ -3789,11 +3789,11 @@ impl PlannedRead {
 
     #[inline]
     pub(crate) fn accepts(&self, req: &Request) -> bool {
-        if !matches!(*req.method(), http::Method::GET | http::Method::HEAD) || req.version() != http::Version::HTTP_11 {
-            return false;
-        }
         let headers = req.headers();
+        // The field scan comes first: a declined field is the common refusal.
         (headers.len() == 1 || Self::accepts_fields(headers))
+            && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
+            && req.version() == http::Version::HTTP_11
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
@@ -3806,36 +3806,60 @@ impl PlannedRead {
         // and a URL-only handler cannot take it. The native parser handles persistence
         // and framing before dispatch; the planned writer honors its close decision.
         // HeaderName classifies standard names already and lowercases the rest.
-        // Inspect a value only where it matters, including on repeated lines.
-        headers.iter().all(|(name, value)| match *name {
-            header::ACCEPT_ENCODING => value.as_bytes() == b"identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"),
-            header::ACCEPT => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
-            header::CONNECTION => {
-                // A lone close token, not a list spread over more than one line.
-                let value = value.as_bytes();
-                value == b"keep-alive"
-                    || value.eq_ignore_ascii_case(b"keep-alive")
-                    || (value.eq_ignore_ascii_case(b"close") && headers.get_all(header::CONNECTION).iter().nth(1).is_none())
-            }
+        // One pass over the names; values only where they matter, every line of a repeated name.
+        headers.keys().all(|name| match *name {
             header::HOST
             | header::USER_AGENT
             | header::ACCEPT_LANGUAGE
             | header::CACHE_CONTROL
             | header::PRAGMA
             | header::REFERER => true,
-            _ => matches!(
-                name.as_str().as_bytes(),
-                b"priority"
-                    | b"sec-fetch-dest"
-                    | b"sec-fetch-mode"
-                    | b"sec-fetch-site"
-                    | b"sec-fetch-user"
-                    | b"sec-ch-ua"
-                    | b"sec-ch-ua-mobile"
-                    | b"sec-ch-ua-platform"
-                    | b"x-forwarded-for"
-            ),
+            header::ACCEPT_ENCODING | header::ACCEPT | header::CONNECTION => Self::accepts_values(headers, name),
+            // The usual refusals, by the standard name's tag without spelling the name.
+            header::COOKIE
+            | header::AUTHORIZATION
+            | header::ORIGIN
+            | header::IF_NONE_MATCH
+            | header::IF_MODIFIED_SINCE
+            | header::RANGE => false,
+            _ => Self::accepts_other(name),
         })
+    }
+
+    #[inline(never)]
+    fn accepts_values(headers: &http::HeaderMap, name: &http::HeaderName) -> bool {
+        let lines = headers.get_all(name);
+        match *name {
+            header::ACCEPT_ENCODING => {
+                lines.iter().all(|value| value == "identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"))
+            }
+            header::ACCEPT => {
+                lines.iter().all(|value| value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"))
+            }
+            // A lone close token, not a list spread over more than one line.
+            _ => lines.iter().all(|value| {
+                let value = value.as_bytes();
+                value == b"keep-alive"
+                    || value.eq_ignore_ascii_case(b"keep-alive")
+                    || (value.eq_ignore_ascii_case(b"close") && lines.iter().nth(1).is_none())
+            }),
+        }
+    }
+
+    #[inline(never)]
+    fn accepts_other(name: &http::HeaderName) -> bool {
+        matches!(
+            name.as_str().as_bytes(),
+            b"priority"
+                | b"sec-fetch-dest"
+                | b"sec-fetch-mode"
+                | b"sec-fetch-site"
+                | b"sec-fetch-user"
+                | b"sec-ch-ua"
+                | b"sec-ch-ua-mobile"
+                | b"sec-ch-ua-platform"
+                | b"x-forwarded-for"
+        )
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(
@@ -3907,49 +3931,34 @@ const _: fn() = || {
 /// every request (`Next`) on top of the future.
 impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        if !PLANNED {
-            #[cfg(feature = "compress")]
-            return self.answer(req, route, crate::compress::negotiate);
-            #[cfg(not(feature = "compress"))]
-            return self.answer(req, route);
-        }
         // Another field may offer a coding. Negotiate it once: a supported coding declines the
-        // plan before any other field is read, and the ordinary stages reuse the offer.
+        // plan before any field is read, and the ordinary stages reuse the offer.
         #[cfg(feature = "compress")]
-        let offered = (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()));
-        #[cfg(feature = "compress")]
-        let coded = offered.is_some_and(crate::compress::Accepts::any);
-        #[cfg(not(feature = "compress"))]
-        let coded = false;
-        let route = match route.planned(&req, coded) {
-            Ok(answer) => return answer(req),
-            // Use this same stage Arc on a declined read, not a second Arc around it.
-            Err(ordinary) => ordinary.unwrap_or(route),
+        let offered = (PLANNED && req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()));
+        let route = if PLANNED {
+            #[cfg(feature = "compress")]
+            let coded = offered.is_some_and(crate::compress::Accepts::any);
+            #[cfg(not(feature = "compress"))]
+            let coded = false;
+            match route.planned(&req, coded) {
+                Ok(answer) => return answer(req),
+                // Use this same stage Arc on a declined read, not a second Arc around it.
+                Err(ordinary) => ordinary.unwrap_or(route),
+            }
+        } else {
+            route
         };
-        // One instance of the stage future serves every declined read in a planned scope.
-        #[cfg(feature = "compress")]
-        return self.answer(req, route, move |headers| offered.unwrap_or_else(|| crate::compress::negotiate(headers)));
-        #[cfg(not(feature = "compress"))]
-        self.answer(req, route)
-    }
-}
-
-impl<S: Steps, const PLANNED: bool> At<S, PLANNED> {
-    // Inline at each caller so an ordinary request is not moved through another frame.
-    #[inline(always)]
-    fn answer(
-        self: Arc<Self>,
-        req: Request,
-        route: &Route,
-        #[cfg(feature = "compress")] offer: impl FnOnce(&http::HeaderMap) -> crate::compress::Accepts + Send + 'static,
-    ) -> crate::router::Answering {
         let route = route.clone();
-        // Capture the slot directly instead of moving a captured request into it.
+        // Capture the slot directly instead of moving a captured request into it. The future is
+        // built here, not in a helper: passing the request to one copied it once more.
         let mut held = Some(req);
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
-            let coding = offer(pending.get().headers());
+            let coding = match offered {
+                Some(coding) => coding,
+                None => crate::compress::negotiate(pending.get().headers()),
+            };
             #[cfg(feature = "compress")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
