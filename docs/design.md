@@ -12797,7 +12797,9 @@ rules something out.
 
     Last checked: 2026-12-11, `df3bd18456` reproduced the different answers to whole and
     split malformed heads, body read-ahead and HTTP/2 preface cuts; 2026-12-11, `bb69f31287`
-    passed those controls, and the individual differential changes are accounted for above
+    passed those controls, and the individual differential changes are accounted for above;
+    2026-12-12, `489f965307`, after the preface repairs `ed42e1bcd9` and `86cb64f7ae` and a merge of
+    main, passed them again with both long differentials at 257,818 streams
     ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
