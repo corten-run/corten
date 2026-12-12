@@ -2199,6 +2199,11 @@ impl Render for f32 {
 /// integers are exact and any tie between shortest decimals must be fractional.
 /// Widen only for the tie check: format the original binary32, not its f64 value.
 pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
+    // A nonzero binary fraction below 2^-14 needs at least 5^15 in its exact
+    // decimal coefficient, more than the ten digits a shortest midpoint can have.
+    if value.abs() < 1.0 / 16_384.0 {
+        return push_float(value, out);
+    }
     if value.abs() < 16_777_216.0 {
         let whole = value as i32;
         if (whole as f32).to_bits() == value.to_bits() {
