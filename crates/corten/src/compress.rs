@@ -200,6 +200,82 @@ thread_local! {
     static ZSTD: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
 }
 
+/// gzip for a body compressed per request: libdeflate at level 1, one compressor per thread that
+/// gzips one (its match finder is reset by every call, so nothing carries from one answer to the
+/// next). On HttpArena's three JSON answers (4,190 to 8,397 bytes) it gives 1,380 bytes on
+/// average in 8.5 µs, where the `brotli` crate at quality 1 gives 1,505 in 12.9 µs and flate2's
+/// deflate at level 1 gives 1,627 in 9.0 µs (CPU time of one thread, nine rounds, medians); on
+/// card-market's 9,793-byte item page, 2,220 bytes in 11.3 µs against brotli 1's 2,373 in 19.5.
+mod fast_gzip {
+    use super::*;
+
+    /// Output space up to this is kept by the thread; a larger answer gets its own.
+    const KEEP: usize = 64 << 10;
+
+    #[derive(Default)]
+    struct Scratch {
+        compressor: Option<libdeflater::Compressor>,
+        output: Vec<u8>,
+    }
+    thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
+
+    /// `None` if the thread's compressor is already in use or libdeflate refused; the caller then
+    /// uses flate2.
+    pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
+        SCRATCH.with(|scratch| {
+            let mut scratch = scratch.try_borrow_mut().ok()?;
+            let Scratch { compressor, output } = &mut *scratch;
+            let compressor = compressor
+                .get_or_insert_with(|| libdeflater::Compressor::new(libdeflater::CompressionLvl::new(1).expect("level 1")));
+            let bound = compressor.gzip_compress_bound(data.len());
+            if bound > KEEP {
+                let mut out = vec![0; bound];
+                let written = compressor.gzip_compress(data, &mut out).ok()?;
+                out.truncate(written);
+                return Some(out);
+            }
+            if output.len() < bound {
+                output.resize(bound.next_power_of_two().clamp(bound, KEEP), 0);
+            }
+            // libdeflate only writes its output, from the start: the bytes copied out are all
+            // this answer's, whatever an earlier one left further on.
+            let written = compressor.gzip_compress(data, &mut output[..bound]).ok()?;
+            Some(output[..written].to_vec())
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::Read;
+
+        fn gunzip(bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
+            out
+        }
+
+        #[test]
+        fn each_answer_decodes_to_its_own_body_after_a_longer_one() {
+            let long: Vec<u8> = (0..40_000u32).flat_map(|i| (i * 7919 % 251).to_le_bytes()).collect();
+            let short = b"{\"items\":[1,2,3],\"count\":3}".repeat(50);
+            for body in [&long[..], &short[..], &[][..], &long[..1000], &vec![b'x'; 200_000][..]] {
+                let encoded = super::encode(body).expect("libdeflate gzips in memory");
+                assert_eq!(gunzip(&encoded), body);
+            }
+        }
+
+        #[test]
+        fn a_busy_compressor_leaves_the_answer_to_flate2() {
+            super::SCRATCH.with(|scratch| {
+                let _held = scratch.borrow_mut();
+                assert!(super::encode(b"body").is_none());
+                let encoded = super::super::encode(super::super::Coding::Gzip, b"body", super::super::Level::Fast);
+                assert_eq!(gunzip(&encoded), b"body");
+            });
+        }
+    }
+}
+
 /// One cached allocation per quality-1 scratch type, not a dictionary or a stream. A new encoder
 /// starts every response. Only threads that compress a small body retain the buffers.
 mod small_brotli {
@@ -505,6 +581,11 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
             out
         }
         Coding::Gzip => {
+            if level == Level::Fast {
+                if let Some(out) = fast_gzip::encode(data) {
+                    return out;
+                }
+            }
             let level = if level == Level::Fast { GZIP_LEVEL } else { 9 };
             let mut writer = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 3), flate2::Compression::new(level));
             writer.write_all(data).expect("gzip writes to memory");
