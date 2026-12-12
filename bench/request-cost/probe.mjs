@@ -12,6 +12,7 @@ import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { instructions, requestedSnapshot, watchProfile, watchSweep } from "./allocations.mjs";
@@ -90,10 +91,11 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, syscallLog?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, deadline }) {
-  const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
+export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, syscallLog, deadline }) {
+  const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] :
+    syscallLog ? ["python3", "-I", fileURLToPath(new URL("./trace-probe.py", import.meta.url)), syscallLog] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   if (callgrind?.noPageDecay) env.MALLOC_CONF += ",dirty_decay_ms:-1,muzzy_decay_ms:-1";
@@ -114,11 +116,22 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   const order = strict ? ["--strict-pipelining"] : [];
   const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), modeCheck, ...order], {
     env,
-    stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
-    ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
+    stdio: [syscallLog ? "pipe" : "ignore", idleMemory ? "pipe" : "ignore", "pipe"],
+    ...(deadline && !syscallLog && { signal: deadline, killSignal: "SIGKILL" }),
   });
+  // Keep the subreaper alive to kill and wait for the whole trace group.
+  const abort = () => {
+    if (syscallLog) child.stdin.destroy();
+    else child.kill("SIGKILL");
+  };
+  if (syscallLog) {
+    child.stdin.on("error", abort);
+    deadline?.addEventListener("abort", abort, { once: true });
+    child.once("close", () => deadline?.removeEventListener("abort", abort));
+    if (deadline?.aborted) abort();
+  }
   // Unlike once(child, "exit"), this still waits for the port to be released after an abort error.
-  const stopped = deadline && new Promise((resolve) => child.once("close", resolve));
+  const stopped = (deadline || syscallLog) && new Promise((resolve) => child.once("close", resolve));
   const samples = child.stdout && idleFrames(child.stdout);
   const closed = new AbortController();
   child.stdout?.once("close", () => closed.abort());
@@ -149,7 +162,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   try {
     await ready;
   } catch (error) {
-    child.kill("SIGKILL");
+    abort();
     if (stopped) await stopped;
     throw error;
   } finally {
@@ -184,6 +197,13 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
     /** Stops the probe and waits until it has. */
     async stop() {
       if (stopped) {
+        if (syscallLog) {
+          if (!deadline?.aborted) child.stdin.write("s");
+          const status = await stopped;
+          deadline?.throwIfAborted();
+          if (status !== 0) throw new Error("the probe and tracer did not both exit successfully");
+          return;
+        }
         if (!deadline?.aborted) child.kill("SIGTERM");
         await stopped;
         return;
