@@ -2654,9 +2654,9 @@ rules something out.
     whatever order its parts are in (round 15). A page that could not be read to be kept is always
     a public answer with a positive lifetime, so it has no `NoStore` to keep: its `500` is made by
     `Error::corten`, which marks it `Unshared`. Every failure Corten makes is made through
-    `Error::corten`, `cache::unshared` or `cache::unshared_in_place_of`, and `tests::cache` holds the
-    crate's source to them and checks each exit, since rounds 10 to 12 of the review each found
-    another exit made without the mark (round 13). The source check reads each failure the source
+    `Error::corten`, `cache::unshared`, `cache::unshared_in_place_of` or `upgrade::refuse_switch`.
+    `tests::cache` holds the crate's source to them and checks each exit, since rounds 10 to 12 of
+    the review each found another exit made without the mark (round 13). The source check reads each failure the source
     makes on its own, by the statement that makes it, not the function it is in, since round 13's
     check let a failure through beside another one marked; it reads tokens, not Rust, and its
     limits are written next to it (round 14). A value bound to a name is accepted only if every use

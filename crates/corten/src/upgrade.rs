@@ -364,6 +364,19 @@ impl TunnelRefusal {
     }
 }
 
+/// Replace the head after the switch decision, when none of the app's fields or markers may
+/// survive. Clearing both maps keeps their storage for the wire refusal. The caller discards
+/// the body and applies the connection's closing rules.
+#[cold]
+pub(crate) fn refuse_switch<B>(res: &mut http::Response<B>, status: StatusCode) {
+    *res.status_mut() = status;
+    *res.version_mut() = Version::HTTP_11;
+    res.headers_mut().clear();
+    res.headers_mut().insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+    res.extensions_mut().clear();
+    res.extensions_mut().insert(crate::cache::Unshared);
+}
+
 /// A CONNECT has no content (RFC 9110 9.3.6). Any transfer coding or nonzero or invalid
 /// length is a 400 (RFC 9112 6.3, RFC 9110 15.5.1); the endpoint cannot honor a request for
 /// 100 Continue and answers 417 instead (RFC 9110 10.1.1 and 15.5.18).
@@ -1113,6 +1126,37 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Switched<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuse_switch_replaces_the_entire_response_head() {
+        let mut res = http::Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .version(Version::HTTP_10)
+            .header(header::SET_COOKIE, "a=1")
+            .header(header::SET_COOKIE, "b=2")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header(header::CONTENT_LENGTH, "7")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::CACHE_CONTROL, "public")
+            .body(())
+            .unwrap();
+        let native = Native(Arc::new(Offer::new(res.headers())));
+        res.extensions_mut().insert(Commit(native, Selection::WebSocket, Subprotocol::None));
+        res.extensions_mut().insert(crate::cache::Typed::for_test());
+
+        refuse_switch(&mut res, StatusCode::NOT_IMPLEMENTED);
+
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(res.version(), Version::HTTP_11);
+        assert_eq!(res.headers().len(), 1);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(res.extensions().get::<Commit>().is_none());
+        assert!(res.extensions().get::<crate::cache::Typed>().is_none());
+        assert_eq!(res.extensions().len(), 1);
+    }
 
     #[test]
     fn the_accept_key_is_the_rfcs() {

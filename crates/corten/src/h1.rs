@@ -1905,19 +1905,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             return Ok(());
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();
-        use crate::response::IntoResponse;
-        let refuse = |status: StatusCode, warning| {
-            let response =
-                crate::cache::unshared((status, [(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE)]).into_response());
-            (response, warning)
+        let refuse = |answer: &mut _, status, warning| {
+            crate::upgrade::refuse_switch(answer, status);
+            warning
         };
         // Only the admitted authority-form endpoint can open a tunnel, and only with 2xx.
         let tunnel = status.is_success()
             && matches!(&self.switch, Some(SwitchRequest::Offered(offer))
                 if offer.tunnel && offer.selects_tunnel(answer.body().tunnel_commit()));
         answer.body_mut().discard();
-        let (failure, warning) = if connect && !tunnel {
-            refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
+        let warning = if connect && !tunnel {
+            refuse(answer, StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
         } else {
             let headers = answer.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
@@ -1925,9 +1923,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             const INVALID: Option<&str> = Some("a 101 did not carry a valid switch for its current request");
             match &self.switch {
                 Some(SwitchRequest::Offered(offer)) if !offer.tunnel && !offer.selects(answer) => {
-                    refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID)
+                    refuse(answer, StatusCode::INTERNAL_SERVER_ERROR, INVALID)
                 }
-                Some(SwitchRequest::Offered(offer)) if offer.expects => refuse(StatusCode::BAD_REQUEST, None),
+                Some(SwitchRequest::Offered(offer)) if offer.expects => refuse(answer, StatusCode::BAD_REQUEST, None),
                 Some(SwitchRequest::Offered(_)) => {
                     if let Some(feed) = &self.feed {
                         if let Asks::Dropped { ready, took } = feed.looks(cx) {
@@ -1943,11 +1941,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                         }
                         return Ok(());
                     }
-                    refuse(StatusCode::BAD_REQUEST, None)
+                    refuse(answer, StatusCode::BAD_REQUEST, None)
                 }
                 // A 101 to a request that offered no switch goes as it is, unless it carries a
                 // helper's marker: that is another request's switch.
-                _ if crate::upgrade::has_commit(answer) => refuse(StatusCode::INTERNAL_SERVER_ERROR, INVALID),
+                _ if crate::upgrade::has_commit(answer) => refuse(answer, StatusCode::INTERNAL_SERVER_ERROR, INVALID),
                 _ => {
                     self.feed = None;
                     return Ok(());
@@ -1958,15 +1956,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.feed = None;
         self.ends = true;
         self.unkept = true;
-        let (parts, _) = failure.into_parts();
-        *answer.headers_mut() = parts.headers;
-        *answer.extensions_mut() = parts.extensions;
-        *answer.status_mut() = parts.status;
-        *answer.version_mut() = parts.version;
         if let Some(access) = access {
             access.write(answer);
         } else if let Some(warning) = warning {
-            tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = parts.status.as_u16(), "{warning}");
+            tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = answer.status().as_u16(), "{warning}");
         }
         Ok(())
     }
