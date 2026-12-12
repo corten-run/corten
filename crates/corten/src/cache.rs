@@ -457,6 +457,12 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
             (is_private, lines) = (true, 1);
         }
         header::Entry::Occupied(entry) => {
+            if let Some(typed) =
+                typed.filter(|typed| typed.no_store && entry.get() == PRIVATE_NO_STORE && entry.iter().nth(1).is_none())
+            {
+                settle_typed_no_store(res, seen, typed, drew_key, marked);
+                return;
+            }
             for line in entry.iter() {
                 let says = says(line.as_bytes());
                 no_store |= says.no_store;
@@ -598,6 +604,18 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     }
 }
 
+/// A typed `NoStore` with its single ordinary policy line needs no rewrite by [`restrict`].
+/// The caller, nonce, credentials and cookie still count for an inline relay's [`Personal`] mark.
+#[cold]
+fn settle_typed_no_store(res: &mut Response, seen: Seen, typed: Typed, drew_key: bool, marked: bool) {
+    if !marked && (seen.caller || seen.nonce || (seen.credentials && !typed.named) || sets_cookie(res.headers())) {
+        res.extensions_mut().insert(Personal);
+    }
+    if !drew_key {
+        drop_cdn_caching(res.headers_mut());
+    }
+}
+
 /// The mark of an answer [`settle`] found to be one visitor's: it sets a cookie, read a caller,
 /// has this request's nonce, or is a [`Cache`] answer to a request with credentials ([`Seen`]); an
 /// unstaged route's answer that sets a cookie (`unstaged_headers` in `route.rs`); or the MCP
@@ -681,7 +699,7 @@ fn keyed_private(headers: &mut HeaderMap) {
 /// response (the router's `404`, `405`, `501` and named post's `400`, a typed [`crate::Refused`]
 /// whoever returned it, a panic or a passed deadline, a static file the version lacks), and
 /// [`unshared_in_place_of`] for one sent in the place of an answer Corten could not send (a page
-/// it could not fill or keep, a debug build's diagnostic), which keeps that answer's `NoStore`. A
+/// it could not fill, a debug build's diagnostic), which keeps that answer's `NoStore`. A
 /// typed rejection ([`crate::extract::BodyRejection`], the form's and the path's) marks itself as
 /// it becomes a response, and every extractor's rejection is marked where the handler or the error
 /// page meets it too. The audit of these places is in #1890; `tests::cache` checks each one and
@@ -704,7 +722,7 @@ pub(crate) fn unshared(mut res: Response) -> Response {
 }
 
 /// `failed`, a failure Corten sends in the place of the answer whose extensions are `answer`, which
-/// it could not send as it was (a page it could not fill or keep, a debug build's diagnostic):
+/// it could not send as it was (a page it could not fill, a debug build's diagnostic):
 /// marked [`Unshared`] whatever that answer was, and a `NoStore` one's replacement is `NoStore` too
 /// ([`Marks`]), whatever a middleware then makes of its headers.
 #[cold]

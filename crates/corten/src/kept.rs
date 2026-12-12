@@ -1536,9 +1536,9 @@ impl Missed {
             Err(error) => {
                 let error: &(dyn std::error::Error + 'static) = &*error;
                 tracing::error!(error, "corten: a page to keep could not be read");
-                let failed =
-                    crate::response::IntoResponse::into_response(crate::Error::corten("corten: the page could not be read"));
-                return crate::cache::unshared_in_place_of(&parts.extensions, failed);
+                // Typed::shared admitted a positive lifetime, never NoStore. Error::corten
+                // marks its own answer Unshared, so there is no cache mark left to carry.
+                return crate::response::IntoResponse::into_response(crate::Error::corten("corten: the page could not be read"));
             }
         };
         // A copy of its own length: a page's buffer is sized for the last page rendered and an
