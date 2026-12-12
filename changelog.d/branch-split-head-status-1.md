@@ -1,0 +1,1 @@
+- A malformed request header now gets the same 400 or 431 whether its bytes arrive together, across reads, or with the previous request's body. [#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667).

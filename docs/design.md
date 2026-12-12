@@ -12473,6 +12473,14 @@ rules something out.
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
 
+    For the serving connection, parse errors are decided from at most the configured head
+    limit, even when a previous body's read brought more. A head still unfinished at the
+    limit gets a final parse even without a blank line: a malformed header within the prefix
+    gets 400 (RFC 9112 section 2.2); an otherwise unfinished header gets 431 (RFC 9110
+    section 5.4). Both close. The existing long-method and empty-line refusals still apply.
+    Only a complete HTTP/2 client preface within the budget closes silently; an exact partial
+    match waits under the existing head deadline and a differing byte rules it out.
+
     In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
     refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
     must have reached the head limit in its pipe when the first raw byte of its status line
@@ -12733,7 +12741,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
+    Last checked: 2026-12-11, whole and split malformed heads, body read-ahead and HTTP/2
+    preface cuts ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
+    2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
     the handler started, and the only connection place came back. The same test failed at base

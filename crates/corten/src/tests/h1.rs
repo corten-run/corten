@@ -911,7 +911,13 @@ async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
     let cases: [Case; 8] = [
         // A byte no header has, past the limit, including in a body's read-ahead.
         (300, long_head, "\x01\r\n\r\n".to_owned(), 431, [&[200, 400], &[200, 431]]),
-        (300, format!("{posted}GET / HTTP/1.1\r\nx: {}", "a".repeat(281)), "\x01\r\n\r\n".to_owned(), 431, [&[200, 400], &[200, 431]]),
+        (
+            300,
+            format!("{posted}GET / HTTP/1.1\r\nx: {}", "a".repeat(281)),
+            "\x01\r\n\r\n".to_owned(),
+            431,
+            [&[200, 400], &[200, 431]],
+        ),
         (34, format!("{kept}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 431, [&[200], &[200, 431]]),
         (300, method(GET), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
         (300, method(GET), "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),

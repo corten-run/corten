@@ -813,7 +813,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             // for each piece. hyper's look takes in the empty lines it holds before the head,
             // where a pair of them is an end ([`head::lines_end`]).
             0 => head::scan(bytes, self.limit, &mut self.indices),
-            had if ended
+            had if bytes.len() >= self.limit
+                || ended
                 || (self.dropped != 0 && head::lines_end(self.tail, usize::from(self.dropped), &[], had))
                 || head::may_be_whole(bytes, had.saturating_sub(usize::from(self.dropped))) =>
             {
@@ -835,6 +836,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         };
         let found = match found {
             Ok(found) => found,
+            Err(Refusal::Bad) if self.limit >= head::H2_PREFACE.len() && bytes.starts_with(head::H2_PREFACE) => {
+                return Err(Refusal::Http2);
+            }
+            Err(Refusal::Bad) if self.limit >= head::H2_PREFACE.len() && head::H2_PREFACE.starts_with(bytes) => {
+                // httparse already refused the version. Check the very next byte, even if
+                // it is not a line ending; only the complete preface gets a silent close.
+                self.partial = 0;
+                return Ok(None);
+            }
             Err(why) => return Err(head::refused(bytes, self.limit, why)),
         };
         let Some(scanned) = found else {
@@ -874,7 +884,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// again with each byte; a CR that is the last byte read waits for what follows it. More
     /// than [`EMPTY_LINES`] bytes of them before one head are refused (400) and end the
     /// connection, where hyper takes them up to the limit on a head; as many as the limit is a
-    /// head too large (431, [`Refusal::LinesTooLarge`]), and comes first. Both are answered
+    /// head too large (431), and comes first. Both are answered
     /// whatever follows the lines (`Conn::refuse`). Neither is read past: the walk stops at
     /// the first line beyond either. They are still hyper's
     /// unread bytes, and its unfinished head's ([`Conn::nothing_unread`], `partial`). `true` where
@@ -904,13 +914,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // Lines that fill the limit are what hyper holds of a head too large, which it refuses
         // when what it holds reaches the limit, whether more of them follow or not.
         if at >= self.limit {
-            return Err(Refusal::LinesTooLarge);
+            return Err(Refusal::TooLarge);
         }
         let dropped = before + at;
         if dropped > EMPTY_LINES {
             #[cfg(test)]
             EMPTIED.set(EMPTIED.get() + 1);
-            return Err(Refusal::EmptyLines);
+            return Err(Refusal::Bad);
         }
         let ended = self.partial != 0 && head::lines_end(self.tail, before, &bytes[..at], self.partial);
         self.tail = std::array::from_fn(|byte| match (dropped + byte).checked_sub(3) {
@@ -2223,16 +2233,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.poll_discard_up_to(cx, 1)
     }
 
-    /// Answers a head that is refused, after the answers before it, and closes. A client that
-    /// speaks HTTP/2 is not answered, as hyper does not answer it: what is unread, where hyper
-    /// looks, begins with what such a client opens its connection with; but a refusal of the
-    /// empty lines before a head, more than are taken (400) or as many as the limit (431), is
-    /// answered whatever is behind them, so a preface the read brought with them does not change
-    /// it, and those lines are not walked again to look ([`Refusal::of_lines`]). What the close
-    /// leaves to drain, as [`Conn::close`].
+    /// Answers the refusal after any earlier answers, then closes. Only a recognized HTTP/2
+    /// preface omits the HTTP/1 status; bytes behind a refused head cannot suppress its answer.
     async fn refuse(&mut self, refusal: Refusal) -> DrainLeft {
-        if refusal.of_lines() || !head::speaks_h2(self.inbox.data()) {
-            self.write_last(refusal.status(), self.http11, &mut HeaderMap::new());
+        if let Some(status) = refusal.status() {
+            self.write_last(status, self.http11, &mut HeaderMap::new());
         }
         self.close().await
     }
