@@ -821,15 +821,21 @@ before and after each Callgrind dump. It subtracts the counters at 240 warm-up r
 those at 1,240 replies and divides by 1,000. A figure requires stable counters across each dump, agreement with the
 same window's allocation call total, and whole calls and bytes per request. A different hook ABI,
 missing or inconsistent counters, or a failed wire check gives no byte figure, not zero.
-Differences require matching masked answers from the counted windows. Identical probe bytes
+The report accepts only the driver's single JSON line with whole decimal byte counts;
+duplicate fields and numbers that round to integers are invalid. Differences require
+matching masked answers from the counted windows. Identical probe bytes
 with matching capabilities give one observation, not a comparison.
 
 Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU [PORT]` on Linux with Python 3 and the kit's
 probe dependencies. The job summary has its own table. Each distinct build adds eight windows,
 one attempt per case. Node starts each window in its own process group with a Python
-subreaper to stop and reap the driver and orphaned helpers. At 15 seconds or on interruption
-Node cancels the window and resumes a stopped supervisor. If it has not exited within
-another 250 ms, Node kills the entire group. That is at most 244 seconds of deadlines for a pair,
+subreaper to stop and reap the driver and orphaned helpers. Before each exec, Linux's
+parent-death signal binds the driver to the supervisor and the probe and dump command to
+the driver. Each checks its parent again after arming the signal. At 15 seconds or on
+interruption Node cancels the window and resumes a stopped supervisor. If it has not
+exited within another 250 ms, Node kills that child. Even an unexpected supervisor exit
+kills the driver and its direct helpers without signaling a former process group.
+That is at most 244 seconds of deadlines for a pair,
 in a separate six-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 

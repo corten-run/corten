@@ -8,6 +8,19 @@ import sys
 import time
 
 
+def exec_child(parent, command):
+    # Node starts the supervisor as the group leader. Its ID stays the group
+    # ID even if it dies before the driver runs. Helpers get the driver's PID.
+    expected = os.getpgrp() if parent == "leader" else int(parent)
+    PR_SET_PDEATHSIG = 1
+    if ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        return 1
+    # Death before prctl would otherwise leave us attached to a new parent.
+    if os.getppid() != expected:
+        return 1
+    os.execvp(command[0], command)
+
+
 def window(command):
     PR_SET_CHILD_SUBREAPER = 36
     if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
@@ -16,10 +29,8 @@ def window(command):
     if not os.access("/proc/thread-self/children", os.R_OK):
         return 1
     end = time.monotonic() + 15
-    # Stay in the supervisor's detached group so Node can stop the entire
-    # window even if this process stalls during spawn or cleanup.
-    pid = os.posix_spawn(command[0], command, os.environ,
-                         file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)])
+    pid = os.posix_spawnp(command[0], command, os.environ,
+                          file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)])
     result = 1
     try:
         while (left := end - time.monotonic()) > 0:
@@ -46,4 +57,6 @@ def window(command):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--exec":
+        sys.exit(exec_child(sys.argv[2], sys.argv[3:]))
     sys.exit(window(sys.argv[1:]))

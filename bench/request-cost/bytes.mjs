@@ -19,7 +19,11 @@ const sha = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).
 function readWindow(file) {
   const invalid = { bytes: "invalid window result" };
   try {
-    const result = JSON.parse(readFileSync(file, "utf8"));
+    const raw = readFileSync(file, "utf8");
+    const result = JSON.parse(raw);
+    // JSON.parse rounds numbers and keeps only the last of duplicate keys.
+    // Accept only the producer's one JSON.stringify line, including its LF.
+    if (raw !== JSON.stringify(result) + "\n") return invalid;
     if (typeof result?.answer !== "string" || !/^[0-9a-f]{64}$/.test(result.answer) ||
         Object.keys(result).length !== 2) return invalid;
     const { bytes } = result;
@@ -40,7 +44,8 @@ async function measure(args, scratch, interrupt) {
   const fd = openSync(result, "wx");
   let child;
   try {
-    child = spawn("python3", ["-I", supervisor, process.execPath, fileURLToPath(import.meta.url), "--window", ...args], {
+    const driver = ["python3", "-I", supervisor, "--exec", "leader", process.execPath, fileURLToPath(import.meta.url), "--window", ...args];
+    child = spawn("python3", ["-I", supervisor, ...driver], {
       detached: true, stdio: ["pipe", fd, "ignore"],
     });
   } finally {
@@ -54,15 +59,10 @@ async function measure(args, scratch, interrupt) {
   const cancel = () => {
     if (escalation || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
     child.stdin.destroy();
-    // Let the subreaper drain even if stopped. Do not depend on it making progress:
-    // all helpers inherit this detached child's group, from the first spawn onward.
+    // Prefer a clean reap. Forced death propagates down the window via
+    // PR_SET_PDEATHSIG; never address a group by its former leader's PID.
     child.kill("SIGCONT");
-    escalation = setTimeout(() => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      try { process.kill(-child.pid, "SIGKILL"); } catch (error) {
-        if (error.code !== "ESRCH") throw error;
-      }
-    }, 250);
+    escalation = setTimeout(() => child.kill("SIGKILL"), 250);
   };
   child.stdin.on("error", () => { failed = true; cancel(); });
   if (stop.aborted) cancel();

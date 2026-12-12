@@ -582,7 +582,7 @@ test("incomplete byte results refuse both comparisons without losing later windo
     json: { bytes: { ...bytes, usable: 128.5 }, answer },
   };
   writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
-case "$7" in
+case "\${12}" in
 ${Object.entries(results).map(([name, result]) => `  ${name}) echo '${JSON.stringify(result)}' ;;`).join("\n")}
   static-range) echo '{"bytes":' ;;
   static-stale-range) echo '${JSON.stringify({ bytes, answer })}' ;;
@@ -593,6 +593,33 @@ esac
   assert.equal(run.stdout.match(/no comparable figures/g)?.length, 14, run.stdout);
   assert.equal(run.stdout.match(/unavailable:/g)?.length, 28);
   assert.match(run.stdout, /\| `static-stale-range` \| 96 \| 96 \| 0 \| 128 \| 128 \| 0 \|/);
+});
+
+test("byte comparisons require canonical integers and unique fields before rounding or key loss", { skip }, t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  const head = join(stand.directory, "head");
+  writeFileSync(head, "different");
+  for (const binary of [stand.probe, head]) writeFileSync(`${binary}.own-http1`, "with\n");
+  const answer = "a".repeat(64);
+  writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+case "\${12}" in
+  get) bytes='"requested":1e-400,"usable":128' ;;
+  post) bytes='"requested":96.0000000000000001,"usable":128' ;;
+  get-browser) bytes='"requested":-1,"requested":96,"usable":128' ;;
+  post-absolute) bytes='"requested":96,"usable":1.28e2' ;;
+  get-10-own) bytes='"requested":96,"usable":0,"usable":128' ;;
+  json) bytes='"requested":-0,"usable":128' ;;
+  static-range) bytes='"requested":96,"usable":128.0000000000000001' ;;
+  static-stale-range) bytes='"requested":0,"usable":128' ;;
+esac
+echo '{"bytes":{'"$bytes"'},"answer":"${answer}"}'
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, head, "3"], { env: stand.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.match(/no comparable figures/g)?.length, 14, run.stdout);
+  assert.equal(run.stdout.match(/unavailable: invalid window result/g)?.length, 28);
+  assert.match(run.stdout, /\| `static-stale-range` \| 0 \| 0 \| 0 \| 128 \| 128 \| 0 \|/);
 });
 
 test("separate byte windows read the probe's counter file; their failure leaves gated output and status alone", { skip }, async t => {
@@ -684,6 +711,49 @@ test("the byte deadline kills a TERM-resistant helper when its window stalls", {
   assert.match(run.stdout, /\| `post` \| 96 \| 128 \|/);
   assertHelperStopped(stand.helperPid);
 });
+
+for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
+  test(`byte supervisor ${death} leaves neither driver nor probe alive and refuses the window`, { skip }, async t => {
+    const stand = stalledByteWindow(t);
+    if (death === "exit") {
+      // Replace just the first supervisor. Start its actual command, then exit
+      // successfully on request without waiting for it or doing any cleanup.
+      writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+if [ "$3" = --exec ] || [ -e "$STAND_IN/first" ]; then
+  exec "$REAL_PYTHON" "$@"
+fi
+shift 2
+"$@" &
+while [ ! -e "$STAND_IN/exit" ]; do sleep 0.01; done
+`, { mode: 0o755 });
+    }
+    const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+      env: { ...stand.env, REAL_PYTHON: spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim() },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const ended = once(run, "close");
+    let stdout = "";
+    run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+    try {
+      const limit = performance.now() + 5000;
+      while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
+      const probe = readFileSync(stand.helperPid, "utf8");
+      const parent = (/** @type {string} */ pid) => readFileSync(`/proc/${pid}/status`, "utf8").match(/^PPid:\s+(\d+)$/m)?.[1] ?? "";
+      const driver = parent(probe);
+      const owner = parent(driver);
+      assert.equal(parent(owner), String(run.pid));
+      if (death === "exit") writeFileSync(join(stand.directory, "exit"), "");
+      else process.kill(Number(owner), death);
+      assert.deepEqual(await ended, [0, null]);
+      assert.match(stdout, /\| `get` \| unavailable: [a-z ]+ \| unavailable: [a-z ]+ \|/);
+      assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
+      for (const pid of [driver, probe]) assert.ok(!existsSync(`/proc/${pid}`), `surviving PID ${pid}`);
+    } finally {
+      if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+      await ended;
+    }
+  });
+}
 
 test("the byte deadline also bounds a stopped Python supervisor and reaps the window before continuing", { skip }, async t => {
   const stand = stalledByteWindow(t);
