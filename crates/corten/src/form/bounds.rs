@@ -371,7 +371,7 @@ impl<T: Numeric> Spacing<T> for T {
 
     #[inline]
     fn fine_widget_step(bounds: &Bounds<T>) -> Option<String> {
-        bounds.step.fine_widget_step(bounds.min, bounds.max)
+        bounds.step.format_fine_step(bounds.min, bounds.max)
     }
 
     #[inline]
@@ -485,7 +485,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
-        fn fine_widget_step(self, _min: Self, _max: Self) -> Option<String>
+        fn format_fine_step(self, _min: Self, _max: Self) -> Option<String>
         where
             Self: Sized,
         {
@@ -557,7 +557,7 @@ whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usiz
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
 impl sealed::Sealed for f64 {
-    fn fine_widget_step(self, min: Self, max: Self) -> Option<String> {
+    fn format_fine_step(self, min: Self, max: Self) -> Option<String> {
         // Fixed notation here can exceed native decimal precision. Use the same shortest
         // decimal as the typed step check, only on a zero-based grid with distinct doubles.
         if self > 0.0 && self < 1e-17 && min == 0.0 && max >= 0.0 && max <= self * 1e15 {
