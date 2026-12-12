@@ -12907,40 +12907,60 @@ rules something out.
     `qvalue-cpu-bomb` read the same: 10.0 and 10.4 microseconds against 8.0 and 8.1. Both builds
     kept the server's two CPUs busy (1.93 cores) and switched context about 40 times a second, so
     the new client waited longer behind more work for each turn an attacking connection took,
-    not behind fewer yields. Now the next head of a connection whose last head did not fit a first
-    read is offered 8 KiB (`READ`, hyper's first read), and the buffer keeps that allocation
-    while its connection waits, as a buffer that never grew past it already did; the one that grew
-    is still given up. The probe as above, three runs a build, the builds' order turned each
-    round, against `fcff7788a7` (main) and `bd6105b55c` (this change), the median wait of
-    each run's probes from 0.5 seconds into the flood to half a second before its end, then all
-    of them pooled, and the container's peak memory (`perf` of the change follows the table):
+    not behind fewer yields.
 
-    | Attack | `fcff7788a7` | `bd6105b55c` | Pooled | Peak MiB |
-    | --- | --- | --- | --- | --- |
-    | `cookie-flood` | 0.801, 0.794, 0.812 s | 0.701, 0.692, 0.715 s | 0.802 -> 0.702 s | 456 -> 683 |
-    | `qvalue-cpu-bomb` | 0.821, 0.827, 0.834 s | 0.715, 0.712, 0.696 s | 0.829 -> 0.705 s | 567 -> 793 |
-    | `range-bomb` | 0.799, 0.825, 0.858 s | 0.672, 0.703, 0.678 s | 0.825 -> 0.686 s | 457 -> 664 |
-    | `redos-headers` | 0.882, 0.936, 0.890 s | 0.836, 0.863, 0.849 s | 0.899 -> 0.841 s | 680 -> 681 |
-    | `percent-decode-quadratic` | 1.082, 1.038, 1.058 s | 0.938, 0.936, 0.913 s | 1.058 -> 0.936 s | 456 -> 664 |
+    Now the read after a head longer than a first read is offered 8 KiB (`READ`, hyper's first
+    read), so a head up to that length is read and parsed once. The allocation made for it is
+    given up when the connection waits, as a grown one is: a waiting connection whose last head
+    was long holds no read buffer, as before, and each such head costs one 8 KiB allocation where
+    it cost three of growing size and two copies. After a head that fits a first read, the next
+    read is a first read again. The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,
+    which gave the room up after a short head) kept that allocation while the connection waited;
+    under a run of long heads the two do the same. Request-cost's idle reading (allocator live
+    bytes over 5,000 connections, three runs a build), with a case added locally for it of three
+    GETs a connection that each carry a 6,508-byte `Cookie` line, put `05e8fc00d5` at 8,240 bytes
+    a connection more than base `0eabea992c` (63,498,400 against 22,298,400 bytes in every run):
+    base gives up the buffer that grew for such a head and waits with none. Over the floods'
+    28,229 connections that is about 222 MiB (estimated), which accounts for the 207 to 227 MiB
+    rise of peak container memory `bd6105b55c` showed in four floods against main `fcff7788a7`,
+    and for none in `redos-headers`, whose heads, longer than 8 KiB, still grow and are given up
+    on both. So the read buffers kept explain the whole rise, within the estimate; nothing else
+    in the peak was attributed or measured. At `319eba147d` the reading equals base's in every run;
+    with a `get-own` after the three it is 22,298,400 bytes against base's 35,338,400, as that
+    connection waits with no read buffer after the short head where base keeps its 2,560 bytes,
+    until its next request. The local case counted 24,520 instructions and 14 allocations a
+    request against base's 35,051 and 16 (the first version: 24,218 and 12), with the same
+    answers. By the rule, a head longer than 8 KiB (`redos-headers`) still takes two reads and
+    two parses, as on hyper's (not counted).
 
-    In each attack every run of the change waited less than every run of main. Where both runs of
-    a round printed the attacker's count (the harness stopped six clients before they did), the
-    change answered 7 to 37% more attacking requests a second. The issue's v0.3.2 runs, on the same
-    host earlier the same day, pooled 0.704, 0.717, 0.707, 0.809 and 0.930 seconds; v0.3.2 was
-    not run again beside these, so that comparison crosses sessions. Rust builds of other work
-    were running at the start of 9 of the 30 runs (load 0.6 to 5.7), spread over both builds.
-    The peak rose by 207 to 227 MiB (7 to 8 KiB for each of the attack's 28,229 connections) in
-    four attacks and not in `redos-headers`, though a waiting connection there too now holds a
-    read buffer of 8 KiB where it held 2,560 bytes; what makes up the peak was not read. It stays
-    under v0.3.2's peaks (822, 938, 830, 1,290 and 821 MiB) and within the connection budget's
-    bound ([Choice 19](#choice-head-size)). With `perf` as above, alternating with main in the
-    same session, two windows a build an attack, `bd6105b55c` used 7.6 and 7.9 microseconds an
-    answered request under `cookie-flood` (main 10.0 and 10.5) and 7.8 and 7.9 under
-    `qvalue-cpu-bomb` (main 10.4 and 9.9), 47,700 to 48,300 and 46,400 to 47,200 instructions,
-    with 1.05 `recvfrom` calls a request, and `httparse`'s scan of header values took 943
-    nanoseconds a request against main's 2,026. By the rule, `redos-headers`, whose head is
-    longer than 8 KiB, still takes two reads and two parses, as on hyper's (not counted).
+    The header floods on the host and setup above, against main `0eabea992c` and a second image
+    of the same binary (a same-run A/A), each round's three builds in a rotating order, one run a
+    build a round. A run was kept only if no Rust build ran on the host at any 2-second sample
+    from its start to its end, and was taken again otherwise; 39 runs were dropped so. `perf stat`
+    of the server process counted user and kernel cycles and instructions for 10 seconds in the
+    middle of each attack, all counters at 100%, divided by the `sendto` calls (one an answer)
+    counted in the same window. Six rounds completed with all three builds clean: two each of
+    `cookie-flood` and `range-bomb`, one each of `qvalue-cpu-bomb` and `redos-headers`; no round
+    of `percent-decode-quadratic` did. The change against main per round, then the A/A:
 
+    | Attack, round | Cycles a request (user + kernel) | User cycles | Probe median | A/A cycles | A/A probe |
+    | --- | --- | --- | --- | --- | --- |
+    | `cookie-flood` 1 | 52,170 -> 38,066 (-27.0%) | -32.9% | 0.795 -> 0.703 s | -0.9% | -2.3% |
+    | `cookie-flood` 2 | 49,912 -> 37,367 (-25.1%) | -34.1% | 0.797 -> 0.703 s | -2.6% | -0.1% |
+    | `qvalue-cpu-bomb` 1 | 50,899 -> 39,537 (-22.3%) | -31.8% | 0.810 -> 0.705 s | -3.5% | -0.8% |
+    | `range-bomb` 1 | 48,421 -> 40,339 (-16.7%) | -33.1% | 0.779 -> 0.687 s | +1.3% | -0.7% |
+    | `range-bomb` 2 | 50,590 -> 37,561 (-25.8%) | -34.1% | 0.794 -> 0.685 s | -2.9% | +0.5% |
+    | `redos-headers` 1 | 56,946 -> 57,451 (+0.9%) | -3.3% | 0.876 -> 0.847 s | +2.2% | -1.4% |
+
+    Over the six, the median change in cycles a request was -23.7% (one-sided 95% bounds of the
+    mean of the logs, -27.5% and -11.4%), and the A/A's -1.8% (-3.0% and +0.8%); user cycles
+    -33.0% (A/A -0.2%), kernel cycles -14.9% (A/A -2.7%), instructions -24.7% (A/A 0.0%), the
+    new client's median wait -11.8% (A/A -0.7%), and peak container memory unchanged (+0.0%;
+    A/A -0.3%; 438 to 681 MiB on every build). No worthwhile reduction or plan was declared
+    before these runs and no fixed placement class was used ([Choice 72](#choice-placement-runs)),
+    so they are evidence for a decision, not a pass. `redos-headers` sends heads longer than 8 KiB
+    and changes little, as the rule says it should. Every probe on every build answered within
+    2 seconds.
     Apps can bound exposure to clients that pipeline and do not read
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
@@ -12965,8 +12985,10 @@ rules something out.
     measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
     `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
     bytes against v0.3.2 and `49712a33d6`, and at 128 and 256 bytes, as reported above);
-    measured (the header floods' new-client wait and peak memory at `bd6105b55c` against
-    `fcff7788a7`, and `perf` of `fcff7788a7` against v0.3.2 under two of them, as reported above);
+    measured (`perf` of `fcff7788a7` against v0.3.2 under two header floods; the floods' new-client
+    wait, peak memory and `perf` cycles a request of `319eba147d` against main `0eabea992c`, with a
+    same-run A/A of main against itself; and request-cost's idle readings and counts of
+    `319eba147d` and `05e8fc00d5` against `0eabea992c`, with a local long-head case, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -13052,8 +13074,8 @@ rules something out.
     RFC 9110 9.3.6, now a closing `501` on both connections
     ([#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176));
     2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
-    flood's new-client wait above; 2026-12-12, `bd6105b55c`: the header floods' new-client
-    wait and peak memory above;
+    flood's new-client wait above; 2026-12-12, `319eba147d`: the header floods' new-client
+    wait, peak memory and cycles, and the idle readings above;
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
