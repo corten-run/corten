@@ -2369,6 +2369,8 @@ and 46.3% fewer where each answer is, at the medians of 12 paired rounds
 A `HEAD` that uses the route's `GET` handler can use the same kept answer, under the same
 request rules. Its handler does not run on a hit. The normal stages give it the same headers as
 the kept `GET`, including the negotiated coding and its length, and send no content.
+An otherwise taggable `GET` admitted to or served from the store gets its validator even
+when it asks only for identity. A `GET` the app does not keep follows the ordinary tag rule.
 On a miss (including after a write drops the entry), the handler sees `HEAD` as before.
 Its answer does not fill the store, leave a mark that the URL was asked for, or count toward a
 body route's run of misses. A route with an explicit `HEAD` handler always uses that handler.

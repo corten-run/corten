@@ -8948,12 +8948,16 @@ rules something out.
     An eligible `HEAD` dispatched to the route's `GET` handler can read that same entry
     ([#1797 A `HEAD` for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797)).
     The matched route records the selection before middleware; an explicit `HEAD` or a method
-    rewritten to or from `HEAD` after the route was picked does not use the entry. A hit goes
-    through the ordinary validator and coding stages before the router drops the content, so
-    the length is that of the negotiated `GET` representation (RFC 9110 section 9.3.2). A kept hit sends an otherwise
-    eligible validator on both methods, even without a coding offer, rather than dropping the
+    rewritten to or from `HEAD` after the route was picked does not use the entry. The router
+    drops the content after coding, so the length is that of the negotiated `GET` representation
+    (RFC 9110 section 9.3.2). A kept answer sends an otherwise eligible validator on both
+    methods, even without a coding offer, rather than dropping the
     `HEAD` validator and risking freshening a stale same-length copy (RFC 9111 section 4.3.5).
-    On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
+    The entry keeps the finished validator for an unchanged, unconditional public document
+    beside its lazy body hash. A hit checks the body identity, the handler's lines in order
+    (apart from its age), and the request and response marks before reusing it. A conditional
+    request, a changed body or header, or a policy outside that shortcut takes the ordinary
+    stages. On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
     read the method and the layout does not start its reads). The miss never inserts an entry,
     trains the full store's URL marks, or advances a body route's run of misses.
 
@@ -9637,6 +9641,17 @@ rules something out.
     while it is made again, one render for requests that miss together, and one copy for each
     locale rather than for each `Accept-Language` sent.
 
+    Counted for [#3200 Answer an implicit HEAD from the kept GET response](https://github.com/corten-run/corten/pull/3200)
+    with the same `router_cost` probe at base `6e7e43261` and `146d053cd`, release, all features,
+    x86-64 Linux, Rust 1.100.1, Callgrind and DHAT 3.26.0. Medians of three alternating pairs,
+    subtracting 200 requests from 1,200: an identity GET hit went from 16,415 to 16,097 instructions
+    and stayed at 22 allocations; identity HEAD went from 23,048 to 16,510 and from 29 allocations
+    to 23. With a gzip offer (page below the coding threshold) GET went from 19,923 to 16,126
+    and HEAD from 23,036 to 16,498. The plain staged GET in an app with no kept route went from
+    11,148 to 11,192, still 17 allocations. Inserting a new public page at every URL went from
+    28,377 to 33,797 and added two allocations: unlike base, its first identity answer gets a tag
+    too. These are not cycle or contention measurements: HEAD now takes the store's read lock.
+
     Stands on: measured (giving back the catalog page rather than running its handler saved
     14.5% of cycles without compression and 46.3% with compression, the medians within 12
     alternating pairs for each. Both were lower in every pair; the one-sided 95% bounds were
@@ -9793,7 +9808,9 @@ rules something out.
 
     Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
     `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
-    `16c424393`, with cache tests for dispatch, invalidation, refusal and miss bookkeeping;
+    `16c424393` and `146d053cd`, with cache tests for dispatch, invalidation, refusal and miss
+    bookkeeping. At the latter, `a_kept_validator_follows_the_response_out_of_middleware` also
+    compares the reused validator to the ordinary tag stage after a middleware changes the answer;
     2026-12-11 for the route custody: the counts above, and
     `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
     `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
@@ -13786,11 +13803,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     whole, as it was before pages had tags. WebKit 27.2 sends no `If-None-Match` on a reload or a
     `fetch` (probed), so the runtime's navigations there always get the whole page. A `GET` that
     does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag
-    unless it is given a kept answer ([Choice 70](#choice-kept-pages)):
+    unless its answer is admitted to or given from the store ([Choice 70](#choice-kept-pages)):
     for a client like `curl` or a benchmark, the hash would cost about a third of the render for
-    nothing. A CDN that fetches pages without asking for a coding gets no tag from a fresh render.
+    nothing. A CDN that fetches pages without asking for a coding gets no generated tag from an unkept render.
     What counts is the header as it reaches the app: behind a proxy that takes `Accept-Encoding`
-    off, a browser that holds no tag gets one only on a kept hit (one that still holds a tag names it, and
+    off, a browser that holds no tag gets one only for a kept answer (one that still holds a tag names it, and
     is answered when the proxy passes `If-None-Match` on too;
     [deploying](guide/deploy.md#response-compression)).
     With `compress`, only explicitly named codings Corten can send count.
