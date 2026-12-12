@@ -774,7 +774,8 @@ without sending a chunk terminator. A direct HEAD need not repeat that transfer 
 
 To keep Corten from compressing a generated response, set the `no-transform` directive in
 `Cache-Control`. Compression reads all field lines of the outgoing response and compares directive names without regard to
-case. Use the directive without a value: neither `no-transform=off` nor text inside another directive's quoted value turns compression off.
+case. Use the directive without a value: neither `no-transform=off` nor text inside another directive's quoted value turns compression off,
+even if that value spans multiple field lines.
 `NoStore` and a route's `no_store` forbid storage, not compression. They keep the answer's
 bare `no-transform` alongside `private, no-store` when the handler opts out.
 A typed public or immutable policy replaces the previous `Cache-Control` field; add the
