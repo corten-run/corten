@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"post-chunked-own","depth":1,"requests":1000,"connection":"native","allocations":18000,"frees":15000,"calls":{"malloc":15000,"free":15000,"realloc":3000}}

@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"json-read-corten","depth":1,"requests":1000,"connection":"native","counts":[21172,21172,21172],"median":21172,"windows":[{"instructions":21172074,"seconds":0.627416385,"others":0,"threads":1},{"instructions":21172059,"seconds":0.522059986,"others":0,"threads":1},{"instructions":21172059,"seconds":0.6219158440000001,"others":0,"threads":1}]}

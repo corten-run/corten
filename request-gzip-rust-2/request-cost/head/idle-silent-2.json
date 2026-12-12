@@ -1,0 +1,1 @@
+{"kind":"idle-allocator","case":"pipeline","requests":0,"connections":5000,"addresses":1,"connection":"native","bytes":2029,"before":8839168,"after":18984960,"grown":10145792,"page":4096,"seconds":0.20441670599999998,"allocator":{"live":22627168,"threadNet":22632768,"active":22204416},"sweepNanos":[25518,44483]}

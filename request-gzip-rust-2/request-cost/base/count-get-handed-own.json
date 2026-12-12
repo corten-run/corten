@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"get-handed-own","depth":1,"requests":1000,"connection":"native","counts":[14791,14791,14791],"median":14791,"windows":[{"instructions":14790690,"seconds":0.7025371369999999,"others":0,"threads":1},{"instructions":14790698,"seconds":0.51502303,"others":0,"threads":1},{"instructions":14790674,"seconds":0.49952660199999993,"others":0,"threads":1}]}

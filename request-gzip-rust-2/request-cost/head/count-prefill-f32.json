@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"prefill-f32","depth":1,"requests":1000,"connection":"native","counts":[23305,23306,23305],"median":23305,"windows":[{"instructions":23304999,"seconds":0.535015801,"others":0,"threads":1},{"instructions":23305670,"seconds":0.736782418,"others":0,"threads":1},{"instructions":23304991,"seconds":0.635490347,"others":0,"threads":1}]}

@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"static-304-zstd-pass","depth":1,"requests":1000,"connection":"native","allocations":13000,"frees":13000,"calls":{"malloc":13000,"free":13000},"serving":{"allocations":13000,"frees":13000,"calls":{"malloc":13000,"free":13000}},"others":{"allocations":0,"frees":0}}

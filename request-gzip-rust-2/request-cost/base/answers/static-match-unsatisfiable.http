@@ -1,0 +1,12 @@
+HTTP/1.1 416 Range Not Satisfiable
+cross-origin-opener-policy: same-origin
+cache-control: private, no-cache
+x-frame-options: DENY
+vary: accept-encoding
+content-security-policy: default-src 'self'; script-src 'self' 'sha256-4UFOU0je/Wc5SQkupMlAbyB1FYkrUM61UOJqkJcm8iI='; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types corten
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+content-range: bytes */3520
+content-length: 0
+date: -
+

@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"static-304-identity-pass","depth":1,"requests":1000,"connection":"native","counts":[20476,20476,20476],"median":20476,"windows":[{"instructions":20475568,"seconds":0.633677614,"others":0,"threads":1},{"instructions":20475556,"seconds":0.6330718359999998,"others":0,"threads":1},{"instructions":20475550,"seconds":0.530541996,"others":0,"threads":1}]}

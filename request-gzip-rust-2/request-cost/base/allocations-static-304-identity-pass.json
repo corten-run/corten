@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"static-304-identity-pass","depth":1,"requests":1000,"connection":"native","allocations":14000,"frees":13000,"calls":{"malloc":13000,"free":13000,"realloc":1000},"serving":{"allocations":14000,"frees":13000,"calls":{"malloc":13000,"free":13000,"realloc":1000}},"others":{"allocations":0,"frees":0}}

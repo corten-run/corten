@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"json-read-wide","depth":1,"requests":1000,"connection":"native","allocations":13000,"frees":13000,"calls":{"free":13000,"malloc":13000}}

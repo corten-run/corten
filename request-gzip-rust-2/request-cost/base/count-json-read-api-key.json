@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"json-read-api-key","depth":1,"requests":1000,"connection":"native","counts":[16180,16180,16180],"median":16180,"windows":[{"instructions":16179767,"seconds":0.512906354,"others":0,"threads":1},{"instructions":16179751,"seconds":0.5080521080000001,"others":0,"threads":1},{"instructions":16179755,"seconds":0.5087867369999999,"others":0,"threads":1}]}

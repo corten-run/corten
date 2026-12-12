@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"static-304-zstd","depth":1,"requests":1000,"connection":"native","counts":[21551,21551,21551],"median":21551,"windows":[{"instructions":21551374,"seconds":0.537465379,"others":0,"threads":1},{"instructions":21551371,"seconds":0.633050025,"others":0,"threads":1},{"instructions":21551369,"seconds":0.6340920619999997,"others":0,"threads":1}]}

@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"cookie-path","depth":1,"requests":1000,"connection":"native","counts":[18874,18874,18875],"median":18874,"windows":[{"instructions":18874391,"seconds":0.5229289579999999,"others":0,"threads":1},{"instructions":18874377,"seconds":0.522510552,"others":0,"threads":1},{"instructions":18875042,"seconds":0.5203300370000001,"others":0,"threads":1}]}

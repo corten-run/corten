@@ -1,0 +1,9 @@
+[package]
+name = "f3226-pin"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libdeflater = "=1.27.1"
+crc32fast = "=1.5.5"

@@ -1,0 +1,16 @@
+HTTP/1.1 200 OK
+content-type: text/html; charset=utf-8
+vary: corten, accept
+vary: accept-encoding
+corten-shell: 61285c3bb0e0af5f
+content-security-policy: default-src 'self'; script-src 'self' 'sha256-4UFOU0je/Wc5SQkupMlAbyB1FYkrUM61UOJqkJcm8iI='; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self'; manifest-src 'self'; require-trusted-types-for 'script'; trusted-types corten
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+x-frame-options: DENY
+cross-origin-opener-policy: same-origin
+permissions-policy: accelerometer=(), bluetooth=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), idle-detection=(), local-fonts=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=(), window-management=()
+cache-control: private, no-cache
+content-length: 506
+date: -
+
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title><meta name="corten-scripts" content="/assets/scripts/"><meta name="corten-shell" content="61285c3bb0e0af5f"><script type="importmap">{"imports":{"corten":"/corten/3df637c9613c/corten.js"}}</script><script type="module" src="/corten/3df637c9613c/corten.js"></script></head><body><main><label>Amount<input type="number" name="gauge" value="335545.10" min="0" max="1000000" step="0.05"></label></main></body></html>

@@ -1,0 +1,1 @@
+{"kind":"instructions","case":"post-absolute","depth":1,"requests":1000,"connection":"native","counts":[19488,19488,19488],"median":19488,"windows":[{"instructions":19488246,"seconds":0.623757834,"others":0,"threads":1},{"instructions":19488244,"seconds":0.6209334590000001,"others":0,"threads":1},{"instructions":19488246,"seconds":0.6208897670000001,"others":0,"threads":1}]}

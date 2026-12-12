@@ -1,0 +1,2 @@
+Error: callgrind_control did not make the probe write dump 1
+Error: the probe closed the connection

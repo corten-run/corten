@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"page-browser-own","depth":1,"requests":1000,"connection":"native","allocations":20000,"frees":20000,"calls":{"free":20000,"malloc":20000}}

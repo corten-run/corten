@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"static-stale-range","depth":1,"requests":1000,"connection":"native","allocations":16000,"frees":16000,"calls":{"malloc":16000,"free":16000},"serving":{"allocations":16000,"frees":16000,"calls":{"malloc":16000,"free":16000}},"others":{"allocations":0,"frees":0}}

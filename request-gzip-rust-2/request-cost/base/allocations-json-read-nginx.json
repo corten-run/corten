@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"json-read-nginx","depth":1,"requests":1000,"connection":"native","allocations":8000,"frees":8000,"calls":{"free":8000,"malloc":8000}}

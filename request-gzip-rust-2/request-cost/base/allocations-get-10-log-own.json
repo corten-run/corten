@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"get-10-log-own","depth":1,"requests":1000,"connection":"native","allocations":14000,"frees":14000,"calls":{"malloc":14000,"free":14000}}

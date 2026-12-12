@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"unstaged-any-last","depth":1,"requests":1000,"connection":"native","allocations":9000,"frees":9000,"calls":{"malloc":9000,"free":9000}}

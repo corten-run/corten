@@ -1,0 +1,12 @@
+HTTP/1.1 400 Bad Request
+content-type: text/plain; charset=utf-8
+content-security-policy: default-src 'none'; frame-ancestors 'none'
+x-content-type-options: nosniff
+cross-origin-opener-policy: same-origin
+cache-control: private, no-cache
+vary: accept-encoding
+connection: close
+content-length: 12
+date: -
+
+Bad request.

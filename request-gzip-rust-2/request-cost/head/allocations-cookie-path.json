@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"cookie-path","depth":1,"requests":1000,"connection":"native","allocations":19000,"frees":18000,"calls":{"free":18000,"malloc":18000,"realloc":1000}}

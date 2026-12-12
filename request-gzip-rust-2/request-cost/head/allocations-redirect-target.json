@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"redirect-target","depth":1,"requests":1000,"connection":"native","allocations":18000,"frees":16000,"calls":{"free":16000,"malloc":16000,"realloc":2000}}

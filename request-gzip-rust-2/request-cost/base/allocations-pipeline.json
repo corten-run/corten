@@ -1,0 +1,1 @@
+{"kind":"allocations","case":"pipeline","depth":1,"requests":1000,"connection":"native","allocations":8000,"frees":8000,"calls":{"malloc":8000,"free":8000}}

@@ -1,0 +1,1 @@
+libdeflate level 1, 600 seeded bodies: crc32 0x790e0e22, 2876182 bytes
