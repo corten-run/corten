@@ -1,12 +1,9 @@
 use serde::Serialize;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-/// How long a connection to the upstream may sit idle in the page pool before a request opens
-/// a new one instead. The catalog fixture (`bench/catalog/upstream.mjs`, on Node 26) answers with
-/// `Keep-Alive: timeout=5` and closes a connection idle for its 5 s keep-alive timeout plus
-/// Node's 1 s buffer. A request written to a pooled connection as the fixture closes it fails in
-/// the send (reqwest keeps an idle connection for 90 s unless told otherwise), so the pool drops a
-/// connection a second before the shortest time the fixture advertises.
+/// Stay below the fixture's advertised five-second keep-alive. Reqwest expires idle page
+/// connections on its timer; the native JSON pool checks at checkout and also prunes expired
+/// connections when returning a healthy one. Neither uses a four-second-old socket.
 pub const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -39,6 +36,7 @@ pub enum Source {
     /// `base` is parsed once, at startup: a request clones it and adds the record's path.
     Api {
         client: reqwest::Client,
+        native: crate::source_http::Pool,
         base: Arc<reqwest::Url>,
     },
 }
@@ -69,7 +67,7 @@ impl Source {
         if let Some(idle) = idle {
             client = client.pool_idle_timeout(idle);
         }
-        Ok(Self::Api { client: client.build()?, base: Arc::new(base) })
+        Ok(Self::Api { client: client.build()?, native: Default::default(), base: Arc::new(base) })
     }
 
     pub async fn record(&self, id: &str) -> corten::Result<Option<Arc<Record>>> {
@@ -83,10 +81,11 @@ impl Source {
     async fn fetch(&self, id: &str, native_json: bool) -> corten::Result<Option<Arc<Record>>> {
         match self {
             Self::Fixture(records) => Ok(records.get(id).cloned()),
-            Self::Api { client, base } => {
+            Self::Api { client, native, base } => {
                 let url = record_url(base, id)?;
                 let (status, bytes) = if native_json {
-                    crate::source_http::get(&url, None, UPSTREAM_TIMEOUT)
+                    native
+                        .get(&url, None, UPSTREAM_TIMEOUT, UPSTREAM_IDLE)
                         .await
                         .map_err(|error| error.with_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR))?
                 } else {

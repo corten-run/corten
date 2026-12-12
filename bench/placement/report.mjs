@@ -40,15 +40,16 @@ import { createHash } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { checkedPlacement, regularBytes, replayStarts, turn } from "./answers.mjs";
 import { mapText, readMap, record, refusals } from "./map.mjs";
 import { LINE_PHASES } from "./pads.mjs";
 import { DRAWS, eligibility, failing, LIMIT, SEED, sizeByRule } from "./pilot.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
-import { EVENTS, inputs, K_MAX, K_MIN, problems, resolve, setup } from "./plan.mjs";
+import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
-import { across, block, margin, MARGIN, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, win } from "./stats.mjs";
+import { across, block, margin, MARGIN, marginLabel, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, win } from "./stats.mjs";
 
 const COLUMNS = `pair,version,requests,${EVENTS.replace(/[^A-Za-z0-9,]/g, "_")}`;
 const MEASURES = {
@@ -140,7 +141,13 @@ export function read(dir) {
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
-  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "balancedPhase", "phaseFrom"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
+  const retry = saved.retryAdmission;
+  if (r.retry && !dry) {
+    if (!retry || typeof retry.run !== "string" || !runIdPattern.test(retry.run) || retry.run === runId ||
+        typeof retry.report !== "string" || !/^[0-9a-f]{64}$/.test(retry.report)) refused.push("no usable first report digest for the fixed-class retry");
+  } else if (retry !== undefined) refused.push("only a non-dry fixed-class retry names a first report digest");
   if (text("schedule.txt") !== scheduleLines(r.schedule)) refused.push(`schedule.txt is not the seeded order of ${r.part} ${r.workload}, K = ${r.K}, seed ${r.seed}`);
   const { part, workload: W, K, R, P, Q, balancedPhase } = r, count = P.length;
   if (balancedPhase && !dry) {
@@ -246,7 +253,7 @@ export function read(dir) {
   }
   const order = placementOrderError(times);
   if (order) return { refused: [order] };
-  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, sealedAnswers, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission };
+  return { ...r, plan, planSha, inputs: list, setup: setup(plan, workload), wire, sealedAnswers, runId, hostId, records, second, secondPads, results, sized: saved.sized ?? null, phaseAdmission: saved.phaseAdmission, retryAdmission: retry };
 }
 
 const padPhase = (binary) => Number(binary.split("-p").at(-1)) % 64;
@@ -298,8 +305,7 @@ export function sizing(dir, K, { balancedPhase } = {}) {
   say(`sizing from ${c} of run ${run.runId} (plan ${run.planSha}): ${r.observations.length} of ${run.K} ${unit}s read, R = ${run.R}`);
   if (run.dry) { say("a dry run sizes nothing"); return out; }
   const el = pilotEligibility(r);
-  say(`eligible: ${el.eligible ? "yes" : "no"} (every ${unit} read with all its pairs: ${r.complete ? "yes" : "no"}; lag-1 autocorrelation r1 ${p3(el.lag1.r1)}, p ${p3(el.lag1.p)}; Spearman's correlation with run order rho ${p3(el.spearman.rho)}, p ${p3(el.spearman.p)}; zero inside ${fmt(el.zero.low)} to ${fmt(el.zero.high)}, the ${ord(el.zero.ranks?.[0])} to the ${ord(el.zero.ranks?.[1])} sorted median: ${el.zero.inside ? "yes" : "no"})`);
-  say(`${unit} medians: standard deviation ${width(el.sd)}; Shapiro-Wilk p ${p3(el.shapiroWilk.p)}, Anderson-Darling p ${p3(el.andersonDarling.p)}; models kept: ${el.models.join(" and ")}`);
+  for (const line of eligibilityLines(el, r.complete, unit)) say(line);
   out.models = el.models;
   if (!el.eligible) { say("an A/A that is not eligible sizes nothing"); return out; }
   // In the order of the placements' indices, as size.mjs's readPilot gives them: the smoothed
@@ -319,6 +325,10 @@ export function sizing(dir, K, { balancedPhase } = {}) {
 }
 
 const pilotEligibility = (r) => eligibility({ complete: r.complete, medians: [...r.observations].sort((a, b) => a.seq - b.seq).map((p) => p.stats[GATE].median) });
+const eligibilityLines = (el, complete, unit) => [
+  `eligible: ${el.eligible ? "yes" : "no"} (every ${unit} read with all its pairs: ${complete ? "yes" : "no"}; lag-1 autocorrelation r1 ${p3(el.lag1.r1)}, p ${p3(el.lag1.p)}; Spearman's correlation with run order rho ${p3(el.spearman.rho)}, p ${p3(el.spearman.p)}; zero inside ${fmt(el.zero.low)} to ${fmt(el.zero.high)}, the ${ord(el.zero.ranks?.[0])} to the ${ord(el.zero.ranks?.[1])} sorted median: ${el.zero.inside ? "yes" : "no"})`,
+  `${unit} medians: standard deviation ${width(el.sd)}; Shapiro-Wilk p ${p3(el.shapiroWilk.p)}, Anderson-Darling p ${p3(el.andersonDarling.p)}; models kept: ${el.models.join(" and ")}`,
+];
 const pilotMedians = (r) => r.observations.map((p) => [p.stats[GATE].median, p.stats[GATE].swapped]); // index order
 
 function ordinaryPilot(dir) {
@@ -390,8 +400,9 @@ export function report(dir, { phaseFrom = null } = {}) {
     : run.sealedAnswers ? "Replay checked the original two-start GET mask proof."
     : "The original GET mask check is not replayed; this report reads the saved placement verdicts.", "");
   // A K nothing checked is said in every reading: no bare pass for a K nobody checked.
-  const unchecked = run.sized ? "" : "; K not checked by the kit";
-  if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
+  const unchecked = run.sized || run.fixedK ? "" : "; K not checked by the kit";
+  const fixedSize = run.retry ? `K = ${K} is the retry size for PR class ${run.fixedK} (class K = ${PR_PLACEMENTS[run.fixedK]}).` : `K = ${K} is fixed by the declared PR class ${run.fixedK}; there is no separate pilot.`;
+  if (part === "gated") out.push(dry ? `K = ${K} is the dry run's, not one the plan declares or the sizing check passed.` : run.fixedK ? `${fixedSize} The same-run A/A still has to resolve.` : run.sized ? `K = ${K} is ${run.declaredK === "pilot" ? "the smallest at which the sizing check passes" : `the plan's number (which it says was sized from: ${run.sizedFrom}), checked at that K itself`} from run ${run.sized.from}: ${run.sized.counts.map((m) => `${m.model} ${m.failing} failing draws of ${DRAWS}`).join(", ")}, against at most ${LIMIT}.` : `K = ${K} is the plan's number, which the plan says was sized from: ${run.sizedFrom}. **The kit did not check it**: plan.mjs was given no results to check it from (--sized-from), so whether this K meets the sizing rule is the author's to show, and each reading below says so.`, "");
   const json = { exit: 0, name: plan.name, run: run.runId, plan: run.planSha, inputs: run.inputs.sha256, part, workload: W, dry: Boolean(dry), K, sizedFrom: run.sizedFrom, sized: part === "gated" ? run.sized : undefined, R, seed: run.seed, host: run.hostId, base: run.base, head: part === "gated" ? run.head : null, complete: {}, problems: {}, records: run.records, secondPads: [...run.secondPads.values()].map((x) => x.line) };
   if (run.wire) json.wire = run.wire;
   if (balancedPhase) {
@@ -418,10 +429,11 @@ export function report(dir, { phaseFrom = null } = {}) {
     json.pilot = { median: a.median, sd: a.sd, sdSwapped: s.sd, min: a.min, max: a.max, sizing: { ok: z.ok, K: z.K, models: z.models, counts: z.counts } };
   } else {
     const aa = g[`aa-${W}`], ch = g[`change-${W}`].recorded;
-    const res = resolution(aa.recorded, aa.swapped), gate = margin(ch, res);
-    const word = (gate === "meets +1%" ? "pass" : gate === "misses +1%" ? "miss" : gate.startsWith("not resolved") ? "not resolved" : "no bound") + unchecked;
+    const threshold = run.margin ?? MARGIN, label = marginLabel(threshold);
+    const res = resolution(aa.recorded, aa.swapped, threshold), gate = margin(ch, res, threshold);
+    const word = (gate === `meets ${label}` ? "pass" : gate === `misses ${label}` ? "miss" : gate.startsWith("not resolved") ? "not resolved" : "no bound") + unchecked;
     const reads = (t) => w.reads.includes(t), left = "not read by this run: it stays as one build read it, whatever this run reads";
-    out.push("## Reading", "", "Each threshold the plan declares for the workload is stated on its own. The margin is +1% with no floor.", "",
+    out.push("## Reading", "", `Each threshold the plan declares for the workload is stated on its own. The margin is ${label} with no floor.`, "",
       `| comparison | ${unit}s | median of medians | bound | lower bound | reading |`, "| --- | ---: | ---: | ---: | ---: | --- |",
       `| aa-${W}, as recorded | ${results[`aa-${W}`].observations.length} of ${K} | ${fmt(aa.recorded.median)} | ${aa.recorded.bound == null ? "none" : pct(aa.recorded.bound)} | ${fmt(aa.recorded.lower)} | |`,
       `| aa-${W}, labels swapped | | ${fmt(aa.swapped.median)} | ${aa.swapped.bound == null ? "none" : pct(aa.swapped.bound)} | ${fmt(aa.swapped.lower)} | A/A: **${res}** |`,
@@ -429,6 +441,27 @@ export function report(dir, { phaseFrom = null } = {}) {
       `The A/A's lowest and highest ${unit} median as recorded: ${fmt(aa.recorded.min)} to ${fmt(aa.recorded.max)} (standard deviation ${width(aa.recorded.sd)}); the change's: ${fmt(ch.min)} to ${fmt(ch.max)}.`, "",
       `- The margin, \`${W}\`: ${reads("margin") ? `**${word}** (${gate}).` : `${left}.`}`);
     json.gated = { resolution: res, reads: w.reads, margin: reads("margin") ? gate : "not read", reading: reads("margin") ? word : "not read", aaBound: aa.recorded.bound, aaBoundSwapped: aa.swapped.bound, aaLower: aa.recorded.lower, aaLowerSwapped: aa.swapped.lower, aaMin: aa.recorded.min, aaMax: aa.recorded.max, changeMedian: ch.median, changeBound: ch.bound, recordsSpread: w.recordsSpread };
+    if (run.fixedK) {
+      const base = results[`change-${W}`];
+      const costs = (measure) => median(base.observations.map((p) => p.stats[measure].a));
+      const equivalent = base.complete ? threshold * costs(GATE) / costs("cycles, user") : null;
+      const aaResult = results[`aa-${W}`], el = pilotEligibility(aaResult);
+      json.gated.fixedK = run.fixedK;
+      if (run.retry) {
+        json.gated.retry = true;
+        out.push('- Declare the retry before the first plan\'s first turn. Run it only when the first run is complete and its A/A reads `not resolved`; an incomplete run goes to the maintainer. Keep both reports.');
+        if (run.retryAdmission) {
+          json.gated.retryAdmission = run.retryAdmission;
+          out.push(`- First run ${run.retryAdmission.run}, report SHA-256 ${run.retryAdmission.report} (recorded at resolution; compare with the first report).`);
+        }
+      }
+      json.gated.aaDiagnostics = el;
+      out.push("- Same-run A/A pilot diagnostics (not a second gate):", ...eligibilityLines(el, aaResult.complete, unit).map((line) => `  - ${line}`));
+      json.gated.threshold = threshold;
+      json.gated.userEquivalent = equivalent;
+      out.push(equivalent === null ? "- User-cycle equivalent: unavailable without a complete change comparison."
+        : `- ${label} of total cycles is ${pct(equivalent)} of base's user cycles if kernel cycles stay fixed (ratio of base placement medians, not a user-cycle threshold).`);
+    }
     const warnPhase = () => {
       if (!balancedPhase) return;
       const over = phases[`change-${W}`].map(({ phase, measures }) => ({ phase, median: measures[GATE].median })).filter((p) => p.median >= MARGIN);
@@ -437,12 +470,12 @@ export function report(dir, { phaseFrom = null } = {}) {
         out.push(`- **Phase diagnostic:** the block verdict passes, but these same-phase cycle medians are at or above +1%: ${over.map((p) => `${p.phase} bytes (${fmt(p.median)})`).join(", ")}. This does not change the block verdict or establish a single binary's cost.`);
       }
     };
-    const marginPass = reads("margin") && gate === "meets +1%";
+    const marginPass = reads("margin") && gate === `meets ${label}`;
     if (marginPass) warnPhase();
     if (w.reduction == null) out.push("- A CPU-cost win: the plan declares no reduction for this workload, so none is read.");
     else if (!reads("reduction")) { out.push(`- A CPU-cost win, a smallest worthwhile reduction of ${(100 * w.reduction).toFixed(2)}%: ${left}.`); json.gated.win = "not read"; }
     else {
-      const benefit = win(ch, aa.recorded, aa.swapped, w.reduction);
+      const benefit = win(ch, aa.recorded, aa.swapped, w.reduction, threshold);
       out.push(`- A CPU-cost win, a smallest worthwhile reduction of ${(100 * w.reduction).toFixed(2)}%: the change's bound ${fmt(ch.bound)} against ${pct(-w.reduction)}, the A/A's lower bound ${fmt(aa.recorded.lower)} as recorded and ${fmt(aa.swapped.lower)} with the labels swapped: **${benefit}${unchecked}**.`);
       json.gated.win = benefit + unchecked;
       if (!marginPass && benefit === "reduction established") warnPhase();
@@ -459,7 +492,7 @@ export function report(dir, { phaseFrom = null } = {}) {
         const a = aaResult.observations[i - 1].stats[GATE], c = changeResult.observations[i - 1].stats[GATE];
         return [a.median, a.swapped, c.median];
       });
-      const shadow = shadowCurtailment(paired, { rank: run.rank, lowerRank: run.lowerRank, readsMargin: reads("margin"), reduction: reads("reduction") ? w.reduction : null });
+      const shadow = shadowCurtailment(paired, { rank: run.rank, lowerRank: run.lowerRank, readsMargin: reads("margin"), reduction: reads("reduction") ? w.reduction : null, threshold });
       if (shadow) {
         json.gated.shadowCurtailment = shadow;
         const labels = {
@@ -518,6 +551,22 @@ export function report(dir, { phaseFrom = null } = {}) {
   return { exit: json.exit, json, md: out.join("\n") };
 }
 
+// Match the predeclared retry to the original run, not to an edited copy of its report.
+export function admitRetry(dir, plan, workload, inputSha) {
+  const { exit, json } = report(dir);
+  if (exit !== 0 || json.dry || json.workload !== workload.name || json.gated?.fixedK !== workload.K ||
+      json.gated.retry || json.gated.resolution !== "not resolved") throw new Error('the first run must be complete and its A/A must read "not resolved"');
+  const bytes = regularBytes(join(dir, "plan", "plan.json"));
+  const expected = structuredClone(plan);
+  delete expected.workloads.find((w) => w.name === workload.name).retry;
+  if (hash(bytes) !== json.plan || !isDeepStrictEqual(JSON.parse(bytes.toString("utf8")), expected) || json.inputs !== inputSha) {
+    throw new Error("the retry must match the first run's plan and inputs except for retry: true on this workload");
+  }
+  return { run: json.run, report: hash(reportBytes(json)) };
+}
+
+const reportBytes = (json) => JSON.stringify(json, null, 1) + "\n";
+
 export function phaseDiagnostic(dir) {
   const { run, pilot, record } = ordinaryPilot(dir);
   const { counts, explained, followsPhase } = checkedPhase(pilot);
@@ -541,7 +590,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   let r;
   try { r = report(args[0], { phaseFrom }); } catch (e) { console.error(e.stack ?? String(e)); process.exit(3); }
-  const bytes = JSON.stringify(r.json, null, 1) + "\n";
+  const bytes = reportBytes(r.json);
   if (recompute) {
     if (r.exit === 0) console.log(hash(bytes));
     process.exit(r.exit);

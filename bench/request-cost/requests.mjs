@@ -154,7 +154,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  * @type {Record<string, Case>}
  */
 const off = {
@@ -341,6 +341,8 @@ const historicalCases = {
     configuration: "stalled-offer", own: true, turnover: "close", stalledOffer: true,
     request: offerRequests, body: "", type: "text/plain; charset=utf-8",
   },
+  "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
+  "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
 };
 
 /** Keep every reading slot, with the native request oracle and trace controls for each row. */
@@ -574,10 +576,17 @@ export function recorded(name, bytes, expected = cases[name], { live = false } =
     const why = unexpected(name, bytes, expected);
     return { why, bytes: why ? bytes : masked(bytes) };
   }
-  const interim = expected?.discardUpload ? Buffer.from(CONTINUE) : undefined;
+  // An HTTP/1.1 quiet wait behind a FIN: a build that probes the client sends one `100 Continue`
+  // ahead of its 503 (docs/design.md#own-http1-fin-probe); one that does not sends none.
+  const probed = expected?.quiet === "1.1" && bytes.subarray(0, CONTINUE.length).equals(Buffer.from(CONTINUE));
+  const interim = expected?.discardUpload || probed ? Buffer.from(CONTINUE) : undefined;
   if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };
+  const rest = interim ? bytes.subarray(interim.length) : bytes;
+  if (expected?.quiet && rest.subarray(0, CONTINUE.length).equals(Buffer.from(CONTINUE))) {
+    return { bytes, why: expected.quiet === "1.1" ? "more than one 100 Continue before the 503" : "a 100 Continue sent to an HTTP/1.0 request" };
+  }
   const reader = new Answers({ bodyless304: expected?.status === 304 });
-  const frames = reader.push(interim ? bytes.subarray(interim.length) : bytes);
+  const frames = reader.push(rest);
   const count = expected?.stalledOffer ? OFFER_REPLIES : expected?.afterPost ? 2 : 1;
   if (frames.length !== count || reader.pending) {
     return { bytes, why: expected?.stalledOffer ? `expected ${OFFER_REPLIES} complete answers and no more`

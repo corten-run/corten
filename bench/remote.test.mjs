@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync }
 import { resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { destroy, job, oldIds, options, plan, run, transport } from "./remote.mjs";
+import { command, destroy, job, oldIds, options, plan, run, transport } from "./remote.mjs";
 
 import { options as clientHeavyOptions } from "./client-heavy/contract.mjs";
 
@@ -48,6 +48,26 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.deepEqual(wire.unpack, ["tar", "-xzf", `${p.output}/.upload/results.tgz`, "-C", `${p.output}/results`]);
     assert.match(wire.start.at(-1), /^nohup bash .*run\.log.*&$/);
   }
+});
+
+test("SSH uses independent connections and the guest reaps unresponsive clients", () => {
+  const p = plan(options(["--group", "json-api"]), sha, at);
+  const wire = transport(p, "192.0.2.10");
+  for (const args of Object.values(wire).filter(([bin]) => bin === "ssh" || bin === "scp")) {
+    for (const flag of ["ControlPath=none", "ServerAliveInterval=15", "ServerAliveCountMax=2"]) {
+      assert.equal(args[args.indexOf(flag) - 1], "-o", flag);
+    }
+  }
+  assert.ok(job(p).includes(String.raw`cloud-init status --wait
+printf 'ClientAliveInterval 30\nClientAliveCountMax 2\n' > /etc/ssh/sshd_config.d/00-corten-bench.conf
+/usr/sbin/sshd -t
+systemctl reload ssh.service
+`));
+});
+
+test("a command deadline kills the direct child and waits for it to close", async () => {
+  await assert.rejects(command([process.execPath, "-e", "setTimeout(() => process.exit(13), 2_000)"],
+    { timeout: 100 }), { message: /failed \(timeout\)$/, code: null, timedOut: true });
 });
 
 test("explicit layout overrides, timed groups and safe passthrough", () => {
@@ -144,7 +164,10 @@ for (const cancel of [false, true]) {
         return JSON.stringify([{ id: 7, status: "active", networks: { v4: [{ type: "public", ip_address: "192.0.2.1" }] } }]);
       }
       if (bin === "ssh" && args.at(-1).includes("then cat")) {
+        assert.equal(opts.timeout, 20_000);
+        assert.equal(opts.signal, controller.signal);
         if (++polls === 1) throw Object.assign(new Error("disconnected"), { code: 255 });
+        if (polls === 2) throw Object.assign(new Error("timed out"), { code: null, timedOut: true });
         return `1 ${start} ${end}`;
       }
       if (bin === "scp") {
@@ -168,7 +191,7 @@ for (const cancel of [false, true]) {
       assert.ok(calls.every((call) => call === "doctl"));
     } else {
       assert.equal(await result, 1);
-      assert.equal(polls, 2);
+      assert.equal(polls, 3);
       assert.equal(copies, 2);
       const receipt = JSON.parse(readFileSync(resolve(output, "remote.json")));
       assert.deepEqual([receipt.startedAt, receipt.endedAt, receipt.exitCode, receipt.summary], [start, end, 1, "results/summary.json"]);

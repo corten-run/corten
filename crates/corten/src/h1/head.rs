@@ -67,7 +67,7 @@ const MAX_URI: usize = (u16::MAX - 1) as usize;
 /// `http::HeaderName` can hold.
 const MAX_NAME: usize = u16::MAX as usize;
 /// What a client opens an HTTP/2 connection with: refused without an answer, as hyper does.
-const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+pub(super) const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 /// Why a head is refused, and so its connection closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,29 +80,30 @@ pub(crate) enum Refusal {
     UriTooLong,
     /// 501: a method as long as the limit on a head, which no server implements (RFC 9112 3).
     NotImplemented,
-    /// 400: more empty lines before a request line than are taken (`Conn::drop_empty_lines`).
-    /// Answered whatever follows them, an HTTP/2 preface included ([`speaks_h2`] is not asked).
-    EmptyLines,
-    /// 431: empty lines before a request line that reach the limit on a head themselves
-    /// (`Conn::drop_empty_lines`). Answered whatever follows them, as [`Refusal::EmptyLines`] is.
-    LinesTooLarge,
+    /// The complete HTTP/2 client preface: close without an HTTP/1 answer.
+    Http2,
 }
 
 impl Refusal {
-    pub fn status(self) -> StatusCode {
-        match self {
-            Refusal::Bad | Refusal::EmptyLines => StatusCode::BAD_REQUEST,
-            Refusal::TooLarge | Refusal::LinesTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
-            Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+    /// After a complete head was taken, hyper skips unread line endings and checks for a
+    /// buffered HTTP/2 preface before writing a refusal. It does not wait for any more bytes.
+    pub(super) fn after_taken_head(self, unread: &[u8]) -> Self {
+        let lines = unread.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
+        if unread[lines..].starts_with(H2_PREFACE) {
+            Self::Http2
+        } else {
+            self
         }
     }
 
-    /// Decided from the empty lines before a request line alone, so answered whatever follows
-    /// them: the look for an HTTP/2 preface behind them ([`speaks_h2`]) is not made, and a
-    /// preface the read brought with the lines leaves the answer what it is without it.
-    pub fn of_lines(self) -> bool {
-        matches!(self, Refusal::EmptyLines | Refusal::LinesTooLarge)
+    pub fn status(self) -> Option<StatusCode> {
+        Some(match self {
+            Refusal::Bad => StatusCode::BAD_REQUEST,
+            Refusal::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
+            Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Refusal::Http2 => return None,
+        })
     }
 }
 
@@ -227,20 +228,13 @@ pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) ->
     (had.saturating_sub(3).max(before.saturating_sub(3))..end.saturating_sub(1)).any(|at| byte(at) == b'\n')
 }
 
-/// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
-/// HTTP/2 connection with (hyper's `consume_leading_lines` and `has_h2_prefix`): a refusal is not
-/// answered when what is unread begins so. Not asked of a refusal decided from the empty lines
-/// alone ([`Refusal::of_lines`]), which is answered whatever is behind them, so the lines it
-/// left unread are not walked again.
-pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
-    let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
-    bytes[lines..].starts_with(H2_PREFACE)
-}
-
 /// What `httparse` found in `bytes`, with each header's place in `indices`. `None` when the head
 /// has not all arrived. In hyper's order: the head's length against `limit`, the target's against
 /// what a `Uri` holds, then the method.
 pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Result<Option<Scanned>, Refusal> {
+    // A body read may have brought the next head with it. Bytes outside its budget cannot
+    // establish a syntax error, even if they arrived in the same read.
+    let bytes = &bytes[..bytes.len().min(limit)];
     // Not written before `httparse` fills them, as hyper's are not: clearing 100 headers for each
     // head costs more than reading a short one.
     let mut headers = [MaybeUninit::<httparse::Header<'_>>::uninit(); MAX_HEADERS];
@@ -251,10 +245,6 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         Err(httparse::Error::TooManyHeaders) => return Err(Refusal::TooLarge),
         Err(_) => return Err(Refusal::Bad),
     };
-    // Its method is looked at with the refusal ([`refused`]).
-    if len > limit {
-        return Err(Refusal::TooLarge);
-    }
     let (Some(method), Some(target), Some(version)) = (req.method, req.path, req.version) else {
         return Err(Refusal::Bad);
     };
@@ -549,10 +539,18 @@ pub(crate) struct Unsendable;
 
 impl Unsendable {
     #[cold]
-    fn warn(reason: &'static str) -> Self {
-        tracing::warn!(target: "corten::h1", "cannot send response head; closing connection: {reason}");
+    fn warn(message: std::fmt::Arguments<'_>) -> Self {
+        tracing::warn!(target: "corten::h1", message = message);
         Self
     }
+}
+
+// Assemble the fixed text at compile time, keeping one tracing callsite and a formatted
+// message field so both Corten's logger and an app's subscriber see the same event.
+macro_rules! unsendable {
+    ($reason:literal) => {
+        Unsendable::warn(format_args!(concat!("cannot send response head; closing connection: ", $reason)))
+    };
 }
 
 /// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
@@ -592,7 +590,7 @@ fn http10_headers(
     for value in headers.get_all(header::CONTENT_LENGTH) {
         let value = value.as_bytes();
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-            return Err(Unsendable::warn("invalid Content-Length"));
+            return Err(unsendable!("invalid Content-Length"));
         }
     }
     if status == StatusCode::NO_CONTENT {
@@ -607,10 +605,10 @@ fn http10_headers(
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
     if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes())) {
-        return Err(Unsendable::warn("conflicting Content-Length values"));
+        return Err(unsendable!("conflicting Content-Length values"));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
-        return Err(Unsendable::warn("conflicting response framing fields"));
+        return Err(unsendable!("conflicting response framing fields"));
     }
     Ok(keep_alive)
 }
@@ -622,7 +620,7 @@ fn significant(value: &[u8]) -> &[u8] {
 }
 
 /// The writer receives exactly one of these from the connection. An ordinary body's writer is
-/// unchanged; the private JSON body knows its type, lines and length before it ever gets here.
+/// unchanged; a planned body knows its type, lines and length before it ever gets here.
 pub(crate) struct Output<'a> {
     pub out: &'a mut Vec<u8>,
     pub parts: &'a mut http::response::Parts,
@@ -631,14 +629,26 @@ pub(crate) struct Output<'a> {
 
 pub(crate) type Written = Result<(Coding, bool), Unsendable>;
 
-#[cfg(all(test, feature = "json"))]
+#[cfg(test)]
 std::thread_local! {
     pub(crate) static PLANNED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Output<'_> {
+    /// A second router kept the GET representation's fields but not its content. Use the
+    /// ordinary GET framing rules for HTTP/1.1, without writing even a chunk terminator.
+    pub(crate) fn relayed_head(self) -> Written {
+        let Self { out, parts, asked } = self;
+        if asked.head && asked.http11 && parts.version != Version::HTTP_10 && has_length(parts.status) {
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Unknown, Asked { head: false, ..asked })
+                .map(|(_, last)| (Coding::Length(0), last))
+        } else {
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Nothing, asked)
+        }
+    }
+
     #[inline(never)]
-    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+    pub(crate) fn planned(self, fields: &crate::app::ReadFields, length: u64) -> Written {
         if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
             return self.ordinary(fields, length);
         }
@@ -660,7 +670,7 @@ impl Output<'_> {
             _ => return self.ordinary(fields, length),
         };
         let out = self.out;
-        #[cfg(all(test, feature = "json"))]
+        #[cfg(test)]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
         out.reserve(fields.bytes().len() + 100);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
@@ -691,7 +701,7 @@ impl Output<'_> {
     }
 
     #[cold]
-    fn ordinary(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+    fn ordinary(self, fields: &crate::app::ReadFields, length: u64) -> Written {
         fields.materialize(&mut self.parts.headers);
         let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
         write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
@@ -777,11 +787,11 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
-                        "conflicting response framing fields"
+                    return Err(if matches!(coding, Coding::Chunked) {
+                        unsendable!("conflicting response framing fields")
                     } else {
-                        "more than one Content-Length"
-                    }));
+                        unsendable!("more than one Content-Length")
+                    });
                 }
                 match body {
                     Known::Exactly(known) => {
@@ -793,11 +803,11 @@ pub(crate) fn write(
                             if length != Some(known) {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn(if length.is_some() {
-                                    "Content-Length does not match the response body size"
+                                return Err(if length.is_some() {
+                                    unsendable!("Content-Length does not match the response body size")
                                 } else {
-                                    "invalid Content-Length"
-                                }));
+                                    unsendable!("invalid Content-Length")
+                                });
                             }
                         }
                         if joined.is_none() {
@@ -813,13 +823,13 @@ pub(crate) fn write(
                         let Some(length) = digits(value.as_bytes()) else {
                             headers.clear();
                             out.truncate(start);
-                            return Err(Unsendable::warn("invalid Content-Length"));
+                            return Err(unsendable!("invalid Content-Length"));
                         };
                         match first_length {
                             Some(first) if first != length => {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn("conflicting Content-Length values"));
+                                return Err(unsendable!("conflicting Content-Length values"));
                             }
                             Some(_) => {}
                             None => {
@@ -844,7 +854,7 @@ pub(crate) fn write(
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn("conflicting response framing fields"));
+                    return Err(unsendable!("conflicting response framing fields"));
                 }
                 if !chunks {
                     continue;

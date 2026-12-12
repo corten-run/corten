@@ -302,11 +302,16 @@ fn one_piece(piece: Bytes) -> Bytes {
 /// nor an API sets one ([`crate::App::body_limit`]): 2 MiB.
 pub(crate) const BODY_LIMIT: usize = 2 << 20;
 
-/// The limit of the request with these extensions: the one its app, area or API set, which the
-/// stages put on its [`crate::Signal`], or [`BODY_LIMIT`] for a request without one.
+/// The deadline stage's signal, which also carries the body limit set by the app, area or API.
 #[inline]
-pub(crate) fn body_limit(extensions: &http::Extensions) -> usize {
-    extensions.get::<crate::Signal>().map_or(BODY_LIMIT, crate::Signal::body_limit)
+pub(crate) fn body_signal(extensions: &http::Extensions) -> Result<&crate::Signal, BodyRejection> {
+    crate::Signal::staged(extensions).ok_or_else(BodyRejection::missing_deadline)
+}
+
+/// The limit the deadline stage put on the request's signal.
+#[inline]
+pub(crate) fn body_limit(extensions: &http::Extensions) -> Result<usize, BodyRejection> {
+    body_signal(extensions).map(crate::Signal::body_limit)
 }
 
 /// The whole body, for a reader that refuses the request before the handler runs: over its limit
@@ -334,7 +339,8 @@ pub(crate) async fn whole(body: Body, limit: usize) -> Result<Bytes, BodyRejecti
 /// the route's limit ([`crate::App::body_limit`], 2 MiB unless set; 413) or one that could not be
 /// read (400); `String` one that is not UTF-8 (400); `Json`
 /// and `Form` one without their content type (415), and `Json` one that does not parse (400) or
-/// whose value does not fit the type (422). A handler that answers it itself takes
+/// whose value does not fit the type (422). A body extractor used without the deadline stage's
+/// request signal rejects with a 500. A handler that answers the rejection itself takes
 /// `Result<Json<T>, BodyRejection>`.
 #[derive(Debug)]
 pub struct BodyRejection {
@@ -343,6 +349,12 @@ pub struct BodyRejection {
 }
 
 impl BodyRejection {
+    #[cold]
+    fn missing_deadline() -> Self {
+        tracing::error!(status = 500_u16, "corten: missing the deadline stage's signal and body limit");
+        BodyRejection::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+    }
+
     pub(crate) fn new(status: StatusCode, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         BodyRejection { status, text: text.into() }
     }
@@ -1002,7 +1014,7 @@ mod tests {
 
     /// The whole body of `req`, at the limit the stages put on it, as a reader takes it.
     async fn whole_of(req: crate::http::Request) -> Result<Bytes, super::BodyRejection> {
-        let limit = super::body_limit(req.extensions());
+        let limit = super::body_limit(req.extensions()).unwrap();
         super::whole(req.into_body(), limit).await
     }
 

@@ -25,6 +25,15 @@ test("security headers are all, none, or the ones missing; frame-ancestors count
   assert.equal(securityOf(null), "no answer");
 });
 
+test("JSON security does not require a referrer header, but page security does", () => {
+  const { "referrer-policy": _, ...withoutReferrer } = secure;
+  const probe = answer(200, withoutReferrer);
+  assert.ok(meets("jsonHeaders", { json: probe }));
+  assert.equal(column("pageHeaders").cell({ page: probe }), "missing referrer");
+  assert.equal(column("jsonHeaders").cell({ json: answer(200) }), "none");
+  assert.equal(column("jsonHeaders").cell({ json: answer(200, { "x-content-type-options": "nosniff" }) }), "missing csp, frame, opener");
+});
+
 test("a CSP is strict unless it lets inline scripts run without a nonce or hash", () => {
   assert.equal(scriptPolicyOf(answer(200)), "no CSP");
   assert.equal(scriptPolicyOf(answer(200, { "content-security-policy": "script-src 'self'" })), "strict");

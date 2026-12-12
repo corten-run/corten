@@ -117,7 +117,7 @@ hyper = { version = "1.12", default-features = false, features = ["http1", "serv
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 http-body-util = "0.1"
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5", features = ["limit", "util"] }
 # `rc` for the tests that read an `Arc` or `Rc` as an app with that feature does.
 serde = { version = "1", features = ["derive", "rc"] }
 # The tests compare src/log.rs's lines, colors included, with this crate's.

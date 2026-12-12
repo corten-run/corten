@@ -950,7 +950,10 @@ async fn a_handlers_arguments_are_read_in_order_and_the_first_refusal_answers() 
             reads.add("body");
             Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(b"text"))
         });
-        Request::new(Body::from_stream(body))
+        Request::builder()
+            .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
+            .body(Body::from_stream(body))
+            .unwrap()
     };
     let answer = |response: crate::http::Response| async move {
         let (parts, body) = response.into_parts();
@@ -977,7 +980,11 @@ async fn a_handlers_arguments_are_read_in_order_and_the_first_refusal_answers() 
     let whole = |text: Result<String, crate::extract::BodyRejection>| async move {
         text.map_err(|refusal| refusal.status().as_u16().to_string()).unwrap_or_else(|code| code)
     };
-    let response = Handler::call(whole, Request::new(Body::from(vec![0xff])), reads.clone()).await;
+    let invalid = Request::builder()
+        .extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT))
+        .body(Body::from(vec![0xff]))
+        .unwrap();
+    let response = Handler::call(whole, invalid, reads.clone()).await;
     assert_eq!(answer(response).await, (StatusCode::OK, "400".to_string()), "the last argument's refusal, taken");
     let response = Handler::call(whole, request(&reads), reads.clone()).await;
     assert_eq!(answer(response).await, (StatusCode::OK, "text".to_string()));

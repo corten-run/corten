@@ -217,8 +217,10 @@ const elementOwn = Element.prototype;
 const parentElementOf = getter(Node.prototype, "parentElement");
 const childNodesOf = getter(Node.prototype, "childNodes");
 const nodeNameOf = getter(Node.prototype, "nodeName");
+const baseURIOf = getter(Node.prototype, "baseURI");
 const textOf = getter(Node.prototype, "textContent");
 const localNameOf = getter(elementOwn, "localName");
+const namespaceOf = getter(elementOwn, "namespaceURI");
 const outerOf = getter(elementOwn, "outerHTML");
 /** @param {Element} el @param {string} name */
 const attrOf = (el, name) => elementOwn.getAttribute.call(el, name);
@@ -861,6 +863,8 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
  */
 export function subscribe(url, handlers, { signal } = {}) {
   if (signal?.aborted) return;
+  // A retained subscription must keep its feed when a same-document navigation changes the URL.
+  const base = baseURIOf(document);
   /** @type {EventSource | null} */
   let source = null;
   /** @type {AbortController | null} */
@@ -869,6 +873,7 @@ export function subscribe(url, handlers, { signal } = {}) {
   let timer;
   let seq = 0;
   let failures = 0;
+  let quick = true;
   // Snapshots in a row whose own cursor the stream refused as it opened.
   let refused = 0;
   // Snapshots in a row whose stream then sent a patch that is not one.
@@ -884,22 +889,33 @@ export function subscribe(url, handlers, { signal } = {}) {
     { once: true },
   );
 
+  /** @param {() => void} next @param {number} ms */
+  function later(next, ms) {
+    if (signal?.aborted) return;
+    clearTimeout(timer);
+    timer = setTimeout(next, ms);
+  }
+
   /** Runs `next` after a backoff that grows with `times`. @param {() => void} next @param {number} times */
   function wait(next, times) {
-    clearTimeout(timer);
-    timer = setTimeout(next, Math.min(30_000, 500 * 2 ** times));
+    later(next, Math.min(30_000, 500 * 2 ** times));
   }
 
   /**
    * Runs `next` after a backoff that doubles every second failure in a row: 1, 1, 1, 2, 2, 4, 4 s
-   * and on to 30 s, for a failed snapshot and a stream answered with an HTTP error alike. After
-   * the browser's own retry at 1 s, the tries come about 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 s after a
-   * cut (modeled): sooner after a short outage than doubling from 1 s, 2 s later after some long
-   * ones.
+   * and on to 30 s, for a failed snapshot and a failed stream alike.
    * @param {() => void} next
    */
   function retry(next) {
     wait(next, Math.max(1, (failures += 1) >> 1));
+  }
+
+  /** Keep credit for quiet live time when a new snapshot is needed. @param {number} age */
+  function rearm(age) {
+    if (age >= 1000) {
+      failures = 0;
+      quick = true;
+    }
   }
 
   /** @param {boolean} [shown] the status already says `syncing` */
@@ -911,11 +927,12 @@ export function subscribe(url, handlers, { signal } = {}) {
     if (!shown) status("syncing");
     const current = (request = new AbortController());
     try {
-      const res = await fetch(url, { headers: { accept: "application/json" }, signal: current.signal });
+      const res = await fetch(new URL(url, base), { headers: { accept: "application/json" }, signal: current.signal });
       if (!res.ok) throw new Error(`corten: feed ${url} answered ${res.status}`);
       const snap = snapshotOf(await res.json());
       if (!snap) throw new Error(`corten: feed ${url} sent no snapshot`);
-      failures = 0;
+      // A resnapshot after a quick retry is not proof that its stream made progress.
+      if (quick) failures = 0;
       seq = snap.seq;
       // The rows are the server's own type, which the runtime does not check (`Row` is erased).
       handlers.snapshot(/** @type {Row[]} */ (snap.rows), snap.seq, snap.epoch);
@@ -929,30 +946,41 @@ export function subscribe(url, handlers, { signal } = {}) {
 
   /** @param {string} liveUrl @param {boolean} [fresh] its cursor is the snapshot's just loaded */
   function listen(liveUrl, fresh = false) {
-    const es = new EventSource(liveUrl);
+    if (signal?.aborted) return;
+    const address = new URL(liveUrl, base);
+    const es = new EventSource(address.href);
     source = es;
-    let cursor = new URL(liveUrl, location.href).searchParams.get("since") ?? "";
-    let opened = 0;
-    let opens = 0;
+    let cursor = address.searchParams.get("since") ?? "";
+    /** @type {number | undefined} */
+    let opened;
     es.addEventListener("open", () => {
-      failures = 0;
       opened = performance.now();
-      opens += 1;
       status("live");
     });
-    // EventSource retries by itself and sends Last-Event-ID, so the server resumes after `seq`.
-    // It gives up for good on an HTTP error (a load balancer with no healthy server, say); then
-    // listen again from the last event, with backoff, so no snapshot is needed.
+    // Use the same retry policy for a dropped stream and an HTTP error. Close before EventSource
+    // can retry on its own, and resume at the last applied cursor without another snapshot.
     es.addEventListener("error", () => {
+      if (source !== es || signal?.aborted) return;
+      es.close();
+      source = null;
+      const resume = () => listen(`${url}/live?since=${encodeURIComponent(cursor)}`);
+      // A patch or a second of quiet live time earns another quick retry. Repeated opens
+      // that end immediately without delivering anything must not keep retrying quickly.
+      if (opened !== undefined && (quick || performance.now() - opened >= 1000)) {
+        quick = false;
+        failures = 0;
+        later(resume, 20 + Math.random() * 60);
+      } else retry(resume);
       status("reconnecting");
-      if (es.readyState === EventSource.CLOSED && source === es) retry(() => listen(`${url}/live?since=${encodeURIComponent(cursor)}`));
     });
     // A stream that answers the cursor the snapshot just gave with `sync` as it first opens
     // refuses it (the URL serves more than one feed, say): load the snapshot again after a
     // backoff that grows, not straight away in a loop. A `sync` later, or after a reconnect (a
     // reset), loads it at once. 900 ms leaves room for a task that delays the event.
     es.addEventListener("sync", () => {
-      if (!fresh || opens > 1 || performance.now() - opened > 900) {
+      const age = opened === undefined ? 0 : performance.now() - opened;
+      if (!fresh || age > 900) {
+        rearm(age);
         refused = 0;
         return void sync();
       }
@@ -964,19 +992,20 @@ export function subscribe(url, handlers, { signal } = {}) {
     es.addEventListener("patch", (event) => {
       const receivedAt = performance.now();
       const batch = patchOf(/** @type {MessageEvent<string>} */ (event).data);
-      // Not a patch (a server of another version, a route that sends other events): the write it
-      // carried is lost, so load the snapshot, after a backoff that grows while the patches after it
-      // are not either.
-      if (!batch) {
+      if (batch && batch.seq <= seq) return;
+      if (batch?.seq !== seq + 1) {
+        rearm(receivedAt - (opened ?? receivedAt));
+        if (batch) return void sync();
+        // Not a patch: back off before resnapshotting, even if the stream had stayed live.
         console.error(new Error(`corten: feed ${url} sent a bad patch`));
         es.close();
         source = null;
         status("syncing");
         return void wait(() => sync(true), (rejected += 1));
       }
-      if (batch.seq <= seq) return;
-      if (batch.seq !== seq + 1) return void sync();
       seq = batch.seq;
+      quick = true;
+      failures = 0;
       fresh = false;
       refused = 0;
       rejected = 0;
@@ -1683,20 +1712,30 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
 
 /** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
 const NAV = "a[href][data-nav]";
-// A value selector can read the wrong attribute when two namespaces use the same local name.
-const MARKED_NAV = `${NAV}[aria-current]`;
 const ARIA_CURRENT = "aria-current";
 const PAGE_MARK = ' aria-current="page"';
 const HTML_NS = "http://www.w3.org/1999/xhtml";
-// The serializer can omit descendants of these elements, even when a patch inserted them.
-const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,track,wbr";
+
+/** An attribute on this node appears in root's outerHTML only if all its parents up to and
+ * including root serialize their children. Ancestors outside root do not matter.
+ * @param {Element} node @param {Element} root */
+function serializedIn(node, root) {
+  while (node !== root) {
+    node = /** @type {Element} */ (parentElementOf(node));
+    if (/^(template|area|base|basefont|bgsound|br|col|embed|frame|hr|img|input|keygen|link|meta|param|source|track|wbr)$/i.test(localNameOf(node))) return false;
+  }
+  return true;
+}
 
 /** @param {string | null} ns */
 const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
 
 /** @param {Element} link */
-const navPageMark = (link) => navNamespace(link.namespaceURI) &&
-  elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT) === "page";
+const currentOf = (link) => elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
+/** @param {Element} node */
+const managedNav = (node) => matchesOf(node, NAV) && navNamespace(namespaceOf(node));
+/** @param {Element} el */
+const markedNodes = (el) => [el, ...elementOwn.querySelectorAll.call(el, "[aria-current]")];
 
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
@@ -1711,40 +1750,33 @@ let comparisonDocument;
 /**
  * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
  * the anchor's namespace, not to what its serialized label or another attribute happens to say.
- * When every occurrence in the serialization belongs to an enrolled link, remove them together.
- * Otherwise use an inert copy rather than removing and restoring attributes on the page.
+ * Match occurrences to real attributes in serialization order. When text or a hidden child
+ * prevents that proof, use an inert copy rather than removing and restoring attributes on the page.
  * @param {Element} el
  */
 function withoutNavMark(el) {
   const html = outerOf(el);
-  const first = html.indexOf(PAGE_MARK);
-  if (first < 0 || !html.includes(' data-nav="')) return html;
-  if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
-    const link = queryOne(el, MARKED_NAV) ?? (matchesOf(el, MARKED_NAV) ? el : null);
-    if (!link) return html;
-    // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
-    if (navPageMark(link) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
-      return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
-    }
+  if (html.indexOf(PAGE_MARK) < 0 || !html.includes(' data-nav="')) return html;
+  const pieces = html.split(PAGE_MARK);
+  // For one occurrence, try just one element. A value selector alone does not prove
+  // the namespace of the attribute, so check it even on that path.
+  const nodes = pieces.length === 2 ? [elementOwn.querySelector.call(el, '[aria-current="page"]') ?? el] : markedNodes(el);
+  // Each visible, unnamespaced page mark contributes one occurrence, in preorder.
+  // Only when that accounts for all of them do we know which substrings to keep.
+  let i = 0;
+  for (const node of nodes) {
+    if (currentOf(node) !== "page") continue;
+    if (++i >= pieces.length || !serializedIn(node, el)) return withoutAmbiguousNavMark(el);
+    if (!managedNav(node)) pieces[i] = PAGE_MARK + pieces[i];
   }
-  // Each serialized enrolled link contributes one occurrence. More occurrences than links
-  // mean there is a mark or text to keep, and the string alone cannot say which.
-  const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
-  let next = matchesOf(el, MARKED_NAV) && navPageMark(el) ? advance(first) : first;
-  for (const link of queryAll(el, MARKED_NAV)) {
-    if (!navPageMark(link)) continue;
-    if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
-    next = advance(next);
-  }
-  return next < 0 ? html.replaceAll(PAGE_MARK, "") : next === first ? html : withoutAmbiguousNavMark(el);
+  return i === pieces.length - 1 ? pieces.join("") : withoutAmbiguousNavMark(el);
 }
 
 /** @param {Element} el */
 function withoutAmbiguousNavMark(el) {
   // A form named "implementation" can shadow the live document's getter.
   const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
-  if (matchesOf(copy, MARKED_NAV) && navPageMark(copy)) elementOwn.removeAttributeNS.call(copy, null, ARIA_CURRENT);
-  for (const link of queryAll(copy, MARKED_NAV)) if (navPageMark(link)) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
+  for (const node of markedNodes(copy)) if (managedNav(node) && currentOf(node) === "page") elementOwn.removeAttributeNS.call(node, null, ARIA_CURRENT);
   return outerOf(copy);
 }
 /**
@@ -2278,7 +2310,7 @@ function markCurrent(kept = []) {
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
-    const ns = link.namespaceURI;
+    const ns = namespaceOf(link);
     if (!navNamespace(ns)) continue;
     const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
@@ -2309,7 +2341,7 @@ function markCurrent(kept = []) {
   const made = [];
   for (const [link, group, rank, order] of links) {
     const best = winners.get(group);
-    const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
+    const current = currentOf(link);
     if (rank >= 0 && best && (best[1] === null ? navRankDepth(rank) === navRankDepth(best[0]) : rank === best[0] && order === best[1])) {
       if (current !== "page") {
         elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");

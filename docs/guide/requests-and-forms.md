@@ -40,6 +40,8 @@ innermost area or API that sets one decides), so `.api(|api| api.body_limit(16 <
 large documents there while every page keeps 2 MiB, and an `Upload` keeps the same limit unless
 its handler sets `upload.limit`; the refusal is a `corten::extract::BodyRejection`, plain text
 as axum's were, so a handler that takes `Result<Json<T>, BodyRejection>` answers it itself.
+If the deadline stage did not supply the request signal that carries the limit, Corten logs the
+missing stage and the extractor rejects with a 500 instead of reading with a default limit.
 axum's own extractors (`Path`,
 `Query`, `Json`, `Extension`, `ConnectInfo`, `Parts`) are not handler arguments, since they
 implement axum's traits and Rust's orphan rule keeps an app from implementing Corten's for

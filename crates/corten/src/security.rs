@@ -17,7 +17,6 @@
 
 use std::{
     cell::RefCell,
-    convert::Infallible,
     sync::{Arc, OnceLock},
 };
 
@@ -70,17 +69,21 @@ impl ReportTo for http::Uri {
 
 /// The CSP nonce for this request: `req.nonce()` in a layout, or `nonce: Nonce` as an
 /// extractor in a handler that writes HTML itself. Asking for it is what puts it in the
-/// response's CSP.
+/// response's CSP. Without the deadline stage's CSP nonce slot (for example, under `App::api`), the
+/// extractor rejects with a 500.
 #[derive(Clone, Debug)]
 pub struct Nonce(pub Arc<str>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Nonce {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = Response;
 
-    /// Without a [`Policy`] nothing checks a nonce, so any fresh one is as good.
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<NonceSlot>().map_or_else(Nonce::generate, |slot| slot.get().clone()))
+        let slot = parts.extensions.get::<NonceSlot>().ok_or_else(|| {
+            crate::Error::corten("corten::Nonce: missing the deadline stage's CSP nonce slot (not made under App::api)")
+                .into_response()
+        })?;
+        Ok(slot.get().clone())
     }
 }
 
@@ -1403,8 +1406,9 @@ impl Applied {
 
     /// The security headers. `csp` is the policy of the area at the request's path (the app's
     /// when it is in none), and `nonce` the request's nonce slot, or `None` for a response that is
-    /// never a page (an API route, a misdirected request), which gets a CSP that allows nothing and
-    /// the app's opener policy, and still the area's referrer policy. `vary` says whether the
+    /// never a page (an API route, a misdirected request), which gets a CSP that allows nothing,
+    /// the app's opener policy, and the area's referrer policy when stricter than the default.
+    /// `vary` says whether the
     /// answer has a `Vary` already, as the app's last stage found when it settled the language
     /// (`crate::page::vary_on_language`).
     pub fn headers(&self, res: &mut Response, nonce: Option<&NonceSlot>, csp: &Csp, vary: bool) {
@@ -1420,14 +1424,14 @@ impl Applied {
             if self.report_only { header::CONTENT_SECURITY_POLICY_REPORT_ONLY } else { header::CONTENT_SECURITY_POLICY };
         let ours = csp.referrer;
         let opener = if page.is_some() { csp.opener.clone() } else { self.csp.opener.clone() };
-        // A response that is never a page is framed by no one, as its CSP says.
+        // An API answer relies on frame-ancestors unless its CSP only reports.
         const NO_FRAMES: HeaderValue = HeaderValue::from_static("frame-ancestors 'none'");
         let no_frames;
         let (frame_options, ancestors) = match page {
             Some(_) => (csp.frame_options.clone(), &csp.ancestors),
             None => {
                 no_frames = NO_FRAMES;
-                (Some(HeaderValue::from_static("DENY")), &no_frames)
+                (self.report_only.then(|| HeaderValue::from_static("DENY")), &no_frames)
             }
         };
         let csp = match (page.map(|(slot, csp)| (slot.taken(), csp)), block) {
@@ -1456,10 +1460,12 @@ impl Applied {
             headers.append(header::CONTENT_SECURITY_POLICY, ancestors.clone());
         }
         headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        // An answer that brings a stricter policy (a relayed one, a handler's own) keeps it.
+        // Omit the browser default on an API answer, but still bound any policy it brings.
         match headers.entry(header::REFERRER_POLICY) {
             http::header::Entry::Vacant(entry) => {
-                entry.insert(ours.header());
+                if page.is_some() || ours != Sent::default() {
+                    entry.insert(ours.header());
+                }
             }
             http::header::Entry::Occupied(entry) => stricter_referrer(entry, ours),
         }
@@ -2577,6 +2583,24 @@ fn refused_host(host: &[u8]) {
 fn refused_host_line(host: &[u8]) -> String {
     let host = start(&String::from_utf8_lossy(host));
     format!("corten: refused a request for host {host} (421): if the app is served under that name, list it with Policy::host")
+}
+
+/// Refusals of a standalone wire request, before the service is asked for readiness.
+pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
+    let connect = req.method() == http::Method::CONNECT;
+    // Standalone never sets the App's wire switch marker. Still require authority form.
+    if (req.version() == http::Version::HTTP_11 && !req.headers().contains_key(header::HOST))
+        || (connect && (req.uri().authority().is_none() || req.uri().scheme().is_some()))
+        || asked(req, || host_lines(req.headers()), None) == Asked::Malformed
+    {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    if connect {
+        return Some(
+            crate::upgrade::tunnel_framing(req.headers()).map_or(StatusCode::NOT_IMPLEMENTED, |refused| refused.status()),
+        );
+    }
+    None
 }
 
 /// [`Policy::asked`], held apart from the policy: the names the app answers to, or `None` when

@@ -18,6 +18,7 @@ CopyButton follows this rule; it cannot cancel the clipboard write itself.
 | a client navigation | the Navigation API's `event.signal` | another navigation starts |
 | a request on the server | `req.signal()`, or `signal: corten::Signal` as an extractor | the response was sent (`Abort::Responded`), the client left (`Disconnected`), or the deadline passed (`Deadline`) |
 | a task of the app's ([`App::task`](app.md#tasks)) | its argument | shutdown began (`Abort::Shutdown`); `serve` then waits for it up to `App::shutdown_grace` |
+| [a protocol switch or CONNECT tunnel](app.md#connect-tunnels) | the callback's `Signal` | shutdown began (`Abort::Shutdown`); the callback owns its idle and I/O bounds |
 | work a handler finishes ([`Signal::finish`](#work-that-must-finish)) | its argument | the request's signal aborted (the client left, the deadline passed), or shutdown began |
 | a read started ahead ([`Ahead`](views.md#the-document)) | none: dropping it stops it | the handler answered without awaiting it, the client left, or the deadline passed |
 | a layout read ([`LayoutRead`](views.md#the-document)) | none: dropping it stops it | the answer draws no layout (a redirect, a JSON answer), the page gave the value, or the client left; past the deadline it draws nothing |
@@ -40,7 +41,13 @@ instead (the request had not arrived whole in time; a 413 while a body over its 
 past), and is warned of as the 503 is ([design.md, Choice 30](../design.md#choice-deadline-body)).
 A clean FIN can be a half-close from a client still reading
 its answer. It does not itself abort the handler or its stream. A read error still drops
-waiting work promptly. Once the connection has read the FIN, a wait with nothing written is
+waiting work promptly. A browser that aborts a `fetch`, or a proxy whose client left, sends the
+same FIN, so on plain TCP on Linux a handler still waiting behind it on an HTTP/1.1 request,
+before any of its answer is written, has an interim `100 Continue` sent ahead of its answer: a
+client that closed its socket answers that with a reset, and the handler is dropped with
+`Disconnected` about a round trip after the client left, while a client that only closed its
+sending side reads its answer behind the `100`
+([connection behavior](app.md#cortens-own-connection)). Otherwise, once the connection has read the FIN, a wait with nothing written is
 bounded by `send_timeout`, or 60 seconds when it is `None`, including with `deadline(None)`;
 the handler is dropped with `Disconnected`, and a client whose answer had not started gets a
 503. On a runtime with no clock (tokio's `enable_io()` alone), which the server finds out once

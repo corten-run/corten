@@ -244,7 +244,7 @@ pub mod source {
     };
     pub enum Source {
         Fixture(HashMap<String, Arc<Record>>),
-        Api { client: reqwest::Client, base: reqwest::Url },
+        Api { client: reqwest::Client, native: crate::native_pool::Pool, base: reqwest::Url },
     }
     static SOURCE: OnceLock<Source> = OnceLock::new();
     pub fn init() {
@@ -258,7 +258,11 @@ pub mod source {
                 return Source::Fixture(serde_json::from_str(&text).expect("marketplace numeric fixture"));
             }
             let base = std::env::var("API_BASE").unwrap_or_else(|_| "http://localhost:8080".into());
-            Source::Api { client: crate::record_http::page_client(), base: base.parse().expect("API_BASE is a URL") }
+            Source::Api {
+                client: crate::record_http::page_client(),
+                native: Default::default(),
+                base: base.parse().expect("API_BASE is a URL"),
+            }
         })
     }
     /// No memoization, pass-through JSON, or response cache.
@@ -270,9 +274,9 @@ pub mod source {
     }
     impl Source {
         pub(super) async fn fetch(&self, id: &str, native_json: bool) -> Result<Option<Arc<Record>>, String> {
-            let (client, base) = match self {
+            let (client, native, base) = match self {
                 Self::Fixture(records) => return Ok(records.get(id).cloned()),
-                Self::Api { client, base } => (client, base),
+                Self::Api { client, native, base } => (client, native, base),
             };
             let mut url = base.clone();
             url.path_segments_mut().map_err(|()| "API_BASE cannot be a base URL")?.pop_if_empty().extend([
@@ -281,7 +285,7 @@ pub mod source {
                 id,
             ]);
             if native_json {
-                return crate::record_http::native_json(&url, "marketplace").await;
+                return crate::record_http::native_json(native, &url, "marketplace").await;
             }
             let response = client.get(url).send().await.map_err(|error| error.to_string())?;
             if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -336,6 +340,7 @@ mod tests {
         });
         let source = source::Source::Api {
             client: crate::record_http::page_client(),
+            native: Default::default(),
             base: format!("http://{addr}/root/").parse().unwrap(),
         };
         for index in 0..2 {

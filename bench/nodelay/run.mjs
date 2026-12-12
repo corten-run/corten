@@ -28,9 +28,9 @@ const [name = "run", rounds = "20", repeat = "5", gapsArg = "0,1000,10000"] = ar
 const gaps = gapsArg.split(",").map(Number);
 const apps = ["default", "on", "off"];
 const network = "nodelay";
-// nginx 1.31.10 since 2026-11-26 (1.31.9 from 2026-11-20); the run README.md reports (2026-11-11) used
+// nginx 1.31.11 since 2026-12-11 (1.31.10 from 2026-11-26, 1.31.9 from 2026-11-20); the run README.md reports (2026-11-11) used
 // 1.29.8, and each result records `nginx -v`, so compare across those changes as a changed input.
-const nginxImage = "nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae";
+const nginxImage = "nginx:1.31.11-alpine@sha256:05bbdd396baa23e1a0d84ea5d8794b5fc2ff3f1039570159041fd859d7fec96e";
 const docker = (...a) => {
   const run = spawnSync("docker", a, { encoding: "utf8", maxBuffer: 1 << 28 });
   if (run.status !== 0) throw new Error(`docker ${a.join(" ")}: ${run.stderr}`);
@@ -53,7 +53,7 @@ try {
   docker("run", "-d", "--rm", "--name", "nodelay-nginx", "--network", network, ...labels, "-v", `${join(here, "nginx.conf")}:/etc/nginx/nginx.conf:ro`, nginxImage);
   const urls = gaps.flatMap((gap) => apps.map((app) => `http://nodelay-nginx/${app}/burst/${gap}`));
   const client = (rounds, repeat) =>
-    docker("run", "--rm", "--network", network, ...labels, "-v", `${here}:/nodelay:ro`, "node:26.13.1-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5", "node", "/nodelay/client.mjs", String(rounds), String(repeat), ...urls);
+    docker("run", "--rm", "--network", network, ...labels, "-v", `${here}:/nodelay:ro`, "node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e", "node", "/nodelay/client.mjs", String(rounds), String(repeat), ...urls);
   // The first round warms up the apps and opens nginx's connections to them; it also waits for them.
   for (let tries = 0; ; tries += 1) {
     try { client(1, 1); break; } catch (error) { if (tries === 30) throw error; await new Promise((r) => setTimeout(r, 1000)); }

@@ -422,6 +422,46 @@ fn a_shared_handler_made_by_an_exporting_parent_keeps_the_parents_scope_inside_a
     );
 }
 
+fn opaque_markup(view: impl Render) -> impl Render {
+    view
+}
+
+#[component]
+fn OpaqueScopeChild(children: impl Render) -> impl Render {
+    let child = refs();
+    html! { <section ref={child}>{children}</section> }
+}
+
+#[component]
+fn OpaqueScopeParent() -> impl Render {
+    let parent = refs();
+    let button = opaque_markup(html! { <button on:click={shared::run(scope)}>"Parent"</button> });
+    html! { <div ref={parent}><OpaqueScopeChild>{button}</OpaqueScopeChild></div> }
+}
+
+#[test]
+fn a_scoped_handler_keeps_its_owner_through_opaque_markup() {
+    assert_eq!(
+        OpaqueScopeParent {}.to_html(),
+        concat!(
+            r#"<div data-scope="opaque-scope-parent" data-ref="parent"><section data-scope="opaque-scope-child" data-ref="child">"#,
+            r#"<button data-on='click:shared.run($c/opaque-scope-parent)'>Parent</button></section></div>"#,
+        ),
+    );
+}
+
+#[test]
+fn opaque_markup_built_outside_a_scope_uses_its_rendering_scope() {
+    let button = opaque_markup(html! { <button on:click={shared::run(scope)}>"Child"</button> });
+    assert_eq!(
+        OpaqueScopeChild { children: button }.to_html(),
+        concat!(
+            r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+            r#"<button data-on='click:shared.run($c)'>Child</button></section>"#,
+        ),
+    );
+}
+
 /// A component whose script keeps state, with no refs and no `scope`: still scoped, so each
 /// instance keeps its own.
 #[component(js)]
