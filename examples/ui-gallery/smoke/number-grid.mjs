@@ -86,14 +86,80 @@ export async function numberGridSweep(browser) {
         await bare.getByLabel("Grid value", { exact: true }).fill(value);
         await submit(bare, "without script " + value, value, value);
       }
+      await bare.goto(url);
+      await submit(bare, "untouched without script", min, await bare.getByLabel("Grid value", { exact: true }).inputValue());
       for (const [kind, value] of [["off grid", lo + stride / 2n], ["above cap", hi + stride], ["below min", lo - stride]]) {
         const text = spell(BigInt(value), e, true);
         const response = await bare.request.post(url, { headers: { origin: base }, form: { value: text } });
         check(name + " typed POST refuses " + kind, response.status() === 422, `${text}, HTTP ${response.status()}`);
       }
     }
+    await fallbackSweep(js, bare);
   } finally {
     await js.close();
     await bare.close();
+  }
+}
+
+/** Exercise the domain of readable values, independently enumerating exact points
+ * in small grids and asking the real handler about every resulting draft.
+ * @param {import("playwright").Page} js @param {import("playwright").Page} bare */
+async function fallbackSweep(js, bare) {
+  const field = js.getByLabel("Grid value", { exact: true });
+  const url = (/** @type {string[]} */ parts) => base + "/number-grid/" + parts.join("/");
+  for (const e of [-19, -22, -40]) {
+    for (const sign of [-1n, 1n]) {
+      const min = spell(sign, e, true);
+      const at = url([min, "1", spell(1n, e + 1, true)]);
+      await bare.goto(at);
+      const [reply] = await Promise.all([
+        bare.waitForResponse(r => r.request().method() === "POST" && r.url() === at),
+        bare.getByRole("button", { name: "Submit" }).click(),
+      ]);
+      check("Untouched fallback prefill " + min, reply.status() === 200 && Number(await reply.text()) === Number(min));
+    }
+  }
+  for (const whole of [-2n, -1n, 1n, 2n]) {
+    for (const spacing of [1n, 3n]) {
+      const origin = whole * 10n ** 17n;
+      const points = Array.from({length: 81}, (_, i) => Number(spell(origin + BigInt(i) * spacing, -17)));
+      const at = url([String(whole), spell(origin + 80n * spacing, -17), spell(spacing, -17)]);
+      for (const [key, count] of /** @type {const} */ ([["ArrowUp", 1], ["ArrowDown", -1], ["PageUp", 10], ["PageDown", -10]])) {
+        await js.goto(at);
+        if (count < 0) await field.press("End");
+        const ordered = count < 0 ? points.toReversed() : points;
+        let expected = ordered[0];
+        for (;;) {
+          const next = ordered.findIndex(n => count > 0 ? n > expected : n < expected);
+          if (next !== -1) expected = ordered[Math.min(next + Math.abs(count) - 1, ordered.length - 1)];
+          await field.press(key);
+          const sent = await field.inputValue();
+          const reply = await js.request.post(at, {headers: {origin: base}, form: {value: sent}});
+          check(whole + " by " + spacing + "e-17 " + key + " reaches " + expected,
+            reply.status() === 200 && Number(await reply.text()) === expected, sent);
+          if (next === -1) break; // also pressed once at the true endpoint
+        }
+      }
+    }
+  }
+  for (const e of [-40, -41, -60]) {
+    const at = url(["0", "1", "1e" + e]);
+    await js.goto(at);
+    await field.press("End");
+    await field.press("PageUp");
+    const sent = await field.inputValue();
+    const post = (/** @type {string} */ value) => js.request.post(at, {headers: {origin: base}, form: {value}});
+    const reply = await post(sent);
+    check("End stops at the exact-arithmetic budget for 1e" + e,
+      reply.status() === 200 && Number(await reply.text()) === Number("1e" + (e + 20)) && (await post("1")).status() === 422, sent);
+  }
+  for (const s of ["1e-22", "3e-25"]) {
+    const at = url(["1", "2", s]);
+    await js.goto(at);
+    await field.press("End");
+    await field.press("ArrowUp");
+    check("An origin outside the widget budget leaves manual entry for " + s,
+      Number(await field.inputValue()) === 1 && await js.getByRole("button", {name: "Raise grid value"}).isDisabled() &&
+      (await js.request.post(at, {headers: {origin: base}, form: {value: "2"}})).status() === 200);
   }
 }

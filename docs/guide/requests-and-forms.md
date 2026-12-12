@@ -542,6 +542,8 @@ show `335545.10` rather than `335545.09`. If the bounds or the point need
 more precision than native decimal validation retains, it uses the ordinary step formatting,
 which may round the displayed value or leave it off the grid. Browsers can disagree on whether
 a finely spaced value is valid even when the server reads it on a step.
+On these `f64` grids [NumberField](ui.md) can instead draw `step="any"`: it then shows
+the stored number without step rounding. The handler still checks the original grid.
 Integers cannot opt into any step: a number input that allows `2.5` cannot feed an integer.
 
 A typed number field (`copies: u32`) that does not read is a 422 and the error page before the

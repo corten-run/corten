@@ -72,7 +72,12 @@ logical bounds and for long decimal spellings it truncates toward zero. For exam
 a fine grid entirely below zero can show a native upper hint of zero; the script and
 handler still use the original negative maximum. With the script, the buttons,
 arrow keys and Page Up/Down step on the grid, and End selects the last point
-that reads at or below the logical maximum. Without it, type the value and submit
+that reads at or below the logical maximum within the widget's arithmetic budget.
+Stored fallback values keep their binary64 reading. Keys skip steps that read as the
+same number. At the common decimal scale (at least units), the widget limits the
+origin, stride, distance and result to magnitudes of `10^20`: enter values beyond
+that prefix by hand, including when the whole grid needs wider arithmetic.
+Without the script, type the value and submit
 normally; the browser checks the advisory range but not grid membership and does not
 provide exact arrow or spin-button increments. In either case the handler's
 original `Bounds::read` must check the step and report an off-grid submission.

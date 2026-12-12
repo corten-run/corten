@@ -257,12 +257,28 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
-    /// Native hints for the widget. When native decimal arithmetic cannot keep the
-    /// grid, render the logical grid separately and leave the step check to the handler.
+    /// Choose the widget's value and bounds together: a fallback has no native step
+    /// to format the value for. Its logical operands belong to this spread.
+    ///
+    /// ```compile_fail,E0080
+    /// use corten::prelude::*;
+    /// const B: Bounds<f64> = Bounds::new(0.0, 1.0);
+    /// let v = Entry::from(0.0);
+    /// let _ = html! { <input {..B.number_field_attrs(&v)} data-grid-min="0"> }.to_html();
+    /// ```
+    /// ```compile_fail,E0080
+    /// use corten::prelude::*;
+    /// const B: Bounds<f64> = Bounds::new(0.0, 1.0);
+    /// let v = Entry::from(0.0);
+    /// let _ = html! { <input {..B.number_field_attrs(&v)} data-grid-max="1"> }.to_html();
+    /// ```
     #[doc(hidden)]
     #[inline]
-    pub fn number_field_hints(&self) -> impl Attrs + crate::view::__private::Writes + use<'_, T, S> {
-        NumberFieldHints { bounds: self }
+    pub fn number_field_attrs<'a>(
+        &'a self,
+        entry: &'a super::Entry<T>,
+    ) -> impl Attrs + crate::view::__private::Writes + use<'a, T, S> {
+        NumberFieldHints { bounds: self, entry }
     }
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
@@ -321,24 +337,26 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
 
 struct NumberFieldHints<'a, T, S> {
     bounds: &'a Bounds<T, S>,
+    entry: &'a super::Entry<T>,
 }
 
 impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<'_, T, S> {
     #[inline]
     fn render_attrs(&self, out: &mut String) {
-        S::render_widget_attrs(self.bounds, out);
+        S::render_widget_attrs(self.bounds, self.entry, out);
     }
 }
 
 impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldHints<'_, T, S> {
     type Static = NumberFieldHints<'static, T, S>;
-    const WRITES: &'static [&'static str] = &["min", "max", "step", "data-grid-step"];
+    const WRITES: &'static [&'static str] = &["value", "min", "max", "step", "data-grid-step", "data-grid-min", "data-grid-max"];
 }
 
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
-    fn render_widget_attrs(bounds: &Bounds<T, Self>, out: &mut String) {
+    fn render_widget_attrs(bounds: &Bounds<T, Self>, entry: &super::Entry<T>, out: &mut String) {
+        bounds.input_value(entry).write_attr(" value", out);
         Self::render_attrs(bounds, out);
     }
     #[doc(hidden)]
@@ -363,8 +381,8 @@ impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
 
     #[inline]
-    fn render_widget_attrs(bounds: &Bounds<T>, out: &mut String) {
-        bounds.max.write_widget_bounds(bounds.min, bounds.step, out);
+    fn render_widget_attrs(bounds: &Bounds<T>, entry: &super::Entry<T>, out: &mut String) {
+        T::write_widget_bounds(bounds, entry, out);
     }
 
     #[inline]
@@ -478,11 +496,13 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
-        fn write_widget_bounds(self, min: Self, step: Self, out: &mut String)
+        fn write_widget_bounds(bounds: &super::Bounds<Self>, entry: &super::super::Entry<Self>, out: &mut String)
         where
             Self: super::Numeric,
         {
-            self.write_bounds(min, step, out);
+            use super::AttrValue;
+            bounds.input_value(entry).write_attr(" value", out);
+            bounds.max.write_bounds(bounds.min, bounds.step, out);
         }
 
         fn write_bounds(self, min: Self, step: Self, out: &mut String)
@@ -551,23 +571,32 @@ whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usiz
 
 impl sealed::Sealed for f64 {
     #[inline]
-    fn write_widget_bounds(self, min: Self, step: Self, out: &mut String) {
+    fn write_widget_bounds(bounds: &Bounds<Self>, entry: &super::Entry<Self>, out: &mut String) {
+        let Bounds { min, max, step } = *bounds;
         // Common hundredths (including whole and quarter steps) need no decimal formatter
         // for the proof. The reconstructed coefficients fit with the same spare digits.
         let cents = |n: f64| ((n.abs() * 100.0 + 0.5) as i64) as f64 / 100.0 == n.abs();
-        if min > -1e11 && self < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(self) {
-            self.write_bounds(min, step, out);
+        if min > -1e11 && max < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(max) {
+            bounds.input_value(entry).write_attr(" value", out);
+            max.write_bounds(min, step, out);
         } else {
-            write_f64_widget_bounds(min, self, step, out);
+            write_f64_widget_bounds(bounds, entry, out);
         }
     }
 }
 
 #[cold]
-fn write_f64_widget_bounds(min: f64, max: f64, step: f64, out: &mut String) {
+fn write_f64_widget_bounds(bounds: &Bounds<f64>, entry: &super::Entry<f64>, out: &mut String) {
+    let Bounds { min, max, step } = *bounds;
     if !min.is_finite() || !max.is_finite() || !step.is_finite() || min > max || step <= 0.0 || native_f64_grid(min, max, step) {
+        bounds.input_value(entry).write_attr(" value", out);
         sealed::Sealed::write_bounds(max, min, step, out);
     } else {
+        if let Some(text) = entry.text() {
+            text.write_attr(" value", out);
+        } else if let Some(value) = entry.value() {
+            number_attr(" value", value, out);
+        }
         write_fine_widget_bounds(min, max, step, out);
     }
 }
@@ -1295,7 +1324,7 @@ mod tests {
             let mut ordinary = String::new();
             let mut widget = String::new();
             bounds.render_attrs(&mut ordinary);
-            bounds.number_field_hints().render_attrs(&mut widget);
+            bounds.number_field_attrs(&Entry::default()).render_attrs(&mut widget);
             assert_eq!(widget, ordinary);
         }
     }

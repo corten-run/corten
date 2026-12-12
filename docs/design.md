@@ -8059,9 +8059,23 @@ rules something out.
     Include zero in the advisory range on that side of a one-sided fallback grid.
     This admits some extra drafts to the typed handler rather than blocking valid
     spellings before POST. Never use a hint as a new grid origin or cap.
-    The script includes the next exact point above the
-    logical cap's shortest spelling only if it reads as that cap. It preserves equivalent
-    spellings of a point when there is no move. The typed server grid stays unchanged.
+    The authority is `Bounds::read`: a selectable value is the binary64 reading of
+    an exact decimal point `min + k * step`, in range, that the handler can reconstruct.
+    Draw stored fallback values as themselves, never rounded to the step's fractional
+    places. Leave submitted text alone. Order the points by their binary64 readings:
+    a directional key skips the current reading's entire run of aliases, then counts
+    the remaining steps (nine for a page). A true endpoint preserves text and sends no
+    edit. Include a point above the cap's shortest decimal only if it reads as the cap.
+
+    The server aligns the shortest decimals and reconstructs the witness in signed
+    `i128`; if alignment fails it tries a floating index estimate strictly below
+    `1e30` in magnitude and its two neighbors. The widget does not offer that
+    approximate path. At the finer of units, origin and step scales, it limits the
+    absolute origin, stride, distance and absolute point coefficient to `10^20`.
+    This leaves room to align another 17 digits of a binary64 reading and subtract
+    in `i128`. Thus End and Page Up stop at the verifiable prefix, not an arbitrary
+    BigInt endpoint. If even the origin or stride exceeds that budget the field is
+    manual-entry only. These are limits on navigation, not new server refusals.
     A fixed or scientific step spelling
     alone can admit the last valid point but block the first, or vice versa, in Chromium and
     WebKit ([control on #2429 Keep fine NumberField steps submittable at the upper bound](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).

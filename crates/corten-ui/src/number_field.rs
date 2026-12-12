@@ -134,7 +134,7 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// The input is a native `<input type="number">`, so without the script it still steps with the
 /// arrow keys, and the browser checks `min`, `max`, `step` and `required` when the form is
-/// sent. On finely spaced zero-based `f64` grids that the widget can step exactly, the browser
+/// sent. On finely spaced `f64` grids that the widget can step exactly, the browser
 /// checks the range and the handler checks the step. The script (`number_field.js`) adds the
 /// buttons (press and hold repeats), Page Up and Page Down, keeps the step's decimals, disables
 /// a button at its bound, and sends `input` and `change` events like typing does.
@@ -172,8 +172,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let max = S::input_max(&f.bounds);
     let at_max = stepless || number.is_some_and(|v| v >= max);
     let wide = S::wide_integer_grid(&f.bounds, max);
-    let hints = f.bounds.number_field_hints();
-    let shown = f.bounds.input_value(&f.value);
+    let hints = f.bounds.number_field_attrs(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
             <button
@@ -194,7 +193,6 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 inputmode="decimal"
                 id={&f.id}
                 name={f.name}
-                value={shown}
                 {..hints}
                 required={f.required}
                 disabled={f.disabled}
