@@ -553,13 +553,14 @@ results. No performance effect was measured.
 
 ## Gin Go security refresh (2026-12-09)
 
-Both Gin apps build with [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
-on the same digest-pinned Alpine 3.24 builder, and both modules select
+Both Gin apps moved to [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
+on the same digest-pinned Alpine 3.24 builder, and both modules selected
 [`golang.org/x/net` v0.64.0](https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.info).
-The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
-Debian runtime bases, and workload settings are unchanged. Future builds use
-the new Go standard library and module graph; earlier results retain the
-inputs they recorded. No performance effect was measured.
+The Live app also took the required `x/crypto` v0.60.0. The Gin framework,
+Debian runtime bases, and workload settings did not change. The refresh changed
+the Go standard library and module graph for subsequent builds; earlier results
+retain the inputs they recorded. No performance effect was measured.
+See the [later Alpine 3.25 builder pin](../workloads/version-refresh-go.md#alpine-325-builder-for-gin).
 
 ## Rails Puma (2026-12-09)
 
