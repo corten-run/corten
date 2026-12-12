@@ -3938,7 +3938,7 @@ that extra header when Corten's `frame-ancestors 'none'` is enforced. With `Poli
 they keep `X-Frame-Options: DENY`; an API relay with an enforced CSP of its own also gets an
 enforced `frame-ancestors 'none'` beside that policy. A legacy browser can therefore frame an
 HTML answer from an API under the default policy if it does not enforce `frame-ancestors`
-([design Choice 80](../design.md#choice-api-security-headers)).
+([design Choice 81](../design.md#choice-api-security-headers)).
 Frame read-only pages: a
 parent on another site gets none of the app's `SameSite` cookies (Corten's cookie helper makes them
 `Lax`), so the page is drawn signed out there, but a parent on the same site (`blog.example.com`
