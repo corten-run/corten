@@ -795,10 +795,7 @@ impl Server {
     {
         self.serve_wrapped_impl(
             listeners,
-            move |io| {
-                let step = wrap(io);
-                async move { step.await.map(|io| (io, ())) }
-            },
+            move |io| futures_util::FutureExt::map(wrap(io), no_value),
             service,
             stop,
         )
@@ -828,10 +825,7 @@ impl Server {
     {
         self.serve_wrapped_impl(
             listeners,
-            move |io| {
-                let step = wrap(io);
-                async move { step.await.map(|(io, info)| (io, crate::ConnectionInfo(info))) }
-            },
+            move |io| futures_util::FutureExt::map(wrap(io), with_value),
             service,
             stop,
         )
@@ -2267,10 +2261,7 @@ where
     }
     run(
         listeners,
-        move |io| {
-            let step = wrap(io);
-            async move { step.await.map(|io| (io, ())) }
-        },
+        move |io| futures_util::FutureExt::map(wrap(io), no_value),
         app,
         crate::shutdown_signal(),
     )
@@ -2303,14 +2294,24 @@ where
     }
     run(
         listeners,
-        move |io| {
-            let step = wrap(io);
-            async move { step.await.map(|(io, info)| (io, crate::ConnectionInfo(info))) }
-        },
+        move |io| futures_util::FutureExt::map(wrap(io), with_value),
         app,
         crate::shutdown_signal(),
     )
     .await
+}
+
+/// [`serve_wrapped`]'s step as the connection's task takes it: the IO `wrap` gives, with no
+/// value. The adapters map the step's output with a combinator: an `async` block that awaited the
+/// step it captured would keep room for it twice, the captured step's and the awaited one's, so a
+/// TLS handshake's state would take that room twice in every wrapped connection's task.
+pub(crate) fn no_value<Io, E>(stepped: Result<Io, E>) -> Result<(Io, ()), E> {
+    stepped.map(|io| (io, ()))
+}
+
+/// [`serve_wrapped_with`]'s step as the connection's task takes it, as [`no_value`].
+fn with_value<Io, T, E>(stepped: Result<(Io, T), E>) -> Result<(Io, crate::ConnectionInfo<T>), E> {
+    stepped.map(|(io, info)| (io, crate::ConnectionInfo(info)))
 }
 
 /// The step on a connection that has none: the listener's IO itself.
@@ -3199,7 +3200,7 @@ impl OwnConnection {
                 tunnels,
                 &ending,
             ));
-            // One future awaited once, as the step is, so the two share the task's room.
+            // Awaited once, as the step is, so the two share the task's room (`until_done`).
             if let Some((io, read, offer)) = until_done(conn, &mut stop, &ending, bound.as_deref(), &alive).await {
                 offer.start(io, read);
             }
@@ -3209,41 +3210,49 @@ impl OwnConnection {
 
 /// `conn` polled until it ends, under the server's shutdown: once shutdown begins the connection
 /// is told by `ending` and polled again, and it has until the closing's bound to end (a request
-/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`. Its own
-/// future, so that the connection's task awaits it once: the task's room for it and for the
-/// connection is then shared with the room the step before HTTP took.
-async fn until_done<C, T>(
-    mut conn: std::pin::Pin<&mut C>,
-    stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
-    ending: &std::sync::atomic::AtomicBool,
-    bound: Option<&Bound>,
-    alive: &tokio::sync::mpsc::Sender<()>,
-) -> Option<T>
+/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`.
+///
+/// The connection's task awaits this once, so the connection, which it lends here, is kept at
+/// one await: a future kept across several awaits has room of its own in the task, beside the
+/// room of every await, where one kept across a single await shares its room with the step's.
+/// An `async` block, not an `async fn`, so the arguments are not moved again into room of their
+/// own; and the drain's deadline (`closing`, `until`, `by`) is in a scope that ends before the cut
+/// is counted, so it is not kept across two awaits either.
+fn until_done<'a, C, T>(
+    mut conn: std::pin::Pin<&'a mut C>,
+    stop: &'a mut tokio::sync::watch::Receiver<Option<Closing>>,
+    ending: &'a std::sync::atomic::AtomicBool,
+    bound: Option<&'a Bound>,
+    alive: &'a tokio::sync::mpsc::Sender<()>,
+) -> impl Future<Output = Option<T>> + 'a
 where
     C: Future<Output = Option<T>>,
 {
-    let closing = match until_stopped(conn.as_mut(), stop).await {
-        Ok(handed) => return handed,
-        Err(closing) => closing,
-    };
-    ending.store(true, std::sync::atomic::Ordering::Relaxed);
-    // The server gone without a shutdown: close now.
-    let Some(closing) = closing else {
-        return tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
-    };
-    let until = |settled| closing.until(bound, settled);
-    let mut by = until(false);
-    loop {
-        match tokio::time::timeout_at(by, conn.as_mut()).await {
+    async move {
+        let closing = match until_stopped(conn.as_mut(), stop).await {
             Ok(handed) => return handed,
-            Err(_) => match until(true) {
-                later if later > by => by = later,
-                _ => {
-                    let _ = alive.send(()).await;
-                    return None;
+            Err(closing) => closing,
+        };
+        ending.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            // The server gone without a shutdown: close now.
+            let Some(closing) = closing else {
+                return tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
+            };
+            let until = |settled| closing.until(bound, settled);
+            let mut by = until(false);
+            loop {
+                match tokio::time::timeout_at(by, conn.as_mut()).await {
+                    Ok(handed) => return handed,
+                    Err(_) => match until(true) {
+                        later if later > by => by = later,
+                        _ => break,
+                    },
                 }
-            },
+            }
         }
+        let _ = alive.send(()).await;
+        None
     }
 }
 
