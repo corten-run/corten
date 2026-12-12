@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A draft runs only the fast checks; marking it ready runs the rest (CONTRIBUTING.md, Checks).
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
   workflow_dispatch:
     inputs:
@@ -33,6 +35,7 @@ permissions:
 
 jobs:
   scope:
+    if: "!(github.event_name == 'pull_request' && github.event.pull_request.draft)"
     # Only direct main pushes query the API. Reusable callers must still allow this permission.
     permissions:
       contents: read
