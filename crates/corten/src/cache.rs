@@ -457,8 +457,8 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
             (is_private, lines) = (true, 1);
         }
         header::Entry::Occupied(entry) => {
-            if let Some(typed) = typed
-                .filter(|typed| typed.no_store && entry.get() == PRIVATE_NO_STORE && entry.iter().nth(1).is_none())
+            if let Some(typed) =
+                typed.filter(|typed| typed.no_store && entry.get() == PRIVATE_NO_STORE && entry.iter().nth(1).is_none())
             {
                 settle_typed_no_store(res, seen, typed, drew_key, marked);
                 return;
