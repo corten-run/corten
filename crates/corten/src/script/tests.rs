@@ -619,15 +619,52 @@ mod handler_roots {
         assert_eq!(Plain {}.to_html(), r#"<div data-on='click:shared.run($t)'></div>"#);
     }
 
-    #[component]
-    fn Attribute() -> impl Render {
-        let scope = "value";
-        html! { <div data-on:x-y={scope} data-on:1={scope}></div> }
+    #[test]
+    fn attribute_suffixes_count_like_click() {
+        macro_rules! render {
+            ($($name:tt)+) => {{
+                #[component]
+                fn Attribute() -> impl Render {
+                    let scope = "value";
+                    html! { <div $($name)+ = {scope}></div> }
+                }
+                Attribute {}.to_html()
+            }};
+        }
+
+        let click = render!(data-on:click);
+        assert_eq!(click, r#"<div data-scope="attribute" data-on:click="value"></div>"#);
+        assert_eq!(render!(data-on:x-y), click.replace("click", "x-y"));
+        assert_eq!(render!(data-on:1), r#"<div data-on:1="value"></div>"#);
     }
 
     #[test]
-    fn an_attribute_suffix_is_not_a_handler() {
-        assert_eq!(Attribute {}.to_html(), r#"<div data-on:x-y="value" data-on:1="value"></div>"#);
+    fn a_macro_separator_before_a_handler_does_not_hide_its_scope() {
+        use super::shared;
+
+        macro_rules! control {
+            (($label:literal): $($attr:tt)+) => {
+                html! { <button type="button" $($attr)+>{$label}</button> }
+            };
+        }
+        macro_rules! render {
+            ($($on:tt)+) => {{
+                #[component]
+                fn Panel() -> impl Render {
+                    html! { <section>{control!(("Save"): $($on)+ = {shared::run(scope)})}</section> }
+                }
+                Panel {}.to_html()
+            }};
+        }
+
+        let click = render!(on:click);
+        assert_eq!(
+            click,
+            r#"<section data-scope="panel"><button type="button" data-on='click:shared.run($c)'>Save</button></section>"#
+        );
+        assert_eq!(render!(on:document:keydown), click.replace("click:", "document.keydown:"));
+        assert_eq!(render!(on:corten-x), click.replace("click:", "corten-x:"));
+        assert_eq!(render!(on:my-event), click.replace("click:", "my-event:"));
     }
 }
 
