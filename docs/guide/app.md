@@ -108,6 +108,9 @@ included: one past it is answered `431 Request Header Fields Too Large` as soon 
 the HTTP server, with no body and none of the app's headers, and the connection closes (a client
 still sending the rest may see it reset instead). With the limit raised above 64 KiB, a URL over
 64 KiB gets 414. A request has at most 100 headers whatever the size.
+At the byte limit the server parses the bounded prefix: a malformed header byte within it
+gets 400, while a still-unfinished header gets 431 even if a read already brought a bad byte
+past the limit. Neither refusal dispatches a request or keeps the connection open.
 <a id="connection-budget"></a>
 `App::max_connections(n)` caps how many connections are open across the listeners (none unless
 set, [design Choice 19](../design.md#choice-head-size)). A switched connection, a WebSocket after
