@@ -1912,6 +1912,8 @@ mod tests {
             (vec![r#"note="a, b", NO-TRANSFORM"#], false),
             (vec![r#"note="a"#, r#"NO-TRANSFORM, b""#], true),
             (vec![r#"note="a, NO-TRANSFORM, b""#], true),
+            (vec![r#"note="a"#, "No-Transform", r#"b", public"#], true),
+            (vec![r#"note="a"#, "No-Transform"], true),
             (vec![r#"note="escaped\", comma", nO-trAnsform"#], false),
             (vec![r#"note="mentions, no-transform", x-no-transform"#], true),
             (vec!["public, max-age=60"], true),
