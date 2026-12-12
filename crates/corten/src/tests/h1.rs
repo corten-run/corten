@@ -4228,7 +4228,7 @@ async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
 /// fits a first read, the next read is a first read again, as for a connection that never sent a
 /// long head.
 #[tokio::test]
-async fn a_read_buffer_raised_for_long_heads_is_given_up_after_a_short_one() {
+async fn the_read_room_after_a_long_head_lasts_while_the_heads_stay_long() {
     use crate::h1::{Inbox, FIRST};
     /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
     async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
