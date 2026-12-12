@@ -12,8 +12,12 @@ and mount directory; neither change opens private results or campaign state.
 
 Both record sources use request-context-aware Go HTTP clients with redirects
 disabled and a ten-second whole-response timeout. Each native JSON fetch uses
-one Go HTTP/1 connection: it dials under the same deadline, sends one GET
-without retrying, and closes the connection locally before responding. A
+one Go HTTP/1.1 connection and sends at most one GET. The source keeps up to
+1,000 idle connections, discarding connections that have been idle for four
+seconds at checkout. The active read owns the connection until the complete
+body is consumed and closed. Only HTTP/1.1 responses without `Connection: close`
+or trailers can return to the pool. Failed sends are never replayed; a timeout,
+cancellation before handoff or abandoned body closes the connection instead. A
 successful record needs exactly one typed JSON document and a complete body;
 a missing record or other upstream status needs a complete body too. A framing
 error or read timeout does not count as an ordinary 404. Invalid JSON and
@@ -37,11 +41,13 @@ go vet ./...
 ```
 
 The focused socket tests cover fixture/API reads, JSON methods and errors,
-headers/body stalls, caller disconnects, partial responses, and a lost upstream
-response that must not trigger another fetch. The terminal exchange controls
-check body bytes separately from the return of the owned socket's close, and
-check that a canceled dial returns before the handler responds. They are
-functional checks, not independent serialization-audit receipts or a load baseline.
+headers/body stalls, caller disconnects, partial responses, reuse and checkout
+expiry. They also verify that losing a reused connection after the source
+receives the GET, or failing to write any bytes to it, does not trigger another
+fetch. The terminal exchange controls distinguish returning a completed
+connection from closing a failed one, and check that a canceled dial returns
+before the handler responds. These are functional checks, not independent
+serialization-audit receipts or a load baseline.
 
 ## Marketplace request traces
 

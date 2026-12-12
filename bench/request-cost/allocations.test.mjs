@@ -1,7 +1,29 @@
 // node --test bench/request-cost/allocations.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { allocatorCalls, instructions } from "./allocations.mjs";
+import { allocatorCalls, instructions, requestedPerRequest, requestedSnapshot } from "./allocations.mjs";
+
+test("requested bytes use the same threads and the delta between two quiet dump boundaries", () => {
+  const before = [41, 531, 6, 79], after = [61, 861, 16, 129];
+  const row = { requests: 10, allocations: 20, serving: { allocations: 20 }, others: { allocations: 10 },
+    requestedBytes: [before, before, after, after] };
+  assert.equal(requestedPerRequest(row, false), 33);
+  assert.equal(requestedPerRequest({ ...row, allocations: 30 }, true), 38);
+  for (const [last, why] of [
+    [[61, 862, 16, 129], "bytes not a whole multiple"],
+    [[60, 861, 16, 129], "observer and profile call totals differ"],
+    [[61, 530, 16, 129], "counters went backwards"],
+  ]) assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, last, last] }, false), why);
+  assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, after, [62, 870, 16, 129]] }, false), "counters moved during a dump");
+  for (const cuts of [undefined, [null, null, null, null], [before, before, after], [before, before, [], []]]) {
+    assert.equal(requestedPerRequest({ ...row, requestedBytes: cuts }, false), "missing or invalid byte counters");
+  }
+  const snapshot = (...words) => requestedSnapshot(Buffer.from(new BigUint64Array(words.map(BigInt)).buffer));
+  assert.deepEqual(snapshot(7, 31, 2, 9, 0), [7, 31, 2, 9]);
+  assert.equal(snapshot(7, 31, 2, 9, 1), null);
+  assert.equal(snapshot(7, 2n ** 53n, 2, 9, 0), null);
+  assert.equal(snapshot(7, 31), null);
+});
 
 // The shape of a callgrind profile written with --compress-strings=no: a caller's object and
 // function, then for each function it calls the callee's object, its name, and the calls.

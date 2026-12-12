@@ -483,7 +483,7 @@ async fn find<S: Sync, T: Identify<S>>(parts: &Parts, state: &S) -> Result<T, Wh
         // An extractor of the app's own may have taken the signal away (#2205): the answer is
         // still the caller's, noted where the route's work runs, though no key is marked.
         if parts.extensions.get::<crate::layout::Asking>().is_none() {
-            crate::signal::saw_personal();
+            crate::signal::saw_personal(&parts.extensions);
         }
         if let Some(Found(found)) = parts.extensions.get::<Found<T>>() {
             return found.clone();

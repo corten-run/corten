@@ -49,9 +49,15 @@ Mixed pins the app to CPU 1, the upstream to CPUs 2–3, and the load generator
 to CPUs 4–7. Use a host with at least eight vCPUs. Marketplace runs as one
 complete group; the remote launcher does not take `--part`.
 
-SSH is polled every 30 seconds; a disconnection during polling does not stop
-the job. The host packs its results into one archive, which is copied back and
-unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
+After an unfinished status poll, the launcher waits 30 seconds before trying
+again. A 20-second timeout stops the direct SSH client, but a custom proxy
+helper can keep a pipe open and delay return. SSH and SCP do not reuse shared
+connections. After cloud-init the
+guest reloads SSH with keepalives so it can close connections whose clients
+stop responding. This applies to connections accepted after the reload, not
+to those already open during startup. A disconnection during polling does not
+stop the job. The host packs its results into one archive, which is copied
+back and unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
 A failed copy is retried once before cleanup.
 `remote.json` records the runner's exit code; Client Heavy's runner exits 2
 even on a pass, so read each group's own verifier for the verdict. A failure may leave only partial results or a

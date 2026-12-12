@@ -623,6 +623,368 @@ impl Default for Connections {
     }
 }
 
+/// Corten's HTTP/1 server and connection limits, without an [`App`]. It drives an infallible
+/// tower service on each connection. No application policy is added: the service owns origin
+/// checks, response security, cache policy, error handling, and any request deadline. The server
+/// enforces HTTP framing and checks the request target and authority without restricting which
+/// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
+/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`].
+///
+/// By default there is no connection cap, body-read limit, or request deadline. A slow client
+/// can occupy a connection or a service permit. Set [`Server::max_connections`] and enforce
+/// body limits and request deadlines in the service or a proxy. [`Server::header_timeout`]
+/// and [`Server::send_timeout`] cover admission and write progress, not body reads.
+///
+/// ```no_run
+/// use corten::{Server, http::{Request, Response}};
+/// use std::convert::Infallible;
+///
+/// # async fn example() -> std::io::Result<()> {
+/// let service = tower::service_fn(|_: Request| async {
+///     Ok::<_, Infallible>(Response::new("ok".into()))
+/// });
+/// Server::default()
+///     .serve_on(corten::listeners(3000).await?, service, corten::shutdown_signal())
+///     .await
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Server(Connections);
+
+impl Default for Server {
+    fn default() -> Self {
+        // No app deadline to extend a plain service's drain.
+        Self(Connections { drain: Drain { grace: GRACE, most: GRACE, each: false }, ..Connections::default() })
+    }
+}
+
+impl Server {
+    /// Bounds connection idle time from acceptance (including a handshake) or the previous
+    /// reply's flush: 30 seconds by default. Waiting for readiness uses the time left on that
+    /// same clock. At expiry a complete head that can dispatch is answered; a complete head
+    /// still waiting for readiness gets a `503` and a close. With no complete head the server
+    /// closes without a reply. `None` removes this bound. It is not a body-read timeout.
+    pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.0.header_timeout = timeout.into();
+        self
+    }
+
+    /// Bounds the wait for write progress: 60 seconds by default. See [`App::send_timeout`].
+    pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.0.send_timeout = timeout.into();
+        self
+    }
+
+    /// Bounds each request's head and chunked trailers, in bytes: 32 KiB by default.
+    /// See [`App::max_request_head`].
+    pub fn max_request_head(mut self, bytes: usize) -> Self {
+        assert!(bytes > 0, "corten: max_request_head is at least 1 byte");
+        self.0.head = bytes;
+        self
+    }
+
+    /// Caps open connections across listeners and workers, including handshakes.
+    /// See [`App::max_connections`].
+    pub fn max_connections(mut self, max: usize) -> Self {
+        assert!(max > 0, "corten: max_connections is at least 1");
+        self.0.max = Some(max);
+        self
+    }
+
+    /// How long in-progress connections may drain after shutdown begins: five seconds by default.
+    pub fn shutdown_grace(mut self, grace: Duration) -> Self {
+        self.0.drain = Drain { grace, most: grace, each: false };
+        self
+    }
+
+    /// On Linux use shared single-threaded workers; elsewhere stay on the calling runtime.
+    /// See [`App::per_core`] for connection affinity, fallbacks, and blocking work.
+    pub fn per_core(mut self) -> Self {
+        self.0.per_core = true;
+        self
+    }
+
+    /// Optionally flush each reply before starting the next pipelined request.
+    /// See [`App::strict_pipelining`].
+    pub fn strict_pipelining(mut self, enabled: bool) -> Self {
+        self.0.strict_pipelining = enabled;
+        self
+    }
+
+    /// Serve a service on supplied listeners until `stop` resolves, then drop the server's copies
+    /// of the listeners and drain accepted connections. A service clone belongs to one connection;
+    /// only a complete, valid request head waits for Tower readiness. Like `App`, it polls the
+    /// connection before observing shutdown, so it may answer a head arriving on the same wake.
+    /// A complete head dispatches if the service is ready on that poll; once shutdown is observed,
+    /// a still-pending head gets `503` and a close without dispatching. In-progress calls
+    /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
+    /// and sockets.
+    ///
+    /// A custom `stop` future does not trigger [`crate::draining`]; [`crate::shutdown_signal`]
+    /// does. Separately spawned work is not cancelled or waited for by `Server`; give it its own
+    /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
+    /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
+    ///
+    /// ```compile_fail
+    /// use corten::{Server, http::{Request, Response}};
+    /// let service = tower::service_fn(|_: Request| async {
+    ///     Err::<Response, _>(std::io::Error::other("failed"))
+    /// });
+    /// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
+    /// let _serve = Server::default().serve_on(listeners, service, std::future::pending());
+    /// ```
+    pub async fn serve_on<L, S>(self, listeners: Vec<L>, service: S, stop: impl Future<Output = ()>) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
+            + Clone
+            + Send
+            + 'static,
+    {
+        self.serve_wrapped_impl(listeners, plain, service, stop).await
+    }
+
+    /// Like [`Server::serve_on`], but takes sole ownership of the TCP sockets (for example,
+    /// [`listeners`]' sockets). On Linux shutdown also stops listening if a blocked per-core
+    /// worker still holds a copy. Do not use this with sockets another server or supervisor shares.
+    pub async fn serve_tcp<S>(
+        self,
+        listeners: Vec<tokio::net::TcpListener>,
+        service: S,
+        stop: impl Future<Output = ()>,
+    ) -> std::io::Result<()>
+    where
+        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
+            + Clone
+            + Send
+            + 'static,
+    {
+        if listeners.is_empty() {
+            return Err(no_listeners("Server::serve_tcp"));
+        }
+        #[cfg(target_os = "linux")]
+        if self.0.per_core {
+            self.run(listeners, plain, service, stop, prepare_owned_tcp).await;
+            return Ok(());
+        }
+        self.serve_on(listeners, service, stop).await
+    }
+
+    /// Like [`Server::serve_on`] with a handshake before HTTP, held to the same timeout and cap.
+    /// The IO must follow the flush and wakeup contract of [`serve_wrapped`].
+    pub async fn serve_wrapped<L, W, F, Io, E, S>(
+        self,
+        listeners: Vec<L>,
+        wrap: W,
+        service: S,
+        stop: impl Future<Output = ()>,
+    ) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<Io, E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
+            + Clone
+            + Send
+            + 'static,
+    {
+        self.serve_wrapped_impl(
+            listeners,
+            move |io| {
+                let step = wrap(io);
+                async move { step.await.map(|io| (io, ())) }
+            },
+            service,
+            stop,
+        )
+        .await
+    }
+
+    /// Like [`Server::serve_wrapped`], but supplies a value learned in the handshake to each
+    /// request as a [`crate::ConnectionInfo<T>`] extension.
+    pub async fn serve_wrapped_with<L, W, F, Io, E, T, S>(
+        self,
+        listeners: Vec<L>,
+        wrap: W,
+        service: S,
+        stop: impl Future<Output = ()>,
+    ) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, T), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        T: Clone + Send + Sync + 'static,
+        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
+            + Clone
+            + Send
+            + 'static,
+    {
+        self.serve_wrapped_impl(
+            listeners,
+            move |io| {
+                let step = wrap(io);
+                async move { step.await.map(|(io, info)| (io, crate::ConnectionInfo(info))) }
+            },
+            service,
+            stop,
+        )
+        .await
+    }
+
+    async fn serve_wrapped_impl<L, W, F, Io, E, D, S>(
+        self,
+        listeners: Vec<L>,
+        wrap: W,
+        service: S,
+        stop: impl Future<Output = ()>,
+    ) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+        S: HttpService,
+    {
+        if listeners.is_empty() {
+            return Err(no_listeners("Server"));
+        }
+        self.run(listeners, wrap, service, stop, prepare_supplied).await;
+        Ok(())
+    }
+
+    async fn run<L, W, F, Io, E, D, S>(
+        self,
+        listeners: Vec<L>,
+        wrap: W,
+        service: S,
+        stop: impl Future<Output = ()>,
+        prepare: PrepareWorkers<L>,
+    ) where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+        S: HttpService,
+    {
+        serve_service(listeners, wrap, Standalone(Some(service)), self.0, stop, prepare).await;
+    }
+}
+
+/// The same listener and connection path, with the service chosen before accepting connections.
+async fn serve_service<L, W, F, Io, E, D, S>(
+    listeners: Vec<L>,
+    wrap: W,
+    service: S,
+    connections: Connections,
+    stop: impl Future<Output = ()>,
+    prepare: PrepareWorkers<L>,
+) where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
+{
+    if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
+        // Keep the workers' join set and registration state out of the default serving future.
+        Box::pin(serve_per_core(listeners, wrap, service, connections, stop, |_| workers(), prepare)).await;
+    } else {
+        serve_router(listeners, wrap, service, connections, stop).await;
+    }
+}
+
+/// Only standalone connections can hold Tower capacity while waiting to admit a request.
+/// The socket can continue draining after it has dropped its service clone.
+#[derive(Clone)]
+struct Standalone<S>(Option<S>);
+
+type StandaloneAnswer = Result<Response, Infallible>;
+
+fn standalone_answer(answer: StandaloneAnswer) -> StandaloneAnswer {
+    use crate::response::IntoResponse;
+    answer.map(|answer| {
+        if answer.status() != http::StatusCode::SWITCHING_PROTOCOLS {
+            return answer;
+        }
+        // There is no switch to commit on a standalone connection, even after an offer.
+        cache::unshared(
+            (
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::CONNECTION, http::HeaderValue::from_static("close")), (header::CACHE_CONTROL, cache::PRIVATE_NO_STORE)],
+            )
+                .into_response(),
+        )
+    })
+}
+
+impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
+    type Response = Response;
+    type Error = Infallible;
+    type Future = futures_util::future::Map<S::Future, fn(StandaloneAnswer) -> StandaloneAnswer>;
+
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
+        self.0.as_mut().expect("a draining service is not polled").poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        use futures_util::FutureExt;
+        self.0.as_mut().expect("a draining service is not called").call(req).map(standalone_answer as fn(_) -> _)
+    }
+}
+
+fn no_listeners(entry: &str) -> std::io::Error {
+    std::io::Error::other(format!("corten::{entry}: no listeners to serve on"))
+}
+
+/// The transport makes one clone per accepted connection, with no boxed application future.
+pub(crate) trait HttpService:
+    tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static> + Clone + Send + 'static
+{
+}
+impl<S> HttpService for S where
+    S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static> + Clone + Send + 'static
+{
+}
+
+/// Select the readiness policy for the concrete connection service.
+pub(crate) trait TransportService: HttpService {
+    const MAY_WAIT: bool;
+    type Held: crate::h1::PendingHead;
+
+    fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
+}
+
+impl TransportService for Router {
+    const MAY_WAIT: bool = false;
+    type Held = ();
+}
+
+impl<S: HttpService> TransportService for Standalone<S> {
+    const MAY_WAIT: bool = true;
+    type Held = crate::h1::HeldHead;
+
+    #[cold]
+    fn abandon(&mut self, watch: Option<&crate::watch::Watch>) {
+        // The refusal writes and drains under the send and close limits, not the idle watch.
+        if let Some(watch) = watch {
+            watch.busy();
+        }
+        drop(self.0.take());
+    }
+}
+
 #[cfg(test)]
 #[path = "app_oracle.rs"]
 mod oracle;
@@ -713,7 +1075,8 @@ impl<M: Middleware> App<M> {
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;
-    /// [`crate::upgrade::on`] takes the future for the admitted socket.
+    /// [`crate::upgrade::tunnel`] accepts the tunnel and registers its work. Only a `2xx`
+    /// carrying that acceptance opens a tunnel; any other becomes a closing `501`.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
         H: Fn(Request) -> F + Send + Sync + 'static,
@@ -1257,7 +1620,9 @@ impl<M: Middleware> App<M> {
     /// which reads answers as they come reaches; with [`App::header_timeout`] also `None`, the
     /// clock and its per-request work are gone. The send timeout also bounds
     /// a quiet wait for the handler or response body after a clean read-side EOF (a client
-    /// that closed its sending side) or after the server reaches its discard limit on an
+    /// that closed its sending side, or one that closed its socket where no reset to the
+    /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
+    /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
     /// abandoned upload. A started live feed subscription is cut on EOF once its producer
     /// waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
     /// start the timer. When
@@ -1320,9 +1685,10 @@ impl<M: Middleware> App<M> {
     /// this setting, and off Linux, connections run on the runtime that called [`serve`].
     ///
     /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers accept from the same
-    /// sockets, including a single HTTPS listener. If workers cannot start, Corten warns and
-    /// serves on the calling runtime. If only the listening socket cannot be duplicated or
-    /// registered, workers take turns accepting instead. Router, kept answers, connection
+    /// sockets, including a single HTTPS listener. A worker yields after at most eight consecutive
+    /// accepts without waiting, giving its connection tasks a chance to run. If workers cannot
+    /// start, Corten warns and serves on the calling runtime. If only the listening socket cannot
+    /// be duplicated or registered, workers take turns accepting instead. Router, kept answers, connection
     /// cap, timeouts and shutdown are still one server's. App tasks stay on the caller's
     /// runtime. `tokio::spawn` in a handler stays on its worker and can outlive `serve`.
     /// Shutdown or dropping the serving future stops the TCP sockets [`serve`] opened, even
@@ -1351,7 +1717,9 @@ impl<M: Middleware> App<M> {
     /// Without strict ordering, handlers in a pipeline can run before earlier answers flush,
     /// even for a client that reads nothing. Strict ordering is not a limit on how much work a
     /// client can request. Even a single complete request can run after the client's clean TCP
-    /// half-close (FIN). Bound costly or state-changing work per client or by concurrency.
+    /// half-close (FIN), and a client that closed its socket is seen only by a reset (on Linux,
+    /// the one an interim `100` draws). Bound costly or state-changing work per client or by
+    /// concurrency.
     /// A successful flush does not mean the client read the answer. This is not a guarantee
     /// that a retried request runs only once.
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {
@@ -1360,8 +1728,9 @@ impl<M: Middleware> App<M> {
     }
 
     /// A tower layer around the whole app, outside the router and every stage of
-    /// [`crate::middleware`], for what must see the raw request first: a cap on body size, a limit
-    /// per address, a trace span. It sees the request before its route is matched (so with no
+    /// [`crate::middleware`], for what must see the raw request first: a cap on body size or a
+    /// trace span. Use [`App::middleware`] for a limit that reads [`crate::ClientIp`], which needs
+    /// the app's trusted proxy settings. A layer sees the request before its route is matched (so with no
     /// [`crate::middleware::MatchedPath`]), and the route's answer with its body: the router
     /// empties a `HEAD`'s body after every layer, keeping its length, and the server writes any
     /// other answer's `Content-Length` from the body it is handed, so a layer may change the
@@ -1654,8 +2023,10 @@ impl<M: Middleware> App<M> {
         if self.error_page.is_none() && assets.as_ref().is_some_and(|assets| assets.styled()) {
             no_error_page();
         }
+        let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
         let error_page = self.error_page.unwrap_or_else(|| error_page_fn(default_error_page, ()));
         let mut shared = Shared::new(error_page, assets, head);
+        shared.error_page_language = error_page_language;
         shared.finishing = self.finishing.clone();
         shared.offline = offline;
         shared.locales = self.locales;
@@ -1827,9 +2198,10 @@ pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
 /// `port` when `PORT` is not set (`serve` passes 3000). For an app that serves HTTPS on them
 /// ([`serve_wrapped`]), or whose own default port is not 3000
 /// (`corten::serve_on(corten::listeners(8320).await?, app)`, with no `PORT` to set from the
-/// program). Each asks the system to hold 511 connections it has finished and the app not yet
-/// accepted, where `TcpListener::bind` asks for 128. The system may hold fewer: Linux caps it at
-/// `net.core.somaxconn`, macOS at `kern.ipc.somaxconn` (128 by default), and Windows 11 held 200.
+/// program). Each asks the system to queue 1,024 connections that have finished their TCP
+/// handshake but have not been accepted, where `TcpListener::bind` asks for 128. The system may
+/// hold fewer: Linux caps it at `net.core.somaxconn`, and macOS at `kern.ipc.somaxconn` (128 by
+/// default). Windows 11 held 200 in an earlier loopback test that asked for 511.
 pub async fn listeners(port: u16) -> std::io::Result<Vec<tokio::net::TcpListener>> {
     let host = std::env::var("HOST").ok();
     let port: u16 = match std::env::var("PORT") {
@@ -1998,12 +2370,8 @@ where
         let _ = stopped.set(tokio::time::Instant::now());
         running.stop();
     };
-    if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
-        // Keep the workers' join set and registration state out of the default serving future.
-        Box::pin(serve_per_core(listeners, wrap, router, connections, stop, |_| workers(), prepare)).await;
-    } else {
-        serve_router(listeners, wrap, router, connections, stop).await;
-    }
+    // App's router already validates the target alongside its policy, and is always ready.
+    serve_service(listeners, wrap, router, connections, stop, prepare).await;
     let began = *stopped.get().expect("serving ends only after shutdown begins");
     running.finish(began + grace, grace).await;
     finishing.wait(began + grace, grace).await;
@@ -2047,20 +2415,11 @@ pub(crate) async fn bind(host: Option<&str>, port: u16) -> std::io::Result<Vec<t
     }
 }
 
-/// How many connections the kernel holds finished (handshake done) for the server to accept.
-/// `TcpListener::bind` asks for 128 (mio's, the standard library's number), which overflows when
-/// clients connect faster than the server accepts them: with 1,024 k6 clients starting at once
-/// against a page on one CPU (Docker Desktop's Linux 6.18 VM, 2026-11-08), the kernel counted 142
-/// and 485 listen-queue overflows (two runs) and the slowest connect took 1.27 and 2.08 s (a SYN
-/// resent after about a second, and the load generator's own delay); with 511, none and 0.28 and
-/// 0.24 s (4096 overflowed none either). 511 is Node's default and nginx's on Linux
-/// (`docs/design.md#choice-listen-backlog`). The system caps it: Linux at
-/// `net.core.somaxconn` (4096 since 5.4, 128 before), macOS at `kern.ipc.somaxconn` (128 by
-/// default), Windows 11 at 200 (one run on loopback), where a connection past it is refused. Past
-/// [`App::max_connections`] connections wait in this queue for as long as the cap holds, each with
-/// what it has sent so far in kernel memory (reasoned, not measured), so the queue is kept no
-/// deeper than the burst needs.
-const BACKLOG: u32 = 511;
+/// Requested kernel queue depth for completed TCP handshakes waiting to be accepted.
+/// 1,024 was the smallest tested depth that avoided retransmits in a 1,024-client burst on
+/// Linux. A deeper queue can use more kernel memory when [`App::max_connections`] holds off
+/// accepts (`docs/design.md#choice-listen-backlog`).
+const BACKLOG: u32 = 1024;
 
 /// A listener on `addr` with [`BACKLOG`], otherwise as `TcpListener::bind` makes it
 /// (`SO_REUSEADDR` on Unix, so a restarted server binds a port its last connections still hold
@@ -2075,10 +2434,10 @@ fn listen(addr: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpListener
 
 /// Serves `router` on every listener, each connection after its step `wrap`, until `stop`
 /// resolves, then lets each finish its requests for as long as `connections.drain` gives it.
-pub(crate) async fn serve_router<L, W, F, Io, E, D>(
+pub(crate) async fn serve_router<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
-    router: Router,
+    service: S,
     connections: Connections,
     stop: impl Future<Output = ()>,
 ) where
@@ -2088,15 +2447,17 @@ pub(crate) async fn serve_router<L, W, F, Io, E, D>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
 {
     let limits = connections.limits(crate::h1::has_clock);
-    serve_on_caller(listeners, wrap, router, connections.drain, stop, limits).await;
+    serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
 }
 
-async fn serve_on_caller<L, W, F, Io, E, D>(
+async fn serve_on_caller<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
-    router: Router,
+    service: S,
     drain: Drain,
     stop: impl Future<Output = ()>,
     held: Held,
@@ -2107,13 +2468,16 @@ async fn serve_on_caller<L, W, F, Io, E, D>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
 {
     use futures_util::future::{join, join_all};
     // When shutdown begins: when it began, and how long connections may go on from then.
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
-    let servers =
-        listeners.into_iter().map(|listener| serve_listener(listener, wrap.clone(), router.clone(), held.clone(), watch.clone()));
+    let servers = listeners
+        .into_iter()
+        .map(|listener| serve_listener(listener, wrap.clone(), service.clone(), held.clone(), watch.clone(), false));
     let stopping = async {
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
@@ -2142,10 +2506,10 @@ impl Connections {
 }
 
 /// The alternate serving future: only a server opting in creates it or polls its join set.
-pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
+pub(crate) async fn serve_per_core<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
-    router: Router,
+    service: S,
     connections: Connections,
     stop: impl Future<Output = ()>,
     workers: impl FnOnce(Option<&crate::watch::Clock>) -> std::io::Result<Arc<[tokio::runtime::Handle]>>,
@@ -2157,23 +2521,25 @@ pub(crate) async fn serve_per_core<L, W, F, Io, E, D>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
 {
     // Reserve the header/send clock before optional workers can use the last thread slot.
     let mut limits = connections.limits(|| true);
     match workers(limits.clock.as_deref()) {
-        Ok(workers) => serve_workers(listeners, wrap, router, connections.drain, stop, (&workers, prepare), limits).await,
+        Ok(workers) => serve_workers(listeners, wrap, service, connections.drain, stop, (&workers, prepare), limits).await,
         Err(error) => {
             tracing::warn!(%error, "corten: could not start per-core workers; serving on the calling runtime instead");
             limits.http.clock = crate::h1::has_clock();
-            serve_on_caller(listeners, wrap, router, connections.drain, stop, limits).await;
+            serve_on_caller(listeners, wrap, service, connections.drain, stop, limits).await;
         }
     }
 }
 
-async fn serve_workers<L, W, F, Io, E, D>(
+async fn serve_workers<L, W, F, Io, E, D, S>(
     listeners: Vec<L>,
     wrap: W,
-    router: Router,
+    service: S,
     drain: Drain,
     stop: impl Future<Output = ()>,
     (workers, prepare): (&[tokio::runtime::Handle], PrepareWorkers<L>),
@@ -2185,6 +2551,8 @@ async fn serve_workers<L, W, F, Io, E, D>(
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
 {
     let (stopped, watch) = tokio::sync::watch::channel(None);
     let wrap = Arc::new(wrap);
@@ -2192,8 +2560,8 @@ async fn serve_workers<L, W, F, Io, E, D>(
     let mut loops = tokio::task::JoinSet::new();
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
     for (listener, worker) in ready.into_iter().zip(workers) {
-        let (wrap, router, held, watch) = (wrap.clone(), router.clone(), held.clone(), watch.clone());
-        loops.spawn_on(async move { serve_listener(listener, wrap, router, held, watch).await }, worker);
+        let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
+        loops.spawn_on(async move { serve_listener(listener, wrap, service, held, watch, true).await }, worker);
     }
     let stopping = async {
         stop.await;
@@ -2652,6 +3020,8 @@ impl std::task::Wake for Heard {
     }
 }
 
+const ACCEPTS_PER_TURN: usize = 8;
+
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
 /// the time it gives that connection, closes those still open then, and returns once all have
@@ -2659,12 +3029,13 @@ impl std::task::Wake for Heard {
 /// HTTP, then `http` (its limits) serves it. With `held.clock`, a connection waits for a
 /// request's head (the step included) only as long as it allows, and with `held.open`, a
 /// connection is accepted only once one of its permits is free.
-async fn serve_listener<L, W, F, Io, E, D>(
+async fn serve_listener<L, W, F, Io, E, D, S>(
     mut listener: L,
     wrap: Arc<W>,
-    router: Router,
+    service: S,
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    per_core: bool,
 ) -> usize
 where
     L: Listener,
@@ -2673,24 +3044,51 @@ where
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
+    S: TransportService,
+    Connection<S>: NativeService,
 {
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    let mut accepts = 0;
     loop {
-        let permit = match &held.open {
-            None => None,
-            Some(open) => tokio::select! {
-                permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
-                _ = stop.wait_for(Option::is_some) => break,
-            },
+        let next = async {
+            let permit = match &held.open {
+                None => None,
+                Some(open) => tokio::select! {
+                    permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
+                    _ = stop.wait_for(Option::is_some) => return None,
+                },
+            };
+            tokio::select! {
+                // `serve` can stop the listening socket as soon as it sends this notification.
+                biased;
+                _ = stop.wait_for(Option::is_some) => None,
+                accepted = listener.accept() => Some((permit, accepted)),
+            }
         };
-        let (io, addr) = tokio::select! {
-            // `serve` can stop the listening socket as soon as it sends this notification.
-            biased;
-            _ = stop.wait_for(Option::is_some) => break,
-            accepted = listener.accept() => accepted,
+        let next = if per_core {
+            // Leave the worker to its connection tasks before taking more ready accepts.
+            if accepts == ACCEPTS_PER_TURN {
+                tokio::task::yield_now().await;
+                accepts = 0;
+            }
+            let mut next = std::pin::pin!(next);
+            let accepted = std::future::poll_fn(|cx| {
+                let ready = next.as_mut().poll(cx);
+                // A wait for a connection permit, accept turn or socket already yields.
+                if ready.is_pending() {
+                    accepts = 0;
+                }
+                ready
+            })
+            .await;
+            accepts += 1;
+            accepted
+        } else {
+            next.await
         };
+        let Some((permit, (io, addr))) = next else { break };
         let addr: &dyn std::any::Any = &addr;
         let peer = match addr.downcast_ref::<std::net::SocketAddr>() {
             Some(addr) => Peer::Ip(addr.ip()),
@@ -2703,12 +3101,12 @@ where
         let (alive, stop, wrap) = (alive.clone(), stop.clone(), wrap.clone());
         #[cfg(test)]
         if held.reference {
-            let connection = Connection { router: router.clone(), peer, watch: watch.clone(), bound: bound.clone() };
+            let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
             oracle::spawn(wrap, io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, bound, permit, alive, stop, tunnels: held.tunnels };
-        task.spawn(wrap, io, router.clone(), peer);
+        task.spawn(wrap, io, service.clone(), peer);
     }
     drop(listener);
     drop(alive);
@@ -2737,24 +3135,28 @@ impl OwnConnection {
     // The task belongs to the accepted stream, not the listener. Both accept loops use the
     // same task and poll function; the wrapping step is constructed inside the task.
     #[inline(always)] // Move the step into the task without copying it across a call boundary.
-    fn spawn<W, Raw, F, Io, E, D>(self, wrap: Arc<W>, io: Raw, router: Router, peer: Peer)
+    fn spawn<W, Raw, F, Io, E, D, S>(self, wrap: Arc<W>, io: Raw, service: S, peer: Peer)
     where
         Raw: Send + 'static,
         W: Fn(Raw) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(Io, D), E>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
+        S: TransportService,
+        Connection<S>: NativeService,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, router, peer)));
+        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, service, peer)));
     }
 
     /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
     /// end, under the listener's clock, cap and shutdown.
-    fn serve<S, Io, D>(self, step: S, router: Router, peer: Peer) -> impl Future<Output = ()>
+    fn serve<F, Io, D, S>(self, step: F, service: S, peer: Peer) -> impl Future<Output = ()>
     where
-        S: Future<Output = Option<(Io, D)>> + Send + 'static,
+        F: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
+        S: TransportService,
+        Connection<S>: NativeService,
     {
         let OwnConnection { http, watch, bound, permit, alive, mut stop, tunnels } = self;
         async move {
@@ -2776,13 +3178,20 @@ impl OwnConnection {
             };
             // The connection is told that shutdown began by `ending`, and polled again.
             let ending = std::sync::atomic::AtomicBool::new(false);
-            let connection = Connection { router, peer, watch: watch.clone(), bound: bound.clone() };
+            let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
             let switched = 'own: {
-                let mut conn =
-                    std::pin::pin!(crate::h1::serve(io, data.service(connection), http, send_timeout, tunnels, &ending));
-                let closing = match until_stopped(conn.as_mut(), &mut stop).await {
+                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
+                    io,
+                    data.service(connection),
+                    http,
+                    send_timeout,
+                    tunnels,
+                    &ending,
+                ));
+                let stopped = until_stopped(conn.as_mut(), &mut stop).await;
+                let closing = match stopped {
                     Ok(handed) => break 'own handed,
                     Err(closing) => closing,
                 };
@@ -2844,13 +3253,12 @@ async fn until_stopped<C: Future>(
     .await
 }
 
-/// One connection's service: the router, each of whose requests runs with the connection's
-/// peer at hand for [`ClientIp`](crate::ClientIp). Not a request extension: `http`'s extensions
-/// box each value, and one more cost every request 497 instructions whether anything read it or
-/// not; this costs 44 (callgrind, keep-alive requests over TCP).
+/// The service with its connection's peer at hand for [`ClientIp`](crate::ClientIp). Not a
+/// request extension: `http`'s extensions box each value, and one more cost every request 497
+/// instructions whether anything read it or not; this costs 44 (callgrind, keep-alive over TCP).
 #[derive(Clone)]
-pub(crate) struct Connection {
-    router: Router,
+pub(crate) struct Connection<S> {
+    service: S,
     peer: Peer,
     /// For [`App::header_timeout`] and [`App::send_timeout`].
     watch: Option<Arc<crate::watch::Watch>>,
@@ -2858,72 +3266,83 @@ pub(crate) struct Connection {
     bound: Option<Arc<Bound>>,
 }
 
-/// Selects the service once, after the step. Only the connection with metadata adds an extension.
-pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
-    type Service: tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future = OwnAnswer>
-        + Clone
-        + Send
-        + 'static;
+/// A service of the native HTTP driver, with its readiness policy and on-wire answer.
+pub(crate) trait NativeService:
+    tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future: Send>
+    + crate::h1::Readiness<Self>
+    + Sized
+    + Send
+    + 'static
+{
+}
 
-    fn service(self, connection: Connection) -> Self::Service;
+impl<C> NativeService for C where
+    C: tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future: Send>
+        + crate::h1::Readiness<C>
+        + Send
+        + 'static
+{
+}
+
+/// Select the metadata wrapper once at connection setup. A step with no data needs none.
+pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
+    type Service<C: NativeService>: NativeService;
+
+    fn service<C: NativeService>(self, connection: C) -> Self::Service<C>;
+
     #[cfg(test)]
-    fn reference_answer(service: Self::Service, req: hyper::Request<hyper::body::Incoming>, tunnels: bool)
-        -> oracle::HyperAnswer;
+    fn insert(&self, extensions: &mut http::Extensions);
 }
 
 impl ConnectionData for () {
-    type Service = Connection;
+    type Service<C: NativeService> = C;
 
-    fn service(self, connection: Connection) -> Connection {
+    fn service<C: NativeService>(self, connection: C) -> C {
         connection
     }
 
     #[cfg(test)]
-    fn reference_answer(
-        connection: Connection,
-        req: hyper::Request<hyper::body::Incoming>,
-        tunnels: bool,
-    ) -> oracle::HyperAnswer {
-        connection.hyper_answer(req, tunnels)
-    }
+    fn insert(&self, _: &mut http::Extensions) {}
 }
 
 impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<T> {
-    type Service = Informed<T>;
+    type Service<C: NativeService> = Informed<C, T>;
 
-    fn service(self, connection: Connection) -> Informed<T> {
+    fn service<C: NativeService>(self, connection: C) -> Self::Service<C> {
         Informed { connection, info: self }
     }
 
     #[cfg(test)]
-    fn reference_answer(
-        service: Informed<T>,
-        mut req: hyper::Request<hyper::body::Incoming>,
-        tunnels: bool,
-    ) -> oracle::HyperAnswer {
-        req.extensions_mut().insert(service.info.clone());
-        service.connection.hyper_answer(req, tunnels)
+    fn insert(&self, extensions: &mut http::Extensions) {
+        extensions.insert(self.clone());
     }
 }
 
-/// Only the metadata entry point wraps the ordinary service and inserts an extension.
-#[derive(Clone)]
-pub(crate) struct Informed<T> {
-    connection: Connection,
+pub(crate) struct Informed<C, T> {
+    connection: C,
     info: crate::ConnectionInfo<T>,
 }
 
-/// The future that gives the connection its response and keeps the header timeout busy until it
-/// is written.
-pub(crate) type OwnAnswer = crate::watch::Answer<crate::client::WithPeer<<Router as tower_service::Service<Request>>::Future>>;
+impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
+    const MAY_WAIT: bool = C::MAY_WAIT;
+    type Held = C::Held;
 
-impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<T> {
-    type Response = http::Response<crate::watch::Answered>;
-    type Error = Infallible;
-    type Future = OwnAnswer;
+    fn watch(service: &Self) -> Option<&crate::watch::Watch> {
+        C::watch(&service.connection)
+    }
+
+    fn abandon(service: &mut Self) {
+        C::abandon(&mut service.connection);
+    }
+}
+
+impl<C: NativeService, T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Informed<C, T> {
+    type Response = C::Response;
+    type Error = C::Error;
+    type Future = C::Future;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<Request>::poll_ready(&mut self.connection, cx)
+        self.connection.poll_ready(cx)
     }
 
     fn call(&mut self, mut req: Request) -> Self::Future {
@@ -2932,27 +3351,72 @@ impl<T: Clone + Send + Sync + 'static> tower_service::Service<Request> for Infor
     }
 }
 
-impl tower_service::Service<Request> for Connection {
-    type Response = http::Response<crate::watch::Answered>;
-    type Error = std::convert::Infallible;
-    type Future = OwnAnswer;
+impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
+    const MAY_WAIT: bool = S::MAY_WAIT;
+    type Held = S::Held;
 
-    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
-        tower_service::Service::<Request>::poll_ready(&mut self.router, cx)
+    fn watch(service: &Self) -> Option<&crate::watch::Watch> {
+        service.watch.as_deref()
     }
 
-    fn call(&mut self, mut req: Request) -> Self::Future {
+    fn abandon(service: &mut Self) {
+        service.service.abandon(service.watch.as_deref());
+    }
+}
+
+type OwnAnswer<F> = crate::watch::Answer<crate::client::WithPeer<F>>;
+type AnswerWatch = Option<(Arc<crate::watch::Watch>, u64)>;
+
+impl<S> Connection<S> {
+    #[inline(always)]
+    fn begin(&self, req: &mut Request) -> (AnswerWatch, bool) {
         // Only the wire reader knows when HTTP/1.1 arrived without a `Host` line.
-        crate::security::mark_unnamed(&mut req);
+        crate::security::mark_unnamed(req);
         let watch = self.watch.as_ref().map(|watch| (watch.clone(), watch.busy()));
         // A successful CONNECT ends HTTP; the connection checks the handoff before writing it.
         let connect = req.method() == http::Method::CONNECT;
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = tower_service::Service::<Request>::call(&mut self.router, req);
+        (watch, connect)
+    }
+
+    #[inline(always)]
+    fn answer<F>(&self, call: F, watch: AnswerWatch, connect: bool) -> OwnAnswer<F> {
         let inner = crate::client::WithPeer::new(self.peer, self.bound.clone(), call);
         crate::watch::Answer { inner, watch, connect }
+    }
+}
+
+impl tower_service::Service<Request> for Connection<Router> {
+    type Response = http::Response<crate::watch::Answered>;
+    type Error = Infallible;
+    type Future = OwnAnswer<crate::router::RouterFuture>;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, mut req: Request) -> Self::Future {
+        let (watch, connect) = self.begin(&mut req);
+        // A concrete call hands the request to the router in place.
+        self.answer(self.service.answer(req), watch, connect)
+    }
+}
+
+impl<S: HttpService> tower_service::Service<Request> for Connection<Standalone<S>> {
+    type Response = http::Response<crate::watch::Answered>;
+    type Error = Infallible;
+    type Future = OwnAnswer<<Standalone<S> as tower_service::Service<Request>>::Future>;
+
+    fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+        self.service.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut req: Request) -> Self::Future {
+        let (watch, connect) = self.begin(&mut req);
+        let call = self.service.call(req);
+        self.answer(call, watch, connect)
     }
 }
 
@@ -3176,50 +3640,49 @@ impl NotPages {
 
 /// The app's stages for the routes of one scope, given to each of their entries; with none, for
 /// a request that finds its scope by its path ([`Scopes::at`]).
-struct At<S> {
+struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
 }
 
-/// A scope with no response reader after its JSON handler. Only the private native service
+/// A scope and answer type with no response reader after the handler. Only the private native service
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct JsonFields(Arc<CompiledJson>);
+pub(crate) struct ReadFields(Arc<CompiledRead>);
 
-struct CompiledJson {
+struct CompiledRead {
     encoded: Box<[u8]>,
     headers: http::HeaderMap,
 }
 
 /// Private output of a matched read. The parsed map stays in an HTTP message throughout.
 #[doc(hidden)]
-pub struct JsonOutput(Response<JsonFields>);
+pub struct ReadOutput(Response<ReadFields>);
 
-impl JsonOutput {
+impl ReadOutput {
     #[inline(never)]
-    fn prepare(req: &mut Request, fields: JsonFields) -> Self {
+    fn prepare(req: &mut Request, fields: ReadFields) -> Self {
         let mut output = Self(Response::new(fields));
         std::mem::swap(req.headers_mut(), output.0.headers_mut());
         output.0.headers_mut().clear();
         output
     }
 
-    #[cfg(feature = "json")]
-    pub(crate) fn finish(self, bytes: bytes::Bytes) -> Response {
-        self.0.map(|fields| crate::http::Body::planned_json(bytes, fields))
+    pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_read(bytes.into(), fields))
     }
 }
 
-impl JsonFields {
-    fn new(lines: &crate::security::Lines) -> Option<Self> {
+impl ReadFields {
+    fn new(lines: &crate::security::Lines, content_type: &'static str) -> Option<Self> {
         let mut fields = http::HeaderMap::new();
-        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::api::JSON));
+        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(content_type));
         for (name, value) in lines.iter() {
             fields.append(name.clone(), value.clone());
         }
         #[cfg(feature = "compress")]
-        if crate::compress::varies(crate::api::JSON, &fields) {
+        if crate::compress::varies(content_type, &fields) {
             crate::compress::vary(&mut fields);
         }
         let mut bytes = Vec::new();
@@ -3243,7 +3706,7 @@ impl JsonFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        Some(Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })))
+        Some(Self(Arc::new(CompiledRead { encoded: bytes.into(), headers: fields })))
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -3258,32 +3721,63 @@ impl JsonFields {
     }
 }
 
-pub(crate) struct JsonRead {
-    fields: JsonFields,
+/// The read plans offered to the methods in one scope, used only at startup.
+#[derive(Clone)]
+pub(crate) struct ReadPlans {
+    #[cfg(feature = "json")]
+    json: Arc<PlannedRead>,
+    text: Arc<PlannedRead>,
+    pub(crate) stages: Arc<dyn crate::router::Stages>,
+}
+
+impl ReadPlans {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Self> {
+        let mount = scope.mount.as_ref()?;
+        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
+            return None;
+        }
+        let plan = |content_type| PlannedRead::new(layer, scope, content_type);
+        Some(Self {
+            #[cfg(feature = "json")]
+            json: plan(crate::api::JSON)?,
+            text: plan(crate::response::TEXT)?,
+            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()) }),
+        })
+    }
+
+    pub(crate) fn for_answer(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedRead>> {
+        use crate::answer::sealed::Read;
+        match kind {
+            Read::Ordinary => None,
+            #[cfg(feature = "json")]
+            Read::Json => Some(&self.json),
+            Read::Text => Some(&self.text),
+        }
+    }
+}
+
+pub(crate) struct PlannedRead {
+    fields: ReadFields,
     host: crate::security::HostCheck,
     bounds: bool,
     scope: Arc<Scope>,
     failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
 }
 
-impl JsonRead {
-    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
-        let mount = scope.mount.as_ref()?;
-        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
-            return None;
-        }
-        let fields = JsonFields::new(&scope.lines)?;
+impl PlannedRead {
+    fn new<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, content_type: &'static str) -> Option<Arc<Self>> {
+        let fields = ReadFields::new(&scope.lines, content_type)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res| {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
-                    let mut res = crate::api::json_failure(res, false, shape).await;
+                    let mut res = crate::api::json_failure(res, false, shape);
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
-                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None).await;
+                    let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None);
                     res
                 }) as crate::router::Answering
             })
@@ -3345,7 +3839,7 @@ impl JsonRead {
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Request,
-        handler: impl FnOnce(Request, JsonOutput) -> F,
+        handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
         if self.bounds {
@@ -3355,14 +3849,21 @@ impl JsonRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
-        let output = JsonOutput::prepare(&mut req, self.fields.clone());
+        let output = ReadOutput::prepare(&mut req, self.fields.clone());
+        let target = page::RequestTarget::of(&req);
         let mut held = Some(req);
-        let res =
-            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
-                .await;
+        let res = page::run(
+            Inbound(&mut held),
+            |req| page::within(move || handler(req.take(), output), deadline),
+            deadline,
+            None,
+            &target,
+        )
+        .await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
+        debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
         res
     }
 }
@@ -3402,26 +3903,43 @@ const _: fn() = || {
 /// The stages around each staged route, as the router runs them: one boxed future per request,
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
-impl<S: Steps> crate::router::Stages for At<S> {
+impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        let route = if PLANNED {
+            // Another field may offer a coding. Negotiate it once for both paths.
+            #[cfg(feature = "compress")]
+            if req.headers().len() != 1 {
+                return self.offered(req, route);
+            }
+            match route.planned(&req, false) {
+                Ok(answer) => return answer(req),
+                // Use this same stage Arc on a declined read, not a second Arc around it.
+                Err(ordinary) => ordinary.unwrap_or(route),
+            }
+        } else {
+            route
+        };
         #[cfg(feature = "compress")]
         return self.answer(req, route, crate::compress::negotiate);
         #[cfg(not(feature = "compress"))]
         self.answer(req, route)
     }
-
-    #[cfg(feature = "compress")]
-    fn run_with_coding(
-        self: Arc<Self>,
-        req: Request,
-        route: &Route,
-        coding: crate::compress::Accepts,
-    ) -> crate::router::Answering {
-        self.answer(req, route, move |_| coding)
-    }
 }
 
-impl<S: Steps> At<S> {
+impl<S: Steps, const PLANNED: bool> At<S, PLANNED> {
+    /// A supported coding declines the plan before any other field is read, and the
+    /// ordinary stages reuse the offer instead of negotiating it again.
+    #[cfg(feature = "compress")]
+    fn offered(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        let coding = crate::compress::negotiate(req.headers());
+        match route.planned(&req, coding.any()) {
+            Ok(answer) => answer(req),
+            Err(ordinary) => self.answer(req, ordinary.unwrap_or(route), move |_| coding),
+        }
+    }
+
+    // Inline at each caller so an ordinary request is not moved through another frame.
+    #[inline(always)]
     fn answer(
         self: Arc<Self>,
         req: Request,
@@ -3444,9 +3962,9 @@ impl<S: Steps> At<S> {
                 asset,
                 #[cfg(feature = "compress")]
                 given,
-            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            } = self.layer.secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
-            let res = crate::compress::finish(res, coding, asset, given).await;
+            let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
             let res = {
                 let mut res = res;
@@ -3465,21 +3983,21 @@ impl<S: Steps> At<S> {
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
+        Arc::new(At::<S, false> { layer: layer.clone(), scope: scope.cloned() })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
     let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope)), direct.then(|| JsonRead::for_scope(&layer, scope)).flatten()))
+        .map(|scope| (scope, at(Some(scope)), direct.then(|| ReadPlans::for_scope(&layer, scope)).flatten()))
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));
     Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
-        let plan = plan.as_ref().filter(|p| p.scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
+        let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
         Some((stages.clone(), plan.cloned()))
     })
 }
@@ -3619,7 +4137,14 @@ impl Secured {
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
+    // Keep one security future per stage dispatcher so each can inline its only call.
+    async fn secure<const PLANNED: bool>(
+        &self,
+        mut pending: Inbound<'_>,
+        route: Route,
+        accepts_coding: bool,
+        scope: Option<&Scope>,
+    ) -> Secured {
         let req = pending.get();
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -3655,22 +4180,21 @@ impl<S: Steps> Layer<S> {
                 return Secured::early(res);
             }
         }
-        let mut page = RequestPage::read(req, mount.is_none());
+        // A page's nonce is made only if its HTML asks for one; an API route never has one.
+        let mut page = RequestPage::read(req, mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads)));
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
-        // A page's nonce is made only if its HTML asks for one; an API route never has one.
-        let nonce = mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads));
         if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
-                    let refused = crate::api::json_failure(refused, false, mount.errors.as_ref()).await;
+                    let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
                     let vary = refused.headers().contains_key(header::VARY);
                     (refused, vary)
                 }
                 None if page.refusal_wants_html(headers) => {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
-                    let asked = Asked::new(req, &self.shared, &mut page, nonce.as_ref(), &watch.0);
+                    let asked = Asked::new(req, &self.shared, &mut page, &watch.0);
                     let mut page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
                     // This refusal leaves before the ordinary stages read the caller mark.
                     if watch.0.is_personal() {
@@ -3689,7 +4213,7 @@ impl<S: Steps> Layer<S> {
                 }
                 None => (refused, false),
             };
-            self.policy.headers(&mut refused, nonce.as_ref(), csp, vary);
+            self.policy.headers(&mut refused, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut refused, csp, mode.swaps());
             }
@@ -3715,7 +4239,7 @@ impl<S: Steps> Layer<S> {
         if own && !accepts_coding && S::has_middleware(&self.steps.scope(scope)) {
             crate::assets::mark_identity_offer(req);
         }
-        if let Some(nonce) = &nonce {
+        if let Some(nonce) = &page.nonce {
             req.extensions_mut().insert(nonce.clone());
         }
         req.extensions_mut().insert(watch.0.clone());
@@ -3734,7 +4258,6 @@ impl<S: Steps> Layer<S> {
             // It is an unknown URL of the API's, for middleware that reads the route too.
             req.extensions_mut().remove::<crate::router::MatchedPath>();
         }
-        let path = self.shared.dev.then(|| req.uri().path().to_string());
         // A write may change what a kept page shows: it is counted when it is answered, and
         // when it is dropped before that, for its path once the app counts writes by path. Only for a method that is not safe, in
         // an app that keeps answers.
@@ -3744,16 +4267,21 @@ impl<S: Steps> Layer<S> {
         // prefetch the runtime gave up on (it aborts one it drops) is named too.
         #[cfg(debug_assertions)]
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
-        // The route and the stages' signal, which the route's answer marks as it comes back past
-        // the middleware when it drew a form's new submit key, from whatever thread polled it.
         let asset = std::sync::OnceLock::new();
-        let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset) };
         // The middleware of the area or API the request is in, where one has some. Taken after
         // the signal, so it is dropped before it: `Next` holds both for one lifetime.
         let steps = self.steps.scope(scope);
+        // A mounted API did not read Accept; middleware may replace it; a tunnel endpoint can
+        // override it. Only pass the stages' decision where it is the handler's as well.
+        let accepted_data = (self.shared.kept.is_some()
+            && mount.is_none()
+            && !S::has_middleware(&steps)
+            && (page.accepts_html || mode == Mode::Data || req.extensions().get::<crate::upgrade::TunnelRoute>().is_none()))
+        .then_some(mode == Mode::Data);
+        let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset), accepted_data };
         let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
-        let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
+        let res = page::render_errors::<S, PLANNED>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
         // What a `Req` the route made with another signal was marked with, by work its handler
         // moved it to, reaches the stages' signal before it is read below.
@@ -3784,15 +4312,15 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller);
+        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller);
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
-            self.policy.headers(&mut res, nonce.as_ref(), csp, vary);
+            self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut res, csp, mode.swaps());
             }
         }
-        let nonced = nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
+        let nonced = page.nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
         let seen = Seen {
             credentials: personal,
             caller,
@@ -3808,13 +4336,13 @@ impl<S: Steps> Layer<S> {
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
-            cache::settle_drawn(&mut res, seen, path.as_deref().unwrap_or(""), drew_key);
+            cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key);
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
         // when its headers as sent let a shared cache keep it.
         #[cfg(debug_assertions)]
-        if let Some(path) = &path {
-            crate::LiveShared::note(&res, path);
+        if self.shared.dev {
+            crate::LiveShared::note(&res, page.target.uri.path());
         }
         // An answer given its scope's lines in one pass brought no line but its type, so what
         // its lines say of buffered coding is its scope's. The tag stage may replace the answer.

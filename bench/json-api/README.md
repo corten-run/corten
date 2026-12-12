@@ -445,16 +445,15 @@ failure, abnormal/signal/expired/interrupted exits, I/O/output/marshal faults, b
 source evidence, runtime or cleanup remain apparatus/incomplete failures, never app blame.
 Every saved metric, aggregate and pass-cell projection is recomputed. Reports retain
 failed and missing passes, response counts and min/median/max ranges. Each saved pass
-replays on its own, so an invalid pass cannot hide later ones. A pass ended by an
-apparatus fault keeps the phases before it that independently replay (including a
-coherent normal 99), but its row, app and attempt stay incomplete, never failed or
-comparable. An incomplete attempt has no comparison eligibility. In a complete timed
-attempt, a supported coherent target failure blames only its app: that app's rows stay
-`comparisonEligible: null`, and `comparisonEligibleApps` lists only apps whose every row
-independently completed. Any warning (harness, provenance, source identity, headroom,
-continuity or cleanup) leaves all public v2 app verdicts incomplete and no app comparable;
-independently replayed per-phase counts remain visible. Such an attempt is not a baseline,
-and `--require-complete` still fails it, as it does a functional negative.
+replays on its own, so an invalid pass cannot hide later ones. Phases that independently
+replay keep their request counts, including failures. When the report-wide checks pass,
+a row with incomplete app attribution or a saved timing mismatch excludes only its app,
+as does a supported timed target failure. The report names excluded apps and lists only
+apps whose every row passed in `comparisonEligibleApps`, even if the attempt itself is
+incomplete. Report-wide problems, including load-generator or upstream evidence,
+configuration, provenance, execution continuity (including a missing window), cleanup
+or suite outcome, still make the attempt incomplete and every app incomparable.
+`--require-complete` still requires the whole group to be a baseline.
 When the native load command itself faults (timeout, signal, I/O), the raw phase keeps
 its first message line, at most 512 characters, before any capture check it provoked;
 the phase stays an apparatus fault with null metrics.
@@ -483,13 +482,18 @@ API request. Failed API phases retain the same observed bounds
 (`successful requests <= reads <= total requests`). These are aggregate counts,
 not a proof of per-request retry behavior.
 
-Corten's native Catalog and Marketplace record routes use one direct HTTP/1.1 GET
+The Corten, axum + Maud and ntex native Catalog and Marketplace record routes send at most one direct HTTP/1.1 GET
 and drive its connection in the request future. The existing ten-second deadline
 covers connecting and reading. A 404 denotes a missing record only after its HTTP
 body is complete; other unsuccessful statuses likewise consume and discard their
-bodies. The request return or deadline drops the local socket without waiting for
-a background task. This does not prove the peer finished its own work. Page and
-form reads keep their existing pooled clients.
+bodies. Only a completed HTTP exchange can return its connection to the source's idle pool
+(up to 1,000 connections per source, checked for expiry after four seconds at checkout). A failed,
+cancelled or timed-out exchange drops its socket without waiting for a background task.
+A send that loses a race with a peer close is not retried. This does not prove the peer finished its own work. Page and
+form reads keep their existing pooled clients. Gin still opens a fresh connection for each native
+JSON read to avoid replay by its Go transport. Its HTTP-source cost therefore includes
+connection setup that these Rust adapters now amortize; fixture-source measurements do not.
+Remove this caveat once [#3140 Pool Gin's native JSON record client without replaying a fetch, as the other adapters now do](https://github.com/corten-run/corten/issues/3140) lands.
 
 Express's native Catalog and Marketplace record routes discard an upstream 404's
 body without buffering it. Only a complete response denotes a missing record;

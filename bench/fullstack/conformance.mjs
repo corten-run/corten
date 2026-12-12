@@ -28,7 +28,7 @@ export const brokenItem = "conform_broken";
 export const logLinesOf = (/** @type {number | null} */ before, /** @type {number | null} */ after, /** @type {number} */ requests) =>
   before === null || after === null ? "unreadable" : String(Math.round(((after - before) / requests) * 10) / 10);
 
-/** The security headers Corten sends on every answer, by what each is for. */
+/** The security headers expected on a page, by what each is for. */
 const security = [
   ["csp", (/** @type {Probe} */ p) => !!p.headers?.["content-security-policy"]],
   ["nosniff", (/** @type {Probe} */ p) => p.headers?.["x-content-type-options"] === "nosniff"],
@@ -37,11 +37,15 @@ const security = [
   ["opener", (/** @type {Probe} */ p) => !!p.headers?.["cross-origin-opener-policy"]],
 ];
 
+// JSON does not need to send the browser's default referrer policy explicitly.
+const jsonSecurity = security.filter(([name]) => name !== "referrer");
+
 /** "all", "none" or the ones missing, for one answer. */
-export const securityOf = (/** @type {Probe | null | undefined} */ p) => {
+export const securityOf = (/** @type {Probe | null | undefined} */ p, json = false) => {
   if (!p?.status) return "no answer";
-  const missing = security.filter(([, has]) => !has(/** @type {Probe} */ (p))).map(([name]) => name);
-  return missing.length === 0 ? "all" : missing.length === security.length ? "none" : "missing " + missing.join(", ");
+  const expected = json ? jsonSecurity : security;
+  const missing = expected.filter(([, has]) => !has(/** @type {Probe} */ (p))).map(([name]) => name);
+  return missing.length === 0 ? "all" : missing.length === expected.length ? "none" : "missing " + missing.join(", ");
 };
 
 /**
@@ -130,7 +134,7 @@ export const features = [
   { key: "page404", label: "missing page", pages: true, cell: (o) => errorOf(o.page404), meets: (c) => c === "404 html" },
   // A read that fails (the item API answers 500): any 5xx, as HTML. Not probed before format 2.
   { key: "page500", label: "item read fails: page", pages: true, cell: (o) => (o.page500 === undefined ? "n/a: not probed" : errorOf(o.page500)), meets: (c) => /^5\d\d html$/.test(c) },
-  { key: "jsonHeaders", label: "JSON security headers", cell: (o) => securityOf(o.json), meets: (c) => c === "all" },
+  { key: "jsonHeaders", label: "JSON security headers", cell: (o) => securityOf(o.json, true), meets: (c) => c === "all" },
   { key: "jsonCache", label: "JSON kept from shared caches", cell: (o) => String(o.json?.headers?.["cache-control"] ?? "none"), meets: notShared },
   { key: "jsonCompression", label: "JSON compressed (br, gzip asked; gzip asked)", cell: (o) => encodingOf(o.jsonBr) + "; " + encodingOf(o.jsonGzip), meets: (c) => /^(br|gzip); gzip$/.test(c) },
   { key: "json404", label: "missing item JSON", cell: (o) => errorOf(o.json404), meets: (c) => c === "404 problem+json" || c === "404 json" },

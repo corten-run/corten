@@ -202,7 +202,7 @@ impl Module {
     /// `mod name { pub fn handler(..) -> Call<..> }`. `owner` is the shared module's component,
     /// marked rendered when a handler renders (a component's own script is its component's).
     /// `home` is the scoped component the handlers belong to, when it is known here (a scoped
-    /// component's own script); otherwise the one rendering when the call is made.
+    /// component's own script); otherwise a call falls back to the one rendering when it is made.
     pub fn module(
         &self,
         vis: TokenStream,
@@ -211,6 +211,7 @@ impl Module {
         home: Option<&str>,
         items: TokenStream,
     ) -> TokenStream {
+        let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
             Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),
             None => q("::corten::script::__private::current_scope()", &[]),
@@ -257,7 +258,7 @@ impl Module {
             fns.extend(q(
                 "#[doc = __A0] #[allow(non_snake_case, clippy::too_many_arguments)] #[must_use]
                 pub fn __A1<__A2>(__A3) -> ::corten::script::__private::Call<__A4> {
-                    ::corten::script::__private::Call::new(__A5, __A6, __A9, __A10, __A7, __A8)
+                    ::corten::script::__private::Call::new(__A5, __A6, __A9, __A11, __A10, __A7, __A8)
                 }",
                 &[
                     literal(&doc),
@@ -271,6 +272,7 @@ impl Module {
                     args,
                     home.clone(),
                     q(if self.keeps { "true" } else { "false" }, &[]),
+                    declared_home.clone(),
                 ],
             ));
         }

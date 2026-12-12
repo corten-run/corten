@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -331,6 +331,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
+        Some("planned-text") => App::new(Routes::new())
+            .api::<url::Root>(|api| api.route::<PlannedBaseline>(corten::route::get(planned_baseline))),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
         Some("quiet") => App::new(quiet_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         Some("pages") => App::new(pages::router()),
@@ -406,6 +408,9 @@ fn listen(
     strict: bool,
 ) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
     check_allocator()?;
+    if let Some(path) = std::env::var_os("PROBE_REQUESTED_BYTES") {
+        requested_bytes::start(path);
+    }
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
     }
@@ -420,6 +425,8 @@ fn listen(
     eprintln!("READY {configuration} on {port} own_http1={mode}{order}");
     Ok(listener)
 }
+
+mod requested_bytes;
 
 #[corten::routes]
 mod answers {
@@ -591,4 +598,16 @@ async fn read_one_then_leave(request: corten::http::Request) -> &'static str {
     drop(body);
     // Corten, not a racing handler timer, must finish this incomplete upload.
     std::future::pending().await
+}
+
+#[derive(corten::Route)]
+#[route("/baseline11")]
+struct PlannedBaseline {
+    a: Option<i64>,
+    b: Option<i64>,
+}
+
+/// The same query as the historical GET, but with no body reader.
+async fn planned_baseline(Params(at): Params<PlannedBaseline>) -> String {
+    (at.a.unwrap_or(0) + at.b.unwrap_or(0)).to_string()
 }

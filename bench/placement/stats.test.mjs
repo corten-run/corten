@@ -111,6 +111,19 @@ test("the margin: under +1% with a resolved A/A meets it; nothing else passes", 
   assert.equal(margin({ bound: null }, "resolved"), "no bound: does not pass");
 });
 
+test("the fixed PR margin is strict in the change and both A/A directions", () => {
+  const b = (bound) => ({ bound, lower: -0.002 });
+  assert.equal(resolution(b(0.0199), b(0.0199), 0.02), "resolved");
+  assert.equal(resolution(b(0.02), b(0.0199), 0.02), "not resolved");
+  assert.equal(resolution(b(0.0199), b(0.02), 0.02), "not resolved");
+  assert.equal(resolution(b(0.0199), null, 0.02), "no bound");
+  assert.equal(resolution(b(0.0199), b(null), 0.02), "no bound");
+  assert.equal(margin(b(0.0199), "resolved", 0.02), "meets +2%");
+  assert.equal(margin(b(0.02), "resolved", 0.02), "misses +2%");
+  assert.equal(win(b(-0.02), b(0.0199), b(0.0199), 0.02, 0.02), "reduction established");
+  assert.equal(win(b(-0.02), b(0.0199), b(0.02), 0.02, 0.02), "not resolved: no win");
+});
+
 test("a win needs the change's bound at or below minus the reduction and the A/A's lower bound above it in both readings", () => {
   const aa = (bound, lower) => ({ bound, lower });
   assert.equal(win({ bound: -0.02 }, aa(0.003, -0.004), aa(0.004, -0.003), 0.02), "reduction established");
@@ -259,6 +272,22 @@ test("reused placement draws preserve the two bounded model counts for every tes
     assert.ok(rates.includes((limit + 1) / draws));
     assert.ok(rates.some((rate) => rate <= limit / draws));
   }
+});
+
+test("a model can read the fixed PR margin without changing the default or bounded result", () => {
+  const pairs = [[-0.02, 0.021], [-0.01, 0.011], [0, 0], [0.01, -0.009], [0.02, -0.019]];
+  for (const measure of [
+    (stop, threshold) => failRateNormal(8, 0.02, 1000, 1983, stop, threshold),
+    (stop, threshold) => failRateSmoothed(pairs, 8, 1000, 1983, stop, threshold),
+  ]) {
+    assert.deepEqual(measure(), measure(undefined, 0.01));
+    assert.ok(measure(undefined, 0.02).rate < measure().rate);
+    assert.equal(measure(Infinity, 0.02).rate, measure(1000, 0.02).rate);
+  }
+  assert.deepEqual(boundedScanNormal(0.02, 1000, 1983, 1000, 0.02)(8), failRateNormal(8, 0.02, 1000, 1983, 1000, 0.02));
+  const { bandwidth, ...bounded } = failRateSmoothed(pairs, 8, 1000, 1983, 1000, 0.02);
+  assert.ok(bandwidth > 0);
+  assert.deepEqual(boundedScanSmoothed(pairs, 1000, 1983, 1000, 0.02)(8), bounded);
 });
 
 test("a bounded scan that exhausts its cache still reads the rest at the original seed", () => {

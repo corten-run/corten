@@ -23,7 +23,8 @@ remain unchanged. V2 is a separate workload, with a new baseline, not a rewrite 
   connection idle that long (6 s on the pinned Node 26, with its 1 s buffer). A client that pools
   connections must not reuse one idle for 5 s or more: a request written as the upstream closes it
   can be lost in the send. Where their client would keep one longer, the apps are configured not
-  to reuse a connection idle for 4 s: most close it then, Drogon and Django skip it when they next
+  to reuse a connection idle for 4 s: most close it then; the native record JSON clients in Corten, axum + Maud and ntex, as well as
+  Drogon and Django, skip it when they next
   take one from the pool, and Spring uses 1 s because the JDK client drops an expired connection
   late (bench/fullstack/README.md lists each). `bench/fullstack/idle-close.mjs` checks that an
   image had dropped them when its probe requests reached the upstream with every warmed connection

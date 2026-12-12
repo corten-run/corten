@@ -5,7 +5,7 @@ import { runSmoke } from "./smoke/helpers.mjs";
 import { namedFormNavigation, generatedFormViews, formFailures, submitKeys, formSubmission } from "./smoke/forms.mjs";
 import { patchParsing, patchFixtures } from "./smoke/patch-parsing.mjs";
 import { openWatchlist } from "./smoke/fixtures.mjs";
-import { handlerEncoding, handlerArguments } from "./smoke/handler-arguments.mjs";
+import { handlerEncoding, handlerArguments, opaqueHandlerScope } from "./smoke/handler-arguments.mjs";
 import { screenRead } from "./smoke/screen-read.mjs";
 import { styles } from "./smoke/styles.mjs";
 import { viewHelpers } from "./smoke/views.mjs";
@@ -39,6 +39,7 @@ await runSmoke(async (browser) => {
   await handlerEncoding(page);
   await patchFixtures(page, browser);
   await handlerArguments(browser);
+  await opaqueHandlerScope(browser);
   await screenRead(browser);
   await styles(browser, errors, swaps, noSwaps);
   await viewHelpers(page, browser);

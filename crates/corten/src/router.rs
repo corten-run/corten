@@ -43,17 +43,26 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
+type ReadWriter = dyn Fn(Request) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
-        stages.clone().run(req, route)
+    /// The stages can pass the already decoded Accept mode on a direct dispatch. A new or
+    /// rewritten request starts with `call`, never with another request's decision.
+    fn call_with_accept(&self, req: Request, _: Option<bool>) -> Answering {
+        self.call(req)
+    }
+
+    /// Select the compiled writer, or name the original handler for the ordinary stages.
+    /// `offered` says the stages already negotiated a coding, which the writer cannot apply.
+    fn planned(&self, _: &Request, _offered: bool) -> Result<&ReadWriter, Option<&Route>> {
+        Err(None)
     }
 
     /// Bind the concrete handler future to this scope's stages before type erasure.
-    fn json_read(self: Arc<Self>, _: &Arc<crate::app::JsonRead>) -> Option<Route> {
+    fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
     }
 
@@ -106,10 +115,8 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Box::pin(self.handler.clone().call(req, self.state.clone()))
     }
 
-    fn json_read(self: Arc<Self>, plan: &Arc<crate::app::JsonRead>) -> Option<Route> {
-        if !H::JSON_READ {
-            return None;
-        }
+    fn bind_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_answer(H::READ)?;
         let bound = Arc::new((self.clone(), plan.clone()));
         Some(Arc::new(ReadMethod {
             plan: plan.clone(),
@@ -196,9 +203,14 @@ struct Giving {
 
 impl Endpoint for Giving {
     #[inline]
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(crate::layout::Gives(self.gives));
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
@@ -226,13 +238,18 @@ struct Keeping<const TELL: bool> {
 impl<const TELL: bool> Endpoint for Keeping<TELL> {
     #[inline]
     fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, req: Request, data: Option<bool>) -> Answering {
         // A route none of whose bodies is kept (each too small, most often) is its handler's, as
         // it was before the app kept bodies.
         if self.unkept.as_ref().is_some_and(|route| route.leaves()) {
             return self.inner.call(req);
         }
         // Any other request (a navigation, one with a cookie, a write) is the handler's as before.
-        let Some(asked) = crate::kept::Asked::of(&req, self.shape) else { return self.inner.call(req) };
+        let Some(asked) = crate::kept::Asked::of(&req, self.shape, data) else { return self.inner.call(req) };
         if let Some(kept) = asked.find() {
             if let Some(route) = &self.unkept {
                 route.found();
@@ -317,7 +334,7 @@ impl Endpoint for Telling {
         // change (an app that keeps none, a caller read for it, its URL changed), or one for the
         // request alone, not said.
         let asked = match (self.public, &signal) {
-            (Ok(shape), Some(_)) => crate::kept::Asked::checked::<true>(&req, shape).map(|_| ()),
+            (Ok(shape), Some(_)) => crate::kept::Asked::checked::<true>(&req, shape, None).map(|_| ()),
             _ => Ok(()),
         };
         let (public, told) = (self.public, self.told.clone());
@@ -417,9 +434,13 @@ struct Posts {
 
 #[cfg(debug_assertions)]
 impl Endpoint for Posts {
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(HasPosts);
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
@@ -910,12 +931,6 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
-
-    /// Run the same stages after a planned route has already read the offer.
-    #[cfg(feature = "compress")]
-    fn run_with_coding(self: Arc<Self>, req: Request, route: &Route, _: crate::compress::Accepts) -> Answering {
-        self.run(req, route)
-    }
 }
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
@@ -968,35 +983,21 @@ struct Entry {
     stages: Option<Arc<dyn Stages>>,
 }
 
-/// Only entries with a planned method get a different stage slot. The normal method
-/// selection still decides between explicit HEAD, GET, another method, or a refusal.
-struct Reads(Arc<dyn Stages>);
-
-impl Reads {
-    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plan: &Arc<crate::app::JsonRead>) -> Arc<dyn Stages> {
-        let mut any = false;
-        for route in slots[..=HEAD].iter_mut().flatten() {
-            if let Some(planned) = route.clone().json_read(plan) {
-                *route = planned;
-                any = true;
-            }
-        }
-        if any {
-            Arc::new(Self(stages))
-        } else {
-            stages
+/// Only entries with a planned method select the stage slot that checks admission. The
+/// normal method selection still decides between explicit HEAD, GET, another method, or a refusal.
+fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> bool {
+    let mut any = false;
+    for route in slots[..=HEAD].iter_mut().flatten() {
+        if let Some(planned) = route.clone().bind_read(plans) {
+            *route = planned;
+            any = true;
         }
     }
-}
-
-impl Stages for Reads {
-    fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
-        route.planned_or(req, &self.0, route)
-    }
+    any
 }
 
 struct ReadMethod<F> {
-    plan: Arc<crate::app::JsonRead>,
+    plan: Arc<crate::app::PlannedRead>,
     planned: F,
     ordinary: Route,
 }
@@ -1006,23 +1007,11 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
         self.ordinary.call(req)
     }
 
-    // Keep request eligibility and construction of the planned future out of ordinary dispatch.
-    // This method may be hot on a JSON API, so it is not marked cold.
-    #[inline(never)]
-    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
-        #[cfg(feature = "compress")]
-        if req.headers().len() != 1 {
-            let coding = crate::compress::negotiate(req.headers());
-            return if !coding.any() && self.plan.accepts(&req) {
-                (self.planned)(req)
-            } else {
-                stages.clone().run_with_coding(req, &self.ordinary, coding)
-            };
-        }
-        if self.plan.accepts(&req) {
-            (self.planned)(req)
+    fn planned(&self, req: &Request, offered: bool) -> Result<&ReadWriter, Option<&Route>> {
+        if !offered && self.plan.accepts(req) {
+            Ok(&self.planned)
         } else {
-            stages.clone().run(req, &self.ordinary)
+            Err(Some(&self.ordinary))
         }
     }
 }
@@ -1067,7 +1056,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
-        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::JsonRead>>)>,
+        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<crate::app::ReadPlans>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -1100,7 +1089,7 @@ impl Router {
                 }
             }
             let stages = match (around, plan) {
-                (Some(stages), Some(plan)) => Some(Reads::bind(&mut slots, stages, &plan)),
+                (Some(_), Some(plan)) if bind_reads(&mut slots, &plan) => Some(plan.stages),
                 (stages, _) => stages,
             };
             routes.push(Entry { path, slots, other, written, stages });
@@ -1160,7 +1149,7 @@ impl Router {
     }
 
     #[inline]
-    fn answer(&self, req: Request) -> RouterFuture {
+    pub(crate) fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
@@ -1288,13 +1277,13 @@ impl Fix {
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
-            // hyper 1.12's HTTP/1 encoder refused to send a head with either and closed the
-            // connection with no answer at all (#1915), so both go with the body, for whatever
-            // server sends it. Its other headers are left as they are.
+            // Keep the private empty acceptance: the connection binds the callback to this answer.
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
-            *res.body_mut() = Body::empty();
+            if res.body().tunnel_commit().is_none() {
+                *res.body_mut() = Body::empty();
+            }
             return res;
         }
         if self.method == Asked::Head {
@@ -1484,6 +1473,15 @@ impl MatchedPath {
         &self.path
     }
 
+    /// Borrow two matched parameters only when neither needs percent decoding.
+    #[inline]
+    pub(crate) fn unescaped_pair(&self) -> Option<(&str, &str)> {
+        let &[(a, b), (c, d)] = self.ranges() else { return None };
+        let path = self.path.path();
+        let (first, second) = (&path[a as usize..b as usize], &path[c as usize..d as usize]);
+        (!first.as_bytes().contains(&b'%') && !second.as_bytes().contains(&b'%')).then_some((first, second))
+    }
+
     #[inline]
     fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>) -> Self {
         let path = uri.path();
@@ -1658,7 +1656,7 @@ mod tests {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
             let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
-            assert_eq!(answer.body().json_fields().is_some(), planned);
+            assert_eq!(answer.body().read_fields().is_some(), planned);
         }
     }
 

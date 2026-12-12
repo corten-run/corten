@@ -1,5 +1,5 @@
 # The toolchain alone, which bench/fullstack/build.mjs builds the app with.
-FROM golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968 AS tools
+FROM golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS tools
 WORKDIR /src
 # The templ CLI at the same version as the templ module in go.mod; it writes the *_templ.go files.
 RUN go install github.com/a-h/templ/cmd/templ@v0.3.1118

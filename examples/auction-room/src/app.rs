@@ -371,14 +371,19 @@ pub const SIGN_IN_FAILURES: u32 = 5;
 /// guessed at speed: past `SIGN_IN_FAILURES` in a minute, a sign-in is refused with
 /// `Refused::too_many` before the key is compared, so a locked-out client learns nothing about
 /// it. A sign-in that succeeds is not counted; a request whose address cannot be known (a test's)
-/// is not counted. Behind a proxy, `PROXIES` (`Policy::proxy`) makes the address the client's.
+/// is not counted. Missing proxy settings refuse the request instead. Behind a proxy,
+/// `PROXIES` (`Policy::proxy`) makes the address the client's.
 pub struct SignInLimit(Limit<IpAddr>);
 
 impl Middleware for SignInLimit {
     async fn call(&self, mut req: Request, next: impl Next) -> Response {
-        let ip = (req.method() == Method::POST).then(|| ClientIp::of(&mut req)).flatten().map(|ClientIp(ip)| ip);
-        let Some(ip) = ip else {
+        if req.method() != Method::POST {
             return next.run(req).await;
+        }
+        let ip = match ClientIp::of(&mut req) {
+            Ok(Some(ClientIp(ip))) => ip,
+            Ok(None) => return next.run(req).await,
+            Err(error) => return error.into_response(),
         };
         if let Some(wait) = self.0.wait(&ip, Instant::now()) {
             return Refused::too_many(wait).into_response();
@@ -713,6 +718,21 @@ mod tests {
     use crate::room::Notice;
 
     const LOT: me::Bid = me::Bid { lot: "ashen-drake" };
+
+    #[tokio::test]
+    async fn the_sign_in_limit_refuses_a_write_without_proxy_settings() {
+        struct Allowed;
+        impl Next for Allowed {
+            async fn run(self, _: Request) -> Response {
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
+
+        let limiter = SignInLimit(Limit::new(SIGN_IN_FAILURES));
+        let request = Request::post("/sign-in").body(corten::http::Body::empty()).unwrap();
+        let answer = limiter.call(request, Allowed).await;
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     /// The auction, and the app that serves it, built once as `serve` builds it: the bid limit
     /// counts across requests.

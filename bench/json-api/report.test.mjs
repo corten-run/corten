@@ -200,7 +200,9 @@ test("raw checker observations and load summaries are required and identity-boun
 test("read-only incomplete report preserves every selected member and labels partial evidence", () => {
   const s = copy(); delete s.apps["aspnet-aot"]; s.apps.corten.runs[key][0].complete = false;
   const report = inspect(s), markdown = renderJson(report);
-  assert.equal(report.baseline, false); assert.equal(Object.keys(report.apps).length, 10);
+  assert.equal(report.baseline, false); assert.equal(report.attemptComplete, false);
+  assert.deepEqual(report.comparisonEligibleApps, []);
+  assert.equal(Object.keys(report.apps).length, 10);
   assert.match(markdown, /INCOMPLETE: not a baseline/); assert.match(markdown, /unverified partial/); assert.match(markdown, /pending/);
 });
 
