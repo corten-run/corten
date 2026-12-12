@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A draft runs only the fast checks; marking it ready runs the rest (CONTRIBUTING.md, Checks).
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       base:
@@ -205,12 +207,19 @@ jobs:
     steps:
       - env:
           EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
           SCOPE: ${{ needs.rust-pr-scope.result }}
           DECISION: ${{ needs.rust-pr-scope.outputs.rust }}
           CHECKS: ${{ needs.rust-checks.result }}
           RELEASE: ${{ needs.rust-release.result }}
         run: |
           echo "rust-checks: $CHECKS, rust-release: $RELEASE"
+          # A skipped job passes a required check, so a draft's verdict fails instead of passing on
+          # the jobs a draft skips; marking the pull request ready runs them and this verdict again.
+          if [ "$EVENT:$DRAFT" = pull_request:true ]; then
+            echo "::error::Draft pull request: rust-release runs when it is marked ready for review."
+            exit 1
+          fi
           case "$EVENT:$SCOPE:$DECISION" in
             pull_request:success:prose-only|pull_request:success:bench-inputs-only|pull_request:success:catalog-scope-only)
               test "$CHECKS:$RELEASE" = skipped:skipped ;;
@@ -287,6 +296,7 @@ jobs:
     needs: [main-tip, rust-pr-scope]
     if: >-
       !cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')
+      && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
       && !(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success'
       && (needs.rust-pr-scope.outputs.rust == 'prose-only' || needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'
       || needs.rust-pr-scope.outputs.rust == 'request-cost-only' || needs.rust-pr-scope.outputs.rust == 'catalog-scope-only'))
@@ -409,7 +419,14 @@ jobs:
           test -z "$(echo "$grouped" | uniq -d)" || { echo "in more than one group: $(echo "$grouped" | uniq -d)"; exit 1; }
           test "$grouped" = "$stepped" || { echo "parts with a step: $stepped"; exit 1; }
       - name: Every group passed
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
+          if [ "$EVENT:$DRAFT" = pull_request:true ]; then
+            echo "::error::Draft pull request: the smoke groups run when it is marked ready for review."
+            exit 1
+          fi
           echo "smoke: ${{ needs.smoke.result }}"
           test "${{ needs.smoke.result }}" = success
 
@@ -422,7 +439,7 @@ jobs:
   # the other they came within three minutes of the timeout (#2208).
   smoke:
     needs: main-tip
-    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')"
+    if: "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped') && !(github.event_name == 'pull_request' && github.event.pull_request.draft)"
     name: smoke (${{ matrix.group }})
     runs-on: ubuntu-26.04
     permissions:

@@ -945,6 +945,10 @@ selects the job and is not what either probe is built with: such a change is mea
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
 
+A draft pull request is not counted: the job skips its preparation and readings, and the
+`request-cost` verdict fails with a note that the count runs once the pull request is marked
+ready for review, which starts a run of its own.
+
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
 `request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
 stay together on one runner; all turnover readings use the other.
@@ -1116,8 +1120,8 @@ whether an older miss still keeps a pull request measured is read in review, by
 by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
-read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
-edit starts no run, since it would count the same commits again and so draw them again. So a
+read by the next run a push, a reopening or marking the pull request ready starts, not by a
+rerun, and an edit starts no run, since it would count the same commits again and so draw them again. So a
 red check on a pull request that has since declared `measured` stands, with its reason in its
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required

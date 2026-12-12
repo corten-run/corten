@@ -113,6 +113,12 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
+A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
+`npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and `Benchmark Evidence` skip it, and the
+required `rust`, `browser` and `request-cost` verdicts fail on a draft's run, since a skipped
+required job would pass. Marking the pull request ready for review starts a run with every check;
+a rerun of a draft's run is still a draft's run.
+
 Native benchmark evidence controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
 On pull requests and pushes to `main`, its scope job starts the suites only when the
