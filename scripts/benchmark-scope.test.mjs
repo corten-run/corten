@@ -3278,3 +3278,19 @@ test("Catalog, Benchmark Evidence and Request Cost take Node from .node-version 
     assert.throws(() => assertToolchain(workflowSet, pin), message);
   }
 });
+
+test("only main saves a Rust cache, in every workflow", () => {
+  const dir = new URL(".github/workflows/", root);
+  let checked = 0;
+  for (const file of globSync("*.yml", { cwd: fileURLToPath(dir) })) {
+    const { jobs } = parse(readFileSync(new URL(file, dir), "utf8"));
+    for (const [name, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("Swatinem/rust-cache@")) continue;
+        checked++;
+        assert.equal(step.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}", `${file} ${name}`);
+      }
+    }
+  }
+  assert.equal(checked, 4);
+});
