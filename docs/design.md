@@ -3966,52 +3966,71 @@ rules something out.
     bounded `Clone` or taking the state by value, and no crate under `crates/` depending on axum,
     at `25acd6a7`.
 
-34. <a id="choice-listen-backlog"></a>**A listener asks the system to hold 511 finished
-    connections, not 128.** `corten::listeners`, and so `serve`, binds each socket with a
-    backlog of 511, the connections whose handshake is done and that the server has not yet
-    accepted, where `TcpListener::bind` asks for 128 (mio's and the standard library's number).
+34. <a id="choice-listen-backlog"></a>**A listener asks the system to queue 1,024 completed
+    TCP connections.** `corten::listeners`, and so `serve`, asks for that depth per socket for
+    connections whose handshake is done and that the server has not yet accepted.
+    `TcpListener::bind` asks for 128 (mio's and the standard library's number).
     Investigating round r17's page timeouts and dropped load iterations
     ([#1128 Benchmark r17: investigate widespread page timeouts and dropped load iterations](https://github.com/corten-run/corten/issues/1128))
-    found a burst-connect delay that reproduces, though it is not shown to be what made r17's
-    failures: Linux takes one more than the backlog and drops the next SYN, so that client waits
-    for its resend, about a second. With 1,024 k6 clients
-    starting at once against a page on one CPU, the kernel counted 142 and 485 listen-queue
-    overflows (two runs) and the slowest connect took 1.27 and 2.08 s at 128; at 511 there were
-    none and it took 0.28 and 0.24 s, and 4096 overflowed none either. 511 is Node's default and
-    nginx's on Linux. A deeper queue is not free: past `App::max_connections` connections wait in it
-    for as long as the cap holds, each with what it has sent so far in kernel memory, so the queue
-    is kept no deeper than a burst needs, and 511 is the smallest of the sizes tried that held
-    this one, not a measured minimum. The system caps the number: Linux at `net.core.somaxconn`
-    (4096 since 5.4, 128 before), macOS at `kern.ipc.somaxconn` (128 by default, so there the change
-    takes a raised setting), and Windows 11 held 200 in one run and refused a connection past them.
-    A listener of the app's own (`serve_on`) sets its own backlog.
-    Not chosen: keeping 128 (the overflows and second-long connects above); the system's maximum,
-    `SOMAXCONN` or 4096 (as deep a queue behind `max_connections` as the system allows, for no
-    burst that 511 did not hold); a setting on `App` (a new concept for a number an app that needs
-    another can set on a listener of its own).
+    found a burst-connect delay, not proven to be the cause of r17's failures. With 1,024 k6 clients
+    starting against a page on one CPU, depth 128 overflowed 142 and 485 times in two runs and the
+    slowest connects took 1.27 and 2.08 s. Depth 511 had no overflows in two runs and its slowest
+    connects took 0.28 and 0.24 s; one run at 4,096 had no overflows either. That was the reason to
+    use 511, also the default in Node and in nginx on Linux, rather than 128.
 
-    Stands on: measured (k6, 1,024 clients at once against a page on one CPU in Docker Desktop's
-    Linux 6.18 VM, two runs at 128 and at 511, one at 4096, the kernel's `ListenOverflows` and
-    k6's slowest connect; the crate's test
-    `a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit`, 200 connections on each
-    listener with none waiting 900 ms, which a backlog of 128 fails at the 130th); platform (Linux
-    admits backlog + 1 and drops the next SYN, retransmitted after about a second; the caps above;
-    Windows 11's 200 is one run on loopback, and Windows Server and macOS were not tried); reasoned
-    (connections held past `max_connections` cost kernel memory, not measured); value (a burst of
-    users connects at once rather than a second late, Values 1, as a default with no setting to
-    find, Values 7).
+    In the newer synchronized burst, 1,024 newcomers dialed while 192 established HTTPS clients
+    requested JSON. At depth 511, 12 of 12 trials overflowed and 2,286 newcomers retransmitted
+    their SYN and took at least 900 ms to connect. The slowest connect in each trial took about a
+    second. At depth 1,024 there were no overflows, drops or newcomer SYN retries in 12 trials,
+    with the slowest connect in any trial under 40 ms. Depths 2,048 and 4,096 avoided no further
+    overflows or retries. A separate one-CPU page run overflowed in two of three trials at 511,
+    with one second-long connect, and in none of the nine trials at higher depths
+    ([#3153 A 1,024-connection burst overflows the 511 listen backlog, so the last clients wait a second for a SYN retry](https://github.com/corten-run/corten/issues/3153#issuecomment-7637521333)).
 
-    Revisit when: a round or an app sees listen-queue overflows at 511 under a burst a server
-    should take; a platform cap not listed above is found, a listed one changes (a macOS default
-    raised, a Windows that holds more or fewer than 200), or one of them is shown to need a
-    different default; or a measurement of the kernel memory held past `max_connections` shows
-    511 costs more than the bursts it absorbs.
+    The tradeoff is that established clients can wait longer during a burst: median established
+    HTTPS request p99 during TLS arrivals rose from 6.60 to 13.79 ms on the default runtime and
+    from 52.26 to 59.25 ms on `per_core`. Newcomers now arrive together instead of some waiting
+    a second for a retry. A full queue also holds more kernel memory while `App::max_connections`
+    keeps it from draining. With each queued client sending 1 KiB, receive memory charged for
+    queued sockets rose from 2.00 to 4.00 MiB and active TCP slab growth from 1.20 to 2.37 MiB.
+    These measurements are for cooperative clients filling the queue, not a bound or allocations
+    made by an idle listener. By how Linux queues connections (reasoned), each client chooses
+    how much to send before accept, up to the queued socket's receive buffer.
 
-    Last checked: 2026-11-08, the k6 bursts and overflow counts on Docker Desktop's Linux 6.18 VM,
-    against `c65c10ec` (128), `3249bbed` (511) and `1a84048d` (4096); 2026-11-08, Windows 11's 200
-    on loopback, recorded in `c62a8706`; 2026-11-10, the crate's test on `70730b56` (Linux, passed
-    without skipping) and a socket probe on Linux in which a backlog of 128 timed out at the 130th
-    connection and 511 admitted 200 on each loopback address.
+    The OS caps the requested depth: Linux at `net.core.somaxconn` (defaults to 4,096 since 5.4,
+    128 before), macOS at `kern.ipc.somaxconn` (128 by default, so a larger queue needs a raised
+    setting). Windows 11 held 200 and refused the next connection in one loopback run asking for
+    511; Windows with a requested depth of 1,024 was not tested. A listener of the app's own
+    (`serve_on`) sets its own backlog.
+    Not chosen: 128 or 511 (the overflows and second-long connects above); 2,048 or 4,096 (neither
+    held a measured burst that 1,024 did not, but full-queue memory was about twice and four times
+    as high, respectively); the system's maximum (which may queue even more without a demonstrated
+    benefit); a setting on `App` (an app that needs another depth can already set it on a listener
+    of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
+    minimum for every burst.
+
+    Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
+    TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
+    full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
+    the earlier k6 and Windows loopback runs above); platform (Linux admits backlog plus one in
+    these tests; the caps above); value (avoid a second-long connect under a burst, Values 1,
+    as a default with no setting to find, Values 7).
+
+    Revisit when: a round or app sees listen overflows at 1,024 in a burst the server should
+    take; the tested full-queue memory cost or delay to established clients is shown to outweigh
+    the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
+
+    Last checked: 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
+    (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
+    2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
+    memory measurements on Linux release builds without PGO, using Corten
+    `6a5eb77a27e3ff858b90e7d2c894deec14c74c2c`. For each depth the build set `BACKLOG` in
+    `crates/corten/src/app.rs` to that depth before building both the arena entry and the marketplace
+    Corten app. The HttpArena entry SHA (`http-arena/HttpArena@8bf890c9ba08e971cf8e2df3d424d2e7a7c608a3`)
+    identifies an unpublished local snapshot. The entry used that Corten checkout as a path dependency
+    and `corten::listeners` for both ports instead of a hard-coded TLS backlog. The run selected
+    the default or `per_core` runtime without rebuilding. The synchronized burst used a Python
+    `asyncio` generator (`burst.py`) that is not in the Corten repository.
 
 35. <a id="choice-runtime-terser"></a>**The runtime and its modules are minified by esbuild and then by
     terser.** Every page of every app loads the runtime, so its bytes are paid on each first

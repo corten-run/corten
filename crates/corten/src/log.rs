@@ -711,12 +711,15 @@ mod tests {
                 }),
             );
             let router = crate::App::new(crate::Routes::from(routes)).access_log(true).router();
+            let res = access_call(router.clone(), "HEAD", "/stream", &[]).await;
+            assert_eq!(res.status(), http::StatusCode::OK);
             let res = access_call(router, "GET", "/stream", &[]).await;
             assert_eq!(res.status(), http::StatusCode::OK);
             assert!(http_body::Body::size_hint(res.body()).exact().is_none());
         });
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("status=200 bytes=\"stream\" "), "{}", lines[0]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("method=HEAD") && lines[0].contains("status=200 bytes=0 "), "{}", lines[0]);
+        assert!(lines[1].contains("status=200 bytes=\"stream\" "), "{}", lines[1]);
     }
 
     #[test]
