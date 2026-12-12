@@ -3186,17 +3186,17 @@ async fn a_switched_connection_after_a_step_counts_against_max_connections() {
 }
 
 #[tokio::test]
-async fn connect_work_uses_its_own_shutdown_signal() {
+async fn handed_off_work_observes_process_drain() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    async fn open(addr: std::net::SocketAddr, request: &[u8]) -> tokio::net::TcpStream {
+    async fn open(addr: std::net::SocketAddr, request: &[u8], status: &[u8]) -> tokio::net::TcpStream {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream.write_all(request).await.unwrap();
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
             head.push(stream.read_u8().await.unwrap());
         }
-        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        assert!(head.starts_with(status), "{head:?}");
         stream
     }
 
@@ -3206,7 +3206,7 @@ async fn connect_work_uses_its_own_shutdown_signal() {
         let output = tokio::time::timeout(
             Duration::from_secs(15),
             tokio::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::server::connect_work_uses_its_own_shutdown_signal"])
+                .args(["--exact", "tests::server::handed_off_work_observes_process_drain"])
                 .env(CHILD, "1")
                 .kill_on_drop(true)
                 .output(),
@@ -3228,7 +3228,23 @@ async fn connect_work_uses_its_own_shutdown_signal() {
     struct Lookup(bool);
     let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
     let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
-    let app = App::new(Routes::new()).connect(move |mut req: Request<Body>| {
+    const WS: &[u8] = b"GET /ws HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    let (switched, mut switches) = tokio::sync::mpsc::unbounded_channel();
+    let routes = Table::new().route("/ws", get(move |upgrade: crate::upgrade::Upgrade| {
+        let switched = switched.clone();
+        async move {
+            upgrade.websocket(move |_stream, signal| async move {
+                let retained = signal.clone();
+                let (check, after_drain) = tokio::sync::oneshot::channel::<()>();
+                let task = tokio::spawn(async move {
+                    after_drain.await.unwrap();
+                    retained.reason()
+                });
+                switched.send((signal.reason(), check, task)).unwrap();
+            })
+        }
+    }));
+    let app = App::new(Routes::from(routes)).connect(move |mut req: Request<Body>| {
         let (started, ended) = (started.clone(), ended.clone());
         async move {
             let deny = req.headers().contains_key("x-refuse");
@@ -3264,13 +3280,17 @@ async fn connect_work_uses_its_own_shutdown_signal() {
     refused.read_to_string(&mut refusal).await.unwrap();
     assert!(refusal.starts_with("HTTP/1.1 403"), "{refusal:?}");
 
-    let mut early = open(addr, EARLY).await;
+    let mut ws = open(addr, WS, b"HTTP/1.1 101").await;
+    let (before, check, task) = switches.recv().await.unwrap();
+    assert_eq!(before, None);
+    assert_eq!(ws.read(&mut [0]).await.unwrap(), 0, "switch callback returned before drain");
+    let mut early = open(addr, EARLY, b"HTTP/1.1 200").await;
     let (denied, value, reason, retained) = starts.recv().await.unwrap();
     assert!(!denied, "refused CONNECT must not start");
     assert_eq!((value, reason), (true, None));
     assert_eq!(early.read(&mut [0]).await.unwrap(), 0, "early callback returned");
     assert!(!retained.is_aborted(), "returning is not process drain");
-    let mut stream = open(addr, CONNECT).await;
+    let mut stream = open(addr, CONNECT, b"HTTP/1.1 200").await;
     let (denied, value, reason, _) = starts.recv().await.unwrap();
     assert!(!denied, "refused CONNECT must not start");
     assert!(!value, "separate callbacks must not share their lookup state");
@@ -3278,13 +3298,22 @@ async fn connect_work_uses_its_own_shutdown_signal() {
 
     crate::shutdown();
     crate::shutdown_signal().await;
+    check.send(()).unwrap();
+    assert_eq!(task.await.unwrap(), Some(crate::Abort::Shutdown), "retained switch signal observes drain");
     assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
     assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
     assert_eq!(retained.reason(), Some(crate::Abort::Shutdown), "retained tunnel signal observes drain");
     assert!(retained.is_aborted());
     assert_eq!(retained.aborted().await, crate::Abort::Shutdown);
     // The test owns the server's stop future, so it can force a handoff after process drain.
-    let mut late = open(addr, CONNECT).await;
+    // Both drain and this non-yielding callback are ready on its first poll.
+    let mut ws = open(addr, WS, b"HTTP/1.1 101").await;
+    let (at_start, check, task) = switches.recv().await.unwrap();
+    assert_eq!(at_start, Some(crate::Abort::Shutdown));
+    check.send(()).unwrap();
+    assert_eq!(task.await.unwrap(), at_start);
+    assert_eq!(ws.read(&mut [0]).await.unwrap(), 0);
+    let mut late = open(addr, CONNECT, b"HTTP/1.1 200").await;
     let (denied, value, reason, _) = starts.recv().await.unwrap();
     assert_eq!((denied, value, reason), (false, false, Some(crate::Abort::Shutdown)));
     assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
