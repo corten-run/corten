@@ -449,7 +449,7 @@ std::thread_local! {
     /// An empty extension map whose table a request's extractors gave back, for the next request
     /// read on this thread: the router puts the route it matched in every routed request's map,
     /// and a map made for each request is two allocations and a table filled from nothing.
-    static SPARE_EXTENSIONS: std::cell::Cell<http::Extensions> = const { std::cell::Cell::new(http::Extensions::new()) };
+    static SPARE_EXTENSIONS: std::cell::Cell<http::Extensions> = std::cell::Cell::new(http::Extensions::new());
 }
 
 /// The thread's spare extension map, or a new one, which allocates nothing until it is used.
