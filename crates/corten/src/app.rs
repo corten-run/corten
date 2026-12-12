@@ -3668,11 +3668,20 @@ impl ReadOutput {
         let mut output = Self(Response::new(fields));
         // The connection decodes its next request in this map. Keep no more room than a staged
         // answer's own map starts with: a larger decoded map goes with the request.
-        if req.headers().capacity() <= crate::response::APP_HEADERS {
-            std::mem::swap(req.headers_mut(), output.0.headers_mut());
-            output.0.headers_mut().clear();
+        let headers = output.0.headers_mut();
+        std::mem::swap(req.headers_mut(), headers);
+        if headers.capacity() > crate::response::APP_HEADERS {
+            Self::shed(headers);
+        } else {
+            headers.clear();
         }
         output
+    }
+
+    /// Free a decoded map with more room than a staged answer's.
+    #[cold]
+    fn shed(headers: &mut http::HeaderMap) {
+        *headers = http::HeaderMap::new();
     }
 
     pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
@@ -3791,7 +3800,7 @@ impl PlannedRead {
         Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn accepts(&self, req: &Request) -> bool {
         let headers = req.headers();
         // The field scan comes first: a declined field is the common refusal.
@@ -3803,31 +3812,51 @@ impl PlannedRead {
             && self.host.asked(req) == crate::security::Asked::Here
     }
 
-    #[inline(never)]
+    /// Inlined into the planned method, as is `accepts_other`: a call of its own saved more
+    /// registers than a declined read's scan of a few names costs.
+    #[inline(always)]
     fn accepts_fields(headers: &http::HeaderMap) -> bool {
         // An API does not negotiate a page mode or locale, revalidate a page, or apply
         // the write's Fetch Metadata check here. Only ClientIp reads X-Forwarded-For,
         // and a URL-only handler cannot take it. The native parser handles persistence
         // and framing before dispatch; the planned writer honors its close decision.
         // HeaderName classifies standard names already and lowercases the rest.
-        // One pass over the names; values only where they matter, every line of a repeated name.
-        headers.keys().all(|name| match *name {
-            header::HOST
-            | header::USER_AGENT
-            | header::ACCEPT_LANGUAGE
-            | header::CACHE_CONTROL
-            | header::PRAGMA
-            | header::REFERER => true,
-            header::ACCEPT_ENCODING | header::ACCEPT | header::CONNECTION => Self::accepts_values(headers, name),
-            // The usual refusals, by the standard name's tag without spelling the name.
-            header::COOKIE
-            | header::AUTHORIZATION
-            | header::ORIGIN
-            | header::IF_NONE_MATCH
-            | header::IF_MODIFIED_SINCE
-            | header::RANGE => false,
-            _ => Self::accepts_other(name),
-        })
+        // Every name first, so a name outside the list declines before any value is looked up;
+        // then the values of the names whose values matter, every line of a repeated name.
+        const ENCODING: u8 = 1;
+        const ACCEPT: u8 = 2;
+        const CONNECTION: u8 = 4;
+        let mut valued = 0;
+        for name in headers.keys() {
+            match *name {
+                header::HOST
+                | header::USER_AGENT
+                | header::ACCEPT_LANGUAGE
+                | header::CACHE_CONTROL
+                | header::PRAGMA
+                | header::REFERER => {}
+                header::ACCEPT_ENCODING => valued |= ENCODING,
+                header::ACCEPT => valued |= ACCEPT,
+                header::CONNECTION => valued |= CONNECTION,
+                // The usual refusals, by the standard name's tag without spelling the name.
+                header::COOKIE
+                | header::AUTHORIZATION
+                | header::ORIGIN
+                | header::IF_NONE_MATCH
+                | header::IF_MODIFIED_SINCE
+                | header::RANGE => return false,
+                _ if Self::accepts_other(name) => {}
+                _ => return false,
+            }
+        }
+        valued == 0 || Self::accepts_valued(headers, valued & ENCODING != 0, valued & ACCEPT != 0, valued & CONNECTION != 0)
+    }
+
+    #[inline(never)]
+    fn accepts_valued(headers: &http::HeaderMap, encoding: bool, accept: bool, connection: bool) -> bool {
+        (!encoding || Self::accepts_values(headers, &header::ACCEPT_ENCODING))
+            && (!accept || Self::accepts_values(headers, &header::ACCEPT))
+            && (!connection || Self::accepts_values(headers, &header::CONNECTION))
     }
 
     #[inline(never)]
@@ -3850,7 +3879,7 @@ impl PlannedRead {
         }
     }
 
-    #[inline(never)]
+    #[inline(always)]
     fn accepts_other(name: &http::HeaderName) -> bool {
         matches!(
             name.as_str().as_bytes(),
