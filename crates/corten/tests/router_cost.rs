@@ -99,17 +99,20 @@ async fn few() -> Public<&'static str> {
     Public::new(Duration::from_secs(60), "words")
 }
 
+#[cfg(feature = "json")]
 #[corten::routes]
 mod data {
     #[route("/items", get = crate::items)]
     pub struct Items;
 }
 
+#[cfg(feature = "json")]
 async fn items() -> Public<Json<String>> {
     Public::new(Duration::from_secs(60), Json("record".repeat(256)))
 }
 
 /// An identity data-client request on a kept body route outside an API mount.
+#[cfg(feature = "json")]
 #[test]
 #[ignore]
 fn kept_data_cost() {
@@ -118,7 +121,8 @@ fn kept_data_cost() {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let ask = || {
-            let req = Request::get("/items").header(header::ACCEPT, "application/json").body(corten::http::Body::empty()).unwrap();
+            let req =
+                Request::get("/items").header(header::ACCEPT, "application/json").body(corten::http::Body::empty()).unwrap();
             router.clone().oneshot(req)
         };
         for hit in [false, true] {

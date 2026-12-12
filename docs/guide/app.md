@@ -2380,10 +2380,10 @@ and 46.3% fewer where each answer is, at the medians of 12 paired rounds
 ([design Choice 70](../design.md#choice-kept-pages) has the rounds and what they did not resolve).
 
 A `HEAD` that uses the route's `GET` handler can use the same kept answer, under the same
-request rules. Its handler does not run on a hit. The normal stages give it the same headers as
-the kept `GET`, including the negotiated coding and its length, and send no content.
-An otherwise taggable `GET` admitted to or served from the store gets its validator even
-when it asks only for identity. A `GET` the app does not keep follows the ordinary tag rule.
+request rules, for pages, JSON, text and files. Its handler does not run on a hit. It sends
+the negotiated `GET` coding and length but no content. The ordinary tag rule still applies:
+an otherwise taggable `HEAD` sends its validator even for identity; an identity `GET` with
+no condition gets no generated tag, whether it fills the store or reads from it.
 On a miss (including after a write drops the entry), the handler sees `HEAD` as before.
 Its answer does not fill the store, leave a mark that the URL was asked for, or count toward a
 body route's run of misses. A route with an explicit `HEAD` handler always uses that handler.
@@ -2537,9 +2537,9 @@ handler reads it with `req.t()` or `req.lang()`), with, outside
 an API (whose answers are not tagged), the tag's hash made once, and each coding's bytes where the
 app compresses it. What it saves is the handler with what it
 reads, the writing of the JSON, the hash and the compression, and once kept it is given to a
-request that accepts no coding as well. Before a kept `GET` got the same tag as a `HEAD`, the
-untagged request could cost more than its handler where the handler makes nothing:
-in a build with `compress`, 1.3% more
+request that accepts no coding as well. That request saves no hash if it asks for no tag.
+Where its handler makes nothing, an untagged hit measured more than the handler: in a build
+with `compress`, 1.3% more
 cycles for a file of 8,000 bytes and 3.0% more for one of 1,024 at the mean of five builds of the
 same code on two CPUs, and up to 7.8% more in one of the ten. A smaller body is its handler's for every request: the hash a kept body saves grows
 with its size, and the instructions asking for it costs do not
@@ -2598,9 +2598,8 @@ stored header the `304` leaves out: a copy that came with a notice must not stan
 answer without one. The
 tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
 and the body. A `GET` that does not explicitly accept a non-identity coding and sends no
-`If-None-Match` (a benchmark, `curl`) gets no tag from a freshly made answer: the hash would cost
-about a third of the render. A kept answer gets the same tag on `GET` and `HEAD` even without a
-coding. A proxy in front of the app must pass the browser's `Accept-Encoding` on
+`If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: on a fresh page the
+hash would cost about a third of the render. A proxy in front of the app must pass the browser's `Accept-Encoding` on
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable

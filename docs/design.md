@@ -8971,14 +8971,15 @@ rules something out.
     The matched route records the selection before middleware; an explicit `HEAD` or a method
     rewritten to or from `HEAD` after the route was picked does not use the entry. The router
     drops the content after coding, so the length is that of the negotiated `GET` representation
-    (RFC 9110 section 9.3.2). A kept answer sends an otherwise eligible validator on both
-    methods, even without a coding offer, rather than dropping the
-    `HEAD` validator and risking freshening a stale same-length copy (RFC 9111 section 4.3.5).
-    The entry keeps the finished validator for an unchanged, unconditional public document
-    beside its lazy body hash. A hit checks the body identity, the handler's lines in order
-    (apart from its age), and the request and response marks before reusing it. A conditional
-    request, a changed body or header, or a policy outside that shortcut takes the ordinary
-    stages. On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
+    (RFC 9110 section 9.3.2). An otherwise taggable `HEAD` sends a validator even for identity.
+    An older untagged `GET` cannot match it on length alone (RFC 9111 section 4.3.5);
+    tagging an unconditional identity `GET` to achieve that would pay for a validator the
+    client did not ask for. So neither filling nor reading the store changes the request's
+    tag rule, including for a data client. Only when the ordinary stages need a tag does
+    the entry hash the body. It reuses the finished validator for those same bytes and the
+    same ordered `Content-Type` and `corten-*` fields, separately by the no-transform bit.
+    Changes to those fields use the body hash but not the finished validator; another body
+    hashes its own bytes. On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
     read the method and the layout does not start its reads). The miss never inserts an entry,
     trains the full store's URL marks, or advances a body route's run of misses.
 
@@ -13824,12 +13825,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     a restart, or behind a load balancer that sends a client to another instance, the page is sent
     whole, as it was before pages had tags. WebKit 27.2 sends no `If-None-Match` on a reload or a
     `fetch` (probed), so the runtime's navigations there always get the whole page. A `GET` that
-    does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag
-    unless its answer is admitted to or given from the store ([Choice 70](#choice-kept-pages)):
+    does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag:
     for a client like `curl` or a benchmark, the hash would cost about a third of the render for
-    nothing. A CDN that fetches pages without asking for a coding gets no generated tag from an unkept render.
+    nothing. A CDN that fetches pages without asking for a coding gets no tag to revalidate them.
     What counts is the header as it reaches the app: behind a proxy that takes `Accept-Encoding`
-    off, a browser that holds no tag gets one only for a kept answer (one that still holds a tag names it, and
+    off, a browser that holds no tag is never sent one (one that still holds a tag names it, and
     is answered when the proxy passes `If-None-Match` on too;
     [deploying](guide/deploy.md#response-compression)).
     With `compress`, only explicitly named codings Corten can send count.

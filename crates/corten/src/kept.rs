@@ -913,11 +913,8 @@ impl Kept {
         let Some(entry) = Self::of(extensions, body) else { return make(body_hash(body, key)) };
         let tags = entry.tags(key);
         let make = || make(tags.body.clone());
-        if !ready
-            && headers.iter().filter(|(n, _)| crate::cache::counts(n)).eq(
-                entry.head.iter().filter(|(n, _)| crate::cache::counts(n)).map(|(n, v)| (n, v)),
-            )
-        {
+        let original = entry.head.iter().filter(|(n, _)| crate::cache::counts(n)).map(|(n, v)| (n, v));
+        if !ready && headers.iter().filter(|(n, _)| crate::cache::counts(n)).eq(original) {
             tags.wire[usize::from(opted_out)].get_or_init(make).clone()
         } else {
             make()
