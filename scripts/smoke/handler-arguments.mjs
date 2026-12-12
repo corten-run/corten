@@ -14,6 +14,26 @@ export async function handlerEncoding(page) {
   }
 }
 
+export async function opaqueHandlerScope(browser) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${base}/smoke/shared-refs`);
+    const parents = page.locator('[data-scope="shared-refs-page"]');
+    const parent = parents.nth(1);
+    const child = parent.locator('[data-scope="part-boundary"]');
+    const button = child.getByRole("button", { name: "Check opaque handler scope" });
+    const binding = await button.getAttribute("data-on");
+    check("opaque markup encodes its parent scope", binding === "click:shared_ref_scope.run($c/shared-refs-page)", binding ?? "");
+    await button.click();
+    await page.locator('[title="Shared handler ran"]').waitFor({ timeout: 5000 });
+    check("a shared handler in opaque markup acts on its parent, not the nested scope",
+      (await parent.getAttribute("title")) === "Shared handler ran" &&
+      (await child.getAttribute("title")) === null && (await parents.nth(0).getAttribute("title")) === null);
+  } finally {
+    await page.close();
+  }
+}
+
 export async function handlerArguments(browser) {
   // A handler is given its text and JSON arguments as the server had them, with an apostrophe
   // (`&#39;` in the single-quoted attribute), quotes, `&` and `<` in them, and so are the text and

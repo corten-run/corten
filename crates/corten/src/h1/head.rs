@@ -67,7 +67,7 @@ const MAX_URI: usize = (u16::MAX - 1) as usize;
 /// `http::HeaderName` can hold.
 const MAX_NAME: usize = u16::MAX as usize;
 /// What a client opens an HTTP/2 connection with: refused without an answer, as hyper does.
-const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+pub(super) const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 /// Why a head is refused, and so its connection closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,29 +80,30 @@ pub(crate) enum Refusal {
     UriTooLong,
     /// 501: a method as long as the limit on a head, which no server implements (RFC 9112 3).
     NotImplemented,
-    /// 400: more empty lines before a request line than are taken (`Conn::drop_empty_lines`).
-    /// Answered whatever follows them, an HTTP/2 preface included ([`speaks_h2`] is not asked).
-    EmptyLines,
-    /// 431: empty lines before a request line that reach the limit on a head themselves
-    /// (`Conn::drop_empty_lines`). Answered whatever follows them, as [`Refusal::EmptyLines`] is.
-    LinesTooLarge,
+    /// The complete HTTP/2 client preface: close without an HTTP/1 answer.
+    Http2,
 }
 
 impl Refusal {
-    pub fn status(self) -> StatusCode {
-        match self {
-            Refusal::Bad | Refusal::EmptyLines => StatusCode::BAD_REQUEST,
-            Refusal::TooLarge | Refusal::LinesTooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
-            Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+    /// After a complete head was taken, hyper skips unread line endings and checks for a
+    /// buffered HTTP/2 preface before writing a refusal. It does not wait for any more bytes.
+    pub(super) fn after_taken_head(self, unread: &[u8]) -> Self {
+        let lines = unread.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
+        if unread[lines..].starts_with(H2_PREFACE) {
+            Self::Http2
+        } else {
+            self
         }
     }
 
-    /// Decided from the empty lines before a request line alone, so answered whatever follows
-    /// them: the look for an HTTP/2 preface behind them ([`speaks_h2`]) is not made, and a
-    /// preface the read brought with the lines leaves the answer what it is without it.
-    pub fn of_lines(self) -> bool {
-        matches!(self, Refusal::EmptyLines | Refusal::LinesTooLarge)
+    pub fn status(self) -> Option<StatusCode> {
+        Some(match self {
+            Refusal::Bad => StatusCode::BAD_REQUEST,
+            Refusal::TooLarge => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
+            Refusal::UriTooLong => StatusCode::URI_TOO_LONG,
+            Refusal::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Refusal::Http2 => return None,
+        })
     }
 }
 
@@ -227,20 +228,13 @@ pub(crate) fn lines_end(tail: [u8; 3], before: usize, new: &[u8], had: usize) ->
     (had.saturating_sub(3).max(before.saturating_sub(3))..end.saturating_sub(1)).any(|at| byte(at) == b'\n')
 }
 
-/// Whether `bytes`, without the line ends before them, begin with all of what a client opens an
-/// HTTP/2 connection with (hyper's `consume_leading_lines` and `has_h2_prefix`): a refusal is not
-/// answered when what is unread begins so. Not asked of a refusal decided from the empty lines
-/// alone ([`Refusal::of_lines`]), which is answered whatever is behind them, so the lines it
-/// left unread are not walked again.
-pub(crate) fn speaks_h2(bytes: &[u8]) -> bool {
-    let lines = bytes.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
-    bytes[lines..].starts_with(H2_PREFACE)
-}
-
 /// What `httparse` found in `bytes`, with each header's place in `indices`. `None` when the head
 /// has not all arrived. In hyper's order: the head's length against `limit`, the target's against
 /// what a `Uri` holds, then the method.
 pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Result<Option<Scanned>, Refusal> {
+    // A body read may have brought the next head with it. Bytes outside its budget cannot
+    // establish a syntax error, even if they arrived in the same read.
+    let bytes = &bytes[..bytes.len().min(limit)];
     // Not written before `httparse` fills them, as hyper's are not: clearing 100 headers for each
     // head costs more than reading a short one.
     let mut headers = [MaybeUninit::<httparse::Header<'_>>::uninit(); MAX_HEADERS];
@@ -251,10 +245,6 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
         Err(httparse::Error::TooManyHeaders) => return Err(Refusal::TooLarge),
         Err(_) => return Err(Refusal::Bad),
     };
-    // Its method is looked at with the refusal ([`refused`]).
-    if len > limit {
-        return Err(Refusal::TooLarge);
-    }
     let (Some(method), Some(target), Some(version)) = (req.method, req.path, req.version) else {
         return Err(Refusal::Bad);
     };

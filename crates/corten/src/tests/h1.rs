@@ -452,6 +452,57 @@ async fn one(client: &mut TcpStream) -> String {
     several(client, 1).await
 }
 
+#[tokio::test]
+async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_the_wire() {
+    use ::http::{HeaderName, HeaderValue};
+
+    let layer = OuterFn(|req: crate::http::Request, inner: crate::Router| async move {
+        assert!(!req.headers().contains_key("x-layer-repeat"));
+        assert!(!req.headers().contains_key("x-layer-0"));
+        let grow = req.uri().query() == Some("layer");
+        let mut answer = inner.oneshot(req).await.unwrap();
+        if grow {
+            let headers = answer.headers_mut();
+            let before = headers.capacity();
+            headers.append("x-layer-repeat", HeaderValue::from_static("first"));
+            for i in 0..13 {
+                headers.append(
+                    HeaderName::from_bytes(format!("x-layer-{i}").as_bytes()).unwrap(),
+                    HeaderValue::from_static("added"),
+                );
+            }
+            headers.append("x-layer-repeat", HeaderValue::from_static("second"));
+            assert!(headers.capacity() > before);
+        }
+        answer
+    });
+    let server = Served::start(App::new(super::unstaged::unstaged_url::router()).layer(layer), true).await;
+    let wide = concat!(
+        "accept: text/plain\r\naccept-encoding: identity\r\naccept-language: en\r\ncache-control: no-cache\r\n",
+        "x-request-only: not-a-response-field\r\nsec-fetch-mode: navigate\r\nsec-fetch-dest: document\r\n"
+    );
+    for middle in ["", wide] {
+        let mut client = TcpStream::connect(server.addr).await.unwrap();
+        for (query, fields) in [("", ""), ("?layer", middle), ("", "")] {
+            let req = format!("GET /ping{query} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n");
+            client.write_all(req.as_bytes()).await.unwrap();
+            let wire = one(&mut client).await;
+            assert_eq!(statuses(&wire), [200]);
+            let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+            assert_eq!(body, "pong");
+            assert!(!head.lines().any(|line| line.starts_with("x-request-only:")));
+            let added: Vec<_> = head.lines().filter(|line| line.starts_with("x-layer-")).collect();
+            let mut expected = Vec::new();
+            if !query.is_empty() {
+                expected.extend(["x-layer-repeat: first".to_owned(), "x-layer-repeat: second".to_owned()]);
+                expected.extend((0..13).map(|i| format!("x-layer-{i}: added")));
+            }
+            assert_eq!(added, expected);
+        }
+    }
+    server.stop().await;
+}
+
 /// `count` answers that say their lengths, as `client` receives them: in one read or in several,
 /// which is the server's to choose.
 pub(super) async fn several(client: &mut (impl AsyncRead + Unpin), count: usize) -> String {
@@ -1012,7 +1063,7 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
 /// behind them too, which is not looked for behind a refusal of the lines alone; and a method
 /// that fills what one empty line leaves of the limit is the 501 with too many headers or a byte
 /// no request line has behind it, which the parser sees only where they came with it; and behind
-/// the GET, a head past the limit with a byte no header has behind it is the 431 either way.
+/// either first request, a head with a bad header byte past the limit is the 431 either way.
 /// hyper's answers, recorded here and not changed, follow the read in some of these.
 #[tokio::test]
 async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
@@ -1028,11 +1079,16 @@ async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
     // request, then hyper's answers, sent whole and split.
     type Case = (usize, String, String, u16, [&'static [u16]; 2]);
     let long_head = format!("{GET}GET / HTTP/1.1\r\n{HOST}cookie: {}", "x".repeat(300));
-    let cases: [Case; 7] = [
-        // A byte no header has, past the limit: the 431 for both reads where the head is read no
-        // further than the limit. Behind a body's read it follows the read, here as in hyper (the
-        // gate's first class, `docs/design.md`).
+    let cases: [Case; 8] = [
+        // A byte no header has, past the limit, including in a body's read-ahead.
         (300, long_head, "\x01\r\n\r\n".to_owned(), 431, [&[200, 400], &[200, 431]]),
+        (
+            300,
+            format!("{posted}GET / HTTP/1.1\r\nx: {}", "a".repeat(281)),
+            "\x01\r\n\r\n".to_owned(),
+            431,
+            [&[200, 400], &[200, 431]],
+        ),
         (34, format!("{kept}{}", "\r\n".repeat(17)), PREFACE.to_owned(), 431, [&[200], &[200, 431]]),
         (300, method(GET), format!(" / HTTP/1.1\r\n{HOST}{headers}\r\n"), 501, [&[200, 431], &[200, 431]]),
         (300, method(GET), "\x01 / HTTP/1.1\r\n\r\n".to_owned(), 501, [&[200, 400], &[200, 431]]),
@@ -1066,6 +1122,90 @@ async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
         }
     }
     assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+const H2_PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+#[tokio::test(start_paused = true)]
+async fn a_taken_head_with_invalid_lengths_closes_silently_only_before_a_buffered_preface() {
+    for own in BOTH {
+        let connect = super::h1_fuzz::serve_app(App::new(routes()), own, HTTP.head);
+        for lengths in ["content-length: x", "content-length: 1\r\ncontent-length: 2"] {
+            for suffix in ["", "PRI * HTTP/2.0\r\n\r\nSX", H2_PREFACE] {
+                let (mut client, server) = tokio::io::duplex(4096);
+                client.write_all(format!("GET / HTTP/1.1\r\n{HOST}{lengths}\r\n\r\n{suffix}").as_bytes()).await.unwrap();
+                connect.send(server).unwrap();
+                let mut reply = String::new();
+                tokio::time::timeout(SOON, client.read_to_string(&mut reply)).await.unwrap().unwrap();
+                if suffix == H2_PREFACE {
+                    assert!(reply.is_empty(), "own: {own}, {lengths}: {reply}");
+                } else {
+                    assert_eq!(statuses(&reply), [400], "own: {own}, {lengths}: {reply}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_cortens_connection_waits_for_the_rest_of_an_exact_preface() {
+    for own in BOTH {
+        let connect = super::h1_fuzz::serve_app(App::new(routes()), own, HTTP.head);
+        for cut in [12, 18, 23] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            connect.send(server).unwrap();
+            client.write_all(&H2_PREFACE.as_bytes()[..cut]).await.unwrap();
+            let mut reply = String::new();
+            if own {
+                assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+                client.write_all(&H2_PREFACE.as_bytes()[cut..]).await.unwrap();
+            }
+            tokio::time::timeout(SOON, client.read_to_string(&mut reply)).await.unwrap().unwrap();
+            if own {
+                assert!(reply.is_empty(), "cut {cut}: {reply}");
+            } else {
+                assert_eq!(statuses(&reply), [400], "cut {cut}: {reply}");
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_split_unfinished_head_and_a_split_preface_keep_their_refusal() {
+    let valid = "GET / HTTP/1.1\r\nx: ";
+    let bad = format!("{valid}\x01{}", "x".repeat(300 - valid.len() - 1));
+    let bad_at_limit = format!("{valid}{}\x01", "x".repeat(300 - valid.len() - 1));
+    let mut wrong = Vec::new();
+    for (wire, cuts, expected) in [
+        (bad.as_str(), vec![0, valid.len()], vec![400]),
+        (bad_at_limit.as_str(), vec![0, 299], vec![400]),
+        (H2_PREFACE, (0..H2_PREFACE.len()).collect(), vec![]),
+        ("PRI * HTTP/2.0\r\n\r\nSX", vec![0, 18, 19], vec![400]),
+    ] {
+        for cut in cuts {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let ending = AtomicBool::new(false);
+            let handled = Arc::new(AtomicUsize::new(0));
+            let serving = crate::h1::serve(server, Hi(handled.clone()), OwnHttp1 { head: 300, ..HTTP }, None, false, &ending);
+            let asking = async {
+                client.write_all(&wire.as_bytes()[..cut]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let _ = client.write_all(&wire.as_bytes()[cut..]).await;
+                let mut reply = String::new();
+                client.read_to_string(&mut reply).await.unwrap();
+                if expected.is_empty() {
+                    assert!(reply.is_empty(), "preface cut at {cut}: {reply}");
+                }
+                statuses(&reply)
+            };
+            let (_, got) = tokio::time::timeout(SOON, async { tokio::join!(serving, asking) }).await.unwrap();
+            assert_eq!(handled.load(SeqCst), 0);
+            if got != expected {
+                wrong.push((wire.len(), cut, got, expected.clone()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(length, cut, got, expected): {wrong:?}");
 }
 
 /// An HTTP/1.0 client is answered as one (`HTTP/1.0`, never chunked) and its connection closed
@@ -5166,7 +5306,37 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    for gzip in [false, cfg!(feature = "compress")] {
+    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress")]).await;
+}
+
+#[cfg(feature = "feed")]
+#[tokio::test]
+async fn a_publicly_wrapped_idle_feed_releases_its_subscriber_on_fin() {
+    let feed = subscription_feed();
+    let handler = {
+        let feed = feed.clone();
+        move || {
+            let feed = feed.clone();
+            async move {
+                let (parts, body) =
+                    feed.live(corten_feed::Since(Some(corten_feed::Cursor::new("test", 0)))).into_http().into_parts();
+                let body = Body::wrap_feed(body, |body| Body::from_stream(Body::new(body).into_data_stream()));
+                crate::Relay::new(parts.status, parts.headers, body)
+            }
+        }
+    };
+    let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
+    // Relay preserves the source's encoding; it does not compress the response.
+    assert_idle_feed_releases_on_fin(served, &feed, [false]).await;
+}
+
+#[cfg(feature = "feed")]
+async fn assert_idle_feed_releases_on_fin<T: corten_feed::Row>(
+    served: Served,
+    feed: &corten_feed::Feed<T>,
+    encodings: impl IntoIterator<Item = bool>,
+) {
+    for gzip in encodings {
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         let request = if gzip { format!("GET / HTTP/1.1\r\n{HOST}Accept-Encoding: gzip\r\n\r\n") } else { GET.to_owned() };
         client.write_all(request.as_bytes()).await.unwrap();

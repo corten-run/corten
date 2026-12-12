@@ -391,6 +391,13 @@ can see its HTML context, so a ref cannot silently move out of that root. Nestin
 component, expression or `raw` is not checked; nor is table foster parenting. Keep the rendered
 tree inside its root ([views](views.md)).
 
+When markup built in a component is passed as `impl Render` and rendered under a different
+component's scope, a shared handler's `scope` names the component that built the markup. It
+finds the nearest ancestor root of that name, so nested copies of the same component still
+resolve to the nearest copy. Markup built outside any active scope uses the scope where it
+renders. A component script with its own scope, including one called from a part, still uses
+its declared owner.
+
 ## Handlers as props
 
 A child component takes a handler the parent decides, as a prop of type `Handler`, and puts it

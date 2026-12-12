@@ -45,6 +45,7 @@ const htmx = (/** @type {string} */ dest) => `--checksum=sha256:a0abb04f2f45a1f8
 const hostTarget = '--target "$(rustc -vV | sed -n "s/^host: //p")"';
 
 const node = (/** @type {string} */ file, /** @type {Record<string, string>=} */ env) => ({
+  // Match the Browser-related Dockerfiles until their emitted assets are checked.
   tools: "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067",
   context: "",
   workdir: "/app",
@@ -231,7 +232,7 @@ export const recipes = {
     edit: "src/main/resources/templates/item.html",
   },
   django: {
-    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
+    tools: "python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1", DJANGO_SETTINGS_MODULE: "itempage.settings" },
@@ -241,7 +242,7 @@ export const recipes = {
     edit: "templates/item.html",
   },
   express: {
-    tools: "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067",
+    tools: "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818",
     context: "",
     workdir: "/app",
     env: { NODE_ENV: "production" },
@@ -250,7 +251,7 @@ export const recipes = {
     edit: "views/item.ejs",
   },
   fastapi: {
-    tools: "python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e",
+    tools: "python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d",
     context: "",
     workdir: "/app",
     env: { PYTHONDONTWRITEBYTECODE: "1", PYTHONUNBUFFERED: "1" },

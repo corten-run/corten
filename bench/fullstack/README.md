@@ -35,7 +35,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | spring | Spring Boot 4.1.1, Java 25, Thymeleaf on Tomcat, htmx | [apps/spring](apps/spring) | not yet |
 | gin | Gin 1.12.0, Go 1.27, templ 0.3, htmx | [apps/gin](apps/gin) | not yet |
 | drogon | Drogon 1.9.14 plus its response framing fix (C++), CSP views, JsonCpp, htmx | [apps/drogon](apps/drogon) | not yet |
-| django | Django 6.1.4, Python 3.15.2, Gunicorn 27.0.1 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
+| django | Django 6.1.4, Python 3.15.3, Gunicorn 27.0.1 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
 | fastapi | FastAPI 0.162.2, Python 3.14, Jinja2, `fastapi run` (uvicorn, one process; under the matched tier's profile, uvicorn run directly), htmx | [apps/fastapi](apps/fastapi) | not yet |
 | express | Express 5.3.0, Node 24, EJS 7, htmx | [apps/express](apps/express) | not yet |
 | rails | Rails 8.1.4, Ruby 3.4 with YJIT, Puma (3 threads), Turbo and Stimulus | [apps/rails](apps/rails) | not yet |
@@ -688,11 +688,13 @@ aspnet-aot of the 10 that are not about pages): corten 0, aspnet-aot 0, laravel 
 nextjs 12, react-router 12, topcoat 13, drogon 14, leptos 14, rails 14, sveltekit 14, astro 15,
 django 15, spring 15, tanstack-start 15, aspnet 16, axum-maud 16, nuxt 17, gin 18.
 
-1. Only Corten and aspnet-aot send all five security headers on the JSON (a CSP,
-   `X-Content-Type-Options: nosniff`, `Referrer-Policy`, framing by `X-Frame-Options` or
-   `frame-ancestors`, `Cross-Origin-Opener-Policy`). On the page Django sends
+1. The JSON security column checks for a CSP, `X-Content-Type-Options: nosniff`, framing by
+   `X-Frame-Options` or `frame-ancestors`, and `Cross-Origin-Opener-Policy`. It does not require
+   an explicit `Referrer-Policy` on JSON: Corten's API uses the browser default unless a
+   stricter policy applies. The page column still checks `Referrer-Policy`. In conform2, only
+   Corten and aspnet-aot sent all five on JSON under that round's rules. On the page Django sent
    four (no CSP), Phoenix four (its CSP leaves scripts unrestricted), Rails three; only Corten's
-   page has a strict script CSP and a `Permissions-Policy`.
+   page had a strict script CSP and a `Permissions-Policy`.
 2. Only Corten (421) and aspnet-aot (400) refuse an unknown Host. Django would, but the bench app
    sets `ALLOWED_HOSTS = ["*"]`.
 3. With the item API hung, Corten (503 in 10.1 s) and aspnet-aot (503 in 10.1 s) answered within

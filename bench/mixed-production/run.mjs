@@ -148,7 +148,7 @@ export async function run(args) {
     summary.executionMounts = JSON.parse(readFileSync(join(folder, "execution/inputs.json"))).mounts;
     summary.tools.docker = await io.command("docker", ["version", "--format", "{{.Server.Version}}"]);
     const version = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).devDependencies["@playwright/test"];
-    const nodeImage = await toolImage("node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067");
+    const nodeImage = await toolImage("node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818");
     const browserImage = await toolImage(`mcr.microsoft.com/playwright:v${version}-noble`);
     summary.tools.nodeImage = nodeImage.Id; summary.tools.browserImage = browserImage.Id; summary.tools.playwright = version;
     assert.ok(existsSync(join(repo, "node_modules", "@playwright", "test")), "install tooling dependencies or link main checkout dependencies");

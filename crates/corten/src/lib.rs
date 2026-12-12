@@ -1139,11 +1139,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
 static DRAINING: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
 /// Resolves when the process begins draining, or immediately if it has already begun.
-/// Use [`Signal`] for request work that must also stop on cancellation or a deadline, and
-/// use the signal passed to a [`upgrade::Switch`] callback for that switch's shutdown.
-/// A task holding a raw CONNECT stream outlives the handler and has no switch callback:
-/// select this future alongside the copy loop to close the tunnel on process drain.
-pub async fn draining() {
+pub(crate) async fn draining() {
     let _ = DRAINING.subscribe().wait_for(|draining| *draining).await;
 }
 
@@ -1331,6 +1327,7 @@ pub async fn shutdown_signal() {
     select(std::pin::pin!(asked), select(std::pin::pin!(interrupt), std::pin::pin!(terminate))).await;
     tracing::info!("corten: shutting down");
     DRAINING.send_replace(true);
+    signal::drain_tunnels();
     #[cfg(feature = "feed")]
     corten_feed::drain();
 }

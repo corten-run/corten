@@ -222,7 +222,7 @@ const ADDRESSES: usize = 100_000;
 /// refused with `Refused::too_many`: a 429 with `Retry-After`, the error page for a browser and
 /// JSON for a partner. Reads pass straight through, so a page a CDN keeps stays public; agents
 /// (`/mcp`) answer to their token and are not given it; and a request whose address cannot be
-/// known (a test without one) is not counted.
+/// known (a test without one) is not counted. Missing proxy settings refuse the request instead.
 #[derive(Clone)]
 pub struct WriteLimit {
     counts: Arc<Counts>,
@@ -315,7 +315,10 @@ impl Middleware for WriteLimit {
         let partner = if self.partners { self.counts.partners.named(req.headers()).cloned() } else { None };
         let client = match partner {
             Some(name) => Some(Client::Partner(name)),
-            None => ClientIp::of(&mut req).map(|ClientIp(ip)| Client::address(ip)),
+            None => match ClientIp::of(&mut req) {
+                Ok(ip) => ip.map(|ClientIp(ip)| Client::address(ip)),
+                Err(error) => return error.into_response(),
+            },
         };
         if let Some(wait) = client.and_then(|client| self.counts.count(client, Instant::now())) {
             return Refused::too_many(Duration::from_secs(wait)).into_response();
@@ -623,6 +626,21 @@ mod tests {
 
     /// The item the tests' catalog has, with listings and offers.
     const ITEM: items::Item = items::Item { id: "item_9", view: ItemQuery { offers: None } };
+
+    #[tokio::test]
+    async fn the_write_limit_refuses_a_write_without_proxy_settings() {
+        struct Allowed;
+        impl Next for Allowed {
+            async fn run(self, _: Request) -> Response {
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
+
+        let limiter = WriteLimit::new(Counts::new(WRITES_PER_MINUTE, Partners::parse("dev=dev-key")));
+        let request = Request::post("/").body(corten::http::Body::empty()).unwrap();
+        let answer = limiter.call(request, Allowed).await;
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
 
     /// The installed app's shortcut opens a category with items in the demo catalog.
     #[test]

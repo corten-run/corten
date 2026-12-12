@@ -6,14 +6,14 @@ use std::ptr::null_mut;
 use std::time::Instant;
 use tokio::signal::unix::{SignalKind, signal};
 
-type Mallctl = unsafe extern "C" fn(*const c_char, *mut c_void, *mut usize, *mut c_void, usize) -> c_int;
+pub(super) type Mallctl = unsafe extern "C" fn(*const c_char, *mut c_void, *mut usize, *mut c_void, usize) -> c_int;
 const IDLE_FRAME: &str = "IDLE_ALLOCATOR";
 
 unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
-fn mallctl() -> io::Result<Mallctl> {
+pub(super) fn mallctl() -> io::Result<Mallctl> {
     // SAFETY: on Linux RTLD_DEFAULT is null; the symbol name is NUL terminated. The probe
     // preloads jemalloc for idle runs, and its mallctl has the signature above.
     let symbol = unsafe { dlsym(null_mut(), c"mallctl".as_ptr()) };
