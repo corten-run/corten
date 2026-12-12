@@ -995,6 +995,9 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - An `App::connect` handler's `2xx` opens a tunnel only if it is the response from `upgrade::tunnel`. Any other success becomes a closing `501`, so a client is never told a tunnel opened when none did. [#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176)
 
+- Builds using Corten's workspace or benchmark lockfiles now use Serde 1.0.230 instead of the yanked 1.0.229.
+  [#3189 Move the workspace and benchmark locks off the yanked serde 1.0.229](https://github.com/corten-run/corten/issues/3189)
+
 - Staged routes reuse precomputed scope defaults to skip redundant compression checks on simple buffered answers, without changing their bytes or `Vary` headers.
   [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037)
 

@@ -10937,8 +10937,8 @@ async fn a_body_error_is_the_request_s_refusal_whoever_made_it() {
 
 /// The crate's source makes each failure of its own through the constructors that mark it
 /// ([`crate::cache::Unshared`]): `Error::corten`, `cache::unshared`, `cache::unshared_in_place_of`,
-/// or a value that marks itself as it becomes a response (`BodyRejection`, `FormRejection`, a
-/// refusal). Each failure the source makes, outside the tests, is checked on its own: a 4xx or 5xx
+/// `upgrade::refuse_switch`, or a value that marks itself as it becomes a response
+/// (`BodyRejection`, `FormRejection`, a refusal). Each failure outside the tests is checked on its own: a 4xx or 5xx
 /// status named to answer with, an `Error` made another way (`Error::new` called or passed as a
 /// function), and a JSON-RPC error code. The statement (or match arm) that makes it must hold one
 /// of the marks, or the failure must be marked where it goes next: a status set on a response
@@ -11051,7 +11051,8 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     }
     assert!(
         wrong.is_empty(),
-        "a failure made without Error::corten, cache::unshared or cache::unshared_in_place_of; mark it, add it to \
+        "a failure made without Error::corten, cache::unshared, cache::unshared_in_place_of or \
+         upgrade::refuse_switch; mark it, add it to \
          every_failure_corten_makes_is_never_shared, or list it here with why it may: {wrong:#?}"
     );
 }
@@ -11210,6 +11211,8 @@ mod failure_check {
         "Error::corten",
         "unshared(",
         "unshared_in_place_of(",
+        // The wire-only switch refusal clears the old head and marks the replacement Unshared.
+        "upgrade::refuse_switch(",
         // Either passed as a function: `.map(cache::unshared)`.
         "unshared)",
         "corten: true",

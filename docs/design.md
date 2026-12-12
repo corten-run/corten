@@ -2411,7 +2411,7 @@ rules something out.
     ([#763 Corten's form, route and JSON readers still require serde's Deserialize beside their own derives, and FromJson allocates every string it reads from an upstream body](https://github.com/corten-run/corten/issues/763),
     [#1042 Let FromJson generate its required Deserialize implementation](https://github.com/corten-run/corten/issues/1042)).
 
-    Stands on: platform (serde_derive 1.0.229's impl and bound inference, which
+    Stands on: platform (serde_derive 1.0.230's impl and bound inference, which
     `crates/corten/tests/derived_deserialize.rs` holds this one to by reading each of its types
     twice, with this derive and with serde's, and comparing values, errors and the names passed to
     the deserializer; and rustc reporting a cycle error (E0391) naming `SHAPE` when a `Fields`
@@ -2453,7 +2453,9 @@ rules something out.
     doctests with `--show-output`, 61 passed, one ignored); 2026-11-17, serde_derive 1.0.229's
     `check_transparent` and `check_from_and_try_from` against the `FromJson` compile errors in
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
-    against the compile errors in `crates/corten/tests/handler_message.rs`.
+    against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
+    1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -2654,9 +2656,9 @@ rules something out.
     whatever order its parts are in (round 15). A page that could not be read to be kept is always
     a public answer with a positive lifetime, so it has no `NoStore` to keep: its `500` is made by
     `Error::corten`, which marks it `Unshared`. Every failure Corten makes is made through
-    `Error::corten`, `cache::unshared` or `cache::unshared_in_place_of`, and `tests::cache` holds the
-    crate's source to them and checks each exit, since rounds 10 to 12 of the review each found
-    another exit made without the mark (round 13). The source check reads each failure the source
+    `Error::corten`, `cache::unshared`, `cache::unshared_in_place_of` or `upgrade::refuse_switch`.
+    `tests::cache` holds the crate's source to them and checks each exit, since rounds 10 to 12 of
+    the review each found another exit made without the mark (round 13). The source check reads each failure the source
     makes on its own, by the statement that makes it, not the function it is in, since round 13's
     check let a failure through beside another one marked; it reads tokens, not Rust, and its
     limits are written next to it (round 14). A value bound to a name is accepted only if every use
@@ -4231,7 +4233,11 @@ rules something out.
     2026-12-12, in-process Callgrind and DHAT on `a52ba51158` against its main parent
     `633a2f4933`: a matching If-Match with an unsatisfiable range, answered `416`, 20,653 to
     20,281 instructions and 21 to 20 allocations a request (20,850 to 20,478 and 21 to 20 with
-    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%.
+    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `473774a721` against
+    `fa2850c08f`: reading the decimal range bounds directly from the header bytes took the same
+    matching `416` from 20,325 to 20,080 instructions (20,514 to 20,269 with middleware),
+    at 20 allocations in both. The matching `206` took 300 fewer instructions in both.
     These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
@@ -4324,7 +4330,7 @@ rules something out.
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
     Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
-    serde_json do for them, some by Corten's own code: serde 1.0.229 and serde_json 1.0.154);
+    serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
@@ -4361,7 +4367,9 @@ rules something out.
     name), at `d4aca597`; 2026-11-18, Rust's static and function address rules, Rust 1.89's
     [`TypeId::of`](https://doc.rust-lang.org/1.89.0/std/any/struct.TypeId.html#method.of), and the
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
-    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`.
+    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
+    2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
