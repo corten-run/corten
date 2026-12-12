@@ -65,6 +65,17 @@ func nativeSourceRouter(t *testing.T, name, source, base string, record any) (*g
 	if client != nil {
 		t.Cleanup(client.CloseIdleConnections)
 	}
+	if jsonClient != nil {
+		t.Cleanup(func() {
+			jsonClient.mu.Lock()
+			idle := jsonClient.idle
+			jsonClient.idle = nil
+			jsonClient.mu.Unlock()
+			for _, entry := range idle {
+				_ = entry.conn.Close()
+			}
+		})
+	}
 	return router, client, jsonClient
 }
 
@@ -249,9 +260,20 @@ func TestNativeJSONRefusesIncompleteUpstream(t *testing.T) {
 func TestNativeJSONDoesNotRetryLostUpstreamResponse(t *testing.T) {
 	for _, tc := range nativeRecords {
 		t.Run(tc.name, func(t *testing.T) {
-			var calls atomic.Int32
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if calls.Add(1) == 2 {
+			var warmGETs, lostGETs atomic.Int32
+			warmPeer := make(chan string, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected upstream method %s", r.Method)
+				}
+				if strings.HasSuffix(r.URL.Path, "/lost") {
+					if lostGETs.Add(1) != 1 {
+						_ = json.NewEncoder(w).Encode(tc.record())
+						return
+					}
+					if peer := <-warmPeer; r.RemoteAddr != peer {
+						t.Errorf("lost GET used %s instead of warm connection %s", r.RemoteAddr, peer)
+					}
 					conn, _, err := w.(http.Hijacker).Hijack()
 					if err != nil {
 						t.Error(err)
@@ -260,22 +282,137 @@ func TestNativeJSONDoesNotRetryLostUpstreamResponse(t *testing.T) {
 					_ = conn.Close()
 					return
 				}
+				if warmGETs.Add(1) == 1 {
+					warmPeer <- r.RemoteAddr
+				}
 				_ = json.NewEncoder(w).Encode(tc.record())
 			}))
 			t.Cleanup(upstream.Close)
 			router, _, _ := nativeSourceRouter(t, tc.name, "api", upstream.URL, nil)
-			request := func() int {
+			request := func(id string) int {
 				res := httptest.NewRecorder()
-				router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/"+tc.name+"/"+tc.id, nil))
+				router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/"+tc.name+"/"+id, nil))
 				return res.Code
 			}
-			if code := request(); code != http.StatusOK {
+			if code := request(tc.id); code != http.StatusOK || warmGETs.Load() != 1 {
 				t.Fatalf("first upstream request: status=%d", code)
 			}
-			if code := request(); code != http.StatusBadGateway || calls.Load() != 2 {
-				t.Errorf("lost upstream response: status=%d requests=%d; want 502 and 2", code, calls.Load())
+			if code := request("lost"); code != http.StatusBadGateway || lostGETs.Load() != 1 {
+				t.Errorf("lost upstream response: status=%d GETs=%d; want 502 and 1", code, lostGETs.Load())
 			}
 		})
+	}
+}
+
+func TestNativeJSONPoolCheckoutExpiry(t *testing.T) {
+	for _, tc := range nativeRecords {
+		t.Run(tc.name, func(t *testing.T) {
+			peers, closed := make(chan string, 8), make(chan string, 8)
+			upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.Proto != "HTTP/1.1" {
+					t.Errorf("upstream request: %s %s", r.Method, r.Proto)
+				}
+				peers <- r.RemoteAddr
+				_ = json.NewEncoder(w).Encode(tc.record())
+			}))
+			upstream.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+				if state == http.StateClosed {
+					closed <- conn.RemoteAddr().String()
+				}
+			}
+			upstream.Start()
+			t.Cleanup(upstream.Close)
+			router, _, client := nativeSourceRouter(t, tc.name, "api", upstream.URL, nil)
+
+			start := time.Now()
+			now := start
+			client.now = func() time.Time { return now }
+			read := func() string {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/"+tc.name+"/"+tc.id, nil))
+				nativeJSON(t, rec.Result(), rec.Body.Bytes(), http.StatusOK, false)
+				select {
+				case peer := <-peers:
+					return peer
+				default:
+					t.Fatal("no source GET for the record")
+					return ""
+				}
+			}
+			first := read()
+			now = start.Add(4*time.Second - time.Nanosecond)
+			if peer := read(); peer != first {
+				t.Fatalf("before expiry: peer=%s want=%s", peer, first)
+			}
+			now = now.Add(4 * time.Second)
+			if peer := read(); peer == first {
+				t.Fatal("checked out the connection at four seconds idle")
+			}
+			if len(peers) != 0 {
+				t.Fatal("extra source GET")
+			}
+			select {
+			case peer := <-closed:
+				if peer != first {
+					t.Errorf("closed peer=%s want expired peer=%s", peer, first)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("expired connection was not closed")
+			}
+		})
+	}
+}
+
+func TestNativeJSONAbandonedBodyClosesWarmConnection(t *testing.T) {
+	peers, canceled := make(chan string, 3), make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peers <- r.RemoteAddr
+		if r.URL.Path == "/abandon" {
+			_, _ = io.WriteString(w, "{")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			close(canceled)
+			return
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(upstream.Close)
+	_, _, client := nativeSourceRouter(t, "catalog", "api", upstream.URL, nil)
+	read := func(path string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = res.Body.Close() })
+		return res, <-peers
+	}
+	finish := func(res *http.Response) {
+		t.Helper()
+		if _, err := io.Copy(io.Discard, res.Body); err != nil {
+			t.Fatal(err)
+		}
+		if err := res.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, first := read("/warm")
+	finish(res)
+	res, peer := read("/abandon")
+	if peer != first {
+		t.Errorf("abandoned read used %s instead of warm connection %s", peer, first)
+	}
+	_ = res.Body.Close()
+	awaitNative(t, canceled, "abandoned upstream socket closure")
+	res, peer = read("/fresh")
+	finish(res)
+	if peer == first {
+		t.Fatal("returned the abandoned connection to the pool")
 	}
 }
 

@@ -113,10 +113,18 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
+A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
+`npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
+`Benchmark Evidence` skip it, and the required `rust`, `browser` and `request-cost` verdicts fail
+on a draft's run, since a skipped required job would pass. Marking the pull request ready for
+review starts a run with every check; a rerun of a draft's run is still a draft's run. If a
+draft's run started just before marking it ready ends up cancelling the ready run, rerun all of
+the ready run's jobs, which keeps it a ready run, or push again.
+
 Native benchmark evidence controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
-On pull requests and pushes to `main`, its scope job starts the suites only when the
-benchmark, tooling, workflow or committed source-custody inputs change. These inputs
+On pull requests that are not drafts and pushes to `main`, its scope job starts the suites
+only when the benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
 The native Linux job scopes separately to benchmark, scripts, tooling and workflow inputs.
 Changes confined to the watchlist's browser helpers in `scripts/smoke/` run the browser
@@ -299,8 +307,11 @@ builds on the oldest supported Rust, `rust-version` in the root `Cargo.toml`. Th
 pass the tip check described above. Later runs cover outstanding changes, not the skipped
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
 their own runners: the release tests apart from the other Rust checks, and the
-browser smokes in three groups, one engine of the watchlist's smoke in each. The required checks
-`rust` and `browser` normally pass only when every job under them ran and passed. For a pull
+browser smokes in three groups, one engine of the watchlist's smoke in each. The Rust jobs
+restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
+pull request's own would be readable by that pull request alone and would push `main`'s out of
+the repository's cache. The required checks `rust` and `browser` normally pass only when every
+job under them ran and passed. For a pull
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
 A `codex/bench-input-` branch can do the same for edits to existing regular dependency files

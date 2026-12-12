@@ -35,7 +35,7 @@ price-alert form that posts and patches a message), and the same item as JSON, b
 | spring | Spring Boot 4.1.1, Java 25, Thymeleaf on Tomcat, htmx | [apps/spring](apps/spring) | not yet |
 | gin | Gin 1.12.0, Go 1.27, templ 0.3, htmx | [apps/gin](apps/gin) | not yet |
 | drogon | Drogon 1.9.14 plus its response framing fix (C++), CSP views, JsonCpp, htmx | [apps/drogon](apps/drogon) | not yet |
-| django | Django 6.1.4, Python 3.15.2, Gunicorn 27.0.1 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
+| django | Django 6.1.4, Python 3.15.3, Gunicorn 27.0.1 (3 sync workers), htmx | [apps/django](apps/django) | not yet |
 | fastapi | FastAPI 0.162.2, Python 3.14, Jinja2, `fastapi run` (uvicorn, one process; under the matched tier's profile, uvicorn run directly), htmx | [apps/fastapi](apps/fastapi) | not yet |
 | express | Express 5.3.0, Node 24, EJS 7, htmx | [apps/express](apps/express) | not yet |
 | rails | Rails 8.1.4, Ruby 3.4 with YJIT, Puma (3 threads), Turbo and Stimulus | [apps/rails](apps/rails) | not yet |
@@ -2562,7 +2562,8 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
    idle connections longer, the app does not reuse one idle for 4 s: reqwest (Corten, axum + Maud,
    topcoat, Leptos), Go's transport (Gin), httpx (FastAPI, whose default is the advertised 5 s),
    .NET's `SocketsHttpHandler` (both ASP.NET apps) and Finch (Phoenix, `conn_max_idle_time`)
-   close it; urllib3 under `requests` (Django, which otherwise keeps a connection until it sees
+   close it. The native record JSON pools in Corten, axum + Maud and ntex check the age at checkout
+   instead of scheduling an idle timer; urllib3 under `requests` (Django, which otherwise keeps a connection until it sees
    the close) and Drogon's clients skip it when they next take a connection from the pool. The JDK
    client (Spring) gets 1 s, since it drops an expired connection late (with 4 s set, it reused
    connections idle 4.8 to 5.3 s in four of five runs of the check). Node's `fetch` (the JavaScript apps) and Rails' `Net::HTTP` (2 s by
