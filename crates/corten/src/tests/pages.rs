@@ -4,9 +4,9 @@ use super::*;
 async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_header() {
     let route = get(|req: Request| async move {
         let signal = req.extensions().get::<crate::Signal>().unwrap();
-        let mut page = crate::page::RequestPage::read(&req, true);
+        let mut page = crate::page::RequestPage::read(&req, None);
         assert_eq!(req.headers()["accept-language"], "fr");
-        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, None, signal).parts();
+        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, signal).parts();
         assert!(!parts.headers.contains_key("accept-language"));
         "ok"
     });
