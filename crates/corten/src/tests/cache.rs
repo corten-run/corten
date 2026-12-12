@@ -1596,8 +1596,8 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
     }
 
     async fn shared_error_page(_: Failure, reads: Reads, req: Req) -> HtmlResult {
-        // A `Req` made in a task of the request with a signal made in the error page's poll,
-        // which negotiates the locale there.
+        // A `Req` made in a task negotiates the locale there. The replacement was tied by hand
+        // in the error page's poll to exercise the tie machinery, not automatic tying.
         if let Some(mut moved) = reads.moved {
             tokio::spawn(async move {
                 let other = <Req as FromRequestParts<()>>::from_request_parts(&mut moved, &()).await.unwrap();
@@ -1741,8 +1741,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context:
             })
             .0,
         )
-        // #3106: a request the handler gives a signal of its own in its poll, or whose signal an
-        // extractor replaced, moved to a task where a `Req` is made of it.
+        // #3106: a `Req` is made after the request's parts move to a task. Both rows tie the
+        // context-bearing replacement by hand before moving the parts: they exercise the tie
+        // machinery, not automatic tying.
         .route(
             "/spawn-request",
             typed(move |req: Request| async move {
@@ -1814,8 +1815,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context:
                 .unwrap()
             }),
         )
-        // #3106: who is asking, read in a task from a request given a signal of its own in the
-        // handler's poll, or whose signal an extractor replaced.
+        // #3106: who is asking, read in a task. `Signal::default()` ties itself in the handler's
+        // poll; the blocking row ties the extractor's replacement by hand to exercise the tie
+        // machinery, not automatic tying.
         .route(
             "/caller-spawned",
             typed(|req: Request| async move {
@@ -3032,9 +3034,9 @@ async fn rebuilt_requests_follow_the_selected_handler() {
         type Rejection = StatusCode;
 
         async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
-            // The private mark carrier is not stage context; there must be no other extension.
+            // Require the private mark carrier and no stage context or other extension.
             let marks = parts.extensions.get::<crate::signal::Detached>().is_some();
-            if parts.extensions.len() != usize::from(marks) {
+            if !marks || parts.extensions.len() != 1 {
                 return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
             Ok(Self)

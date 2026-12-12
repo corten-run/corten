@@ -2170,12 +2170,14 @@ awaits, a blocking task or a thread of its own: what it marks there is seen too,
 signal. A caller read in such a task also marks the answer when the handler moves the request
 or its parts as given (even if middleware rebuilt it), or gives it a `Signal::default()` made
 while the route's extractors and handler run. A `Req` still needs the page context; neither a
-missing signal nor `Signal::default()` can supply it. A bare `to_html()` in such a task carries
-no mark; render with the moved `Req` (`req.rendered`) and place what it gives. Make the `Req`
-and read the caller in the handler before moving them if you are changing the request's
-extensions. The app's error page is watched as a route is: a key drawn with a replacement
-carrying page context, or a caller read after an extractor replaced or removed the signal,
-keeps it from shared caches. So a `Public` handler
+missing signal nor `Signal::default()` can supply it. Not seen: a bare `to_html()` in such a task,
+whose text carries no mark (render with the moved `Req`, `req.rendered`, and place what it gives);
+or a caller or `ConnectionInfo` read there with neither a signal nor the rebuilt request's mark
+carrier, or with a signal neither tied to the request nor carried by middleware (such as one
+made in the task). If you are changing the request's extensions, make the `Req` and read the
+caller or connection value in the handler before moving them. The app's error page is watched as a
+route is: a key drawn with a replacement carrying page context, or a caller read after an
+extractor replaced or removed the signal, keeps it from shared caches. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
