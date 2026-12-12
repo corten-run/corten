@@ -783,16 +783,15 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
 }
 
 /// A nested component checks its own handlers, including which script a part borrows.
-/// We can't resolve imports here: recognize any attribute path ending in `component`,
-/// including re-exports and paths starting with `::`, but not a renamed attribute.
-/// Only skip a function with the component attribute, not helpers or macro arguments.
+/// We can't resolve imports or expand cfg_attr here. Only skip the bare attribute and
+/// Corten's public paths: a helper's tool attribute can also end in `component`.
 fn nested_component_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
     let TokenTree::Group(attr) = tokens.get(start + 1)? else { return None };
     if attr.delimiter() != Delimiter::Bracket {
         return None;
     }
     let mut path: Vec<_> = attr.stream().into_iter().collect();
-    if matches!(path.last(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) {
+    if matches!(path.last(), Some(TokenTree::Group(g)) if g.delimiter() != Delimiter::None) {
         path.pop();
     }
     let TokenTree::Ident(name) = path.pop()? else { return None };
@@ -800,7 +799,15 @@ fn nested_component_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
         return None;
     }
     let prefix = if is_punct(path.first(), ':') && is_punct(path.get(1), ':') { &path[2..] } else { &path[..] };
-    if !owner_path(prefix) {
+    let known = match prefix {
+        [] => true,
+        [root, _, _] => is_ident(Some(root), "corten"),
+        [root, _, _, module, _, _] => {
+            is_ident(Some(root), "corten") && (is_ident(Some(module), "view") || is_ident(Some(module), "prelude"))
+        }
+        _ => false,
+    };
+    if !known || !owner_path(prefix) {
         return None;
     }
     let mut i = start + 2;
@@ -877,19 +884,37 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     false
 }
 
+fn js_prefix(tokens: &[TokenTree]) -> bool {
+    is_ident(tokens.first(), "js") && is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':')
+}
+
 /// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.
 fn through_js(value: TokenStream) -> bool {
-    let tokens: Vec<_> = value.into_iter().take(3).collect();
-    // Peel only a wrapper around the whole expression. In a block with statements the
-    // first call need not be the handler the block returns.
-    if let [TokenTree::Group(g)] = tokens.as_slice() {
-        return match g.delimiter() {
-            Delimiter::Parenthesis | Delimiter::None => through_js(g.stream()),
-            Delimiter::Brace if !g.stream().into_iter().any(|t| is_punct(Some(&t), ';')) => through_js(g.stream()),
-            _ => false,
-        };
+    let mut tokens: Vec<_> = value.into_iter().collect();
+    // Preserve the original prefix check for unwrapped expressions. Inside a wrapper
+    // the first call could be just a receiver, not the handler the expression returns.
+    if js_prefix(&tokens) {
+        return true;
     }
-    is_ident(tokens.first(), "js") && is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':')
+    while let [TokenTree::Group(g)] = tokens.as_slice() {
+        if !matches!(g.delimiter(), Delimiter::Parenthesis | Delimiter::Brace) {
+            return false;
+        }
+        tokens = g.stream().into_iter().collect();
+    }
+    // Require the entire expression to be a call, including when only its callee
+    // is parenthesized. Statements, tuple elements and trailing tokens cannot match.
+    let Some(TokenTree::Group(args)) = tokens.pop() else { return false };
+    if args.delimiter() != Delimiter::Parenthesis {
+        return false;
+    }
+    while let [TokenTree::Group(g)] = tokens.as_slice() {
+        if g.delimiter() != Delimiter::Parenthesis {
+            return false;
+        }
+        tokens = g.stream().into_iter().collect();
+    }
+    matches!(tokens.as_slice(), [_, _, _, TokenTree::Ident(_)]) && js_prefix(&tokens)
 }
 
 /// Tells the body's final `html! { .. }` to mark its root element with the component's scope.

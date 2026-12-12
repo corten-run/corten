@@ -264,7 +264,7 @@
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
 //! ```
 //!
-//! Parentheses and a block around the call still leave the owner as the only root.
+//! Parentheses and a single-expression block around the call still leave the owner as the only root.
 //! The part can draw two elements:
 //!
 //! ```
