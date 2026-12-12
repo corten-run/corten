@@ -10355,11 +10355,21 @@ rules something out.
     [catalog A/A observations](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9943-L9991).
     Since [#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150), the count reads each invocation from the least of three loads in one
     container, in user plus kernel cycles a request, keeps every load's row, and reports each
-    side's loads more than 10% above their own invocation's least. On one host its spread was a
+    side's loads more than 10% above their own invocation's least and its invocations read from
+    a least more than 10% above the side's median least. On one host its spread was a
     one-sided tail of single slow loads, and one such load in one invocation could decide a
     pair ([Why the least of three loads](../bench/fullstack/README.md#why-the-least-of-three-loads)).
     The least reads the core's level, so a change that only makes slow loads more frequent is
-    seen in that count, not in the bound. Its pairs, ranks, A/A and band are as before.
+    not seen in the bound: where the change's share of slow loads, `head` less `base`, is wider
+    either way than its A/A's in the same run, the count reports it with the verdict and goes
+    to the maintainer, and a reading that would pass does not pass on its own (with no change
+    the two splits are alike, so an estimated 46% to 49% of runs go to the maintainer on this
+    alone). The least also hides what neither the bound nor that count shows: a cost under 10%
+    of a load that only some loads carry, which it reads nearly whole only where the cost hits
+    about three loads in four, and a wider spread of the core, which reads as faster, since the
+    least of three sits about 0.85 standard deviations below their middle. The report gives
+    each comparison's change read from each invocation's median load beside the bound for
+    those. Its pairs, ranks, A/A and band are as before.
 
     **Release exclusions.** The unpadded release binary has a placement of its own. Its cost
     is not measured by this gate: the unpadded comparisons were diagnostics only. This Choice
@@ -10483,18 +10493,30 @@ rules something out.
     than 10% above their image's median and none more than 5% below; user instructions stayed
     within 0.2% (`page`); the load after a slow one in its container did not follow it; and ten of
     the 11 `page` changes past +4.33% that made its miss were a slow `head` load against a normal
-    `base` one. One run on one host; what makes a load slow is not proven); reasoned (estimated,
-    not measured: resampled from those loads, 20,000 runs a cell, 30 pairs: read from one load,
-    the A/A does not resolve in 12.6% (`page`) and 40.6% (`json`) of runs, and from the least of
-    three in 0.0% of each; a +5% `page` change reads a miss in 87% of runs read from one load and
-    99.9% from the least of three; at a 50% slow share the least of three
-    leaves 0.8% unresolved and the least of five none); measured (one A/A of the new reading,
+    `base` one. One run on one host; what makes a load slow is not proven. A resampling estimate
+    from those loads, drawn independently, 20,000 runs a cell at 30 pairs, by `resample.mjs`
+    with seed 2150 under
+    [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
+    which keeps that count's `report.json`: read from one load the A/A does not resolve in 12.8%
+    (`page`) and 40.9% (`json`) of runs, from the least of three in 0.0% of each; a +5% `page`
+    change reads a miss in 86% of runs from one load and 99.9% from the least of three; with
+    half the loads slow the least of three leaves 0.6% and 1.2% unresolved and the least of
+    five none, and where 70% are, 41% and 49%; at a 50% share the report's slow loads, read
+    against each invocation's own least, read 42%, and at any share at most about 49%, never
+    half, while invocations read from a least more than 10% above their side's median least are
+    12.9% of a run's (1% to 3% at a 20% to 30% share); with no change the change's slow-load split is wider than its A/A's
+    in 46% to 49% of runs; and +5% in half of the head's loads moves the bound +1.8% from the
+    least, +3.4% from one load. Estimated from one host's loads, not measured on another
+    host or share); measured (one A/A of the new reading,
     kit and image at `25cc2268ca`, on one c-16 host, a Xeon Platinum 8280: the image against
     itself under a second ID, so both of the run's comparisons were A/As, 16 pairs a target.
     From the least of three all four resolved, the largest bound +2.62% (`page`) and +1.48%
     (`json`); from each invocation's first load alone the same invocations resolved none, the
-    largest +17.71% and +17.34%. Slow loads were 121 of 384 there, and an invocation took 40.1 s.
-    Not the 30 pairs the estimates are for, and not an 8168); value
+    largest +17.71% and +17.34%. Slow loads were 121 of 384 there, 5 of 128 invocations were
+    read from a least more than 10% above their side's median least, neither target's change
+    split its slow loads wider than its A/A, and an invocation took 40.1 s. Its `report.json`,
+    ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
+    8168); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
     Revisit when: more than two of any twenty consecutive complete, first-attempt A/As in the
@@ -10570,9 +10592,12 @@ rules something out.
     ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)),
     so the count's arrangement can change again and what its A/A costs a run is asked again;
     the count's A/A, read from the least of three loads, does not resolve on a target in more
-    than one of any ten complete runs, or more than half of a side's loads in a run are slow,
-    past the 50% share at which the least of three was estimated, so the count needs more loads
-    or another reading; or a
+    than one of any ten complete runs, or more than one in eight of a complete run's recorded
+    invocations, its targets and sides together, are read from a least more than 10% above
+    their side's median least (estimated, from the 8168 host's loads: in 0.1% of runs where 40%
+    of loads are slow, 52% where half are, at which the least of three was estimated to leave
+    0.6% to 1.2% of A/As unresolved, and every run at 60%), so the count needs more loads or
+    another reading; or a
     change whose count's own A/A resolved is read by another reading of the same commits past
     the band from what its count read, so an A/A in the same run does not stand for its
     change's pairs; a count taken under that case reads above the
@@ -10591,7 +10616,11 @@ rules something out.
     Last checked: 2026-12-12, reopened by reading the catalog count from the least of three
     loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
     and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
-    its records kept privately. The fixed classes, sizing and
+    and after its review the same day the slow invocations, the slow-load split's rule and what the
+    least hides, each estimate worked out again by `resample.mjs` (seed 2150) and the A/A read
+    by `aa.mjs`, both with their inputs and output under
+    [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
+    commit `b6fd81792c`. The fixed classes, sizing and
     every other rule here are unchanged;
     2026-12-11, replayed 46 archived pilots and 24 complete archived gates
     without a new campaign. The inventory and replay script are under

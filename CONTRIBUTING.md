@@ -1039,7 +1039,8 @@ establish a general ranking.
       counted loads per invocation in one container and a fresh round name each time, reads each
       invocation from the least of its three loads in user plus kernel cycles a request, records
       all three and reports, for each side, how many loads were more than 10% above their own
-      invocation's least, tags each build in turn with the
+      invocation's least and how many invocations' least was more than 10% above the side's
+      median least, tags each build in turn with the
       image name that script expects, and runs, beside the change's pairs and in the same run, an
       A/A of the count's own: the base's image against itself under the same two names. Until a
       run's own A/A resolves, the count neither holds nor clears. The A/A resolves when both of
@@ -1058,7 +1059,11 @@ establish a general ranking.
       Each invocation is read from the least of three loads because a whole load now and then
       runs far slower than the rest, and one such load in one invocation could decide a pair
       ([design Choice 72](docs/design.md#choice-placement-runs)); a count a plan declared
-      before this was on `main` is taken with one load, as declared.
+      before this was on `main` is taken with one load, as declared. The least does not see a
+      change that only makes slow loads more frequent, so where the change's share of slow
+      loads, `head` less `base`, is wider either way than its own A/A's in the same run, the
+      count reports that with its verdict and goes to the maintainer: a reading that would pass
+      does not pass on its own, and a miss still holds.
       How the two targets are read under a plan that reads the change across placements on a
       probe is said with the default band, below. Otherwise, measure the affected route with an
       equivalent under-load test; an unaffected route does not count. Alternate the two

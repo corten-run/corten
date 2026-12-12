@@ -2389,9 +2389,18 @@ side's median user cycles, kernel cycles, user and kernel instructions and user 
 instruction-cache misses a request, each from the load its invocation is read from, with the
 median per-pair change in each; each side's slow loads, how many of its valid recorded
 invocations' loads were more than 10% above their own invocation's least, so a change that
-makes slow loads more frequent shows there though the bound reads the least; and each pair not
-valid, named by its comparison, pair and side. `report.json` keeps every load's counts, which
-load each invocation was read from and how many of its loads were slow.
+makes slow loads more frequent shows there though the bound reads the least; each side's slow
+invocations, how many of them were read from a least more than 10% above the side's median
+least (all three of their loads slow, which the slow loads cannot count, as each load is read
+against its own invocation's least); each comparison's median per-pair change read from each
+invocation's median load instead of its least; and each pair not valid, named by its
+comparison, pair and side. Where the change's share of slow loads, `head` less `base`, is
+wider either way than its A/A's, the report says so with the verdict and the count goes to the
+maintainer: a reading that would pass does not pass on its own, and a miss still holds
+([Why the least of three loads](#why-the-least-of-three-loads) gives how often that is
+estimated to happen with no change). `report.json` keeps every load's counts, which load each
+invocation was read from, how many of its loads were slow, each side's slow invocations, the
+split and the median-load changes.
 
 The supported procedure needs, for the run's whole length, a resumed run included, a Docker
 host and network the run has to itself and a private checkout no one changes. The checks above
@@ -2471,8 +2480,8 @@ was read again for where its spread comes from. Measured from its records:
 
 1. The spread is a one-sided tail of whole loads of 5,000 requests (about 0.35 s each) above a
    tight core. Of each target's 120 recorded loads, 24 (`page`) and 33 (`json`) were more than
-   10% above their image's median and none more than 5% below; the largest were +49.5% and
-   +59.5%.
+   10% above their image's median and none more than 5% below; the largest were +50.0% and
+   +61.0% above it.
 2. A slow load does the same work more slowly. User instructions a request stayed within 0.2%
    (`page`); a slow load's instructions per cycle fell as low as 0.59 (`page`) and 0.54
    (`json`) times the others'; kernel cycles rose with user cycles (Pearson r 0.99); user L1i
@@ -2484,8 +2493,8 @@ was read again for where its spread comes from. Measured from its records:
    side's name and drift across the run show no effect, and no saturated warm-up was slow.
 4. One such load decides a pair. `page`'s bound was the 20th of 30 changes, so 11 changes above
    +4.33% made a miss: it had exactly 11, ten of them a slow `head` load against a normal `base`
-   one. At the pooled slow share of 20%, ten or more slow loads of 30 occur with probability
-   0.061 (estimated, binomial).
+   one. At `page`'s slow share of 20%, ten or more slow loads of 30 occur with probability
+   0.061 (P(Binomial(30, 0.2) >= 10), worked out, not measured).
 
 What makes a load slow is not shown. Ruled out by those records: counter granularity, the
 request mix, frequency changes, order, names and drift, and where in the guest the helpers ran.
@@ -2497,23 +2506,54 @@ perf's counters reprogrammed per cgroup). Counting context switches, task-clock 
 and reading CPU 1's interrupts, `/proc/stat` and cpuidle use a load at a time, would separate
 them; the count does not record them, as they are not in the counted perf session.
 
+Those figures and the estimates below are read again by the scripts under
+[`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
+which keeps that count's `report.json` as their input.
+
 So each invocation counts three loads in one container after its warm-up and is read from the
 least, each load's row kept: a slow load moves its invocation only when all three are slow.
-Resampled from those 248 invocations' loads, 20,000 simulated runs a cell (estimated, not
-measured):
+Resampled from those 248 invocations' recorded loads (`resample.mjs` there, seed 2150, 20,000
+simulated runs a cell, loads drawn independently; estimated, not measured):
 
 | reading, 30 pairs | `page` A/A not resolved / no-change run read a miss | `page` read a miss at +3% / +5% | `json` A/A not resolved / no-change run read a miss |
 | --- | ---: | ---: | ---: |
-| one load (before) | 12.6% / 5.6% | 53% / 87% | 40.6% / 12.5% |
+| one load (before) | 12.8% / 5.6% | 53% / 86% | 40.9% / 12.2% |
 | least of three | 0.0% / 0.0% | 8% / 99.9% | 0.0% / 0.0% |
-| median of three | 0.6% / 0.3% | 34% / 99% | 14.1% / 6.2% |
-| one load, 100 pairs | 0.0% / 0.0% | 21% / 99.9% | 0.5% / 0.3% |
+| median of three | 0.7% / 0.3% | 34% / 99% | 14.3% / 6.0% |
+| one load, 100 pairs | 0.0% / 0.0% | 21% / 99.9% | 0.5% / 0.2% |
 
 At a 50% slow share, as on the c-8 host of
 [#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150),
-the least of three is estimated to leave 0.8% of A/As unresolved and the least of five none. The least reads the core's level, so a change
-that only makes slow loads more frequent does not move the bound: the report's slow loads, each
-side's count of loads more than 10% above their own invocation's least, keep it in view. Not
+the least of three is estimated to leave 0.6% (`page`) and 1.2% (`json`) of A/As unresolved
+and the least of five none; at 60% it leaves 9.0% and 12.4%, at 70% 41.4% and 48.7%.
+
+The least reads the core's level, so a change that only makes slow loads more frequent does not
+move the bound. The report's slow loads, each side's count of loads more than 10% above their
+own invocation's least, see it, but cannot see an invocation whose three loads were all slow:
+read against its own least, it has none. So that count stays under half whatever the share,
+estimated at 42% where half the loads are slow and at most about 49%, near 70%, where the
+least of three no longer resolves the A/A in nearly half of runs. The report also counts each
+side's slow invocations, those read from a least more than 10% above the side's median least:
+estimated at 1% to 3% of a run's invocations at a 20% to 30% share of slow loads and 12.9% at
+50%. [Design Choice 72](../../docs/design.md#choice-placement-runs) is reopened when more than
+one in eight of a complete run's recorded invocations are such: estimated to happen in 0.1% of
+runs at a 40% share, 52% at 50% and every run at 60%, where an A/A of either target does not
+resolve in 20% of runs.
+
+A count does not pass on the least alone where its slow loads move: where the change's share of
+slow loads, `head` less `base`, is wider either way than its A/A's in the same run, the count
+goes to the maintainer with its verdict. With no change the two splits are alike, so that is
+estimated to happen in 46% to 49% of runs (16 to 100 pairs); a change that moves the slow share
+from 25% to 50% of loads and nothing else is sent in 95% to 96% of 30-pair runs, where its bound
+averages +1.8% and reads a miss in 0.8% (`page`) and 1.5% (`json`) of them.
+
+Two costs neither the bound nor the slow-load count shows. A cost under 10% of a load that only
+some loads carry: +5% in half of the head's loads moves the 30-pair bound by an estimated +1.8%
+read from the least, +3.4% from one load, and the least reads most of it (+3.8%) only where it
+hits about three loads in four. And a wider spread of the core reads as faster: the least of
+three draws sits about 0.85 standard deviations below their middle (-3 / (2 sqrt(pi)) for a
+normal spread). The report gives, for both, each comparison's median per-pair change read from
+each invocation's median load beside the bound. Not
 chosen: 100 pairs (3.3 times the time, and that issue's 100-pair run still read +9.85%); longer
 windows, more warm-up or pinning; a counted load that saturates the app, promising but another
 workload, for a declared diagnostic first; and deciding on instructions, which is
@@ -2531,8 +2571,14 @@ a count read before, the same invocations resolved none of the four: the larger 
 was +8.29% and +17.71% (`page`), +17.34% and +12.35% (`json`). Slow loads were 121 of the 384
 loads of recorded invocations, 25% to 44% a side (12 to 21 of 48), on a host other than the
 one the estimates came from. The least does not remove every outlier: each comparison's
-smallest per-pair change was still -9.2% to -15.5%. An invocation took 40.1 s (median of 136,
-from 39.9 to 40.3 s).
+smallest per-pair change was still -9.2% to -15.5%. Read with the report's later
+diagnostics (`aa.mjs` under the same tag), 5 of the 128 recorded invocations were slow
+invocations, no side more than one of its 16; neither target's change split its
+slow loads wider than its A/A did (`page` -10.4 points against +10.4, `json` -4.2 against
+-18.8), so neither would have gone to the maintainer on that; and read from each invocation's
+median load the per-pair changes' medians were -4.13% and +0.08% (`page`, change and A/A) and
+-1.44% and -0.39% (`json`). An invocation took 40.1 s (median of 136, from 39.9 to 40.3 s).
+The run's `report.json` and ledger are under that tag.
 
 ### Drift across rounds
 
