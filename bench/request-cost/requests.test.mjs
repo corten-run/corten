@@ -438,6 +438,10 @@ test("each case is its request, byte for byte, to its configuration", () => {
       `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0\r\nAccept: ${accept}\r\nAccept-Language: en-US\r\nAccept-Encoding: ${encoding}\r\n` +
       `Referer: http://localhost:8123/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: ${priority}\r\n\r\n`]])),
     "json-read-api-key": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nX-Api-Key: probe\r\n\r\n`],
+    "json-read-wide": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\n` +
+      `Cache-Control: no-cache\r\nPragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n` +
+      `Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: "Chromium"\r\n` +
+      `Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: "Windows"\r\nX-Forwarded-For: 192.0.2.7\r\n\r\n`],
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],

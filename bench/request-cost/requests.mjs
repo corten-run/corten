@@ -243,6 +243,14 @@ const off = {
   "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
   // curl's fields, then one outside the admitted list: the plan reads them all and declines last.
   "json-read-api-key": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"]) },
+  // The wire test's wide head: fifteen admitted names after `Host`, more than a staged answer's
+  // twelve header slots, so each planned answer gives up the decoded map with its request.
+  "json-read-wide": { ...jsonRead, request: get("/read/7", [
+    "User-Agent: curl/8.23.0", "Accept: */*", "Accept-Language: en", "Cache-Control: no-cache", "Pragma: no-cache",
+    "Referer: http://localhost/", "Priority: u=4", "Sec-Fetch-Dest: empty", "Sec-Fetch-Mode: cors",
+    "Sec-Fetch-Site: same-origin", "Sec-Fetch-User: ?1", "Sec-CH-UA: \"Chromium\"", "Sec-CH-UA-Mobile: ?0",
+    "Sec-CH-UA-Platform: \"Windows\"", "X-Forwarded-For: 192.0.2.7",
+  ]) },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",

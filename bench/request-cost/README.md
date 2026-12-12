@@ -107,6 +107,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
 | `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
 | `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
+| `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
@@ -233,7 +234,7 @@ window per build to the hosted job. Its depth-16 cases and idle workloads are un
 `--depth 16` run without `--cases` includes all three.
 
 The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
-route and never takes the plan. Each of the eight heads adds a capture, a depth-one instruction
+route and never takes the plan. Each of the nine heads adds a capture, a depth-one instruction
 reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
 compression-offer rows are staged controls: the one-byte JSON body is below the compression
 threshold. The offer still reaches negotiation, but none of these rows measures encoding a

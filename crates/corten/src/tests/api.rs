@@ -103,7 +103,8 @@ async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
         "sec-ch-ua-platform",
         "x-forwarded-for",
     ];
-    for (names, kept) in [(&wide[..2], true), (&wide[..], false)] {
+    // With `Host`, eleven names fill the twelve slots exactly and twelve need a larger map.
+    for (names, kept) in [(&wide[..2], true), (&wide[..11], true), (&wide[..12], false), (&wide[..], false)] {
         let mut req = Request::builder().uri("/api/slow").header(header::HOST, "localhost");
         for name in names {
             req = req.header(*name, "1");
