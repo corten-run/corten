@@ -37,6 +37,7 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.match(p.output, new RegExp(`^bench/results-remote/2026-12-10T010203-456Z-${group}-0{10}$`));
     assert.equal(p.run.includes("--out"), result === "/results" || group === "hardening");
     assert.equal(p.run.includes("--build"), group !== "client-heavy");
+    assert.equal(p.run.includes("--pace-api-warmup"), group === "json-api");
     if (group === "client-heavy") {
       assert.deepEqual(p.run.slice(3), ["--profile", "client-heavy-comparison-v1", "--out", path]);
       assert.match(job(p), /'--profile' 'client-heavy-comparison-v1'/);
@@ -74,6 +75,7 @@ test("explicit layout overrides, timed groups and safe passthrough", () => {
   const p = plan(options(["--group", "json-api", "--size", "c-16", "--region", "sfo3"]), sha, at);
   assert.deepEqual(p.run.slice(0, 5), ["env", "JSON_API_APP_CPUS=1", "JSON_API_API_CPUS=2-3",
     "JSON_API_LOAD_LAYOUT=json-c16-generator-v1", "JSON_API_LOAD_CPUS=4-15"]);
+  assert.ok(p.run.includes("--pace-api-warmup"));
   assert.equal(p.region, "sfo3");
   assert.ok(!p.run.includes("--check-only"));
   assert.deepEqual(plan(options(["--group", "catalog-page"]), sha, at).run.slice(0, 5), ["env", "CATALOG_APP_CPUS=1",
