@@ -3381,6 +3381,24 @@ async fn rebuilt_requests_follow_the_selected_handler() {
             "/explicit",
             crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: NoContext| async { StatusCode::ACCEPTED })),
         );
+    struct CheckBareRequest;
+
+    impl crate::router::Stages for CheckBareRequest {
+        fn run(self: std::sync::Arc<Self>, req: Request, route: &crate::router::Route) -> crate::router::Answering {
+            match req.uri().path() {
+                "/plain" => assert!(route.discards_bare_request(), "a typed zero-argument handler discards the request"),
+                "/extractor" => assert!(!route.discards_bare_request(), "NoContext needs the mark carrier"),
+                path => panic!("unexpected route: {path}"),
+            }
+            Box::pin(std::future::ready(StatusCode::NO_CONTENT.into_response()))
+        }
+    }
+
+    let probe = crate::Router::new(routes.clone(), None, Some(std::sync::Arc::new(CheckBareRequest)), |_| None);
+    for uri in ["/plain", "/extractor"] {
+        assert_eq!(fetch(&probe, "GET", uri, &[]).await.0, StatusCode::NO_CONTENT);
+    }
+
     let router = App::new(Routes::from(routes)).middleware(Rebuilds::Fresh).router();
 
     for (uri, text) in [("/plain", "plain"), ("/extractor", "extractor"), ("/explicit", "get")] {
