@@ -738,11 +738,18 @@ JSON API's, whose cycles were 13% lower.
 
 ## Response compression
 
-The starter enables `compress`: zstd, Brotli and gzip for responses compressed per request;
+The starter enables `compress`: zstd, then gzip, then Brotli for responses compressed per request
+up to 16 KiB, and zstd, then Brotli, then gzip past it (a client that offers gzip and Brotli at the
+same weight gets gzip at level 1 for a body up to 16 KiB, which there is smaller and cheaper than
+Brotli at quality 1, and Brotli 1 for a longer one; a client that ranks one of them higher gets it;
+[Choice 82](../design.md#choice-request-gzip-first));
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
 the whole body in one call. The scratch does not cache a response or share a compression dictionary.
+Behind CloudFront with gzip and Brotli both on in its cache policy (the [Caching](#caching) table),
+the app is sent `Accept-Encoding: br,gzip` whatever the browser asked, so every page compressed per
+request leaves the app as gzip up to 16 KiB and as Brotli past it.
 
 Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
 a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
