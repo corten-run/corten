@@ -2812,7 +2812,7 @@ impl Gen {
                     let name = slots.name();
                     self.code(q(
                         "let __A1 = {
-                            match __A0 { __corten_part => {
+                            match (__A0) { __corten_part => {
                             __A2
                             ::corten::view::Render::__render_into(&__corten_part, __OUT, ::core::option::Option::None);
                             (&::corten::view::__private::Proof(&__corten_part)).__shape()
@@ -3188,7 +3188,7 @@ impl Gen {
             Node::Component { path, props, children } => {
                 let built = self.component(path, props, children, false);
                 let record = self.record(q("::corten::view::__private::ty(&__value).__demand()", &[]));
-                self.code(q("match __A0 { __value => { __A1 ::corten::view::Render::__render_into(&__value, __OUT, ::core::option::Option::None); } }", &[built, record]));
+                self.code(q("match (__A0) { __value => { __A1 ::corten::view::Render::__render_into(&__value, __OUT, ::core::option::Option::None); } }", &[built, record]));
             }
             Node::Block { head, bodies, arms } => {
                 if *arms {
