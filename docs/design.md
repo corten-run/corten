@@ -3436,17 +3436,21 @@ rules something out.
     `fad2caf29`); or when the pass and the stages differ in what they send or in the marks an
     in-process relay receives; or
     when a stage comes to read something of an answer or its request that the pass's two tests
-    cannot vary, so that nothing would hold the two paths equal. Search the lines of every
-    answer for its tag again when a tag comes to be made from something of an answer's lines
-    that `cache::tag`'s two tests of them do not read, which `cache::BesideATag` would then not
-    know of; or when leaving the search out saves `text-browser` fewer than about 150
+    cannot vary, so that nothing would hold the two paths equal. Search every answer's lines
+    again if a tag depends on a header that `cache::BesideATag` does not check at startup:
+    it now carries the compression opt-out as well as checking which lines accompany the tag.
+    Revisit also when leaving the search out saves `text-browser` fewer than about 150
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened after finding at `142d894628` that the one pass kept
+    Last checked: 2026-12-11, reopened because a generated tag now distinguishes an answer
+    with `no-transform` from one without it. Keep the startup check:
+    `a_tag_cannot_validate_across_a_change_to_the_compression_policy` compares the known
+    scope and final-header paths for the same policy and for both changes of policy.
+    Also reopened after finding at `142d894628` that the one pass kept
     `Personal` on a bare `Unshared` answer after a caller read and the full stages did not.
     Both already sent it private. Keep the pass for its measured saving on short answers:
     the full stages now keep the same mark and the parity test compares it, not just the
@@ -13665,6 +13669,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
     has the same `Content-Length` ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
+    A generated tag distinguishes a compression opt-out from the same body without one. When
+    middleware adds `no-transform`, a cache must replace its old coded body, not keep it after a
+    `304` drops `Accept-Encoding` from its `Vary`.
     A file of a type compression does not vary on (a PNG, a PDF, `no-transform`) is tagged for
     every other client, since its `304` saves the whole body. Its `Vary` does not name `Accept-Encoding`, though
     whether it carries a tag depends on it, so a shared cache whose fetch of a public file accepted

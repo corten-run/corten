@@ -772,6 +772,14 @@ bytes: the relayed head keeps the GET representation's coding and does not inven
 For an unheld stream an HTTP/1.1 relay repeats the GET's chunked framing when applicable,
 without sending a chunk terminator. A direct HEAD need not repeat that transfer coding.
 
+To keep Corten from compressing a generated response, set the `no-transform` directive in
+`Cache-Control`. Compression reads all field lines of the outgoing response and compares directive names without regard to
+case. Use the directive without a value: neither `no-transform=off` nor text inside another directive's quoted value turns compression off.
+`NoStore` and a route's `no_store` forbid storage, not compression. They keep the answer's
+bare `no-transform` alongside `private, no-store` when the handler opts out.
+A typed public or immutable policy replaces the previous `Cache-Control` field; add the
+opt-out after applying that policy so the outgoing field still contains it.
+
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for
 clients that do not offer zstd, and try high-level zstd for assets and held JSON where the
