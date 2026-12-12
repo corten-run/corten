@@ -4231,7 +4231,11 @@ rules something out.
     2026-12-12, in-process Callgrind and DHAT on `a52ba51158` against its main parent
     `633a2f4933`: a matching If-Match with an unsatisfiable range, answered `416`, 20,653 to
     20,281 instructions and 21 to 20 allocations a request (20,850 to 20,478 and 21 to 20 with
-    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%.
+    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `473774a721` against
+    `fa2850c08f`: reading the decimal range bounds directly from the header bytes took the same
+    matching `416` from 20,325 to 20,080 instructions (20,514 to 20,269 with middleware),
+    at 20 allocations in both. The matching `206` took 300 fewer instructions in both.
     These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
@@ -13896,7 +13900,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     pass a digest for the old bytes, discard the app's integrity information, or guess which
     digests to recompute. The paired gzip tests use a held 2 KiB success and a passed-through
     failure: without a digest they decode to the original bytes; with either digest they keep
-    the original bytes and header.
+    the original bytes and header. Compression checks the final response fields, including on
+    kept hits: middleware can add a digest without replacing the stored body. For a small
+    response head (16 distinct names or fewer, a conservative cap rather than a measured
+    crossover) it compares the distinct field names once; for larger heads it looks up the
+    three names instead. In either case it reads every `Trailer` line until it finds a digest.
 
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
