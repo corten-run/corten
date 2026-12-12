@@ -3263,8 +3263,9 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` if shutdown begins while the callback's future is still pending.
-   A clone kept after the callback returns does not abort on a later shutdown.
+   `Abort::Shutdown` if Corten observes shutdown before the callback's future completes. If both
+   are ready on the same poll, the callback can finish without its signal aborting. A clone kept
+   after the callback returns does not abort on a later shutdown.
    Shutdown does not wait for the callback.
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The

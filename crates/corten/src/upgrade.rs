@@ -1017,8 +1017,10 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
 /// connection permit is held until it is dropped. A [`tunnel`] callback receives a [`Signal`]
 /// that aborts with [`Abort::Shutdown`] at process drain, even if only a retained clone remains.
-/// A [`Switch`] callback's signal aborts at drain only while its future is still pending.
-/// A clone kept after that future returns does not abort on a later drain.
+/// A [`Switch`] callback's signal aborts at drain only if Corten observes the drain before the
+/// callback's future completes; if both are ready on the same poll, the callback can finish
+/// without its signal aborting. A clone kept after that future returns does not abort on a later
+/// drain.
 /// Shutdown waits for neither callback.
 pub struct Stream(StreamIo);
 
