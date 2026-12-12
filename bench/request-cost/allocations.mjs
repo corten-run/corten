@@ -3,23 +3,23 @@
 
 import { WARM } from "./figures.mjs";
 
-/** Native u64s: serving calls/bytes, other calls/bytes, invalid-hook flag. @param {Buffer} bytes */
+/** Native u64s: calls/requested/usable for serving then other threads, invalid-hook flag. @param {Buffer} bytes */
 export function requestedSnapshot(bytes) {
-  if (bytes.length !== 40) return null;
+  if (bytes.length !== 56) return null;
   const words = Array.from(new BigUint64Array(Uint8Array.from(bytes).buffer), Number);
-  return words.every(Number.isSafeInteger) && words[4] === 0 ? words.slice(0, 4) : null;
+  return words.every(Number.isSafeInteger) && words[6] === 0 ? words.slice(0, 6) : null;
 }
 
 /** Optional evidence; never part of allocation receipt admission.
  * @param {any} row an admitted allocation receipt @param {boolean} all include non-serving threads */
 export function requestedPerRequest(row, all) {
-  if (!row) return "no verified allocation window";
+  if (!Number.isSafeInteger(row?.requests) || row.requests < 1) return "no verified allocation window";
   const cuts = row.requestedBytes;
   if (!Array.isArray(cuts) || cuts.length !== 4 || !cuts.every(cut => Array.isArray(cut) &&
-      cut.length === 4 && cut.every(n => Number.isSafeInteger(n) && n >= 0))) return "missing or invalid byte counters";
-  let total = 0;
-  for (const i of all ? [0, 2] : [0]) {
-    for (const k of [i, i + 1]) {
+      cut.length === 6 && cut.every(n => Number.isSafeInteger(n) && n >= 0))) return "missing or invalid byte counters";
+  let requested = 0, usable = 0;
+  for (const i of all ? [0, 3] : [0]) {
+    for (const k of [i, i + 1, i + 2]) {
       if (cuts[0][k] !== cuts[1][k] || cuts[2][k] !== cuts[3][k]) return "counters moved during a dump";
       if (cuts[2][k] < cuts[1][k]) return "counters went backwards";
     }
@@ -28,11 +28,15 @@ export function requestedPerRequest(row, all) {
     if (calls !== expected) return "observer and profile call totals differ";
     if (calls % row.requests !== 0) return "calls not a whole multiple";
     const bytes = cuts[2][i + 1] - cuts[1][i + 1];
-    if (!calls && bytes) return "bytes without an allocation";
-    if (bytes % row.requests !== 0) return "bytes not a whole multiple";
-    total += bytes;
+    const rounded = cuts[2][i + 2] - cuts[1][i + 2];
+    if (!calls && (bytes || rounded)) return "bytes without an allocation";
+    if (rounded < bytes || rounded < calls) return "invalid usable size";
+    if (bytes % row.requests !== 0 || rounded % row.requests !== 0) return "bytes not a whole multiple";
+    requested += bytes;
+    usable += rounded;
   }
-  return Number.isSafeInteger(total) ? total / row.requests : "byte total outside safe integer range";
+  if (!Number.isSafeInteger(usable)) return "byte total outside safe integer range";
+  return { requested: requested / row.requests, usable: usable / row.requests };
 }
 
 const ALLOCATES = new Set(["malloc", "calloc", "realloc", "posix_memalign", "aligned_alloc", "memalign", "mallocx", "rallocx"]);

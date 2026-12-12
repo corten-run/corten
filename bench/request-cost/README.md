@@ -802,26 +802,34 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
 
-**Requested bytes (report only).** A separate job after the verdict counts the sizes passed
-to jemalloc for the depth-one kept `get` and `post` cases. A calloc contributes count times size; a realloc,
-including one that stays in place, contributes the full new size. Frees subtract nothing.
-This is neither rounded allocation size, retained memory nor RSS. The denominator is 1,000
-requests after 240 warm-up requests on the same connection; only the serving thread is counted.
+**Allocator bytes (report only).** A separate job after the verdict pairs requested sizes
+with the usable bytes jemalloc actually supplies (its size classes). A calloc requests count
+times size. A realloc contributes the full new requested and usable sizes, even in place.
+Frees subtract nothing. Neither column measures retained memory or RSS.
+
+These eight depth-one cases keep a single connection so the figure excludes connection setup
+and the job needs no turnover pauses. Alongside `get` and `post`, `get-browser` adds browser
+headers, `post-absolute` changes target and origin handling, `get-10-own` explicitly exercises
+Corten's HTTP/1.0 persistence and `json` serializes an answer. These count the serving thread.
+The static file pair, `static-range` (206) and `static-stale-range` (412 refusal), counts all
+threads as in the static allocation rows, checking serving and other calls separately.
 
 Only this diagnostic installs the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
-The client reads cumulative call and byte counters on either side of each of its two
-Callgrind dumps. A figure requires stable counters across each dump, agreement with the
+The hook reads `sallocx(ptr, 0)` on a successful allocation or move and the expansion hook's
+new usable size for an in-place resize. The client reads cumulative calls and both byte sums
+before and after each Callgrind dump. It subtracts the counters at 240 warm-up replies from
+those at 1,240 replies and divides by 1,000. A figure requires stable counters across each dump, agreement with the
 same window's allocation call total, and whole calls and bytes per request. A different hook ABI,
 missing or inconsistent counters, or a failed wire check gives no byte figure, not zero.
 Differences require matching masked answers from the counted windows. Identical probe bytes
 with matching capabilities give one observation, not a comparison.
 
-Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU` on Linux with the kit's probe dependencies.
-The job summary has its own table. Each distinct build adds just two windows, with one attempt
-per case. The Node runner starts each window in its own process group and sends that group
-SIGKILL at 15 seconds or on interruption, then waits for the window process to exit. The
-deadline does not use `timeout`. That is at most 60 seconds of window deadlines for a pair,
-in a separate four-minute job including setup. No gated collector installs the hook, reads
+Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU [PORT]` on Linux with Python 3 and the kit's
+probe dependencies. The job summary has its own table. Each distinct build adds eight windows,
+one attempt per case. A Python subreaper starts each window in its own process group,
+kills the group at 15 seconds or on interruption and waits for the driver and any orphaned
+helpers before returning. That is at most 240 seconds of window deadlines for a pair,
+in a separate six-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 
 **Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`

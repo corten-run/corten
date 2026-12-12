@@ -6,12 +6,13 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatorCalls, requestedPerRequest } from "./allocations.mjs";
+import { allocatorCalls, nonRequestCalls, requestedPerRequest } from "./allocations.mjs";
 import { COUNTED } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { selectConnection } from "./requests.mjs";
 
-const names = ["get", "post"];
+const names = ["get", "post", "get-browser", "post-absolute", "get-10-own", "json", "static-range", "static-stale-range"];
+const supervisor = fileURLToPath(new URL("./byte-window.py", import.meta.url));
 const sha = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
 
 /** @param {string[]} args @param {string} scratch @param {AbortSignal} interrupt */
@@ -21,8 +22,8 @@ async function measure(args, scratch, interrupt) {
   const fd = openSync(result, "wx");
   let child;
   try {
-    child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--window", ...args], {
-      detached: true, stdio: ["ignore", fd, "ignore"],
+    child = spawn("python3", ["-I", supervisor, process.execPath, fileURLToPath(import.meta.url), "--window", ...args], {
+      detached: true, stdio: ["pipe", fd, "ignore"],
     });
   } finally {
     closeSync(fd);
@@ -31,24 +32,16 @@ async function measure(args, scratch, interrupt) {
   child.once("error", () => { failed = true; });
   // A result file leaves no inherited output pipe that could hold settlement open.
   const ended = new Promise(resolve => child.once("close", resolve));
-  const killGroup = () => {
-    const { pid, exitCode, signalCode } = child;
-    // Only signal the group created by detached spawn, while its leader is still ours.
-    if (pid === undefined || pid <= 1 || pid === process.pid || exitCode !== null || signalCode !== null) return;
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch (error) {
-      if ((/** @type {NodeJS.ErrnoException} */ (error)).code !== "ESRCH") throw error;
-    }
-  };
-  if (stop.aborted) killGroup();
-  else stop.addEventListener("abort", killGroup, { once: true });
+  const cancel = () => child.stdin.destroy();
+  child.stdin.on("error", cancel);
+  if (stop.aborted) cancel();
+  else stop.addEventListener("abort", cancel, { once: true });
   try {
     const status = await ended;
     if (stop.aborted || failed || status !== 0) return { bytes: "window failed or timed out" };
     return JSON.parse(readFileSync(result, "utf8"));
   } finally {
-    stop.removeEventListener("abort", killGroup);
+    stop.removeEventListener("abort", cancel);
   }
 }
 
@@ -57,10 +50,20 @@ if (mode === "--window") {
   const [binary, name, cpu, port, scratch, connection] = args;
   assert.ok(names.includes(name));
   selectConnection(connection === "native");
-  const window = await counted(binary, name, { cpu, port: Number(port), depth: 1, scratch, requestedBytes: true });
-  const { allocations } = allocatorCalls(window.profile);
+  const window = await counted(binary, name, { cpu, port: Number(port), depth: 1, scratch, allocations: true, requestedBytes: true });
+  const serving = allocatorCalls(window.profile);
+  const all = name.startsWith("static-");
+  const calls = { ...serving.calls };
+  let other = 0;
+  for (const profile of window.otherProfiles) {
+    const found = allocatorCalls(profile);
+    other += found.allocations;
+    for (const [call, n] of Object.entries(found.calls)) calls[call] = (calls[call] ?? 0) + n;
+  }
+  if (all) assert.equal(nonRequestCalls(serving.calls, calls, COUNTED), null);
+  const allocations = serving.allocations + other;
   assert.ok(allocations >= COUNTED && window.answer);
-  const bytes = requestedPerRequest({ requests: COUNTED, allocations, requestedBytes: window.cuts }, false);
+  const bytes = requestedPerRequest({ requests: COUNTED, allocations, serving, others: { allocations: other }, requestedBytes: window.cuts }, all);
   console.log(JSON.stringify({ bytes, answer: sha(window.answer) }));
 } else {
   assert.equal(process.platform, "linux", "the byte diagnostic needs Linux process groups");
@@ -72,9 +75,9 @@ if (mode === "--window") {
   assert.ok(!native || !capabilities.includes("without\n"), "no shared connection mode");
   const single = sha(readFileSync(base)) === sha(readFileSync(head));
   assert.ok(!single || capabilities[0] === capabilities[1], "identical probes with different capabilities");
-  console.log("### Requested allocator bytes per request (separate diagnostic)\n");
-  console.log(single ? "| Case | Observed bytes |\n| --- | ---: |" :
-    "| Case | Base bytes | Head bytes | Difference |\n| --- | ---: | ---: | ---: |");
+  console.log("### Requested and jemalloc usable (size-class) bytes per request (report only)\n");
+  console.log(single ? "| Case | Requested | Usable |\n| --- | ---: | ---: |" :
+    "| Case | Base requested | Head requested | Difference | Base usable | Head usable | Difference |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
   const interrupt = new AbortController();
   const signals = /** @type {const} */ (["SIGHUP", "SIGINT", "SIGTERM"]);
   const abort = (/** @type {typeof signals[number]} */ signal) => {
@@ -95,13 +98,14 @@ if (mode === "--window") {
         }
         if (interrupt.signal.aborted) break cases;
       }
-      const cells = rows.map(r => typeof r.bytes === "number" ? String(r.bytes) : `refused: ${r.bytes}`);
-      if (!single) {
-        const [b, h] = rows;
-        const delta = h.bytes - b.bytes;
-        cells.push(!rows.every(r => typeof r.bytes === "number") ? "no comparable figures" :
-          b.answer !== h.answer ? "answers differ" : (delta > 0 ? "+" : "") + delta);
-      }
+      const cells = ["requested", "usable"].flatMap(key => {
+        const values = rows.map(r => typeof r.bytes === "string" ? `unavailable: ${r.bytes}` : r.bytes[key]);
+        if (single) return values;
+        if (!values.every(Number.isSafeInteger)) return [...values, "no comparable figures"];
+        if (rows[0].answer !== rows[1].answer) return [...values, "answers differ"];
+        const delta = values[1] - values[0];
+        return [...values, (delta > 0 ? "+" : "") + delta];
+      });
       console.log(`| \`${name}\` | ${cells.join(" | ")} |`);
     }
   } finally {

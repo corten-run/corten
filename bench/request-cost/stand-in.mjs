@@ -287,13 +287,13 @@ function serve() {
         if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
-        if (byteFile) writeFileSync(byteFile, Buffer.from(BigUint64Array.of(BigInt(16 * requests), BigInt(96 * requests), 0n, 0n, 0n).buffer));
+        if (byteFile) writeFileSync(byteFile, Buffer.from(BigUint64Array.of(BigInt(16 * requests), BigInt(96 * requests), BigInt(128 * requests), 0n, 0n, 0n, 0n).buffer));
         lastAnswer = answered;
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");
         const line = first.replace(/ HTTP\/1\.[01]$/, "");
         if (configuration === "static" && line === "GET /assets/000000000000/track.vtt") {
-          socket.write(answer("static-range"));
+          socket.write(answer(head.includes('If-Match: "stale"') ? "static-stale-range" : "static-range"));
           continue;
         }
         if (line.startsWith("CONNECT ") && connectAnswer) {
@@ -328,6 +328,7 @@ function serve() {
           return;
         }
         let body = bodies[configuration]?.[line];
+        if (configuration === "api" && line === `POST http://localhost:${port}/baseline11?a=1&b=2`) body = "23";
         let type = "";
         let found = "200 OK";
         let fields = "";

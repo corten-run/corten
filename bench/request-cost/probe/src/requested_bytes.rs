@@ -1,4 +1,4 @@
-//! Requested sizes, not jemalloc's rounded sizes. Only the separate byte diagnostic installs the observer.
+//! Only the separate byte diagnostic installs the requested and usable size observer.
 use std::cell::Cell;
 use std::ffi::{CStr, OsString, c_int, c_void};
 use std::fs::OpenOptions;
@@ -19,22 +19,29 @@ struct Hooks {
 }
 
 // The mapping stays live until process exit. No allocation, logging or syscall in the hook.
-type Counters = [AtomicU64; 5];
-unsafe fn record(extra: *mut c_void, size: Option<usize>) {
-    let words = unsafe { &*extra.cast::<Counters>() };
-    if let Some(size) = size {
-        let i = if SERVING.get() { 0 } else { 2 };
-        let calls = words[i].fetch_add(1, Relaxed);
-        let bytes = words[i + 1].fetch_add(size as u64, Relaxed);
-        if calls == u64::MAX || bytes.checked_add(size as u64).is_none() {
-            words[4].store(1, Relaxed);
-        }
-    } else {
-        words[4].store(1, Relaxed);
-    }
+type Counters = [AtomicU64; 7];
+type Sallocx = unsafe extern "C" fn(*const c_void, c_int) -> usize;
+
+struct Observer {
+    counters: *const Counters,
+    sallocx: Sallocx,
 }
 
-unsafe extern "C" fn alloc(extra: *mut c_void, kind: c_int, _: *mut c_void, _: usize, args: *const usize) {
+unsafe fn record(observer: &Observer, size: Option<usize>, usable: usize) {
+    let words = unsafe { &*observer.counters };
+    if let Some(size) = size.filter(|&n| usable > 0 && usable >= n) {
+        let i = if SERVING.get() { 0 } else { 3 };
+        let calls = words[i].fetch_add(1, Relaxed);
+        let bytes = words[i + 1].fetch_add(size as u64, Relaxed);
+        let rounded = words[i + 2].fetch_add(usable as u64, Relaxed);
+        if calls != u64::MAX && bytes.checked_add(size as u64).is_some() && rounded.checked_add(usable as u64).is_some() {
+            return;
+        }
+    }
+    words[6].store(1, Relaxed);
+}
+
+unsafe extern "C" fn alloc(extra: *mut c_void, kind: c_int, ptr: *mut c_void, raw: usize, args: *const usize) {
     // The raw argument slots hold the caller's sizes even when the result was rounded.
     unsafe {
         let size = match kind {
@@ -44,13 +51,20 @@ unsafe extern "C" fn alloc(extra: *mut c_void, kind: c_int, _: *mut c_void, _: u
             3 => (*args).checked_mul(*args.add(1)), // calloc
             _ => None,
         };
-        record(extra, size);
+        let observer = &*extra.cast::<Observer>();
+        // posix_memalign returns an error code and leaves the output pointer unspecified on failure.
+        let usable = if ptr.is_null() || (kind == 1 && raw != 0) || size.is_none() {
+            0
+        } else {
+            (observer.sallocx)(ptr, 0)
+        };
+        record(observer, size, usable);
     }
 }
 
-unsafe extern "C" fn expand(extra: *mut c_void, kind: c_int, _: *mut c_void, _: usize, _: usize, _: usize, args: *const usize) {
+unsafe extern "C" fn expand(extra: *mut c_void, kind: c_int, _: *mut c_void, _: usize, new_usable: usize, _: usize, args: *const usize) {
     // In-place realloc/rallocx uses expand instead of alloc. Count the full new size once.
-    unsafe { record(extra, matches!(kind, 0 | 1).then(|| *args.add(1))) }
+    unsafe { record(&*extra.cast::<Observer>(), matches!(kind, 0 | 1).then(|| *args.add(1)), new_usable) }
 }
 
 pub fn start(path: OsString) {
@@ -66,6 +80,11 @@ pub fn start(path: OsString) {
             return;
         }
     }
+    // Resolve once, outside the callbacks. jemalloc 5.3.0's sallocx reads a live allocation's size.
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"sallocx".as_ptr()) };
+    if symbol.is_null() {
+        return;
+    }
     let Ok(file) = OpenOptions::new().create_new(true).read(true).write(true).open(path) else { return };
     let size = size_of::<Counters>();
     if file.set_len(size as u64).is_err() {
@@ -73,10 +92,12 @@ pub fn start(path: OsString) {
     }
     // SAFETY: a fresh zero-filled, page-aligned mapping of exactly the counters' size.
     unsafe {
-        let extra = libc::mmap(null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0);
-        if extra == libc::MAP_FAILED {
+        let mapping = libc::mmap(null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0);
+        if mapping == libc::MAP_FAILED {
             return;
         }
+        let observer = Box::new(Observer { counters: mapping.cast(), sallocx: std::mem::transmute::<*mut c_void, Sallocx>(symbol) });
+        let extra = Box::into_raw(observer).cast();
         SERVING.set(true);
         let mut hooks = Hooks { alloc, free: None, expand, extra };
         let mut handle: *mut c_void = null_mut();
@@ -89,7 +110,7 @@ pub fn start(path: OsString) {
             size_of::<Hooks>(),
         ) != 0
         {
-            (&*extra.cast::<Counters>())[4].store(1, Relaxed);
+            (&*mapping.cast::<Counters>())[6].store(1, Relaxed);
         }
     }
 }
@@ -98,10 +119,16 @@ pub fn start(path: OsString) {
 mod tests {
     use super::*;
 
+    unsafe extern "C" fn usable(ptr: *const c_void, _: c_int) -> usize {
+        unsafe { *ptr.cast::<usize>() }
+    }
+
     #[test]
     fn raw_arguments_count_requested_sizes_including_moved_and_in_place_reallocs() {
         let mut counters: Counters = Default::default();
-        let extra = (&raw mut counters).cast();
+        let mut observer = Observer { counters: &raw mut counters, sallocx: usable };
+        let extra = (&raw mut observer).cast();
+        let mut class = 128usize;
         SERVING.set(true);
         for (kind, args) in [
             (0, [17, 0, 0]),
@@ -113,7 +140,7 @@ mod tests {
             (7, [333, 43, 0]),
             (8, [444, 53, 5]),
         ] {
-            unsafe { alloc(extra, kind, null_mut(), 0, args.as_ptr()) };
+            unsafe { alloc(extra, kind, (&raw mut class).cast(), 0, args.as_ptr()) };
         }
         SERVING.set(false);
         unsafe {
@@ -121,6 +148,17 @@ mod tests {
             expand(extra, 1, null_mut(), 64, 96, 1, [321, 77, 0, 0].as_ptr());
             alloc(extra, 3, null_mut(), 0, [usize::MAX, 2, 0].as_ptr());
         }
-        assert_eq!(counters.map(AtomicU64::into_inner), [8, 377, 2, 128, 1]);
+        assert_eq!(counters.map(AtomicU64::into_inner), [8, 377, 1024, 2, 128, 160, 1]);
+    }
+
+    #[test]
+    fn failed_or_impossible_allocations_invalidate_the_observation() {
+        for (kind, raw, mut class) in [(0, 0, 8usize), (1, 12, 32), (0, 0, 0)] {
+            let mut counters: Counters = Default::default();
+            let mut observer = Observer { counters: &raw mut counters, sallocx: usable };
+            let ptr = if class == 0 { null_mut() } else { (&raw mut class).cast() };
+            unsafe { alloc((&raw mut observer).cast(), kind, ptr, raw, [17, 8, 17].as_ptr()) };
+            assert_eq!(counters.map(AtomicU64::into_inner), [0, 0, 0, 0, 0, 0, 1]);
+        }
     }
 }
