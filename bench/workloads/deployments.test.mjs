@@ -354,7 +354,8 @@ test("Django's Granian ASGI deployment is declared only for Mixed Production and
     if (group !== "mixed-production") { assert.equal(asgi, undefined); continue; }
     const defaults = row.deployments[0].configuration;
     assert.equal(row.representative, "django-granian-asgi-defaults");
-    assert.equal(defaults.server, "Granian ASGI HTTP/1");
+    assert.equal(defaults.server, "Granian ASGI (HTTP auto)");
+    assert.equal(asgi.configuration.server, "Granian ASGI HTTP/1");
     assert.equal(defaults.builds.app.args.PROFILE, "defaults-asgi");
     assert.deepEqual(defaults.environment, { PROFILE: "", DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" });
     assert.deepEqual(defaults.command, ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"]);
@@ -367,6 +368,12 @@ test("Django's Granian ASGI deployment is declared only for Mixed Production and
   }
 });
 
+test("Topcoat's Mixed deployment records the variable that enables its request deadline", () => {
+  for (const group of groupNames) {
+    const environment = deploymentPlan(group).apps.find((entry) => entry.app === "topcoat")?.deployments[0].configuration.environment;
+    if (environment) assert.equal(environment.MIXED_PRODUCTION, group === "mixed-production" ? "1" : undefined, group);
+  }
+});
 test("Spring WebFlux is the default Mixed build and keeps its separate matched deployment", () => {
   for (const group of groupNames) {
     const row = deploymentPlan(group).apps.find((entry) => entry.app === "spring");

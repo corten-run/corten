@@ -178,7 +178,7 @@ function mixedConfiguration(app, matched) {
   const context = appRoot(app), profile = matched ? "matched" : "framework-default";
   const environment = matched ? { PROFILE: "matched", MAX_CONNECTIONS: String(qualificationSettings.maxConnections) } : { PROFILE: "" };
   if (app === "django") return {
-    profile, server: "Granian ASGI HTTP/1", workers: matched ? "one worker; one runtime thread; one runtime blocking thread; one Python blocking thread" : "Granian defaults",
+    profile, server: matched ? "Granian ASGI HTTP/1" : "Granian ASGI (HTTP auto)", workers: matched ? "one worker; one runtime thread; one runtime blocking thread; one Python blocking thread" : "Granian defaults",
     command: ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"],
     build: "Django with Granian and async HTTPX", environment: { ...environment, DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" },
     builds: { app: { context, dockerfile: `${context}/Dockerfile`, args: { PROFILE: matched ? "matched-asgi" : "defaults-asgi" } } },
@@ -287,6 +287,8 @@ export function deploymentPlan(group) {
       if (mixed) current.id = app === "django" ? "django-granian-asgi-defaults" : "spring-webflux-defaults";
       const alternatives = candidates(group, app, current);
       if (mixed) current.configuration = { ...current.configuration, ...mixedConfiguration(app, false) };
+      // Mixed launches Topcoat with MIXED_PRODUCTION=1, which turns on its request deadline in every profile.
+      if (group === "mixed-production" && app === "topcoat") current.configuration.environment = { ...current.configuration.environment, MIXED_PRODUCTION: "1" };
       return { app, representative: current.id, deployments: [current, ...alternatives].map((entry) => ({ ...entry, qualification: "pending", evidence: [] })) };
     }) });
 }
