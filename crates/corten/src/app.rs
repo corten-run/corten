@@ -3849,7 +3849,7 @@ impl PlannedRead {
         // then the values of the names whose values matter, every line of a repeated name.
         // With compression the stages have already negotiated the offer and the writer applies
         // its winner, so any offer is admitted unread. Without it, only identity is.
-        const ENCODING: u8 = if cfg!(feature = "compress") { 0 } else { 1 };
+        const ENCODING: u8 = 1;
         const ACCEPT: u8 = 2;
         const CONNECTION: u8 = 4;
         let mut valued = 0;
@@ -3861,6 +3861,9 @@ impl PlannedRead {
                 | header::CACHE_CONTROL
                 | header::PRAGMA
                 | header::REFERER => {}
+                #[cfg(feature = "compress")]
+                header::ACCEPT_ENCODING => {}
+                #[cfg(not(feature = "compress"))]
                 header::ACCEPT_ENCODING => valued |= ENCODING,
                 header::ACCEPT => valued |= ACCEPT,
                 header::CONNECTION => valued |= CONNECTION,

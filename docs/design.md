@@ -3586,7 +3586,7 @@ rules something out.
     40 for the body box payload, including 8 for its compiled-fields pointer, on both commits
     in debug and release. `planned_text_and_json_compression_matches_the_layered_service` now
     also compares a text route;
-    Last checked: 2026-12-12, the `json-read-wide` Request Cost row and the other planned rows at
+    2026-12-12, the `json-read-wide` Request Cost row and the other planned rows at
     `1c81645ad2` against `0c7febe72e`, both builds counted the same way, and the header-room test
     at the twelve-slot boundary;
     2026-12-12, the client-head Request Cost rows, the late-decline row and the
