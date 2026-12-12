@@ -3745,8 +3745,9 @@ impl ReadFields {
 /// The coding a planned read answers with: the winner of the stages' one negotiation.
 #[cfg(feature = "compress")]
 pub(crate) type ReadOffer = Option<crate::compress::Coding>;
+/// Without compression no coding can be chosen; still a value, so no unit is passed around.
 #[cfg(not(feature = "compress"))]
-pub(crate) type ReadOffer = ();
+pub(crate) type ReadOffer = Option<std::convert::Infallible>;
 
 /// The read plans offered to the methods in one scope, used only at startup.
 #[derive(Clone)]
@@ -4061,7 +4062,9 @@ impl Offered for Offer<true> {
     #[inline(always)]
     fn read(_: &Request) {}
     #[inline(always)]
-    fn planned((): ()) -> ReadOffer {}
+    fn planned((): ()) -> ReadOffer {
+        None
+    }
 }
 
 /// The stages around each staged route, as the router runs them: one boxed future per request,
