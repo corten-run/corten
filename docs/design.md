@@ -12679,6 +12679,82 @@ rules something out.
     memory changed. No cycles or times under ordinary load were read, so the counts say what the
     yields cost in work and not in time.
 
+    A piece the app asks for now takes in the small chunks behind its own that the read already
+    holds whole, and gives them as one piece
+    ([#3105 Hand already-buffered small chunks of a request body to the app as one piece on Corten's own connection](https://github.com/corten-run/corten/issues/3105)):
+    up to 64 bytes counted from the first chunk's data, framing included (`GATHER` in
+    `crates/corten/src/h1/body.rs`), so at most 11 one-byte chunks. Their bytes are moved down
+    over the framing in the read's own buffer, so a piece still shares that buffer and nothing
+    is allocated. Only a chunk whose size line is one to fifteen hex digits with no leading zero
+    and no extension, and whose data the read holds whole, is taken in; anything else ends the
+    piece and is left to the decoder, so a body is found right or wrong, and ends with the same
+    trailers, exactly as before, which the decoder's tests check at every cut of each body. A
+    body that has had an extension (or a zero before a size, which counts with them) gathers
+    nothing more, so its chunks do not pay for looking behind them, only for the check at each
+    chunk's end that says not to (counted below). A piece that gathered fills the poll's
+    count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
+    chunks are, and a flood of one-byte chunks costs a poll for each 64 bytes of what has
+    arrived where it cost one for each two chunks. The piece handed over with the request stays
+    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
+    chunk gathered behind another is one hyper would have given the app as a piece of its own
+    and read past, so it is taken from the pieces the check reads, and none of those is then
+    the piece hyper read ahead (a body found wrong in it is answered, as hyper answers it).
+    For an app that reads to a set number of pieces or bytes this never keeps a connection
+    hyper's closes. An app that reads to a number of bytes is given them in fewer pieces than
+    on hyper's, and can have its connection closed where hyper's keeps it (behind exactly three
+    one-byte chunks, for one that reads three bytes); tests pin both. Counting a gathered piece
+    once instead would keep connections hyper's closes: the differential gate's long run at
+    `7ec7b883a` (seed 20261124), which did, found 19 streams answered on behind hyper's close and
+    one where own refused a request hyper never read, which the gate does not list.
+    Chunk boundaries were never the app's to rely on: the app guide already says the chunks it
+    reads need not match the client's.
+
+    Counted as above (the kit's probe, Callgrind, three windows of 1,000 requests, Rust 1.100.1,
+    valgrind 3.24.0, the same host), `14397b31e` (before the bound), `49712a33d6` (the bound),
+    `6a5eb77a27` (main, the base) and `a8af721afd` (gathering, 64 bytes) built one after another
+    into one directory: `post-chunked-own` ran 27,050 instructions a request against 48,801 on
+    main, 48,927 with the bound and 44,727 before it (-44.6% against main, -39.5% against before
+    the bound), with the same allocations. `post-chunked-extensions-own`, whose chunks are not
+    gathered, ran 55,053 against 54,733 (+320, +0.58%, over the kit's budget of 0.5%, 273
+    instructions) and 50,661 before the bound: it keeps the bound's cost and pays a little for the
+    check at each chunk's end and the gathering path beside the decoder's. Three scratch cases not
+    added to the kit: a POST of 65,536 bytes in sixteen chunks of 4,096, too large to gather, ran
+    1,218,227 against 1,217,891 (+336, +0.03%) and 1,212,161 before the bound; and a body framed by
+    `Content-Length`, which has no chunks to gather, the 65,536-byte POST and echo of the bound's
+    reading, ran 1,227,794 and 27,418 against 1,227,725 and 27,386, and 1,226,826 and 26,628 before
+    the bound. So those keep the bound's cost: about 0.5% for the large chunks and 3% for the echo,
+    where a poll still gives the app two reads of the body. The large chunks also pay the check at
+    each chunk's end (+336, more than that row's windows spread on one build, up to 89); the two
+    `Content-Length` rows' differences from main (+69 and +32) are within their windows' spread
+    (up to 219 and 79). `get-own`, `post-own` and `media-stream` counted within one
+    instruction of main's; allocations matched main's in every kit case, and every answer
+    matched main's byte for byte. An earlier build gathering up to 256 bytes (`b55b982b7e`,
+    against `49712a33d6`) counted `post-chunked-own` at 24,266, with two `realloc` calls a
+    request fewer. No cycles were read: the counts say what gathering saves and costs in work,
+    not in time.
+    The tiny-chunk flood's new-client wait was taken as above, three runs a build, the builds'
+    order turned each round, against v0.3.2 and `49712a33d6` (the bound). These runs were not
+    quiet: release builds and the differential gate's long runs were running on the same host for
+    most of them (one-minute load 2.3 to 6.9 at the start of a run), so they compare the builds
+    with each other and not with the tables above:
+
+    | Probe cutoff | v0.3.2 (hyper) | `49712a33d6` | `a8af721afd` (gathering, 64 bytes) |
+    | --- | --- | --- | --- |
+    | 10 s | 0.78, 0.78, 0.78 s; 0.82 | 0.73, 0.76, 0.76 s; 0.81 | 0.03, 0.08, 0.07 s; 0.75 |
+    | 2 s | 0.78, 0.76, 0.77 s; 0.81, none cut off | 0.79, 0.79, 0.79 s; 0.84, none cut off | 0.55, 0.54, 0.38 s; 0.74, none cut off |
+
+    Under the 10-second cutoff, with gathering, the probes in the flood's first 10 seconds waited
+    0.26 to 0.75 seconds and those from 13 seconds on 0.001 to 0.09; the bound's build also
+    waited less from 17 seconds on. Under the 2-second cutoff the flood against the bound's build
+    and gathering ended sooner, so their runs gave 6 to 12 probes to the median, against 14 for
+    v0.3.2. Gathering up to 256 bytes (`b55b982b7e`) waited less at the median (0.11, 0.02 and
+    0.05 seconds under the 10-second cutoff) but its slowest probe took 1.03, 1.08 and 1.23
+    seconds, against at most 0.84 for v0.3.2 and the bound's build in the same rounds. One binary
+    that read the bound at startup, two runs each under the 10-second cutoff, had a slowest probe
+    of 1.09 and 1.01 seconds at 256 bytes, 0.87 and 0.81 at 128 and 0.77 and 0.74 at 64; those
+    rounds ran no v0.3.2, whose slowest probe was 0.81 to 0.84 seconds in the others, so 64 is the
+    bound kept.
+
     Apps can bound exposure to clients that pipeline and do not read
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
@@ -12700,6 +12776,9 @@ rules something out.
     as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
     `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
     `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
+    measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
+    `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
+    bytes against v0.3.2 and `49712a33d6`, and at 128 and 256 bytes, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -12736,8 +12815,9 @@ rules something out.
     any of these reopens what a connection holds for a body no handler reads; a current
     native build's peak memory or new-client latency under a repeatable flood worsens beyond
     run-to-run variation against a checked native baseline; a change to how many pieces of a
-    body that has arrived one poll gives the app (`PIECES`), which takes the tiny-chunk flood's
-    new-client wait and the chunked request-cost rows again; the extra copy of a
+    body that has arrived one poll gives the app (`PIECES`), or to how many bytes a piece
+    gathers or what it gathers (`GATHER`), which takes the tiny-chunk flood's new-client wait and
+    the chunked request-cost rows again; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
     bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
     that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
@@ -12773,7 +12853,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
+    Last checked: 2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
+    flood's new-client wait above;
+    2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
     the handler started, and the only connection place came back. The same test failed at base
