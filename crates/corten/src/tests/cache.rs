@@ -561,6 +561,50 @@ async fn a_cache_control_counts_only_for_what_it_plainly_says() {
     }
 }
 
+#[test]
+fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_text() {
+    use crate::cache::{settle, Seen};
+
+    let cases: &[(&[&[u8]], &str)] = &[
+        (&[b"no-transform, no-store"], "no-transform, no-store"),
+        (&[b"no-transform", b"no-store"], "no-transform, no-store"),
+        (&[b"no-store", b"no-transform"], "no-store, no-transform"),
+        (&[b"no-transform, no-store, x=\"a, b\""], "no-store"),
+        (&[b"no-transform, no-store, x=\xE9"], "no-store"),
+        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store"),
+        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store"),
+        (&[b"x=\xE9", b"no-transform, no-store"], "no-store"),
+        (&[b"no-transform, no-store", b"x=\xE9"], "no-store"),
+    ];
+    for &(lines, want) in cases {
+        let mut res = "ok".into_response();
+        for line in lines {
+            res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+        }
+        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        settle(&mut res, seen, "/");
+        let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
+        assert_eq!(sent, [want.as_bytes()], "{lines:?}");
+    }
+}
+
+#[test]
+fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
+    use crate::cache::{settle, Seen};
+
+    for lines in [&["no-transform, no-store"][..], &["no-transform", "no-store"][..]] {
+        let mut res = "ok".into_response();
+        res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("s=1"));
+        for line in lines {
+            res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+        }
+        let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
+        settle(&mut res, seen, "/");
+        let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
+        assert_eq!(sent, ["private, no-store".as_bytes()], "{lines:?}");
+    }
+}
+
 /// `private="set-cookie"` limits only that header: a shared cache may still keep the rest, so it
 /// does not stand for a plain `private` on an answer that sets a cookie.
 #[tokio::test]
@@ -8896,6 +8940,120 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
     assert_eq!(data.concat(), whole);
     let res = ask("/stream", None).await.unwrap();
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn relayed_head_of_an_exact_unheld_body_matches_get() {
+    relayed_head_matches_get(true, true).await;
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn relayed_head_of_an_unsized_body_matches_get() {
+    relayed_head_matches_get(false, true).await;
+    // The outer router alone negotiates the event stream's coding.
+    relayed_head_matches_get(false, false).await;
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_head() {
+    use std::io::Read;
+
+    let mut body = Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>("event")]));
+    body.empty_for_head();
+    let res = Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap();
+    let mut offer = HeaderMap::new();
+    offer.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None);
+    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.starts_with(&[0x1f, 0x8b]), "the empty gzip member is present");
+    assert_eq!(flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut Vec::new()).unwrap(), 0);
+}
+
+#[cfg(feature = "compress")]
+fn event_table(exact: bool) -> Table {
+    let route = get(move || async move {
+        let body = if exact {
+            Exact::body(4096, false)
+        } else {
+            Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>("data: hello\n\n")]))
+        };
+        Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
+    });
+    Table::new().route("/", route)
+}
+
+#[cfg(feature = "compress")]
+fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
+    let inner = event_table(exact);
+    let inner = if inner_stages { App::new(Routes::from(inner)).router() } else { Router::from(inner) };
+    App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner))
+}
+
+/// Count 1,200 requests less 200 under Callgrind, as for the router_cost integration probe.
+#[cfg(feature = "compress")]
+#[tokio::test]
+#[ignore]
+async fn relayed_head_cost() {
+    let exact = std::env::var_os("EXACT_HEAD").is_some();
+    let router = match std::env::var("HEAD_ROUTE").as_deref() {
+        Err(_) => relayed_events(exact, true).router(),
+        Ok("outer") => relayed_events(exact, false).router(),
+        Ok("direct") => App::new(Routes::from(event_table(exact))).router(),
+        Ok("held") => App::new(Routes::from(Table::new().route("/", get(|| async { "held" })))).router(),
+        Ok(other) => panic!("unknown HEAD_ROUTE: {other}"),
+    };
+    let count: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    for _ in 0..count {
+        let req = Request::head("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        std::hint::black_box(res);
+    }
+}
+
+#[cfg(feature = "compress")]
+async fn relayed_head_matches_get(exact: bool, inner_stages: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let outer = relayed_events(exact, inner_stages);
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, outer, async {
+        let _ = stopped.await;
+    }));
+
+    for offer in ["gzip", "identity"] {
+        for method in ["GET", "HEAD"] {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request = format!("{method} / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: {offer}\r\n\r\n");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+            let mut fields = [httparse::EMPTY_HEADER; 64];
+            let mut res = httparse::Response::new(&mut fields);
+            let end = res.parse(&wire).unwrap().unwrap();
+            assert_eq!(res.code, Some(200));
+            let field = |name| res.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value);
+            let framing = (field("content-length"), field("content-encoding"), field("transfer-encoding"));
+            assert_eq!(wire.len() == end, method == "HEAD", "{method} {offer}: content");
+            assert_eq!(
+                framing,
+                (
+                    exact.then_some(b"4096".as_slice()),
+                    (!exact && offer == "gzip").then_some(b"gzip".as_slice()),
+                    (!exact).then_some(b"chunked".as_slice())
+                ),
+                "{method} {offer}"
+            );
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }
 
 #[cfg(feature = "compress")]

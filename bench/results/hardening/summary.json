@@ -1,0 +1,91 @@
+{
+  "schema": "benchmark-publication/v1",
+  "run": {
+    "group": "hardening",
+    "commit": "ac299f4fc886d8e12647da8fa54fef367fa46f9d",
+    "size": "c-8",
+    "region": "sfo2",
+    "startedAt": "2026-12-11T13:28:10Z",
+    "exitCode": 0
+  },
+  "data": {
+    "groupReady": true,
+    "rows": [
+      {
+        "app": "corten",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "aspnet",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "spring",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "gaps-observed",
+        "missingProductionFeatures": [
+          "host",
+          "jsonCache",
+          "jsonCompression",
+          "jsonHeaders",
+          "live",
+          "page500",
+          "pageCache",
+          "pageCompression",
+          "pageHeaders",
+          "pageScripts",
+          "permissions"
+        ]
+      },
+      {
+        "app": "nextjs",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "django",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "express",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "gin",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "drogon",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      },
+      {
+        "app": "topcoat",
+        "cells": 12,
+        "observed": 12,
+        "productionQualification": "qualified",
+        "missingProductionFeatures": []
+      }
+    ]
+  }
+}

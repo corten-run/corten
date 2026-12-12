@@ -1435,14 +1435,16 @@ where
 /// The app's error page for `failure`, sent with its status.
 pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) -> Response {
     let status = failure.status();
-    let waits = failure.request_at_fault();
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
-    // Started before the page is called, so they run beside its own reads.
-    if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
-        here.at_error_page(&mut parts, waits);
+    // Asked::new kept no starter if the app has no layout reads. Otherwise start them before
+    // calling the page, so they run beside its own reads.
+    if !shared.layout_reads.is_empty() {
+        if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
+            here.at_error_page(&mut parts, failure.request_at_fault());
+        }
     }
     // The replacement page runs outside the route handler's submit-key watch.
     let mut render = (shared.error_page)(failure, parts);
@@ -1587,17 +1589,22 @@ impl Asked {
             Mode::Document if fetched => Some(HeaderValue::from_static("page")),
             Mode::Document | Mode::Data => None,
         };
-        let kept = [
-            (MODE_HEADER, mode),
-            (header::ACCEPT_LANGUAGE, accept_language),
-            (header::COOKIE, cookie),
-            (header::AUTHORIZATION, authorization),
-        ];
-        parts.headers.reserve(kept.iter().filter(|(_, value)| value.is_some()).count());
-        for (name, value) in kept {
-            if let Some(value) = value {
-                parts.headers.insert(name, value);
-            }
+        let count = mode.is_some() as usize
+            + accept_language.is_some() as usize
+            + cookie.is_some() as usize
+            + authorization.is_some() as usize;
+        parts.headers.reserve(count);
+        if let Some(value) = mode {
+            parts.headers.insert(MODE_HEADER, value);
+        }
+        if let Some(value) = accept_language {
+            parts.headers.insert(header::ACCEPT_LANGUAGE, value);
+        }
+        if let Some(value) = cookie {
+            parts.headers.insert(header::COOKIE, value);
+        }
+        if let Some(value) = authorization {
+            parts.headers.insert(header::AUTHORIZATION, value);
         }
         if let Some(nonce) = nonce {
             parts.extensions.insert(nonce);
