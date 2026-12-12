@@ -287,9 +287,10 @@ std::thread_local! {
 /// read, the next head is offered [`READ`] bytes, as hyper's first read is, and not [`FIRST`]:
 /// a client whose heads are a few KiB long is then read a head at a time, and each is parsed
 /// once, as hyper reads and parses them, where from [`FIRST`] bytes each head took three reads,
-/// two moves to a larger allocation and three parses, each from its first byte. That allocation
-/// is kept while the heads stay longer than a first read, and given up at the first wait after
-/// one that fits it: a client back to short heads holds [`FIRST`] bytes again.
+/// two moves to a larger allocation and three parses, each from its first byte. The allocation
+/// made for that room is given up when the connection waits, as a grown one is, so a waiting
+/// connection whose last head was long holds no read buffer, as before. The room lasts while the
+/// heads stay longer than a first read: after one that fits it, the next read is a first read.
 pub(crate) struct Inbox {
     buf: BytesMut,
     /// How much room the next read is offered.
@@ -308,9 +309,8 @@ pub(crate) struct Inbox {
     grown: bool,
     /// The last head taken was longer than a first read ([`FIRST`]).
     long_head: bool,
-    /// The buffer was given up after a long head and the read after it offered [`READ`]
-    /// ([`Inbox::settle`]): its allocation is given up at the first wait after a head that fits a
-    /// first read.
+    /// The reads since the connection last waited were offered [`READ`] at first, after a long
+    /// head ([`Inbox::settle`]): the allocation is given up when it next waits, as a grown one is.
     raised: bool,
     /// The last read filled what it was offered: more of what the client sent with those bytes
     /// may wait unread (in the socket, or in a transport that reads ahead).
@@ -332,11 +332,10 @@ impl Inbox {
     }
 
     /// The connection begins to wait for a request: if nothing is unread, a buffer that grew is
-    /// given up, and so is one raised after a long head once a head fits a first read again. The
-    /// next read is then offered what a connection's first is, or [`READ`] where the last head
-    /// did not fit that.
+    /// given up, and so is one made for the read after a long head. The next read is then offered
+    /// what a connection's first is, or [`READ`] where the last head did not fit that.
     pub(crate) fn settle(&mut self) {
-        if self.buf.is_empty() && (self.grown || self.raised && !self.long_head) {
+        if self.buf.is_empty() && (self.grown || self.raised) {
             let raised = self.long_head;
             *self = Inbox { room: if raised { READ } else { FIRST }, long_head: raised, raised, ..Inbox::new() };
         }

@@ -4223,12 +4223,13 @@ async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
 }
 
 /// The room a long head's next read is offered lasts while the heads stay long: through a
-/// pipeline of them and a body that grew the buffer. At the first wait after a head that fits a
-/// first read the allocation is given up, and the next read is a first read again, as for a
-/// connection that never sent a long head.
+/// pipeline of them and a body that grew the buffer. Its allocation is given up whenever the
+/// connection waits, as a grown one is, so a waiting connection holds none; and after a head that
+/// fits a first read, the next read is a first read again, as for a connection that never sent a
+/// long head.
 #[tokio::test]
 async fn a_read_buffer_raised_for_long_heads_is_given_up_after_a_short_one() {
-    use crate::h1::{Inbox, FIRST, KEPT_READ};
+    use crate::h1::{Inbox, FIRST};
     /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
     async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
         let mut reads = Vec::new();
@@ -4260,13 +4261,13 @@ async fn a_read_buffer_raised_for_long_heads_is_given_up_after_a_short_one() {
     assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [FIRST, 3_328, 612]);
     answer(&mut inbox, &[long]);
     assert_eq!(inbox.room(), 0, "given up");
-    // The next long head is read whole, into an allocation kept for the one after it.
+    // The next long head is read whole, and its allocation is given up when the connection waits.
     for _ in 0..3 {
         assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [long]);
         answer(&mut inbox, &[long]);
-        assert!(inbox.larger_than(FIRST) && !inbox.larger_than(KEPT_READ), "{}", inbox.room());
+        assert_eq!(inbox.room(), 0, "given up after a long head");
     }
-    // A short head, and the wait after it gives the allocation up: the next read is a first read's.
+    // A short head is offered that room too; the next read after it is a first read's.
     assert_eq!(fill(&mut inbox, &mut &bytes[..short], short).await, [short]);
     answer(&mut inbox, &[short]);
     assert_eq!(inbox.room(), 0, "given up after a short head");
