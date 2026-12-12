@@ -640,6 +640,62 @@ mod compound_scope {
         assert_eq!(QuotedHandler {}.to_html(), "<div></div><span></span>");
     }
 
+    #[component(js = super::Tally)]
+    fn ShadowedPart(local: bool) -> impl Render {
+        #[cfg(all())]
+        use js::bump as run;
+        html! {
+            <div>
+                if let Some((run,)) = local.then_some((shared::run,)) {
+                    <button on:sl-change={run(scope)}></button>
+                } else {
+                    <button on:sl-change={run(scope)}></button>
+                }
+            </div>
+        }
+    }
+
+    #[test]
+    fn the_actual_binding_decides_whether_the_part_needs_a_root() {
+        assert_eq!(
+            scoped("tally", || ShadowedPart { local: false }.to_html()),
+            r#"<div><button data-on='sl-change:tally.bump($c)'></button></div>"#
+        );
+        assert_eq!(
+            scoped("tally", || ShadowedPart { local: true }.to_html()),
+            r#"<div data-scope="shadowed-part"><button data-on='sl-change:shared.run($c)'></button></div>"#
+        );
+    }
+
+    #[derive(Id)]
+    struct Feedback;
+
+    #[component]
+    fn Changed() -> impl Patch {
+        html! { <p id={Feedback} on:sl-change={shared::run(scope)}></p> }
+    }
+
+    #[component]
+    fn Keys() -> impl Document {
+        html! {
+            <!DOCTYPE html>
+            <html>
+                <head><title>"Keys"</title><Corten /></head>
+                <body><main><p on:document:keydown={shared::run(scope)}></p></main></body>
+            </html>
+        }
+    }
+
+    #[test]
+    fn patch_and_document_keep_their_existing_shape() {
+        assert_eq!(Changed {}.to_html(), r#"<p data-scope="changed" id="feedback" data-on='sl-change:shared.run($c)'></p>"#);
+        let page = Keys {}.to_html();
+        assert!(page.starts_with(r#"<!DOCTYPE html><html data-scope="keys">"#), "{page}");
+        let mut swap = String::new();
+        Keys {}.render_part(&mut swap, crate::view::Part::Swap);
+        assert_eq!(swap, r#"<title>Keys</title><p data-on='document.keydown:shared.run($c)'></p>"#);
+    }
+
     #[component]
     fn ConditionalScope(active: bool) -> impl Render {
         html! {

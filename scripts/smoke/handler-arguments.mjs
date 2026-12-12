@@ -29,6 +29,23 @@ export async function opaqueHandlerScope(browser) {
     check("a shared handler in opaque markup acts on its parent, not the nested scope",
       (await parent.getAttribute("title")) === "Shared handler ran" &&
       (await child.getAttribute("title")) === null && (await parents.nth(0).getAttribute("title")) === null);
+
+    const outer = parents.first();
+    const owner = outer.locator("article");
+    const inner = owner.locator("section");
+    const delegated = outer.locator(":scope > section");
+    check("a separately rendered part names its owner across a root but not a delegated root",
+      (await inner.locator("button").getAttribute("data-on")) === "document.keyup:key_owner.release($c/key-owner)" &&
+      (await delegated.locator("button").getAttribute("data-on")) === "document.keyup:key_owner.release($c)");
+    await page.keyboard.down("k");
+    await page.locator('[title="Key pressed"]').waitFor({ timeout: 5000 });
+    check("a document handler takes its own root, not its enclosing component",
+      (await owner.getAttribute("title")) === "Key pressed" && (await outer.getAttribute("title")) === null);
+    await page.keyboard.up("k");
+    await page.waitForFunction(() => document.querySelectorAll('[title="Key released"]').length === 2, undefined, { timeout: 5000 });
+    check("borrowed handlers act on the article and the delegated section, not the intervening section",
+      (await owner.getAttribute("title")) === "Key released" && (await delegated.getAttribute("title")) === "Key released" &&
+      (await inner.getAttribute("title")) === null && (await outer.getAttribute("title")) === null);
   } finally {
     await page.close();
   }

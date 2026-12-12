@@ -363,6 +363,7 @@ pub const COMPONENTS: &[corten::Component] = &[
     FormText,
     ScopedPage,
     SharedRefsPage,
+    KeyOwner,
     shared_ref_scope::COMPONENT,
 ];
 
@@ -810,6 +811,35 @@ fn opaque_markup(view: impl Render) -> impl Render {
     view
 }
 
+// The part is rendered to a string under a different scope in both cases.
+// One owner supplies its own article, the other delegates to the section.
+#[component(js)]
+fn KeyOwner<'a>(part: Option<&'a str>) -> impl Render {
+    let view: Box<dyn Render + '_> = if let Some(part) = part {
+        Box::new(html! {
+            <article on:document:keydown={js::press(scope)}>
+                <KeyBoundary>{corten::raw(part)}</KeyBoundary>
+            </article>
+        })
+    } else {
+        let part = KeyPart {}.to_html();
+        Box::new(html! { <KeyBoundary>{corten::raw(part)}</KeyBoundary> })
+    };
+    view
+}
+
+#[component]
+fn KeyBoundary(children: impl Render) -> impl Render {
+    let boundary = refs();
+    html! { <section ref={boundary}>{children}</section> }
+}
+
+#[component(js = KeyOwner)]
+fn KeyPart() -> impl Render {
+    let release = js::release;
+    html! { <button type="button" on:document:keyup={release(scope)}>"Check key owner"</button> }
+}
+
 #[component(js)]
 fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     let out = refs();
@@ -829,6 +859,9 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
                 </PartBoundary>
             } else {
                 <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
+                let key = KeyPart {}.to_html();
+                <KeyOwner part={Some(key.as_str())} />
+                <KeyOwner part={None} />
             }
         </section>
     }
