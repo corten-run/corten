@@ -1396,7 +1396,9 @@ fn foreign_breakout(parsing: Parsing, name: &str, attrs: &[Attr]) -> Option<Stri
 /// check for a possible handler, before Rust expands the markup.
 pub(crate) fn attr_tail(tokens: &[TokenTree]) -> usize {
     tokens
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take_while(|pair| {
             matches!(&pair[0], TokenTree::Punct(p) if matches!(p.as_char(), '-' | ':'))
                 && matches!(pair[1], TokenTree::Ident(_) | TokenTree::Literal(_))

@@ -3382,10 +3382,7 @@ pub mod __private {
             // whose state `keep` gives it (the element's nearest root is the child's). Only a
             // script that keeps state needs it.
             if let (true, Some(home)) = (self.keeps, self.home) {
-                if current != Some(home) {
-                    out.push('/');
-                    out.push_str(home);
-                }
+                Path::Handler.write(out, home, current);
             }
         }
     }
@@ -3406,7 +3403,7 @@ pub mod __private {
         scoped_at(scope, Some(into), || f(out))
     }
 
-    /// The string `out` by its address, which debug builds compare and release builds ignore.
+    /// The string `out` by its address, stable even if its allocation grows.
     #[inline]
     fn buffer(out: &String) -> usize {
         std::ptr::from_ref(out) as usize
@@ -3450,9 +3447,41 @@ pub mod __private {
 
     /// A ref of another component's markup is written with its component: `offer-list/rows`.
     fn qualified(out: &mut String, owner: &'static str, current: Option<&'static str>) {
-        if current != Some(owner) {
+        Path::Ref.write(out, owner, current);
+    }
+
+    enum Path {
+        Ref,
+        Handler,
+    }
+
+    impl Path {
+        fn qualify(self, out: &mut String, owner: &str) {
+            if matches!(self, Self::Handler) {
+                out.push('/');
+            }
             out.push_str(owner);
-            out.push('/');
+            if matches!(self, Self::Ref) {
+                out.push('/');
+            }
+        }
+
+        fn write(self, out: &mut String, owner: &'static str, current: Option<&'static str>) {
+            if current != Some(owner) {
+                return self.qualify(out, owner);
+            }
+            // A local handler later in the same view may put a root
+            // between this call or ref and its owner. Save the writer's
+            // offset, not a substring to search for in arbitrary HTML.
+            ROOTS.with_borrow_mut(|roots| {
+                let mut pending = roots.iter_mut().rev().filter(|r| r.drawing && r.into == buffer(out) && r.enclosing == current);
+                let Some(root) = pending.next() else { return };
+                if root.used || pending.next().is_some() {
+                    self.qualify(out, owner);
+                } else {
+                    root.inherited.push((out.len(), self));
+                }
+            });
         }
     }
 
@@ -3659,10 +3688,7 @@ pub mod __private {
 
     /// `scope`: the root element of the component that made the handler.
     #[derive(Clone, Copy)]
-    pub struct ScopeKw {
-        enclosing: Option<&'static str>,
-        builder: Option<&'static str>,
-    }
+    pub struct ScopeKw(Option<&'static str>);
 
     // A compound event may be behind Rust control flow, a macro alias or a
     // function pointer. Only the call actually written knows whose root it uses.
@@ -3678,6 +3704,7 @@ pub mod __private {
         into: usize,
         drawing: bool,
         used: bool,
+        inherited: Vec<(usize, Path)>,
     }
 
     pub struct PendingRoot(());
@@ -3685,7 +3712,14 @@ pub mod __private {
     impl PendingRoot {
         pub fn enter(name: &'static str, out: &String) -> Self {
             ROOTS.with_borrow_mut(|roots| {
-                roots.push(Root { name, enclosing: current_scope(), into: buffer(out), drawing: false, used: false })
+                roots.push(Root {
+                    name,
+                    enclosing: current_scope(),
+                    into: buffer(out),
+                    drawing: false,
+                    used: false,
+                    inherited: Vec::new(),
+                })
             });
             Self(())
         }
@@ -3694,14 +3728,28 @@ pub mod __private {
             ROOTS.with_borrow_mut(|roots| roots.last_mut().unwrap().drawing = true);
             let start = out.len();
             draw(view, out);
-            let name = ROOTS.with_borrow(|roots| {
-                let root = roots.last().unwrap();
-                root.used.then_some(root.name)
+            let needed = ROOTS.with_borrow_mut(|roots| {
+                let root = roots.last_mut().unwrap();
+                root.used.then(|| (root.name, root.enclosing, std::mem::take(&mut root.inherited)))
             });
-            if let Some(name) = name {
+            if let Some((name, enclosing, inherited)) = needed {
                 let end = view.__component_tag_end();
                 assert!(end != 0, "a handler taking scope in {name} needs one root element");
-                out.insert_str(start + end, &format!(" data-scope=\"{name}\""));
+                let at = start + end;
+                let marker = format!(" data-scope=\"{name}\"");
+                if inherited.is_empty() {
+                    out.insert_str(at, &marker);
+                } else {
+                    let rest = out.split_off(at);
+                    out.push_str(&marker);
+                    let mut from = 0;
+                    for (offset, path) in inherited {
+                        out.push_str(&rest[from..offset - at]);
+                        path.qualify(out, enclosing.unwrap());
+                        from = offset - at;
+                    }
+                    out.push_str(&rest[from..]);
+                }
             }
         }
 
@@ -3728,11 +3776,11 @@ pub mod __private {
             let enclosing = current_scope();
             let builder =
                 ROOTS.with_borrow(|roots| roots.last().filter(|r| !r.drawing && r.enclosing == enclosing).map(|r| r.name));
-            Self { enclosing, builder }
+            Self(builder.or(enclosing))
         }
 
         fn owner(self, ctx: &Ctx, out: &String) -> Option<&'static str> {
-            let name = if ctx.declared_home { ctx.home } else { self.builder.or(self.enclosing).or(ctx.home) }?;
+            let name = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) }?;
             ROOTS.with_borrow_mut(|roots| {
                 let Some(i) = roots.iter().rposition(|r| r.name == name) else { return Some(name) };
                 let (owners, nested) = roots.split_at_mut(i + 1);
@@ -3828,10 +3876,7 @@ pub mod __private {
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
             if let Some(home) = self.owner(ctx, out) {
-                if ctx.current != Some(home) {
-                    out.push('/');
-                    out.push_str(home);
-                }
+                Path::Handler.write(out, home, ctx.current);
             }
         }
     }

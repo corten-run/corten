@@ -642,7 +642,7 @@ mod compound_scope {
 
     #[component(js = super::Tally)]
     fn ShadowedPart(local: bool) -> impl Render {
-        #[cfg(all())]
+        #[cfg(test)]
         use js::bump as run;
         html! {
             <div>
@@ -670,6 +670,30 @@ mod compound_scope {
     #[derive(Id)]
     struct Feedback;
 
+    #[component(js = super::Tally)]
+    fn MixedPart(local: bool) -> impl Render {
+        html! {
+            <div on:document:keydown={js::bump(scope)}>
+                if local { <button on:sl-change={shared::run(scope)}></button> }
+            </div>
+        }
+    }
+
+    #[test]
+    fn adding_a_root_does_not_retarget_an_earlier_borrowed_call_or_its_kept_state() {
+        assert_eq!(
+            scoped("tally", || MixedPart { local: false }.to_html()),
+            r#"<div data-on='document.keydown:tally.bump($c)'></div>"#
+        );
+        assert_eq!(
+            scoped("tally", || MixedPart { local: true }.to_html()),
+            concat!(
+                r#"<div data-scope="mixed-part" data-on='document.keydown:tally.bump($c/tally)/tally'>"#,
+                r#"<button data-on='sl-change:shared.run($c)'></button></div>"#
+            )
+        );
+    }
+
     #[component]
     fn Changed() -> impl Patch {
         html! { <p id={Feedback} on:sl-change={shared::run(scope)}></p> }
@@ -680,7 +704,10 @@ mod compound_scope {
         html! {
             <!DOCTYPE html>
             <html>
-                <head><title>"Keys"</title><Corten /></head>
+                <head>
+                    <title>"Keys"</title>
+                    <Corten />
+                </head>
                 <body><main><p on:document:keydown={shared::run(scope)}></p></main></body>
             </html>
         }
