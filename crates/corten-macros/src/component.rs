@@ -533,9 +533,11 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             const FIXED: bool = __A8;
             const SCRIPT: bool = __A9;
             const BORROWS: bool = __A10;
+            __A11
         }}"),
         &[impl_generics.clone(), TokenTree::Ident(name.clone()).into(), type_generics.clone(), stream(where_clause.clone()),
-          lets, scope, TokenTree::Group(body).into(), literal(&scope_name), flag(scoped), flag(script.is_some()), flag(js_owner.is_some())],
+          lets, scope, TokenTree::Group(body).into(), literal(&scope_name), flag(scoped), flag(script.is_some()), flag(js_owner.is_some()),
+          if js_owner.is_some() { q("const DEMAND: ::core::option::Option<&'static str> = ::corten::view::__private::part_of(Self::__corten_view);", &[]) } else { TokenStream::new() }],
     ));
     if js_owner.is_none() {
         out.extend(q(
@@ -581,7 +583,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     }
     let requirements = if js_owner.is_some() {
         q("fn __roots() -> impl ::corten::view::__private::Roots {
-            ::corten::view::__private::part_of(Self::__corten_view)
+            ::corten::view::__private::PartOf::<Self>(::core::marker::PhantomData)
         }", &[])
     } else {
         TokenStream::new()

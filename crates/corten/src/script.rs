@@ -3344,7 +3344,6 @@ pub mod __private {
     }
 
     impl<A: Arg<P>, P> WriteArg for Typed<A, P> {
-        type Scope = ();
         type Scope = A::Scope;
         #[inline]
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {

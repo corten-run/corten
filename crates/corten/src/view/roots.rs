@@ -126,18 +126,19 @@ pub trait Component {
     const FIXED: bool;
     const SCRIPT: bool;
     const BORROWS: bool;
+    const DEMAND: Option<&'static str> = None;
 }
 
 // A component consumes its local demands. Only a part can pass a named demand out to
 // its caller. A script owner must satisfy it on its own tag, not some enclosing scope.
-struct PartOf<R>(Fact<R>);
-impl<R: Roots> Roots for PartOf<R> {
-    const OWNER: Option<&'static str> = R::OWNER;
+pub struct PartOf<C>(pub Fact<C>);
+impl<C: Component> Roots for PartOf<C> {
+    const OWNER: Option<&'static str> = C::DEMAND;
 }
 
-pub fn part_of<'a, T: 'a, V: Render>(_: fn(&'a T) -> V) -> impl Roots + use<T, V> {
-    fn part<R: Roots>(_: fn() -> R) -> impl Roots {
-        PartOf::<R>(PhantomData)
+pub const fn part_of<'a, T: 'a, V: Render>(_: fn(&'a T) -> V) -> Option<&'static str> {
+    const fn part<R: Roots>(_: fn() -> R) -> Option<&'static str> {
+        R::OWNER
     }
     part(V::__roots)
 }

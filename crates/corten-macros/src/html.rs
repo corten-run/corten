@@ -151,7 +151,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             gen.nodes(lets, false);
             let Node::Component { path, props, children } = component else { unreachable!() };
             let built = gen.component(path, props, children, false);
-            gen.code(q("(&&&::corten::view::__private::OneOf(&__A0)).__one(__OUT, __PART)", &[built]));
+            gen.code(q("let __result = (&&&::corten::view::__private::OneOf(&__A0)).__one(__OUT, __PART); __result", &[built]));
             let draw = render_closure(&nodes, inside, Some("::std::option::Option<::corten::view::Part>"), gen.finish());
             q(
                 "::corten::view::__private::One::new({
@@ -2578,7 +2578,7 @@ impl Gen {
         fn borrows(expr: TokenStream) -> bool {
             expr.into_iter().any(|t| match t {
                 TokenTree::Group(g) => borrows(g.stream()),
-                TokenTree::Punct(p) => p.as_char() == '&',
+                TokenTree::Punct(p) => p.as_char() == '&' || p.as_char() == '|',
                 _ => false,
             })
         }
