@@ -7720,20 +7720,20 @@ rules something out.
     awaited once, `b1aab13330` against its parent `9a14402477`: the test
     `a_wrapped_connection_task_has_room_for_its_stream_once` (debug, x86-64 Linux) read a task
     over a stream 1,184 bytes wider than TCP 3,680 bytes larger than a plain one before (5,024
-    against 1,344) and 1,184 larger after (2,520 against 1,336); an app serving HttpArena's
+    against 1,344) and 1,184 larger after (2,520 against 1,336). An app serving HttpArena's
     routes over plain HTTP and over TLS 1.3 through `serve_wrapped` (tokio-rustls 0.26.6, rustls
     0.23, jemalloc preloaded), held by keep-alive connections that each send one `GET` every
     four seconds, read its cgroup's `memory.current` at 1,024 and 100,000 connections, two runs
     a build alternating: TLS 23,318 and 23,282 bytes a connection before, 18,035 and 18,073
-    after; plain 9,907 and 9,914 before, 9,903 and 9,917 after. The kit (Callgrind 3.24.0, two
+    after, and plain 9,907 and 9,914 before, 9,903 and 9,917 after. The kit (Callgrind 3.24.0, two
     sessions of three windows a build, medians of the six) read the rows this Choice names 12
     instructions a request higher one request at a time (`get` 14,789 to 14,801, `unstaged`
     10,291 to 10,303, `pipeline` 8,950 to 8,962, `text` 14,806 to 14,818; 0.08% to 0.13%) and
     from 20 lower to 3 higher at 16 (`pipeline` 6,541 to 6,522, `get` 12,381 to 12,384,
-    `unstaged` 7,886 to 7,885, `text` 12,399 to 12,401), inside the budget; a connection
+    `unstaged` 7,886 to 7,885, `text` 12,399 to 12,401), inside the budget. A connection
     opened for one request about 125 higher (`close` 23,976 to 24,102, 0.53%, and `reset-own`
-    25,192 to 25,318, 0.50%, over that budget, and `switch` 39,261 to 39,384); a wrapped one
-    214 lower (`stalled-offer-own` 130,955 to 130,742); no allocation more in any of those
+    25,192 to 25,318, 0.50%, over that budget, and `switch` 39,261 to 39,384), and a wrapped one
+    214 lower (`stalled-offer-own` 130,955 to 130,742). No allocation more in any of those
     rows, and allocator live bytes over 5,000 idle connections unchanged in all four idle
     readings.
 
