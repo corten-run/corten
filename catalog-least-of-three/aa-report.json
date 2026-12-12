@@ -1,0 +1,5837 @@
+{
+ "prefix": "aa2150",
+ "images": {
+  "base": "cb-corten-base",
+  "head": "cb-corten-copy"
+ },
+ "ids": {
+  "base": "sha256:edd739146cd9ac6a29306967ae83d49cb43024a4cb47b8bd085b7aec0addfb0a",
+  "head": "sha256:7240eda4123d30b563b297b8d4f6c9de94d60502ca8dabf850a81118302c8416"
+ },
+ "last": 16,
+ "band": {
+  "low": -0.0298,
+  "high": 0.0333
+ },
+ "margin": 0.01,
+ "loads": 3,
+ "slowPct": 10,
+ "targets": {
+  "page": {
+   "change": {
+    "n": 16,
+    "valid": 16,
+    "unrecordedFailed": 0,
+    "complete": true,
+    "rank": 12,
+    "median": -0.015625908809968003,
+    "min": -0.09404691772027618,
+    "max": 0.19897716460513792,
+    "bound": 0.006959337110623354,
+    "swappedBound": 0.026223541645701287,
+    "exact": {
+     "bound": {
+      "num": 120673,
+      "den": 119839
+     },
+     "swappedBound": {
+      "num": 122371,
+      "den": 119244
+     }
+    },
+    "changes": [
+     -0.018535854708855992,
+     -0.018987446044350764,
+     -0.04117861040378323,
+     -0.09404691772027618,
+     0.19897716460513792,
+     0.006959337110623354,
+     0.026542118993520214,
+     0.08260120223632761,
+     -0.00045177698949194767,
+     -0.025553439949007495,
+     -0.06322082901228754,
+     0.0004405286343611703,
+     -0.019371749191137377,
+     -0.03216141901234959,
+     -0.012715962911080014,
+     0.01197535458793375
+    ]
+   },
+   "aa": {
+    "n": 16,
+    "valid": 16,
+    "unrecordedFailed": 0,
+    "complete": true,
+    "rank": 12,
+    "median": 0.012588422098919416,
+    "min": -0.15507718356785394,
+    "max": 0.058923895599290566,
+    "bound": 0.018872852581115263,
+    "swappedBound": 0.007731395016236764,
+    "exact": {
+     "bound": {
+      "num": 120929,
+      "den": 118689
+     },
+     "swappedBound": {
+      "num": 119785,
+      "den": 118866
+     }
+    },
+    "changes": [
+     -0.02107251253628928,
+     0.012811575475226933,
+     0.058923895599290566,
+     0.018156542967094458,
+     -0.007672079141795685,
+     0.05122259696458675,
+     0.015793365291151273,
+     0.018872852581115263,
+     -0.028863608361739734,
+     0.0123652687226119,
+     -0.15507718356785394,
+     -0.02244748431977195,
+     -0.0046359309394772286,
+     0.03801331853496115,
+     0.01889719362572273,
+     -0.005202130475056244
+    ]
+   },
+   "resolution": "resolved",
+   "reading": {
+    "verdict": "inside the default band: not decided",
+    "decided": false,
+    "holds": false,
+    "clears": false,
+    "failed": false
+   },
+   "diagnostics": {
+    "ab": {
+     "userPerRequest": {
+      "base": 71734.5,
+      "head": 71768.5,
+      "change": 0.0003973066914413348,
+      "pairs": 16
+     },
+     "kernelPerRequest": {
+      "base": 32027,
+      "head": 32245.5,
+      "change": 0.005284021010619866,
+      "pairs": 16
+     },
+     "userCyclesPerRequest": {
+      "base": 64173.5,
+      "head": 62979.5,
+      "change": -0.02093285295962405,
+      "pairs": 16
+     },
+     "kernelCyclesPerRequest": {
+      "base": 57252.5,
+      "head": 57151,
+      "change": -0.0017602023576228643,
+      "pairs": 16
+     },
+     "userL1iMissesPerRequest": {
+      "base": 4779,
+      "head": 4798,
+      "change": -0.0059163085282623595,
+      "pairs": 16
+     }
+    },
+    "aa": {
+     "userPerRequest": {
+      "base": 71743,
+      "head": 71746,
+      "change": 0.00011844866894406003,
+      "pairs": 16
+     },
+     "kernelPerRequest": {
+      "base": 32178.5,
+      "head": 32063,
+      "change": -0.007074431337056486,
+      "pairs": 16
+     },
+     "userCyclesPerRequest": {
+      "base": 63082,
+      "head": 63715,
+      "change": 0.00946014326293132,
+      "pairs": 16
+     },
+     "kernelCyclesPerRequest": {
+      "base": 57063.5,
+      "head": 57567.5,
+      "change": 0.0026583934655139974,
+      "pairs": 16
+     },
+     "userL1iMissesPerRequest": {
+      "base": 4790,
+      "head": 4774.5,
+      "change": -0.010496747675841522,
+      "pairs": 16
+     }
+    }
+   },
+   "slow": {
+    "ab": {
+     "base": {
+      "slow": 17,
+      "loads": 48,
+      "invocations": 16
+     },
+     "head": {
+      "slow": 12,
+      "loads": 48,
+      "invocations": 16
+     }
+    },
+    "aa": {
+     "base": {
+      "slow": 12,
+      "loads": 48,
+      "invocations": 16
+     },
+     "head": {
+      "slow": 17,
+      "loads": 48,
+      "invocations": 16
+     }
+    }
+   },
+   "pairs": {
+    "ab": [
+     {
+      "pair": 0,
+      "recorded": false,
+      "first": "head",
+      "base": 123036,
+      "head": 120082,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71714,
+        "kernelPerRequest": 32419,
+        "userCyclesPerRequest": 65048,
+        "kernelCyclesPerRequest": 57988,
+        "userL1iMissesPerRequest": 4826
+       },
+       "head": {
+        "userPerRequest": 71672,
+        "kernelPerRequest": 32331,
+        "userCyclesPerRequest": 62968,
+        "kernelCyclesPerRequest": 57114,
+        "userL1iMissesPerRequest": 4641
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71689,
+          "kernelPerRequest": 31883,
+          "userCyclesPerRequest": 85129,
+          "kernelCyclesPerRequest": 69350,
+          "userL1iMissesPerRequest": 4921
+         },
+         {
+          "userPerRequest": 71758,
+          "kernelPerRequest": 32424,
+          "userCyclesPerRequest": 84474,
+          "kernelCyclesPerRequest": 68147,
+          "userL1iMissesPerRequest": 4900
+         },
+         {
+          "userPerRequest": 71714,
+          "kernelPerRequest": 32419,
+          "userCyclesPerRequest": 65048,
+          "kernelCyclesPerRequest": 57988,
+          "userL1iMissesPerRequest": 4826
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71797,
+          "kernelPerRequest": 32379,
+          "userCyclesPerRequest": 68291,
+          "kernelCyclesPerRequest": 59910,
+          "userL1iMissesPerRequest": 4727
+         },
+         {
+          "userPerRequest": 71726,
+          "kernelPerRequest": 31704,
+          "userCyclesPerRequest": 65900,
+          "kernelCyclesPerRequest": 58449,
+          "userL1iMissesPerRequest": 4671
+         },
+         {
+          "userPerRequest": 71672,
+          "kernelPerRequest": 32331,
+          "userCyclesPerRequest": 62968,
+          "kernelCyclesPerRequest": 57114,
+          "userL1iMissesPerRequest": 4641
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 1,
+      "recorded": true,
+      "first": "base",
+      "base": 122843,
+      "head": 120566,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71776,
+        "kernelPerRequest": 32122,
+        "userCyclesPerRequest": 64960,
+        "kernelCyclesPerRequest": 57883,
+        "userL1iMissesPerRequest": 4830
+       },
+       "head": {
+        "userPerRequest": 71649,
+        "kernelPerRequest": 32275,
+        "userCyclesPerRequest": 63377,
+        "kernelCyclesPerRequest": 57189,
+        "userL1iMissesPerRequest": 4801
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71776,
+          "kernelPerRequest": 32122,
+          "userCyclesPerRequest": 64960,
+          "kernelCyclesPerRequest": 57883,
+          "userL1iMissesPerRequest": 4830
+         },
+         {
+          "userPerRequest": 71836,
+          "kernelPerRequest": 32251,
+          "userCyclesPerRequest": 78387,
+          "kernelCyclesPerRequest": 64993,
+          "userL1iMissesPerRequest": 4899
+         },
+         {
+          "userPerRequest": 71855,
+          "kernelPerRequest": 32164,
+          "userCyclesPerRequest": 86466,
+          "kernelCyclesPerRequest": 69556,
+          "userL1iMissesPerRequest": 4899
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71734,
+          "kernelPerRequest": 31649,
+          "userCyclesPerRequest": 63360,
+          "kernelCyclesPerRequest": 57983,
+          "userL1iMissesPerRequest": 4790
+         },
+         {
+          "userPerRequest": 71649,
+          "kernelPerRequest": 32275,
+          "userCyclesPerRequest": 63377,
+          "kernelCyclesPerRequest": 57189,
+          "userL1iMissesPerRequest": 4801
+         },
+         {
+          "userPerRequest": 71656,
+          "kernelPerRequest": 32140,
+          "userCyclesPerRequest": 63448,
+          "kernelCyclesPerRequest": 57563,
+          "userL1iMissesPerRequest": 4757
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 2,
+      "recorded": true,
+      "first": "head",
+      "base": 121396,
+      "head": 119091,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71726,
+        "kernelPerRequest": 32011,
+        "userCyclesPerRequest": 64336,
+        "kernelCyclesPerRequest": 57060,
+        "userL1iMissesPerRequest": 4845
+       },
+       "head": {
+        "userPerRequest": 71789,
+        "kernelPerRequest": 31830,
+        "userCyclesPerRequest": 62420,
+        "kernelCyclesPerRequest": 56671,
+        "userL1iMissesPerRequest": 4802
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71731,
+          "kernelPerRequest": 31927,
+          "userCyclesPerRequest": 97266,
+          "kernelCyclesPerRequest": 75471,
+          "userL1iMissesPerRequest": 5029
+         },
+         {
+          "userPerRequest": 71795,
+          "kernelPerRequest": 32465,
+          "userCyclesPerRequest": 68555,
+          "kernelCyclesPerRequest": 59470,
+          "userL1iMissesPerRequest": 4838
+         },
+         {
+          "userPerRequest": 71726,
+          "kernelPerRequest": 32011,
+          "userCyclesPerRequest": 64336,
+          "kernelCyclesPerRequest": 57060,
+          "userL1iMissesPerRequest": 4845
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71749,
+          "kernelPerRequest": 32268,
+          "userCyclesPerRequest": 63379,
+          "kernelCyclesPerRequest": 57418,
+          "userL1iMissesPerRequest": 4816
+         },
+         {
+          "userPerRequest": 71789,
+          "kernelPerRequest": 31830,
+          "userCyclesPerRequest": 62420,
+          "kernelCyclesPerRequest": 56671,
+          "userL1iMissesPerRequest": 4802
+         },
+         {
+          "userPerRequest": 71785,
+          "kernelPerRequest": 32242,
+          "userCyclesPerRequest": 67008,
+          "kernelCyclesPerRequest": 58908,
+          "userL1iMissesPerRequest": 4843
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 3,
+      "recorded": true,
+      "first": "base",
+      "base": 123705,
+      "head": 118611,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71719,
+        "kernelPerRequest": 32024,
+        "userCyclesPerRequest": 64759,
+        "kernelCyclesPerRequest": 58946,
+        "userL1iMissesPerRequest": 4871
+       },
+       "head": {
+        "userPerRequest": 71824,
+        "kernelPerRequest": 32258,
+        "userCyclesPerRequest": 62205,
+        "kernelCyclesPerRequest": 56406,
+        "userL1iMissesPerRequest": 4810
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71732,
+          "kernelPerRequest": 32220,
+          "userCyclesPerRequest": 75149,
+          "kernelCyclesPerRequest": 63138,
+          "userL1iMissesPerRequest": 4865
+         },
+         {
+          "userPerRequest": 71799,
+          "kernelPerRequest": 31449,
+          "userCyclesPerRequest": 80533,
+          "kernelCyclesPerRequest": 66694,
+          "userL1iMissesPerRequest": 4946
+         },
+         {
+          "userPerRequest": 71719,
+          "kernelPerRequest": 32024,
+          "userCyclesPerRequest": 64759,
+          "kernelCyclesPerRequest": 58946,
+          "userL1iMissesPerRequest": 4871
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71832,
+          "kernelPerRequest": 32225,
+          "userCyclesPerRequest": 84676,
+          "kernelCyclesPerRequest": 68636,
+          "userL1iMissesPerRequest": 4992
+         },
+         {
+          "userPerRequest": 71824,
+          "kernelPerRequest": 32258,
+          "userCyclesPerRequest": 62205,
+          "kernelCyclesPerRequest": 56406,
+          "userL1iMissesPerRequest": 4810
+         },
+         {
+          "userPerRequest": 71776,
+          "kernelPerRequest": 32191,
+          "userCyclesPerRequest": 62406,
+          "kernelCyclesPerRequest": 57418,
+          "userL1iMissesPerRequest": 4796
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 4,
+      "recorded": true,
+      "first": "head",
+      "base": 132402,
+      "head": 119950,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71724,
+        "kernelPerRequest": 31906,
+        "userCyclesPerRequest": 71290,
+        "kernelCyclesPerRequest": 61112,
+        "userL1iMissesPerRequest": 4804
+       },
+       "head": {
+        "userPerRequest": 71762,
+        "kernelPerRequest": 32233,
+        "userCyclesPerRequest": 62837,
+        "kernelCyclesPerRequest": 57113,
+        "userL1iMissesPerRequest": 4776
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71708,
+          "kernelPerRequest": 31637,
+          "userCyclesPerRequest": 72737,
+          "kernelCyclesPerRequest": 62285,
+          "userL1iMissesPerRequest": 4840
+         },
+         {
+          "userPerRequest": 71784,
+          "kernelPerRequest": 32133,
+          "userCyclesPerRequest": 76703,
+          "kernelCyclesPerRequest": 64134,
+          "userL1iMissesPerRequest": 4841
+         },
+         {
+          "userPerRequest": 71724,
+          "kernelPerRequest": 31906,
+          "userCyclesPerRequest": 71290,
+          "kernelCyclesPerRequest": 61112,
+          "userL1iMissesPerRequest": 4804
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71762,
+          "kernelPerRequest": 32233,
+          "userCyclesPerRequest": 62837,
+          "kernelCyclesPerRequest": 57113,
+          "userL1iMissesPerRequest": 4776
+         },
+         {
+          "userPerRequest": 71753,
+          "kernelPerRequest": 31634,
+          "userCyclesPerRequest": 72648,
+          "kernelCyclesPerRequest": 61755,
+          "userL1iMissesPerRequest": 4833
+         },
+         {
+          "userPerRequest": 71667,
+          "kernelPerRequest": 31805,
+          "userCyclesPerRequest": 79135,
+          "kernelCyclesPerRequest": 66370,
+          "userL1iMissesPerRequest": 4883
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 5,
+      "recorded": true,
+      "first": "base",
+      "base": 117712,
+      "head": 141134,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71789,
+        "kernelPerRequest": 31586,
+        "userCyclesPerRequest": 61560,
+        "kernelCyclesPerRequest": 56152,
+        "userL1iMissesPerRequest": 4682
+       },
+       "head": {
+        "userPerRequest": 71659,
+        "kernelPerRequest": 31804,
+        "userCyclesPerRequest": 77522,
+        "kernelCyclesPerRequest": 63612,
+        "userL1iMissesPerRequest": 4802
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71789,
+          "kernelPerRequest": 31586,
+          "userCyclesPerRequest": 61560,
+          "kernelCyclesPerRequest": 56152,
+          "userL1iMissesPerRequest": 4682
+         },
+         {
+          "userPerRequest": 71821,
+          "kernelPerRequest": 31670,
+          "userCyclesPerRequest": 84429,
+          "kernelCyclesPerRequest": 68033,
+          "userL1iMissesPerRequest": 4825
+         },
+         {
+          "userPerRequest": 71804,
+          "kernelPerRequest": 31847,
+          "userCyclesPerRequest": 62558,
+          "kernelCyclesPerRequest": 56732,
+          "userL1iMissesPerRequest": 4733
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71778,
+          "kernelPerRequest": 31879,
+          "userCyclesPerRequest": 83560,
+          "kernelCyclesPerRequest": 66782,
+          "userL1iMissesPerRequest": 4854
+         },
+         {
+          "userPerRequest": 71659,
+          "kernelPerRequest": 31804,
+          "userCyclesPerRequest": 77522,
+          "kernelCyclesPerRequest": 63612,
+          "userL1iMissesPerRequest": 4802
+         },
+         {
+          "userPerRequest": 71707,
+          "kernelPerRequest": 31804,
+          "userCyclesPerRequest": 79081,
+          "kernelCyclesPerRequest": 65436,
+          "userL1iMissesPerRequest": 4861
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 6,
+      "recorded": true,
+      "first": "head",
+      "base": 119839,
+      "head": 120673,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71704,
+        "kernelPerRequest": 31475,
+        "userCyclesPerRequest": 64064,
+        "kernelCyclesPerRequest": 55775,
+        "userL1iMissesPerRequest": 4748
+       },
+       "head": {
+        "userPerRequest": 71861,
+        "kernelPerRequest": 31830,
+        "userCyclesPerRequest": 63608,
+        "kernelCyclesPerRequest": 57065,
+        "userL1iMissesPerRequest": 4810
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71702,
+          "kernelPerRequest": 31759,
+          "userCyclesPerRequest": 66031,
+          "kernelCyclesPerRequest": 58955,
+          "userL1iMissesPerRequest": 4831
+         },
+         {
+          "userPerRequest": 71704,
+          "kernelPerRequest": 31475,
+          "userCyclesPerRequest": 64064,
+          "kernelCyclesPerRequest": 55775,
+          "userL1iMissesPerRequest": 4748
+         },
+         {
+          "userPerRequest": 71722,
+          "kernelPerRequest": 31692,
+          "userCyclesPerRequest": 83372,
+          "kernelCyclesPerRequest": 67799,
+          "userL1iMissesPerRequest": 4898
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71807,
+          "kernelPerRequest": 31810,
+          "userCyclesPerRequest": 63412,
+          "kernelCyclesPerRequest": 57262,
+          "userL1iMissesPerRequest": 4842
+         },
+         {
+          "userPerRequest": 71676,
+          "kernelPerRequest": 31699,
+          "userCyclesPerRequest": 91950,
+          "kernelCyclesPerRequest": 72222,
+          "userL1iMissesPerRequest": 4930
+         },
+         {
+          "userPerRequest": 71861,
+          "kernelPerRequest": 31830,
+          "userCyclesPerRequest": 63608,
+          "kernelCyclesPerRequest": 57065,
+          "userL1iMissesPerRequest": 4810
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 7,
+      "recorded": true,
+      "first": "base",
+      "base": 118830,
+      "head": 121984,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71709,
+        "kernelPerRequest": 32346,
+        "userCyclesPerRequest": 62122,
+        "kernelCyclesPerRequest": 56708,
+        "userL1iMissesPerRequest": 4773
+       },
+       "head": {
+        "userPerRequest": 71784,
+        "kernelPerRequest": 32455,
+        "userCyclesPerRequest": 64394,
+        "kernelCyclesPerRequest": 57590,
+        "userL1iMissesPerRequest": 4771
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71766,
+          "kernelPerRequest": 32303,
+          "userCyclesPerRequest": 62774,
+          "kernelCyclesPerRequest": 56980,
+          "userL1iMissesPerRequest": 4811
+         },
+         {
+          "userPerRequest": 71709,
+          "kernelPerRequest": 32346,
+          "userCyclesPerRequest": 62122,
+          "kernelCyclesPerRequest": 56708,
+          "userL1iMissesPerRequest": 4773
+         },
+         {
+          "userPerRequest": 71794,
+          "kernelPerRequest": 32097,
+          "userCyclesPerRequest": 62789,
+          "kernelCyclesPerRequest": 56686,
+          "userL1iMissesPerRequest": 4833
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71752,
+          "kernelPerRequest": 32265,
+          "userCyclesPerRequest": 69176,
+          "kernelCyclesPerRequest": 60905,
+          "userL1iMissesPerRequest": 4827
+         },
+         {
+          "userPerRequest": 71750,
+          "kernelPerRequest": 32657,
+          "userCyclesPerRequest": 75731,
+          "kernelCyclesPerRequest": 63882,
+          "userL1iMissesPerRequest": 4845
+         },
+         {
+          "userPerRequest": 71784,
+          "kernelPerRequest": 32455,
+          "userCyclesPerRequest": 64394,
+          "kernelCyclesPerRequest": 57590,
+          "userL1iMissesPerRequest": 4771
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 8,
+      "recorded": true,
+      "first": "head",
+      "base": 118945,
+      "head": 128770,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71638,
+        "kernelPerRequest": 31602,
+        "userCyclesPerRequest": 62718,
+        "kernelCyclesPerRequest": 56227,
+        "userL1iMissesPerRequest": 4725
+       },
+       "head": {
+        "userPerRequest": 71756,
+        "kernelPerRequest": 32667,
+        "userCyclesPerRequest": 68371,
+        "kernelCyclesPerRequest": 60399,
+        "userL1iMissesPerRequest": 4897
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71756,
+          "kernelPerRequest": 31822,
+          "userCyclesPerRequest": 86636,
+          "kernelCyclesPerRequest": 69562,
+          "userL1iMissesPerRequest": 4884
+         },
+         {
+          "userPerRequest": 71737,
+          "kernelPerRequest": 31716,
+          "userCyclesPerRequest": 92906,
+          "kernelCyclesPerRequest": 72837,
+          "userL1iMissesPerRequest": 4888
+         },
+         {
+          "userPerRequest": 71638,
+          "kernelPerRequest": 31602,
+          "userCyclesPerRequest": 62718,
+          "kernelCyclesPerRequest": 56227,
+          "userL1iMissesPerRequest": 4725
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71769,
+          "kernelPerRequest": 31424,
+          "userCyclesPerRequest": 78419,
+          "kernelCyclesPerRequest": 64199,
+          "userL1iMissesPerRequest": 4806
+         },
+         {
+          "userPerRequest": 71756,
+          "kernelPerRequest": 32667,
+          "userCyclesPerRequest": 68371,
+          "kernelCyclesPerRequest": 60399,
+          "userL1iMissesPerRequest": 4897
+         },
+         {
+          "userPerRequest": 71678,
+          "kernelPerRequest": 32460,
+          "userCyclesPerRequest": 91516,
+          "kernelCyclesPerRequest": 73175,
+          "userL1iMissesPerRequest": 4944
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 9,
+      "recorded": true,
+      "first": "base",
+      "base": 119528,
+      "head": 119474,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71741,
+        "kernelPerRequest": 32303,
+        "userCyclesPerRequest": 62968,
+        "kernelCyclesPerRequest": 56560,
+        "userL1iMissesPerRequest": 4704
+       },
+       "head": {
+        "userPerRequest": 71750,
+        "kernelPerRequest": 32200,
+        "userCyclesPerRequest": 62178,
+        "kernelCyclesPerRequest": 57296,
+        "userL1iMissesPerRequest": 4819
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71727,
+          "kernelPerRequest": 32224,
+          "userCyclesPerRequest": 76844,
+          "kernelCyclesPerRequest": 63793,
+          "userL1iMissesPerRequest": 4834
+         },
+         {
+          "userPerRequest": 71741,
+          "kernelPerRequest": 32303,
+          "userCyclesPerRequest": 62968,
+          "kernelCyclesPerRequest": 56560,
+          "userL1iMissesPerRequest": 4704
+         },
+         {
+          "userPerRequest": 71735,
+          "kernelPerRequest": 31868,
+          "userCyclesPerRequest": 65740,
+          "kernelCyclesPerRequest": 59022,
+          "userL1iMissesPerRequest": 4730
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71750,
+          "kernelPerRequest": 32200,
+          "userCyclesPerRequest": 62178,
+          "kernelCyclesPerRequest": 57296,
+          "userL1iMissesPerRequest": 4819
+         },
+         {
+          "userPerRequest": 71750,
+          "kernelPerRequest": 32722,
+          "userCyclesPerRequest": 68981,
+          "kernelCyclesPerRequest": 61118,
+          "userL1iMissesPerRequest": 4854
+         },
+         {
+          "userPerRequest": 71747,
+          "kernelPerRequest": 32315,
+          "userCyclesPerRequest": 63315,
+          "kernelCyclesPerRequest": 58033,
+          "userL1iMissesPerRequest": 4841
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 10,
+      "recorded": true,
+      "first": "head",
+      "base": 122371,
+      "head": 119244,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71797,
+        "kernelPerRequest": 32030,
+        "userCyclesPerRequest": 64283,
+        "kernelCyclesPerRequest": 58088,
+        "userL1iMissesPerRequest": 4761
+       },
+       "head": {
+        "userPerRequest": 71888,
+        "kernelPerRequest": 32159,
+        "userCyclesPerRequest": 62993,
+        "kernelCyclesPerRequest": 56251,
+        "userL1iMissesPerRequest": 4683
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71682,
+          "kernelPerRequest": 32089,
+          "userCyclesPerRequest": 86737,
+          "kernelCyclesPerRequest": 69871,
+          "userL1iMissesPerRequest": 4898
+         },
+         {
+          "userPerRequest": 71797,
+          "kernelPerRequest": 32030,
+          "userCyclesPerRequest": 64283,
+          "kernelCyclesPerRequest": 58088,
+          "userL1iMissesPerRequest": 4761
+         },
+         {
+          "userPerRequest": 71794,
+          "kernelPerRequest": 31676,
+          "userCyclesPerRequest": 70933,
+          "kernelCyclesPerRequest": 61061,
+          "userL1iMissesPerRequest": 4721
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71808,
+          "kernelPerRequest": 32186,
+          "userCyclesPerRequest": 65983,
+          "kernelCyclesPerRequest": 58085,
+          "userL1iMissesPerRequest": 4748
+         },
+         {
+          "userPerRequest": 71728,
+          "kernelPerRequest": 32157,
+          "userCyclesPerRequest": 70704,
+          "kernelCyclesPerRequest": 61709,
+          "userL1iMissesPerRequest": 4775
+         },
+         {
+          "userPerRequest": 71888,
+          "kernelPerRequest": 32159,
+          "userCyclesPerRequest": 62993,
+          "kernelCyclesPerRequest": 56251,
+          "userL1iMissesPerRequest": 4683
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 11,
+      "recorded": true,
+      "first": "base",
+      "base": 127284,
+      "head": 119237,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71679,
+        "kernelPerRequest": 31445,
+        "userCyclesPerRequest": 67397,
+        "kernelCyclesPerRequest": 59887,
+        "userL1iMissesPerRequest": 4881
+       },
+       "head": {
+        "userPerRequest": 71776,
+        "kernelPerRequest": 32113,
+        "userCyclesPerRequest": 62616,
+        "kernelCyclesPerRequest": 56621,
+        "userL1iMissesPerRequest": 4759
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71700,
+          "kernelPerRequest": 32473,
+          "userCyclesPerRequest": 82112,
+          "kernelCyclesPerRequest": 67727,
+          "userL1iMissesPerRequest": 4904
+         },
+         {
+          "userPerRequest": 71679,
+          "kernelPerRequest": 31445,
+          "userCyclesPerRequest": 67397,
+          "kernelCyclesPerRequest": 59887,
+          "userL1iMissesPerRequest": 4881
+         },
+         {
+          "userPerRequest": 71790,
+          "kernelPerRequest": 32303,
+          "userCyclesPerRequest": 67765,
+          "kernelCyclesPerRequest": 60405,
+          "userL1iMissesPerRequest": 4863
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71776,
+          "kernelPerRequest": 32113,
+          "userCyclesPerRequest": 62616,
+          "kernelCyclesPerRequest": 56621,
+          "userL1iMissesPerRequest": 4759
+         },
+         {
+          "userPerRequest": 71815,
+          "kernelPerRequest": 32435,
+          "userCyclesPerRequest": 65511,
+          "kernelCyclesPerRequest": 58720,
+          "userL1iMissesPerRequest": 4793
+         },
+         {
+          "userPerRequest": 71796,
+          "kernelPerRequest": 32246,
+          "userCyclesPerRequest": 63870,
+          "kernelCyclesPerRequest": 58021,
+          "userL1iMissesPerRequest": 4767
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 12,
+      "recorded": true,
+      "first": "head",
+      "base": 120310,
+      "head": 120363,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71751,
+        "kernelPerRequest": 32335,
+        "userCyclesPerRequest": 62865,
+        "kernelCyclesPerRequest": 57445,
+        "userL1iMissesPerRequest": 4824
+       },
+       "head": {
+        "userPerRequest": 71770,
+        "kernelPerRequest": 32516,
+        "userCyclesPerRequest": 62966,
+        "kernelCyclesPerRequest": 57397,
+        "userL1iMissesPerRequest": 4763
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71751,
+          "kernelPerRequest": 32335,
+          "userCyclesPerRequest": 62865,
+          "kernelCyclesPerRequest": 57445,
+          "userL1iMissesPerRequest": 4824
+         },
+         {
+          "userPerRequest": 71746,
+          "kernelPerRequest": 31822,
+          "userCyclesPerRequest": 64182,
+          "kernelCyclesPerRequest": 58938,
+          "userL1iMissesPerRequest": 4876
+         },
+         {
+          "userPerRequest": 71743,
+          "kernelPerRequest": 32103,
+          "userCyclesPerRequest": 69022,
+          "kernelCyclesPerRequest": 61315,
+          "userL1iMissesPerRequest": 4840
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71770,
+          "kernelPerRequest": 32516,
+          "userCyclesPerRequest": 62966,
+          "kernelCyclesPerRequest": 57397,
+          "userL1iMissesPerRequest": 4763
+         },
+         {
+          "userPerRequest": 71872,
+          "kernelPerRequest": 32279,
+          "userCyclesPerRequest": 64314,
+          "kernelCyclesPerRequest": 58382,
+          "userL1iMissesPerRequest": 4828
+         },
+         {
+          "userPerRequest": 71704,
+          "kernelPerRequest": 31965,
+          "userCyclesPerRequest": 77956,
+          "kernelCyclesPerRequest": 65629,
+          "userL1iMissesPerRequest": 4889
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 13,
+      "recorded": true,
+      "first": "base",
+      "base": 122085,
+      "head": 119720,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71728,
+        "kernelPerRequest": 31565,
+        "userCyclesPerRequest": 65524,
+        "kernelCyclesPerRequest": 56561,
+        "userL1iMissesPerRequest": 4732
+       },
+       "head": {
+        "userPerRequest": 71739,
+        "kernelPerRequest": 32389,
+        "userCyclesPerRequest": 62943,
+        "kernelCyclesPerRequest": 56777,
+        "userL1iMissesPerRequest": 4892
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71732,
+          "kernelPerRequest": 32351,
+          "userCyclesPerRequest": 86794,
+          "kernelCyclesPerRequest": 69458,
+          "userL1iMissesPerRequest": 4804
+         },
+         {
+          "userPerRequest": 71728,
+          "kernelPerRequest": 31565,
+          "userCyclesPerRequest": 65524,
+          "kernelCyclesPerRequest": 56561,
+          "userL1iMissesPerRequest": 4732
+         },
+         {
+          "userPerRequest": 71691,
+          "kernelPerRequest": 32132,
+          "userCyclesPerRequest": 67432,
+          "kernelCyclesPerRequest": 59150,
+          "userL1iMissesPerRequest": 4730
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71756,
+          "kernelPerRequest": 31391,
+          "userCyclesPerRequest": 63813,
+          "kernelCyclesPerRequest": 58451,
+          "userL1iMissesPerRequest": 4915
+         },
+         {
+          "userPerRequest": 71739,
+          "kernelPerRequest": 32389,
+          "userCyclesPerRequest": 62943,
+          "kernelCyclesPerRequest": 56777,
+          "userL1iMissesPerRequest": 4892
+         },
+         {
+          "userPerRequest": 71829,
+          "kernelPerRequest": 31388,
+          "userCyclesPerRequest": 63163,
+          "kernelCyclesPerRequest": 57646,
+          "userL1iMissesPerRequest": 4883
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 14,
+      "recorded": true,
+      "first": "head",
+      "base": 125834,
+      "head": 121787,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71753,
+        "kernelPerRequest": 32212,
+        "userCyclesPerRequest": 67049,
+        "kernelCyclesPerRequest": 58785,
+        "userL1iMissesPerRequest": 4806
+       },
+       "head": {
+        "userPerRequest": 71767,
+        "kernelPerRequest": 32272,
+        "userCyclesPerRequest": 64125,
+        "kernelCyclesPerRequest": 57662,
+        "userL1iMissesPerRequest": 4765
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71753,
+          "kernelPerRequest": 32212,
+          "userCyclesPerRequest": 67049,
+          "kernelCyclesPerRequest": 58785,
+          "userL1iMissesPerRequest": 4806
+         },
+         {
+          "userPerRequest": 71716,
+          "kernelPerRequest": 32271,
+          "userCyclesPerRequest": 75873,
+          "kernelCyclesPerRequest": 64410,
+          "userL1iMissesPerRequest": 4918
+         },
+         {
+          "userPerRequest": 71767,
+          "kernelPerRequest": 32324,
+          "userCyclesPerRequest": 67261,
+          "kernelCyclesPerRequest": 59374,
+          "userL1iMissesPerRequest": 4789
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71771,
+          "kernelPerRequest": 32378,
+          "userCyclesPerRequest": 64031,
+          "kernelCyclesPerRequest": 57920,
+          "userL1iMissesPerRequest": 4786
+         },
+         {
+          "userPerRequest": 71823,
+          "kernelPerRequest": 31747,
+          "userCyclesPerRequest": 92301,
+          "kernelCyclesPerRequest": 73736,
+          "userL1iMissesPerRequest": 4954
+         },
+         {
+          "userPerRequest": 71767,
+          "kernelPerRequest": 32272,
+          "userCyclesPerRequest": 64125,
+          "kernelCyclesPerRequest": 57662,
+          "userL1iMissesPerRequest": 4765
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 15,
+      "recorded": true,
+      "first": "base",
+      "base": 119928,
+      "head": 118403,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71879,
+        "kernelPerRequest": 32302,
+        "userCyclesPerRequest": 62941,
+        "kernelCyclesPerRequest": 56987,
+        "userL1iMissesPerRequest": 4785
+       },
+       "head": {
+        "userPerRequest": 71812,
+        "kernelPerRequest": 32025,
+        "userCyclesPerRequest": 61569,
+        "kernelCyclesPerRequest": 56834,
+        "userL1iMissesPerRequest": 4795
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71879,
+          "kernelPerRequest": 32302,
+          "userCyclesPerRequest": 62941,
+          "kernelCyclesPerRequest": 56987,
+          "userL1iMissesPerRequest": 4785
+         },
+         {
+          "userPerRequest": 71696,
+          "kernelPerRequest": 32227,
+          "userCyclesPerRequest": 83064,
+          "kernelCyclesPerRequest": 67953,
+          "userL1iMissesPerRequest": 4863
+         },
+         {
+          "userPerRequest": 71808,
+          "kernelPerRequest": 32251,
+          "userCyclesPerRequest": 84075,
+          "kernelCyclesPerRequest": 68669,
+          "userL1iMissesPerRequest": 4863
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71812,
+          "kernelPerRequest": 32025,
+          "userCyclesPerRequest": 61569,
+          "kernelCyclesPerRequest": 56834,
+          "userL1iMissesPerRequest": 4795
+         },
+         {
+          "userPerRequest": 71867,
+          "kernelPerRequest": 32342,
+          "userCyclesPerRequest": 63205,
+          "kernelCyclesPerRequest": 57507,
+          "userL1iMissesPerRequest": 4795
+         },
+         {
+          "userPerRequest": 71730,
+          "kernelPerRequest": 32095,
+          "userCyclesPerRequest": 71917,
+          "kernelCyclesPerRequest": 61832,
+          "userL1iMissesPerRequest": 4833
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 16,
+      "recorded": true,
+      "first": "head",
+      "base": 120915,
+      "head": 122363,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71869,
+        "kernelPerRequest": 32593,
+        "userCyclesPerRequest": 63455,
+        "kernelCyclesPerRequest": 57460,
+        "userL1iMissesPerRequest": 4678
+       },
+       "head": {
+        "userPerRequest": 71715,
+        "kernelPerRequest": 32755,
+        "userCyclesPerRequest": 64717,
+        "kernelCyclesPerRequest": 57646,
+        "userL1iMissesPerRequest": 4616
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71865,
+          "kernelPerRequest": 32360,
+          "userCyclesPerRequest": 80523,
+          "kernelCyclesPerRequest": 66915,
+          "userL1iMissesPerRequest": 4813
+         },
+         {
+          "userPerRequest": 71740,
+          "kernelPerRequest": 32370,
+          "userCyclesPerRequest": 67478,
+          "kernelCyclesPerRequest": 59569,
+          "userL1iMissesPerRequest": 4617
+         },
+         {
+          "userPerRequest": 71869,
+          "kernelPerRequest": 32593,
+          "userCyclesPerRequest": 63455,
+          "kernelCyclesPerRequest": 57460,
+          "userL1iMissesPerRequest": 4678
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71786,
+          "kernelPerRequest": 31999,
+          "userCyclesPerRequest": 75893,
+          "kernelCyclesPerRequest": 64624,
+          "userL1iMissesPerRequest": 4769
+         },
+         {
+          "userPerRequest": 71811,
+          "kernelPerRequest": 32415,
+          "userCyclesPerRequest": 65620,
+          "kernelCyclesPerRequest": 59187,
+          "userL1iMissesPerRequest": 4674
+         },
+         {
+          "userPerRequest": 71715,
+          "kernelPerRequest": 32755,
+          "userCyclesPerRequest": 64717,
+          "kernelCyclesPerRequest": 57646,
+          "userL1iMissesPerRequest": 4616
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "aa": [
+     {
+      "pair": 0,
+      "recorded": false,
+      "first": "head",
+      "base": 120630,
+      "head": 119601,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71827,
+        "kernelPerRequest": 32439,
+        "userCyclesPerRequest": 63273,
+        "kernelCyclesPerRequest": 57357,
+        "userL1iMissesPerRequest": 4692
+       },
+       "head": {
+        "userPerRequest": 71794,
+        "kernelPerRequest": 31568,
+        "userCyclesPerRequest": 62574,
+        "kernelCyclesPerRequest": 57027,
+        "userL1iMissesPerRequest": 4889
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71827,
+          "kernelPerRequest": 32439,
+          "userCyclesPerRequest": 63273,
+          "kernelCyclesPerRequest": 57357,
+          "userL1iMissesPerRequest": 4692
+         },
+         {
+          "userPerRequest": 71701,
+          "kernelPerRequest": 31486,
+          "userCyclesPerRequest": 77089,
+          "kernelCyclesPerRequest": 64166,
+          "userL1iMissesPerRequest": 4740
+         },
+         {
+          "userPerRequest": 71647,
+          "kernelPerRequest": 31954,
+          "userCyclesPerRequest": 64089,
+          "kernelCyclesPerRequest": 56825,
+          "userL1iMissesPerRequest": 4686
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71765,
+          "kernelPerRequest": 32396,
+          "userCyclesPerRequest": 84568,
+          "kernelCyclesPerRequest": 68606,
+          "userL1iMissesPerRequest": 4974
+         },
+         {
+          "userPerRequest": 71702,
+          "kernelPerRequest": 31884,
+          "userCyclesPerRequest": 68947,
+          "kernelCyclesPerRequest": 60903,
+          "userL1iMissesPerRequest": 4902
+         },
+         {
+          "userPerRequest": 71794,
+          "kernelPerRequest": 31568,
+          "userCyclesPerRequest": 62574,
+          "kernelCyclesPerRequest": 57027,
+          "userL1iMissesPerRequest": 4889
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 1,
+      "recorded": true,
+      "first": "base",
+      "base": 121248,
+      "head": 118693,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71728,
+        "kernelPerRequest": 32214,
+        "userCyclesPerRequest": 64048,
+        "kernelCyclesPerRequest": 57200,
+        "userL1iMissesPerRequest": 4788
+       },
+       "head": {
+        "userPerRequest": 71782,
+        "kernelPerRequest": 31746,
+        "userCyclesPerRequest": 61976,
+        "kernelCyclesPerRequest": 56717,
+        "userL1iMissesPerRequest": 4660
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71728,
+          "kernelPerRequest": 32214,
+          "userCyclesPerRequest": 64048,
+          "kernelCyclesPerRequest": 57200,
+          "userL1iMissesPerRequest": 4788
+         },
+         {
+          "userPerRequest": 71754,
+          "kernelPerRequest": 31669,
+          "userCyclesPerRequest": 73485,
+          "kernelCyclesPerRequest": 62580,
+          "userL1iMissesPerRequest": 4849
+         },
+         {
+          "userPerRequest": 71798,
+          "kernelPerRequest": 32346,
+          "userCyclesPerRequest": 63591,
+          "kernelCyclesPerRequest": 57872,
+          "userL1iMissesPerRequest": 4828
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71782,
+          "kernelPerRequest": 31746,
+          "userCyclesPerRequest": 61976,
+          "kernelCyclesPerRequest": 56717,
+          "userL1iMissesPerRequest": 4660
+         },
+         {
+          "userPerRequest": 71722,
+          "kernelPerRequest": 32511,
+          "userCyclesPerRequest": 70529,
+          "kernelCyclesPerRequest": 62160,
+          "userL1iMissesPerRequest": 4815
+         },
+         {
+          "userPerRequest": 71763,
+          "kernelPerRequest": 32136,
+          "userCyclesPerRequest": 63654,
+          "kernelCyclesPerRequest": 58173,
+          "userL1iMissesPerRequest": 4699
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 2,
+      "recorded": true,
+      "first": "head",
+      "base": 117628,
+      "head": 119135,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71700,
+        "kernelPerRequest": 32467,
+        "userCyclesPerRequest": 61425,
+        "kernelCyclesPerRequest": 56203,
+        "userL1iMissesPerRequest": 4692
+       },
+       "head": {
+        "userPerRequest": 71705,
+        "kernelPerRequest": 32148,
+        "userCyclesPerRequest": 62801,
+        "kernelCyclesPerRequest": 56334,
+        "userL1iMissesPerRequest": 4784
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71777,
+          "kernelPerRequest": 32122,
+          "userCyclesPerRequest": 69389,
+          "kernelCyclesPerRequest": 61005,
+          "userL1iMissesPerRequest": 4715
+         },
+         {
+          "userPerRequest": 71700,
+          "kernelPerRequest": 32467,
+          "userCyclesPerRequest": 61425,
+          "kernelCyclesPerRequest": 56203,
+          "userL1iMissesPerRequest": 4692
+         },
+         {
+          "userPerRequest": 71751,
+          "kernelPerRequest": 32335,
+          "userCyclesPerRequest": 63886,
+          "kernelCyclesPerRequest": 56967,
+          "userL1iMissesPerRequest": 4723
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71705,
+          "kernelPerRequest": 32148,
+          "userCyclesPerRequest": 62801,
+          "kernelCyclesPerRequest": 56334,
+          "userL1iMissesPerRequest": 4784
+         },
+         {
+          "userPerRequest": 71859,
+          "kernelPerRequest": 32289,
+          "userCyclesPerRequest": 63378,
+          "kernelCyclesPerRequest": 57300,
+          "userL1iMissesPerRequest": 4736
+         },
+         {
+          "userPerRequest": 71843,
+          "kernelPerRequest": 31867,
+          "userCyclesPerRequest": 64211,
+          "kernelCyclesPerRequest": 56478,
+          "userL1iMissesPerRequest": 4808
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 3,
+      "recorded": true,
+      "first": "base",
+      "base": 118390,
+      "head": 125366,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71750,
+        "kernelPerRequest": 31998,
+        "userCyclesPerRequest": 62146,
+        "kernelCyclesPerRequest": 56244,
+        "userL1iMissesPerRequest": 4722
+       },
+       "head": {
+        "userPerRequest": 71780,
+        "kernelPerRequest": 32119,
+        "userCyclesPerRequest": 66460,
+        "kernelCyclesPerRequest": 58906,
+        "userL1iMissesPerRequest": 4817
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71750,
+          "kernelPerRequest": 31998,
+          "userCyclesPerRequest": 62146,
+          "kernelCyclesPerRequest": 56244,
+          "userL1iMissesPerRequest": 4722
+         },
+         {
+          "userPerRequest": 71700,
+          "kernelPerRequest": 32296,
+          "userCyclesPerRequest": 64212,
+          "kernelCyclesPerRequest": 58550,
+          "userL1iMissesPerRequest": 4836
+         },
+         {
+          "userPerRequest": 71843,
+          "kernelPerRequest": 31870,
+          "userCyclesPerRequest": 84061,
+          "kernelCyclesPerRequest": 69051,
+          "userL1iMissesPerRequest": 4859
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71780,
+          "kernelPerRequest": 32119,
+          "userCyclesPerRequest": 66460,
+          "kernelCyclesPerRequest": 58906,
+          "userL1iMissesPerRequest": 4817
+         },
+         {
+          "userPerRequest": 71597,
+          "kernelPerRequest": 32397,
+          "userCyclesPerRequest": 88498,
+          "kernelCyclesPerRequest": 70785,
+          "userL1iMissesPerRequest": 4981
+         },
+         {
+          "userPerRequest": 71673,
+          "kernelPerRequest": 31808,
+          "userCyclesPerRequest": 81200,
+          "kernelCyclesPerRequest": 66730,
+          "userL1iMissesPerRequest": 4868
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 4,
+      "recorded": true,
+      "first": "head",
+      "base": 117974,
+      "head": 120116,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71756,
+        "kernelPerRequest": 32521,
+        "userCyclesPerRequest": 61568,
+        "kernelCyclesPerRequest": 56406,
+        "userL1iMissesPerRequest": 4869
+       },
+       "head": {
+        "userPerRequest": 71713,
+        "kernelPerRequest": 32167,
+        "userCyclesPerRequest": 62547,
+        "kernelCyclesPerRequest": 57569,
+        "userL1iMissesPerRequest": 4709
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71773,
+          "kernelPerRequest": 32261,
+          "userCyclesPerRequest": 65637,
+          "kernelCyclesPerRequest": 60418,
+          "userL1iMissesPerRequest": 4981
+         },
+         {
+          "userPerRequest": 71756,
+          "kernelPerRequest": 32521,
+          "userCyclesPerRequest": 61568,
+          "kernelCyclesPerRequest": 56406,
+          "userL1iMissesPerRequest": 4869
+         },
+         {
+          "userPerRequest": 71691,
+          "kernelPerRequest": 32037,
+          "userCyclesPerRequest": 63399,
+          "kernelCyclesPerRequest": 59265,
+          "userL1iMissesPerRequest": 4918
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71678,
+          "kernelPerRequest": 32191,
+          "userCyclesPerRequest": 63430,
+          "kernelCyclesPerRequest": 58196,
+          "userL1iMissesPerRequest": 4752
+         },
+         {
+          "userPerRequest": 71719,
+          "kernelPerRequest": 32174,
+          "userCyclesPerRequest": 91561,
+          "kernelCyclesPerRequest": 72601,
+          "userL1iMissesPerRequest": 4862
+         },
+         {
+          "userPerRequest": 71713,
+          "kernelPerRequest": 32167,
+          "userCyclesPerRequest": 62547,
+          "kernelCyclesPerRequest": 57569,
+          "userL1iMissesPerRequest": 4709
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 5,
+      "recorded": true,
+      "first": "base",
+      "base": 119785,
+      "head": 118866,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71736,
+        "kernelPerRequest": 32241,
+        "userCyclesPerRequest": 62990,
+        "kernelCyclesPerRequest": 56795,
+        "userL1iMissesPerRequest": 4792
+       },
+       "head": {
+        "userPerRequest": 71747,
+        "kernelPerRequest": 31633,
+        "userCyclesPerRequest": 62479,
+        "kernelCyclesPerRequest": 56387,
+        "userL1iMissesPerRequest": 4820
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71823,
+          "kernelPerRequest": 32353,
+          "userCyclesPerRequest": 65943,
+          "kernelCyclesPerRequest": 58561,
+          "userL1iMissesPerRequest": 4780
+         },
+         {
+          "userPerRequest": 71736,
+          "kernelPerRequest": 32241,
+          "userCyclesPerRequest": 62990,
+          "kernelCyclesPerRequest": 56795,
+          "userL1iMissesPerRequest": 4792
+         },
+         {
+          "userPerRequest": 71730,
+          "kernelPerRequest": 31736,
+          "userCyclesPerRequest": 66106,
+          "kernelCyclesPerRequest": 57716,
+          "userL1iMissesPerRequest": 4843
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71652,
+          "kernelPerRequest": 31704,
+          "userCyclesPerRequest": 79049,
+          "kernelCyclesPerRequest": 64417,
+          "userL1iMissesPerRequest": 4854
+         },
+         {
+          "userPerRequest": 71747,
+          "kernelPerRequest": 31633,
+          "userCyclesPerRequest": 62479,
+          "kernelCyclesPerRequest": 56387,
+          "userL1iMissesPerRequest": 4820
+         },
+         {
+          "userPerRequest": 71806,
+          "kernelPerRequest": 31618,
+          "userCyclesPerRequest": 62988,
+          "kernelCyclesPerRequest": 56253,
+          "userL1iMissesPerRequest": 4816
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 6,
+      "recorded": true,
+      "first": "head",
+      "base": 118600,
+      "head": 124675,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71801,
+        "kernelPerRequest": 32330,
+        "userCyclesPerRequest": 61883,
+        "kernelCyclesPerRequest": 56717,
+        "userL1iMissesPerRequest": 4751
+       },
+       "head": {
+        "userPerRequest": 71850,
+        "kernelPerRequest": 31524,
+        "userCyclesPerRequest": 66193,
+        "kernelCyclesPerRequest": 58482,
+        "userL1iMissesPerRequest": 4713
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71715,
+          "kernelPerRequest": 32233,
+          "userCyclesPerRequest": 63194,
+          "kernelCyclesPerRequest": 57216,
+          "userL1iMissesPerRequest": 4793
+         },
+         {
+          "userPerRequest": 71801,
+          "kernelPerRequest": 32330,
+          "userCyclesPerRequest": 61883,
+          "kernelCyclesPerRequest": 56717,
+          "userL1iMissesPerRequest": 4751
+         },
+         {
+          "userPerRequest": 71707,
+          "kernelPerRequest": 32093,
+          "userCyclesPerRequest": 70991,
+          "kernelCyclesPerRequest": 61961,
+          "userL1iMissesPerRequest": 4838
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71850,
+          "kernelPerRequest": 31524,
+          "userCyclesPerRequest": 66193,
+          "kernelCyclesPerRequest": 58482,
+          "userL1iMissesPerRequest": 4713
+         },
+         {
+          "userPerRequest": 71693,
+          "kernelPerRequest": 31899,
+          "userCyclesPerRequest": 87198,
+          "kernelCyclesPerRequest": 70350,
+          "userL1iMissesPerRequest": 4909
+         },
+         {
+          "userPerRequest": 71785,
+          "kernelPerRequest": 31894,
+          "userCyclesPerRequest": 82712,
+          "kernelCyclesPerRequest": 67980,
+          "userL1iMissesPerRequest": 4857
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 7,
+      "recorded": true,
+      "first": "base",
+      "base": 120367,
+      "head": 122268,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71766,
+        "kernelPerRequest": 32179,
+        "userCyclesPerRequest": 63065,
+        "kernelCyclesPerRequest": 57302,
+        "userL1iMissesPerRequest": 4837
+       },
+       "head": {
+        "userPerRequest": 71721,
+        "kernelPerRequest": 32611,
+        "userCyclesPerRequest": 64732,
+        "kernelCyclesPerRequest": 57536,
+        "userL1iMissesPerRequest": 4773
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71715,
+          "kernelPerRequest": 32457,
+          "userCyclesPerRequest": 69304,
+          "kernelCyclesPerRequest": 60482,
+          "userL1iMissesPerRequest": 4813
+         },
+         {
+          "userPerRequest": 71766,
+          "kernelPerRequest": 32179,
+          "userCyclesPerRequest": 63065,
+          "kernelCyclesPerRequest": 57302,
+          "userL1iMissesPerRequest": 4837
+         },
+         {
+          "userPerRequest": 71755,
+          "kernelPerRequest": 32374,
+          "userCyclesPerRequest": 63557,
+          "kernelCyclesPerRequest": 57248,
+          "userL1iMissesPerRequest": 4777
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71765,
+          "kernelPerRequest": 31793,
+          "userCyclesPerRequest": 69857,
+          "kernelCyclesPerRequest": 60569,
+          "userL1iMissesPerRequest": 4817
+         },
+         {
+          "userPerRequest": 71753,
+          "kernelPerRequest": 31865,
+          "userCyclesPerRequest": 76666,
+          "kernelCyclesPerRequest": 63902,
+          "userL1iMissesPerRequest": 4860
+         },
+         {
+          "userPerRequest": 71721,
+          "kernelPerRequest": 32611,
+          "userCyclesPerRequest": 64732,
+          "kernelCyclesPerRequest": 57536,
+          "userL1iMissesPerRequest": 4773
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 8,
+      "recorded": true,
+      "first": "head",
+      "base": 118689,
+      "head": 120929,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71696,
+        "kernelPerRequest": 32032,
+        "userCyclesPerRequest": 62477,
+        "kernelCyclesPerRequest": 56212,
+        "userL1iMissesPerRequest": 4787
+       },
+       "head": {
+        "userPerRequest": 71745,
+        "kernelPerRequest": 31778,
+        "userCyclesPerRequest": 63117,
+        "kernelCyclesPerRequest": 57812,
+        "userL1iMissesPerRequest": 4810
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71663,
+          "kernelPerRequest": 32124,
+          "userCyclesPerRequest": 62805,
+          "kernelCyclesPerRequest": 56788,
+          "userL1iMissesPerRequest": 4802
+         },
+         {
+          "userPerRequest": 71696,
+          "kernelPerRequest": 32032,
+          "userCyclesPerRequest": 62477,
+          "kernelCyclesPerRequest": 56212,
+          "userL1iMissesPerRequest": 4787
+         },
+         {
+          "userPerRequest": 71724,
+          "kernelPerRequest": 32306,
+          "userCyclesPerRequest": 63384,
+          "kernelCyclesPerRequest": 57542,
+          "userL1iMissesPerRequest": 4838
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71676,
+          "kernelPerRequest": 31758,
+          "userCyclesPerRequest": 96039,
+          "kernelCyclesPerRequest": 75511,
+          "userL1iMissesPerRequest": 4920
+         },
+         {
+          "userPerRequest": 71745,
+          "kernelPerRequest": 31778,
+          "userCyclesPerRequest": 63117,
+          "kernelCyclesPerRequest": 57812,
+          "userL1iMissesPerRequest": 4810
+         },
+         {
+          "userPerRequest": 71724,
+          "kernelPerRequest": 31554,
+          "userCyclesPerRequest": 63191,
+          "kernelCyclesPerRequest": 57907,
+          "userL1iMissesPerRequest": 4836
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 9,
+      "recorded": true,
+      "first": "base",
+      "base": 121745,
+      "head": 118231,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71841,
+        "kernelPerRequest": 31945,
+        "userCyclesPerRequest": 63943,
+        "kernelCyclesPerRequest": 57802,
+        "userL1iMissesPerRequest": 4819
+       },
+       "head": {
+        "userPerRequest": 71690,
+        "kernelPerRequest": 32177,
+        "userCyclesPerRequest": 61860,
+        "kernelCyclesPerRequest": 56371,
+        "userL1iMissesPerRequest": 4746
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71741,
+          "kernelPerRequest": 32104,
+          "userCyclesPerRequest": 64707,
+          "kernelCyclesPerRequest": 57121,
+          "userL1iMissesPerRequest": 4755
+         },
+         {
+          "userPerRequest": 71748,
+          "kernelPerRequest": 31836,
+          "userCyclesPerRequest": 90211,
+          "kernelCyclesPerRequest": 71646,
+          "userL1iMissesPerRequest": 4953
+         },
+         {
+          "userPerRequest": 71841,
+          "kernelPerRequest": 31945,
+          "userCyclesPerRequest": 63943,
+          "kernelCyclesPerRequest": 57802,
+          "userL1iMissesPerRequest": 4819
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71837,
+          "kernelPerRequest": 32013,
+          "userCyclesPerRequest": 61947,
+          "kernelCyclesPerRequest": 56819,
+          "userL1iMissesPerRequest": 4720
+         },
+         {
+          "userPerRequest": 71728,
+          "kernelPerRequest": 32283,
+          "userCyclesPerRequest": 100127,
+          "kernelCyclesPerRequest": 77248,
+          "userL1iMissesPerRequest": 4970
+         },
+         {
+          "userPerRequest": 71690,
+          "kernelPerRequest": 32177,
+          "userCyclesPerRequest": 61860,
+          "kernelCyclesPerRequest": 56371,
+          "userL1iMissesPerRequest": 4746
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 10,
+      "recorded": true,
+      "first": "head",
+      "base": 121631,
+      "head": 123135,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71673,
+        "kernelPerRequest": 32198,
+        "userCyclesPerRequest": 63693,
+        "kernelCyclesPerRequest": 57938,
+        "userL1iMissesPerRequest": 4941
+       },
+       "head": {
+        "userPerRequest": 71788,
+        "kernelPerRequest": 32027,
+        "userCyclesPerRequest": 65024,
+        "kernelCyclesPerRequest": 58111,
+        "userL1iMissesPerRequest": 4695
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71764,
+          "kernelPerRequest": 31883,
+          "userCyclesPerRequest": 71767,
+          "kernelCyclesPerRequest": 61570,
+          "userL1iMissesPerRequest": 4979
+         },
+         {
+          "userPerRequest": 71801,
+          "kernelPerRequest": 31659,
+          "userCyclesPerRequest": 75806,
+          "kernelCyclesPerRequest": 64202,
+          "userL1iMissesPerRequest": 5000
+         },
+         {
+          "userPerRequest": 71673,
+          "kernelPerRequest": 32198,
+          "userCyclesPerRequest": 63693,
+          "kernelCyclesPerRequest": 57938,
+          "userL1iMissesPerRequest": 4941
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71788,
+          "kernelPerRequest": 32027,
+          "userCyclesPerRequest": 65024,
+          "kernelCyclesPerRequest": 58111,
+          "userL1iMissesPerRequest": 4695
+         },
+         {
+          "userPerRequest": 71691,
+          "kernelPerRequest": 31591,
+          "userCyclesPerRequest": 69288,
+          "kernelCyclesPerRequest": 59452,
+          "userL1iMissesPerRequest": 4744
+         },
+         {
+          "userPerRequest": 71729,
+          "kernelPerRequest": 31895,
+          "userCyclesPerRequest": 77453,
+          "kernelCyclesPerRequest": 64083,
+          "userL1iMissesPerRequest": 4798
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 11,
+      "recorded": true,
+      "first": "base",
+      "base": 146469,
+      "head": 123755,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71686,
+        "kernelPerRequest": 32178,
+        "userCyclesPerRequest": 79989,
+        "kernelCyclesPerRequest": 66480,
+        "userL1iMissesPerRequest": 4918
+       },
+       "head": {
+        "userPerRequest": 71734,
+        "kernelPerRequest": 31602,
+        "userCyclesPerRequest": 65193,
+        "kernelCyclesPerRequest": 58562,
+        "userL1iMissesPerRequest": 4776
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71686,
+          "kernelPerRequest": 32178,
+          "userCyclesPerRequest": 79989,
+          "kernelCyclesPerRequest": 66480,
+          "userL1iMissesPerRequest": 4918
+         },
+         {
+          "userPerRequest": 71618,
+          "kernelPerRequest": 31686,
+          "userCyclesPerRequest": 85290,
+          "kernelCyclesPerRequest": 69502,
+          "userL1iMissesPerRequest": 4956
+         },
+         {
+          "userPerRequest": 71655,
+          "kernelPerRequest": 32091,
+          "userCyclesPerRequest": 94117,
+          "kernelCyclesPerRequest": 74230,
+          "userL1iMissesPerRequest": 4979
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71734,
+          "kernelPerRequest": 31602,
+          "userCyclesPerRequest": 65193,
+          "kernelCyclesPerRequest": 58562,
+          "userL1iMissesPerRequest": 4776
+         },
+         {
+          "userPerRequest": 71646,
+          "kernelPerRequest": 32272,
+          "userCyclesPerRequest": 76411,
+          "kernelCyclesPerRequest": 65183,
+          "userL1iMissesPerRequest": 4811
+         },
+         {
+          "userPerRequest": 71707,
+          "kernelPerRequest": 32493,
+          "userCyclesPerRequest": 73035,
+          "kernelCyclesPerRequest": 62403,
+          "userL1iMissesPerRequest": 4847
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 12,
+      "recorded": true,
+      "first": "head",
+      "base": 124201,
+      "head": 121413,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71807,
+        "kernelPerRequest": 32158,
+        "userCyclesPerRequest": 65581,
+        "kernelCyclesPerRequest": 58620,
+        "userL1iMissesPerRequest": 4824
+       },
+       "head": {
+        "userPerRequest": 71813,
+        "kernelPerRequest": 31958,
+        "userCyclesPerRequest": 63847,
+        "kernelCyclesPerRequest": 57566,
+        "userL1iMissesPerRequest": 4744
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71710,
+          "kernelPerRequest": 32063,
+          "userCyclesPerRequest": 101840,
+          "kernelCyclesPerRequest": 78136,
+          "userL1iMissesPerRequest": 5028
+         },
+         {
+          "userPerRequest": 71727,
+          "kernelPerRequest": 31761,
+          "userCyclesPerRequest": 72795,
+          "kernelCyclesPerRequest": 62461,
+          "userL1iMissesPerRequest": 4845
+         },
+         {
+          "userPerRequest": 71807,
+          "kernelPerRequest": 32158,
+          "userCyclesPerRequest": 65581,
+          "kernelCyclesPerRequest": 58620,
+          "userL1iMissesPerRequest": 4824
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71813,
+          "kernelPerRequest": 31958,
+          "userCyclesPerRequest": 63847,
+          "kernelCyclesPerRequest": 57566,
+          "userL1iMissesPerRequest": 4744
+         },
+         {
+          "userPerRequest": 71740,
+          "kernelPerRequest": 31696,
+          "userCyclesPerRequest": 73032,
+          "kernelCyclesPerRequest": 63250,
+          "userL1iMissesPerRequest": 4797
+         },
+         {
+          "userPerRequest": 71772,
+          "kernelPerRequest": 32288,
+          "userCyclesPerRequest": 64005,
+          "kernelCyclesPerRequest": 57716,
+          "userL1iMissesPerRequest": 4772
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 13,
+      "recorded": true,
+      "first": "base",
+      "base": 121227,
+      "head": 120665,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71719,
+        "kernelPerRequest": 32480,
+        "userCyclesPerRequest": 63099,
+        "kernelCyclesPerRequest": 58128,
+        "userL1iMissesPerRequest": 4771
+       },
+       "head": {
+        "userPerRequest": 71724,
+        "kernelPerRequest": 31961,
+        "userCyclesPerRequest": 63479,
+        "kernelCyclesPerRequest": 57186,
+        "userL1iMissesPerRequest": 4709
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71719,
+          "kernelPerRequest": 32480,
+          "userCyclesPerRequest": 63099,
+          "kernelCyclesPerRequest": 58128,
+          "userL1iMissesPerRequest": 4771
+         },
+         {
+          "userPerRequest": 71684,
+          "kernelPerRequest": 31709,
+          "userCyclesPerRequest": 67353,
+          "kernelCyclesPerRequest": 60587,
+          "userL1iMissesPerRequest": 4788
+         },
+         {
+          "userPerRequest": 71762,
+          "kernelPerRequest": 31824,
+          "userCyclesPerRequest": 88777,
+          "kernelCyclesPerRequest": 71399,
+          "userL1iMissesPerRequest": 4907
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 71887,
+          "kernelPerRequest": 31783,
+          "userCyclesPerRequest": 83301,
+          "kernelCyclesPerRequest": 67993,
+          "userL1iMissesPerRequest": 4863
+         },
+         {
+          "userPerRequest": 71821,
+          "kernelPerRequest": 32552,
+          "userCyclesPerRequest": 73362,
+          "kernelCyclesPerRequest": 62733,
+          "userL1iMissesPerRequest": 4781
+         },
+         {
+          "userPerRequest": 71724,
+          "kernelPerRequest": 31961,
+          "userCyclesPerRequest": 63479,
+          "kernelCyclesPerRequest": 57186,
+          "userL1iMissesPerRequest": 4709
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 14,
+      "recorded": true,
+      "first": "head",
+      "base": 118932,
+      "head": 123453,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71840,
+        "kernelPerRequest": 31783,
+        "userCyclesPerRequest": 62827,
+        "kernelCyclesPerRequest": 56105,
+        "userL1iMissesPerRequest": 4642
+       },
+       "head": {
+        "userPerRequest": 71796,
+        "kernelPerRequest": 32099,
+        "userCyclesPerRequest": 64966,
+        "kernelCyclesPerRequest": 58487,
+        "userL1iMissesPerRequest": 4837
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71639,
+          "kernelPerRequest": 31641,
+          "userCyclesPerRequest": 86356,
+          "kernelCyclesPerRequest": 68713,
+          "userL1iMissesPerRequest": 4864
+         },
+         {
+          "userPerRequest": 71840,
+          "kernelPerRequest": 31783,
+          "userCyclesPerRequest": 62827,
+          "kernelCyclesPerRequest": 56105,
+          "userL1iMissesPerRequest": 4642
+         },
+         {
+          "userPerRequest": 71765,
+          "kernelPerRequest": 31665,
+          "userCyclesPerRequest": 63470,
+          "kernelCyclesPerRequest": 56307,
+          "userL1iMissesPerRequest": 4669
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71796,
+          "kernelPerRequest": 32099,
+          "userCyclesPerRequest": 64966,
+          "kernelCyclesPerRequest": 58487,
+          "userL1iMissesPerRequest": 4837
+         },
+         {
+          "userPerRequest": 71781,
+          "kernelPerRequest": 31988,
+          "userCyclesPerRequest": 65413,
+          "kernelCyclesPerRequest": 59332,
+          "userL1iMissesPerRequest": 4866
+         },
+         {
+          "userPerRequest": 71690,
+          "kernelPerRequest": 32256,
+          "userCyclesPerRequest": 77070,
+          "kernelCyclesPerRequest": 64877,
+          "userL1iMissesPerRequest": 4830
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 15,
+      "recorded": true,
+      "first": "base",
+      "base": 120547,
+      "head": 122825,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71756,
+        "kernelPerRequest": 31986,
+        "userCyclesPerRequest": 63620,
+        "kernelCyclesPerRequest": 56927,
+        "userL1iMissesPerRequest": 4811
+       },
+       "head": {
+        "userPerRequest": 71718,
+        "kernelPerRequest": 32236,
+        "userCyclesPerRequest": 64172,
+        "kernelCyclesPerRequest": 58653,
+        "userL1iMissesPerRequest": 4860
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71843,
+          "kernelPerRequest": 32200,
+          "userCyclesPerRequest": 69502,
+          "kernelCyclesPerRequest": 60758,
+          "userL1iMissesPerRequest": 4862
+         },
+         {
+          "userPerRequest": 71756,
+          "kernelPerRequest": 31986,
+          "userCyclesPerRequest": 63620,
+          "kernelCyclesPerRequest": 56927,
+          "userL1iMissesPerRequest": 4811
+         },
+         {
+          "userPerRequest": 71820,
+          "kernelPerRequest": 31830,
+          "userCyclesPerRequest": 72069,
+          "kernelCyclesPerRequest": 61529,
+          "userL1iMissesPerRequest": 4824
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71718,
+          "kernelPerRequest": 32236,
+          "userCyclesPerRequest": 64172,
+          "kernelCyclesPerRequest": 58653,
+          "userL1iMissesPerRequest": 4860
+         },
+         {
+          "userPerRequest": 71788,
+          "kernelPerRequest": 32884,
+          "userCyclesPerRequest": 80988,
+          "kernelCyclesPerRequest": 68219,
+          "userL1iMissesPerRequest": 4912
+         },
+         {
+          "userPerRequest": 71736,
+          "kernelPerRequest": 31758,
+          "userCyclesPerRequest": 67894,
+          "kernelCyclesPerRequest": 60285,
+          "userL1iMissesPerRequest": 4828
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 16,
+      "recorded": true,
+      "first": "head",
+      "base": 120912,
+      "head": 120283,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 71689,
+        "kernelPerRequest": 31706,
+        "userCyclesPerRequest": 63363,
+        "kernelCyclesPerRequest": 57549,
+        "userL1iMissesPerRequest": 4775
+       },
+       "head": {
+        "userPerRequest": 71782,
+        "kernelPerRequest": 32220,
+        "userCyclesPerRequest": 63583,
+        "kernelCyclesPerRequest": 56700,
+        "userL1iMissesPerRequest": 4786
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 71688,
+          "kernelPerRequest": 31953,
+          "userCyclesPerRequest": 63528,
+          "kernelCyclesPerRequest": 57582,
+          "userL1iMissesPerRequest": 4773
+         },
+         {
+          "userPerRequest": 71785,
+          "kernelPerRequest": 32292,
+          "userCyclesPerRequest": 82672,
+          "kernelCyclesPerRequest": 67357,
+          "userL1iMissesPerRequest": 4828
+         },
+         {
+          "userPerRequest": 71689,
+          "kernelPerRequest": 31706,
+          "userCyclesPerRequest": 63363,
+          "kernelCyclesPerRequest": 57549,
+          "userL1iMissesPerRequest": 4775
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 71782,
+          "kernelPerRequest": 32220,
+          "userCyclesPerRequest": 63583,
+          "kernelCyclesPerRequest": 56700,
+          "userL1iMissesPerRequest": 4786
+         },
+         {
+          "userPerRequest": 71706,
+          "kernelPerRequest": 31715,
+          "userCyclesPerRequest": 67057,
+          "kernelCyclesPerRequest": 59439,
+          "userL1iMissesPerRequest": 4831
+         },
+         {
+          "userPerRequest": 71904,
+          "kernelPerRequest": 32322,
+          "userCyclesPerRequest": 66412,
+          "kernelCyclesPerRequest": 59110,
+          "userL1iMissesPerRequest": 4829
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  },
+  "json": {
+   "change": {
+    "n": 16,
+    "valid": 16,
+    "unrecordedFailed": 0,
+    "complete": true,
+    "rank": 12,
+    "median": -0.001160771554408968,
+    "min": -0.09211635355597592,
+    "max": 0.02358840616585045,
+    "bound": 0.006935700495257269,
+    "swappedBound": 0.010708522810620513,
+    "exact": {
+     "bound": {
+      "num": 95965,
+      "den": 95304
+     },
+     "swappedBound": {
+      "num": 96460,
+      "den": 95438
+     }
+    },
+    "changes": [
+     -0.001200455345130913,
+     -0.01553631051752924,
+     0.014965444191582966,
+     -0.03222277880575353,
+     0.006762450492963756,
+     -0.007694538224146119,
+     -0.0034651654337045645,
+     -0.09211635355597592,
+     0.006935700495257269,
+     0.012362118860881566,
+     0.02358840616585045,
+     0.0038914565314915883,
+     -0.0011210877636870231,
+     0.014927921294962454,
+     -0.010595065312046459,
+     -0.0235699014444386
+    ]
+   },
+   "aa": {
+    "n": 16,
+    "valid": 16,
+    "unrecordedFailed": 0,
+    "complete": true,
+    "rank": 12,
+    "median": 0.003449696567987104,
+    "min": -0.13447865659667468,
+    "max": 0.0828548393440045,
+    "bound": 0.014787741298548429,
+    "swappedBound": 0.012185801630434812,
+    "exact": {
+     "bound": {
+      "num": 96622,
+      "den": 95214
+     },
+     "swappedBound": {
+      "num": 95356,
+      "den": 94208
+     }
+    },
+    "changes": [
+     0.008766991910599709,
+     0.010039805855514006,
+     -0.02228028158792361,
+     -0.02457893801423927,
+     -0.007653644048435049,
+     0.002683882965796247,
+     0.004215510170177961,
+     0.0828548393440045,
+     -0.008143423334159072,
+     0.04259805539877104,
+     -0.012039095599647665,
+     0.014787741298548429,
+     0.0181301139607164,
+     -0.015500308541904206,
+     0.04657621033736348,
+     -0.13447865659667468
+    ]
+   },
+   "resolution": "resolved",
+   "reading": {
+    "verdict": "inside the default band: not decided",
+    "decided": false,
+    "holds": false,
+    "clears": false,
+    "failed": false
+   },
+   "diagnostics": {
+    "ab": {
+     "userPerRequest": {
+      "base": 56191.5,
+      "head": 56151.5,
+      "change": -0.000613458340000983,
+      "pairs": 16
+     },
+     "kernelPerRequest": {
+      "base": 31974,
+      "head": 32385.5,
+      "change": 0.008515285302950537,
+      "pairs": 16
+     },
+     "userCyclesPerRequest": {
+      "base": 45696,
+      "head": 45731.5,
+      "change": -0.0038680386918947263,
+      "pairs": 16
+     },
+     "kernelCyclesPerRequest": {
+      "base": 50251.5,
+      "head": 50237,
+      "change": 0.0002478719814033581,
+      "pairs": 16
+     },
+     "userL1iMissesPerRequest": {
+      "base": 2948.5,
+      "head": 2943.5,
+      "change": -0.0015181617293981153,
+      "pairs": 16
+     }
+    },
+    "aa": {
+     "userPerRequest": {
+      "base": 56150,
+      "head": 56166.5,
+      "change": 0.00014267945416474026,
+      "pairs": 16
+     },
+     "kernelPerRequest": {
+      "base": 32338,
+      "head": 32155,
+      "change": -0.002088070785539853,
+      "pairs": 16
+     },
+     "userCyclesPerRequest": {
+      "base": 45721,
+      "head": 45706,
+      "change": 0.0011898498023998338,
+      "pairs": 16
+     },
+     "kernelCyclesPerRequest": {
+      "base": 50054.5,
+      "head": 50230.5,
+      "change": -0.00046632794138123934,
+      "pairs": 16
+     },
+     "userL1iMissesPerRequest": {
+      "base": 2908.5,
+      "head": 2934.5,
+      "change": 0.006595538018643876,
+      "pairs": 16
+     }
+    }
+   },
+   "slow": {
+    "ab": {
+     "base": {
+      "slow": 16,
+      "loads": 48,
+      "invocations": 16
+     },
+     "head": {
+      "slow": 14,
+      "loads": 48,
+      "invocations": 16
+     }
+    },
+    "aa": {
+     "base": {
+      "slow": 21,
+      "loads": 48,
+      "invocations": 16
+     },
+     "head": {
+      "slow": 12,
+      "loads": 48,
+      "invocations": 16
+     }
+    }
+   },
+   "pairs": {
+    "ab": [
+     {
+      "pair": 0,
+      "recorded": false,
+      "first": "head",
+      "base": 95137,
+      "head": 93618,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56238,
+        "kernelPerRequest": 32423,
+        "userCyclesPerRequest": 45202,
+        "kernelCyclesPerRequest": 49935,
+        "userL1iMissesPerRequest": 2956
+       },
+       "head": {
+        "userPerRequest": 56203,
+        "kernelPerRequest": 32258,
+        "userCyclesPerRequest": 44491,
+        "kernelCyclesPerRequest": 49127,
+        "userL1iMissesPerRequest": 2951
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56208,
+          "kernelPerRequest": 31787,
+          "userCyclesPerRequest": 46853,
+          "kernelCyclesPerRequest": 50900,
+          "userL1iMissesPerRequest": 3029
+         },
+         {
+          "userPerRequest": 56220,
+          "kernelPerRequest": 31906,
+          "userCyclesPerRequest": 46432,
+          "kernelCyclesPerRequest": 50117,
+          "userL1iMissesPerRequest": 3005
+         },
+         {
+          "userPerRequest": 56238,
+          "kernelPerRequest": 32423,
+          "userCyclesPerRequest": 45202,
+          "kernelCyclesPerRequest": 49935,
+          "userL1iMissesPerRequest": 2956
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56036,
+          "kernelPerRequest": 32279,
+          "userCyclesPerRequest": 47643,
+          "kernelCyclesPerRequest": 51522,
+          "userL1iMissesPerRequest": 2979
+         },
+         {
+          "userPerRequest": 56204,
+          "kernelPerRequest": 32173,
+          "userCyclesPerRequest": 45526,
+          "kernelCyclesPerRequest": 50275,
+          "userL1iMissesPerRequest": 2976
+         },
+         {
+          "userPerRequest": 56203,
+          "kernelPerRequest": 32258,
+          "userCyclesPerRequest": 44491,
+          "kernelCyclesPerRequest": 49127,
+          "userL1iMissesPerRequest": 2951
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 1,
+      "recorded": true,
+      "first": "base",
+      "base": 96630,
+      "head": 96514,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56223,
+        "kernelPerRequest": 32477,
+        "userCyclesPerRequest": 46367,
+        "kernelCyclesPerRequest": 50263,
+        "userL1iMissesPerRequest": 2948
+       },
+       "head": {
+        "userPerRequest": 56048,
+        "kernelPerRequest": 32427,
+        "userCyclesPerRequest": 46187,
+        "kernelCyclesPerRequest": 50327,
+        "userL1iMissesPerRequest": 2976
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56223,
+          "kernelPerRequest": 32477,
+          "userCyclesPerRequest": 46367,
+          "kernelCyclesPerRequest": 50263,
+          "userL1iMissesPerRequest": 2948
+         },
+         {
+          "userPerRequest": 56041,
+          "kernelPerRequest": 32243,
+          "userCyclesPerRequest": 46694,
+          "kernelCyclesPerRequest": 50390,
+          "userL1iMissesPerRequest": 2942
+         },
+         {
+          "userPerRequest": 56285,
+          "kernelPerRequest": 32526,
+          "userCyclesPerRequest": 49108,
+          "kernelCyclesPerRequest": 52674,
+          "userL1iMissesPerRequest": 2961
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56048,
+          "kernelPerRequest": 32427,
+          "userCyclesPerRequest": 46187,
+          "kernelCyclesPerRequest": 50327,
+          "userL1iMissesPerRequest": 2976
+         },
+         {
+          "userPerRequest": 56045,
+          "kernelPerRequest": 32354,
+          "userCyclesPerRequest": 69613,
+          "kernelCyclesPerRequest": 69072,
+          "userL1iMissesPerRequest": 3087
+         },
+         {
+          "userPerRequest": 56209,
+          "kernelPerRequest": 31922,
+          "userCyclesPerRequest": 60983,
+          "kernelCyclesPerRequest": 60791,
+          "userL1iMissesPerRequest": 3042
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 2,
+      "recorded": true,
+      "first": "head",
+      "base": 95840,
+      "head": 94351,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56291,
+        "kernelPerRequest": 31875,
+        "userCyclesPerRequest": 45600,
+        "kernelCyclesPerRequest": 50240,
+        "userL1iMissesPerRequest": 2910
+       },
+       "head": {
+        "userPerRequest": 56254,
+        "kernelPerRequest": 32181,
+        "userCyclesPerRequest": 44970,
+        "kernelCyclesPerRequest": 49381,
+        "userL1iMissesPerRequest": 2948
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 55910,
+          "kernelPerRequest": 32460,
+          "userCyclesPerRequest": 59081,
+          "kernelCyclesPerRequest": 60712,
+          "userL1iMissesPerRequest": 3010
+         },
+         {
+          "userPerRequest": 56317,
+          "kernelPerRequest": 32279,
+          "userCyclesPerRequest": 58954,
+          "kernelCyclesPerRequest": 60295,
+          "userL1iMissesPerRequest": 3041
+         },
+         {
+          "userPerRequest": 56291,
+          "kernelPerRequest": 31875,
+          "userCyclesPerRequest": 45600,
+          "kernelCyclesPerRequest": 50240,
+          "userL1iMissesPerRequest": 2910
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56265,
+          "kernelPerRequest": 32495,
+          "userCyclesPerRequest": 54122,
+          "kernelCyclesPerRequest": 56389,
+          "userL1iMissesPerRequest": 2999
+         },
+         {
+          "userPerRequest": 56202,
+          "kernelPerRequest": 32428,
+          "userCyclesPerRequest": 45551,
+          "kernelCyclesPerRequest": 50314,
+          "userL1iMissesPerRequest": 2945
+         },
+         {
+          "userPerRequest": 56254,
+          "kernelPerRequest": 32181,
+          "userCyclesPerRequest": 44970,
+          "kernelCyclesPerRequest": 49381,
+          "userL1iMissesPerRequest": 2948
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 3,
+      "recorded": true,
+      "first": "base",
+      "base": 95353,
+      "head": 96780,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56217,
+        "kernelPerRequest": 31848,
+        "userCyclesPerRequest": 45443,
+        "kernelCyclesPerRequest": 49910,
+        "userL1iMissesPerRequest": 2876
+       },
+       "head": {
+        "userPerRequest": 56257,
+        "kernelPerRequest": 32304,
+        "userCyclesPerRequest": 46203,
+        "kernelCyclesPerRequest": 50577,
+        "userL1iMissesPerRequest": 2938
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56170,
+          "kernelPerRequest": 32022,
+          "userCyclesPerRequest": 47455,
+          "kernelCyclesPerRequest": 50945,
+          "userL1iMissesPerRequest": 2886
+         },
+         {
+          "userPerRequest": 56102,
+          "kernelPerRequest": 31955,
+          "userCyclesPerRequest": 62613,
+          "kernelCyclesPerRequest": 62191,
+          "userL1iMissesPerRequest": 2968
+         },
+         {
+          "userPerRequest": 56217,
+          "kernelPerRequest": 31848,
+          "userCyclesPerRequest": 45443,
+          "kernelCyclesPerRequest": 49910,
+          "userL1iMissesPerRequest": 2876
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56257,
+          "kernelPerRequest": 32304,
+          "userCyclesPerRequest": 46203,
+          "kernelCyclesPerRequest": 50577,
+          "userL1iMissesPerRequest": 2938
+         },
+         {
+          "userPerRequest": 56221,
+          "kernelPerRequest": 32755,
+          "userCyclesPerRequest": 52641,
+          "kernelCyclesPerRequest": 55561,
+          "userL1iMissesPerRequest": 3050
+         },
+         {
+          "userPerRequest": 56323,
+          "kernelPerRequest": 31993,
+          "userCyclesPerRequest": 47870,
+          "kernelCyclesPerRequest": 52136,
+          "userL1iMissesPerRequest": 2976
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 4,
+      "recorded": true,
+      "first": "head",
+      "base": 97819,
+      "head": 94667,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56205,
+        "kernelPerRequest": 32347,
+        "userCyclesPerRequest": 47043,
+        "kernelCyclesPerRequest": 50776,
+        "userL1iMissesPerRequest": 2990
+       },
+       "head": {
+        "userPerRequest": 56158,
+        "kernelPerRequest": 32054,
+        "userCyclesPerRequest": 44711,
+        "kernelCyclesPerRequest": 49956,
+        "userL1iMissesPerRequest": 2937
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56026,
+          "kernelPerRequest": 32368,
+          "userCyclesPerRequest": 48022,
+          "kernelCyclesPerRequest": 51506,
+          "userL1iMissesPerRequest": 2974
+         },
+         {
+          "userPerRequest": 56205,
+          "kernelPerRequest": 32347,
+          "userCyclesPerRequest": 47043,
+          "kernelCyclesPerRequest": 50776,
+          "userL1iMissesPerRequest": 2990
+         },
+         {
+          "userPerRequest": 56034,
+          "kernelPerRequest": 32288,
+          "userCyclesPerRequest": 70042,
+          "kernelCyclesPerRequest": 68401,
+          "userL1iMissesPerRequest": 3044
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56132,
+          "kernelPerRequest": 32254,
+          "userCyclesPerRequest": 47302,
+          "kernelCyclesPerRequest": 50346,
+          "userL1iMissesPerRequest": 2947
+         },
+         {
+          "userPerRequest": 56145,
+          "kernelPerRequest": 31726,
+          "userCyclesPerRequest": 47096,
+          "kernelCyclesPerRequest": 51153,
+          "userL1iMissesPerRequest": 2990
+         },
+         {
+          "userPerRequest": 56158,
+          "kernelPerRequest": 32054,
+          "userCyclesPerRequest": 44711,
+          "kernelCyclesPerRequest": 49956,
+          "userL1iMissesPerRequest": 2937
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 5,
+      "recorded": true,
+      "first": "base",
+      "base": 94936,
+      "head": 95578,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56118,
+        "kernelPerRequest": 32531,
+        "userCyclesPerRequest": 44779,
+        "kernelCyclesPerRequest": 50157,
+        "userL1iMissesPerRequest": 2965
+       },
+       "head": {
+        "userPerRequest": 56050,
+        "kernelPerRequest": 32283,
+        "userCyclesPerRequest": 45460,
+        "kernelCyclesPerRequest": 50118,
+        "userL1iMissesPerRequest": 2964
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56118,
+          "kernelPerRequest": 32531,
+          "userCyclesPerRequest": 44779,
+          "kernelCyclesPerRequest": 50157,
+          "userL1iMissesPerRequest": 2965
+         },
+         {
+          "userPerRequest": 56349,
+          "kernelPerRequest": 32249,
+          "userCyclesPerRequest": 46510,
+          "kernelCyclesPerRequest": 50436,
+          "userL1iMissesPerRequest": 2985
+         },
+         {
+          "userPerRequest": 56027,
+          "kernelPerRequest": 32067,
+          "userCyclesPerRequest": 64642,
+          "kernelCyclesPerRequest": 65312,
+          "userL1iMissesPerRequest": 3058
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56111,
+          "kernelPerRequest": 32044,
+          "userCyclesPerRequest": 45708,
+          "kernelCyclesPerRequest": 50014,
+          "userL1iMissesPerRequest": 2958
+         },
+         {
+          "userPerRequest": 56200,
+          "kernelPerRequest": 31978,
+          "userCyclesPerRequest": 50578,
+          "kernelCyclesPerRequest": 54098,
+          "userL1iMissesPerRequest": 2984
+         },
+         {
+          "userPerRequest": 56050,
+          "kernelPerRequest": 32283,
+          "userCyclesPerRequest": 45460,
+          "kernelCyclesPerRequest": 50118,
+          "userL1iMissesPerRequest": 2964
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 6,
+      "recorded": true,
+      "first": "head",
+      "base": 96562,
+      "head": 95819,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56178,
+        "kernelPerRequest": 31972,
+        "userCyclesPerRequest": 46265,
+        "kernelCyclesPerRequest": 50297,
+        "userL1iMissesPerRequest": 2935
+       },
+       "head": {
+        "userPerRequest": 56146,
+        "kernelPerRequest": 32452,
+        "userCyclesPerRequest": 45788,
+        "kernelCyclesPerRequest": 50031,
+        "userL1iMissesPerRequest": 2841
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56152,
+          "kernelPerRequest": 31637,
+          "userCyclesPerRequest": 62813,
+          "kernelCyclesPerRequest": 63388,
+          "userL1iMissesPerRequest": 3051
+         },
+         {
+          "userPerRequest": 56054,
+          "kernelPerRequest": 31965,
+          "userCyclesPerRequest": 60237,
+          "kernelCyclesPerRequest": 60374,
+          "userL1iMissesPerRequest": 3030
+         },
+         {
+          "userPerRequest": 56178,
+          "kernelPerRequest": 31972,
+          "userCyclesPerRequest": 46265,
+          "kernelCyclesPerRequest": 50297,
+          "userL1iMissesPerRequest": 2935
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56273,
+          "kernelPerRequest": 31925,
+          "userCyclesPerRequest": 45765,
+          "kernelCyclesPerRequest": 50628,
+          "userL1iMissesPerRequest": 2852
+         },
+         {
+          "userPerRequest": 56146,
+          "kernelPerRequest": 32452,
+          "userCyclesPerRequest": 45788,
+          "kernelCyclesPerRequest": 50031,
+          "userL1iMissesPerRequest": 2841
+         },
+         {
+          "userPerRequest": 56157,
+          "kernelPerRequest": 32232,
+          "userCyclesPerRequest": 61256,
+          "kernelCyclesPerRequest": 62269,
+          "userL1iMissesPerRequest": 3006
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 7,
+      "recorded": true,
+      "first": "base",
+      "base": 98408,
+      "head": 98067,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56285,
+        "kernelPerRequest": 32239,
+        "userCyclesPerRequest": 48002,
+        "kernelCyclesPerRequest": 50406,
+        "userL1iMissesPerRequest": 3051
+       },
+       "head": {
+        "userPerRequest": 56157,
+        "kernelPerRequest": 32415,
+        "userCyclesPerRequest": 47817,
+        "kernelCyclesPerRequest": 50250,
+        "userL1iMissesPerRequest": 2981
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 55957,
+          "kernelPerRequest": 32485,
+          "userCyclesPerRequest": 54251,
+          "kernelCyclesPerRequest": 56583,
+          "userL1iMissesPerRequest": 3033
+         },
+         {
+          "userPerRequest": 56307,
+          "kernelPerRequest": 32581,
+          "userCyclesPerRequest": 50389,
+          "kernelCyclesPerRequest": 53827,
+          "userL1iMissesPerRequest": 3066
+         },
+         {
+          "userPerRequest": 56285,
+          "kernelPerRequest": 32239,
+          "userCyclesPerRequest": 48002,
+          "kernelCyclesPerRequest": 50406,
+          "userL1iMissesPerRequest": 3051
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56011,
+          "kernelPerRequest": 31953,
+          "userCyclesPerRequest": 65812,
+          "kernelCyclesPerRequest": 64201,
+          "userL1iMissesPerRequest": 3114
+         },
+         {
+          "userPerRequest": 56075,
+          "kernelPerRequest": 32258,
+          "userCyclesPerRequest": 63652,
+          "kernelCyclesPerRequest": 62318,
+          "userL1iMissesPerRequest": 3046
+         },
+         {
+          "userPerRequest": 56157,
+          "kernelPerRequest": 32415,
+          "userCyclesPerRequest": 47817,
+          "kernelCyclesPerRequest": 50250,
+          "userL1iMissesPerRequest": 2981
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 8,
+      "recorded": true,
+      "first": "head",
+      "base": 106778,
+      "head": 96942,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 55883,
+        "kernelPerRequest": 31816,
+        "userCyclesPerRequest": 51807,
+        "kernelCyclesPerRequest": 54971,
+        "userL1iMissesPerRequest": 3013
+       },
+       "head": {
+        "userPerRequest": 56097,
+        "kernelPerRequest": 32365,
+        "userCyclesPerRequest": 46718,
+        "kernelCyclesPerRequest": 50224,
+        "userL1iMissesPerRequest": 2931
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56186,
+          "kernelPerRequest": 31936,
+          "userCyclesPerRequest": 54464,
+          "kernelCyclesPerRequest": 56726,
+          "userL1iMissesPerRequest": 3051
+         },
+         {
+          "userPerRequest": 55883,
+          "kernelPerRequest": 31816,
+          "userCyclesPerRequest": 51807,
+          "kernelCyclesPerRequest": 54971,
+          "userL1iMissesPerRequest": 3013
+         },
+         {
+          "userPerRequest": 56058,
+          "kernelPerRequest": 32145,
+          "userCyclesPerRequest": 64014,
+          "kernelCyclesPerRequest": 63658,
+          "userL1iMissesPerRequest": 3031
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56097,
+          "kernelPerRequest": 32365,
+          "userCyclesPerRequest": 46718,
+          "kernelCyclesPerRequest": 50224,
+          "userL1iMissesPerRequest": 2931
+         },
+         {
+          "userPerRequest": 56126,
+          "kernelPerRequest": 32056,
+          "userCyclesPerRequest": 47685,
+          "kernelCyclesPerRequest": 50357,
+          "userL1iMissesPerRequest": 2951
+         },
+         {
+          "userPerRequest": 56125,
+          "kernelPerRequest": 32399,
+          "userCyclesPerRequest": 47616,
+          "kernelCyclesPerRequest": 51482,
+          "userL1iMissesPerRequest": 2956
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 9,
+      "recorded": true,
+      "first": "base",
+      "base": 95304,
+      "head": 95965,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56210,
+        "kernelPerRequest": 31976,
+        "userCyclesPerRequest": 45411,
+        "kernelCyclesPerRequest": 49893,
+        "userL1iMissesPerRequest": 2830
+       },
+       "head": {
+        "userPerRequest": 56225,
+        "kernelPerRequest": 32406,
+        "userCyclesPerRequest": 45675,
+        "kernelCyclesPerRequest": 50290,
+        "userL1iMissesPerRequest": 2897
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56282,
+          "kernelPerRequest": 32236,
+          "userCyclesPerRequest": 46129,
+          "kernelCyclesPerRequest": 49623,
+          "userL1iMissesPerRequest": 2835
+         },
+         {
+          "userPerRequest": 56210,
+          "kernelPerRequest": 31976,
+          "userCyclesPerRequest": 45411,
+          "kernelCyclesPerRequest": 49893,
+          "userL1iMissesPerRequest": 2830
+         },
+         {
+          "userPerRequest": 56050,
+          "kernelPerRequest": 32421,
+          "userCyclesPerRequest": 55270,
+          "kernelCyclesPerRequest": 57851,
+          "userL1iMissesPerRequest": 2899
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56057,
+          "kernelPerRequest": 32028,
+          "userCyclesPerRequest": 52402,
+          "kernelCyclesPerRequest": 55176,
+          "userL1iMissesPerRequest": 2993
+         },
+         {
+          "userPerRequest": 56189,
+          "kernelPerRequest": 32161,
+          "userCyclesPerRequest": 68572,
+          "kernelCyclesPerRequest": 67197,
+          "userL1iMissesPerRequest": 3051
+         },
+         {
+          "userPerRequest": 56225,
+          "kernelPerRequest": 32406,
+          "userCyclesPerRequest": 45675,
+          "kernelCyclesPerRequest": 50290,
+          "userL1iMissesPerRequest": 2897
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 10,
+      "recorded": true,
+      "first": "head",
+      "base": 95372,
+      "head": 96551,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56009,
+        "kernelPerRequest": 32299,
+        "userCyclesPerRequest": 45035,
+        "kernelCyclesPerRequest": 50337,
+        "userL1iMissesPerRequest": 2936
+       },
+       "head": {
+        "userPerRequest": 56298,
+        "kernelPerRequest": 32539,
+        "userCyclesPerRequest": 45635,
+        "kernelCyclesPerRequest": 50916,
+        "userL1iMissesPerRequest": 2961
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56219,
+          "kernelPerRequest": 32180,
+          "userCyclesPerRequest": 45719,
+          "kernelCyclesPerRequest": 50382,
+          "userL1iMissesPerRequest": 2932
+         },
+         {
+          "userPerRequest": 56009,
+          "kernelPerRequest": 32299,
+          "userCyclesPerRequest": 45035,
+          "kernelCyclesPerRequest": 50337,
+          "userL1iMissesPerRequest": 2936
+         },
+         {
+          "userPerRequest": 56036,
+          "kernelPerRequest": 32440,
+          "userCyclesPerRequest": 62996,
+          "kernelCyclesPerRequest": 63354,
+          "userL1iMissesPerRequest": 3032
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56143,
+          "kernelPerRequest": 32338,
+          "userCyclesPerRequest": 46346,
+          "kernelCyclesPerRequest": 51401,
+          "userL1iMissesPerRequest": 3022
+         },
+         {
+          "userPerRequest": 56298,
+          "kernelPerRequest": 32539,
+          "userCyclesPerRequest": 45635,
+          "kernelCyclesPerRequest": 50916,
+          "userL1iMissesPerRequest": 2961
+         },
+         {
+          "userPerRequest": 56234,
+          "kernelPerRequest": 32449,
+          "userCyclesPerRequest": 47867,
+          "kernelCyclesPerRequest": 52596,
+          "userL1iMissesPerRequest": 3039
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 11,
+      "recorded": true,
+      "first": "base",
+      "base": 94326,
+      "head": 96551,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56155,
+        "kernelPerRequest": 31848,
+        "userCyclesPerRequest": 44936,
+        "kernelCyclesPerRequest": 49390,
+        "userL1iMissesPerRequest": 2872
+       },
+       "head": {
+        "userPerRequest": 56112,
+        "kernelPerRequest": 32429,
+        "userCyclesPerRequest": 45835,
+        "kernelCyclesPerRequest": 50716,
+        "userL1iMissesPerRequest": 2986
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56155,
+          "kernelPerRequest": 31848,
+          "userCyclesPerRequest": 44936,
+          "kernelCyclesPerRequest": 49390,
+          "userL1iMissesPerRequest": 2872
+         },
+         {
+          "userPerRequest": 56099,
+          "kernelPerRequest": 32287,
+          "userCyclesPerRequest": 67953,
+          "kernelCyclesPerRequest": 67349,
+          "userL1iMissesPerRequest": 3068
+         },
+         {
+          "userPerRequest": 56114,
+          "kernelPerRequest": 32307,
+          "userCyclesPerRequest": 59692,
+          "kernelCyclesPerRequest": 61156,
+          "userL1iMissesPerRequest": 2985
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56178,
+          "kernelPerRequest": 32400,
+          "userCyclesPerRequest": 59166,
+          "kernelCyclesPerRequest": 60862,
+          "userL1iMissesPerRequest": 3030
+         },
+         {
+          "userPerRequest": 56112,
+          "kernelPerRequest": 32429,
+          "userCyclesPerRequest": 45835,
+          "kernelCyclesPerRequest": 50716,
+          "userL1iMissesPerRequest": 2986
+         },
+         {
+          "userPerRequest": 56172,
+          "kernelPerRequest": 32384,
+          "userCyclesPerRequest": 46344,
+          "kernelCyclesPerRequest": 50889,
+          "userL1iMissesPerRequest": 2950
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 12,
+      "recorded": true,
+      "first": "head",
+      "base": 95851,
+      "head": 96224,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56160,
+        "kernelPerRequest": 32682,
+        "userCyclesPerRequest": 45783,
+        "kernelCyclesPerRequest": 50068,
+        "userL1iMissesPerRequest": 2949
+       },
+       "head": {
+        "userPerRequest": 56211,
+        "kernelPerRequest": 32357,
+        "userCyclesPerRequest": 46429,
+        "kernelCyclesPerRequest": 49795,
+        "userL1iMissesPerRequest": 2939
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56160,
+          "kernelPerRequest": 32682,
+          "userCyclesPerRequest": 45783,
+          "kernelCyclesPerRequest": 50068,
+          "userL1iMissesPerRequest": 2949
+         },
+         {
+          "userPerRequest": 56130,
+          "kernelPerRequest": 31984,
+          "userCyclesPerRequest": 49467,
+          "kernelCyclesPerRequest": 53348,
+          "userL1iMissesPerRequest": 2965
+         },
+         {
+          "userPerRequest": 56094,
+          "kernelPerRequest": 32558,
+          "userCyclesPerRequest": 45794,
+          "kernelCyclesPerRequest": 50659,
+          "userL1iMissesPerRequest": 2963
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56240,
+          "kernelPerRequest": 32441,
+          "userCyclesPerRequest": 46308,
+          "kernelCyclesPerRequest": 50130,
+          "userL1iMissesPerRequest": 2972
+         },
+         {
+          "userPerRequest": 56185,
+          "kernelPerRequest": 31871,
+          "userCyclesPerRequest": 47044,
+          "kernelCyclesPerRequest": 49693,
+          "userL1iMissesPerRequest": 2943
+         },
+         {
+          "userPerRequest": 56211,
+          "kernelPerRequest": 32357,
+          "userCyclesPerRequest": 46429,
+          "kernelCyclesPerRequest": 49795,
+          "userL1iMissesPerRequest": 2939
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 13,
+      "recorded": true,
+      "first": "base",
+      "base": 97227,
+      "head": 97118,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56059,
+        "kernelPerRequest": 31674,
+        "userCyclesPerRequest": 46920,
+        "kernelCyclesPerRequest": 50307,
+        "userL1iMissesPerRequest": 2955
+       },
+       "head": {
+        "userPerRequest": 56051,
+        "kernelPerRequest": 32218,
+        "userCyclesPerRequest": 46050,
+        "kernelCyclesPerRequest": 51068,
+        "userL1iMissesPerRequest": 2915
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56059,
+          "kernelPerRequest": 31674,
+          "userCyclesPerRequest": 46920,
+          "kernelCyclesPerRequest": 50307,
+          "userL1iMissesPerRequest": 2955
+         },
+         {
+          "userPerRequest": 56093,
+          "kernelPerRequest": 32347,
+          "userCyclesPerRequest": 73159,
+          "kernelCyclesPerRequest": 70042,
+          "userL1iMissesPerRequest": 3119
+         },
+         {
+          "userPerRequest": 56089,
+          "kernelPerRequest": 32280,
+          "userCyclesPerRequest": 55701,
+          "kernelCyclesPerRequest": 56583,
+          "userL1iMissesPerRequest": 3053
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56164,
+          "kernelPerRequest": 32529,
+          "userCyclesPerRequest": 46558,
+          "kernelCyclesPerRequest": 51308,
+          "userL1iMissesPerRequest": 2924
+         },
+         {
+          "userPerRequest": 56051,
+          "kernelPerRequest": 32218,
+          "userCyclesPerRequest": 46050,
+          "kernelCyclesPerRequest": 51068,
+          "userL1iMissesPerRequest": 2915
+         },
+         {
+          "userPerRequest": 56165,
+          "kernelPerRequest": 32392,
+          "userCyclesPerRequest": 63027,
+          "kernelCyclesPerRequest": 64189,
+          "userL1iMissesPerRequest": 3032
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 14,
+      "recorded": true,
+      "first": "head",
+      "base": 93717,
+      "head": 95116,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56147,
+        "kernelPerRequest": 31809,
+        "userCyclesPerRequest": 44848,
+        "kernelCyclesPerRequest": 48869,
+        "userL1iMissesPerRequest": 2989
+       },
+       "head": {
+        "userPerRequest": 55990,
+        "kernelPerRequest": 31897,
+        "userCyclesPerRequest": 45578,
+        "kernelCyclesPerRequest": 49538,
+        "userL1iMissesPerRequest": 2925
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56147,
+          "kernelPerRequest": 31809,
+          "userCyclesPerRequest": 44848,
+          "kernelCyclesPerRequest": 48869,
+          "userL1iMissesPerRequest": 2989
+         },
+         {
+          "userPerRequest": 56143,
+          "kernelPerRequest": 31764,
+          "userCyclesPerRequest": 45667,
+          "kernelCyclesPerRequest": 49671,
+          "userL1iMissesPerRequest": 3022
+         },
+         {
+          "userPerRequest": 56105,
+          "kernelPerRequest": 31746,
+          "userCyclesPerRequest": 45442,
+          "kernelCyclesPerRequest": 49889,
+          "userL1iMissesPerRequest": 2987
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56202,
+          "kernelPerRequest": 31852,
+          "userCyclesPerRequest": 54163,
+          "kernelCyclesPerRequest": 56892,
+          "userL1iMissesPerRequest": 3006
+         },
+         {
+          "userPerRequest": 55990,
+          "kernelPerRequest": 31897,
+          "userCyclesPerRequest": 45578,
+          "kernelCyclesPerRequest": 49538,
+          "userL1iMissesPerRequest": 2925
+         },
+         {
+          "userPerRequest": 56170,
+          "kernelPerRequest": 31481,
+          "userCyclesPerRequest": 48699,
+          "kernelCyclesPerRequest": 52767,
+          "userL1iMissesPerRequest": 2992
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 15,
+      "recorded": true,
+      "first": "base",
+      "base": 96460,
+      "head": 95438,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56288,
+        "kernelPerRequest": 32232,
+        "userCyclesPerRequest": 46271,
+        "kernelCyclesPerRequest": 50189,
+        "userL1iMissesPerRequest": 2862
+       },
+       "head": {
+        "userPerRequest": 56069,
+        "kernelPerRequest": 32409,
+        "userCyclesPerRequest": 44919,
+        "kernelCyclesPerRequest": 50519,
+        "userL1iMissesPerRequest": 2986
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56288,
+          "kernelPerRequest": 32232,
+          "userCyclesPerRequest": 46271,
+          "kernelCyclesPerRequest": 50189,
+          "userL1iMissesPerRequest": 2862
+         },
+         {
+          "userPerRequest": 56051,
+          "kernelPerRequest": 32559,
+          "userCyclesPerRequest": 50247,
+          "kernelCyclesPerRequest": 53053,
+          "userL1iMissesPerRequest": 2851
+         },
+         {
+          "userPerRequest": 56086,
+          "kernelPerRequest": 32720,
+          "userCyclesPerRequest": 51520,
+          "kernelCyclesPerRequest": 54518,
+          "userL1iMissesPerRequest": 2842
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56067,
+          "kernelPerRequest": 32450,
+          "userCyclesPerRequest": 45356,
+          "kernelCyclesPerRequest": 50675,
+          "userL1iMissesPerRequest": 3004
+         },
+         {
+          "userPerRequest": 56069,
+          "kernelPerRequest": 32409,
+          "userCyclesPerRequest": 44919,
+          "kernelCyclesPerRequest": 50519,
+          "userL1iMissesPerRequest": 2986
+         },
+         {
+          "userPerRequest": 56277,
+          "kernelPerRequest": 32320,
+          "userCyclesPerRequest": 56679,
+          "kernelCyclesPerRequest": 59113,
+          "userL1iMissesPerRequest": 3091
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 16,
+      "recorded": true,
+      "first": "head",
+      "base": 95885,
+      "head": 93625,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56235,
+        "kernelPerRequest": 31486,
+        "userCyclesPerRequest": 45609,
+        "kernelCyclesPerRequest": 50276,
+        "userL1iMissesPerRequest": 2964
+       },
+       "head": {
+        "userPerRequest": 56283,
+        "kernelPerRequest": 32411,
+        "userCyclesPerRequest": 44416,
+        "kernelCyclesPerRequest": 49209,
+        "userL1iMissesPerRequest": 2956
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56243,
+          "kernelPerRequest": 32353,
+          "userCyclesPerRequest": 46612,
+          "kernelCyclesPerRequest": 50096,
+          "userL1iMissesPerRequest": 2955
+         },
+         {
+          "userPerRequest": 56235,
+          "kernelPerRequest": 31486,
+          "userCyclesPerRequest": 45609,
+          "kernelCyclesPerRequest": 50276,
+          "userL1iMissesPerRequest": 2964
+         },
+         {
+          "userPerRequest": 55993,
+          "kernelPerRequest": 32441,
+          "userCyclesPerRequest": 66984,
+          "kernelCyclesPerRequest": 66438,
+          "userL1iMissesPerRequest": 3060
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56361,
+          "kernelPerRequest": 31906,
+          "userCyclesPerRequest": 56612,
+          "kernelCyclesPerRequest": 57691,
+          "userL1iMissesPerRequest": 3057
+         },
+         {
+          "userPerRequest": 56225,
+          "kernelPerRequest": 32333,
+          "userCyclesPerRequest": 45138,
+          "kernelCyclesPerRequest": 50009,
+          "userL1iMissesPerRequest": 3001
+         },
+         {
+          "userPerRequest": 56283,
+          "kernelPerRequest": 32411,
+          "userCyclesPerRequest": 44416,
+          "kernelCyclesPerRequest": 49209,
+          "userL1iMissesPerRequest": 2956
+         }
+        ]
+       }
+      }
+     }
+    ],
+    "aa": [
+     {
+      "pair": 0,
+      "recorded": false,
+      "first": "head",
+      "base": 94955,
+      "head": 99748,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56133,
+        "kernelPerRequest": 32577,
+        "userCyclesPerRequest": 45147,
+        "kernelCyclesPerRequest": 49808,
+        "userL1iMissesPerRequest": 2914
+       },
+       "head": {
+        "userPerRequest": 56158,
+        "kernelPerRequest": 32177,
+        "userCyclesPerRequest": 48030,
+        "kernelCyclesPerRequest": 51718,
+        "userL1iMissesPerRequest": 2933
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56094,
+          "kernelPerRequest": 32276,
+          "userCyclesPerRequest": 67739,
+          "kernelCyclesPerRequest": 65566,
+          "userL1iMissesPerRequest": 3045
+         },
+         {
+          "userPerRequest": 56110,
+          "kernelPerRequest": 32354,
+          "userCyclesPerRequest": 57720,
+          "kernelCyclesPerRequest": 60393,
+          "userL1iMissesPerRequest": 3008
+         },
+         {
+          "userPerRequest": 56133,
+          "kernelPerRequest": 32577,
+          "userCyclesPerRequest": 45147,
+          "kernelCyclesPerRequest": 49808,
+          "userL1iMissesPerRequest": 2914
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56158,
+          "kernelPerRequest": 32177,
+          "userCyclesPerRequest": 48030,
+          "kernelCyclesPerRequest": 51718,
+          "userL1iMissesPerRequest": 2933
+         },
+         {
+          "userPerRequest": 56171,
+          "kernelPerRequest": 32271,
+          "userCyclesPerRequest": 51788,
+          "kernelCyclesPerRequest": 55541,
+          "userL1iMissesPerRequest": 2941
+         },
+         {
+          "userPerRequest": 56100,
+          "kernelPerRequest": 32311,
+          "userCyclesPerRequest": 59413,
+          "kernelCyclesPerRequest": 61597,
+          "userL1iMissesPerRequest": 3028
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 1,
+      "recorded": true,
+      "first": "base",
+      "base": 95928,
+      "head": 96769,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56170,
+        "kernelPerRequest": 31556,
+        "userCyclesPerRequest": 45589,
+        "kernelCyclesPerRequest": 50339,
+        "userL1iMissesPerRequest": 2912
+       },
+       "head": {
+        "userPerRequest": 56107,
+        "kernelPerRequest": 32156,
+        "userCyclesPerRequest": 46673,
+        "kernelCyclesPerRequest": 50096,
+        "userL1iMissesPerRequest": 2947
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56184,
+          "kernelPerRequest": 31961,
+          "userCyclesPerRequest": 46864,
+          "kernelCyclesPerRequest": 50435,
+          "userL1iMissesPerRequest": 2966
+         },
+         {
+          "userPerRequest": 56170,
+          "kernelPerRequest": 31556,
+          "userCyclesPerRequest": 45589,
+          "kernelCyclesPerRequest": 50339,
+          "userL1iMissesPerRequest": 2912
+         },
+         {
+          "userPerRequest": 56051,
+          "kernelPerRequest": 32491,
+          "userCyclesPerRequest": 62001,
+          "kernelCyclesPerRequest": 62261,
+          "userL1iMissesPerRequest": 3033
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56109,
+          "kernelPerRequest": 32277,
+          "userCyclesPerRequest": 46718,
+          "kernelCyclesPerRequest": 50794,
+          "userL1iMissesPerRequest": 2956
+         },
+         {
+          "userPerRequest": 56107,
+          "kernelPerRequest": 32156,
+          "userCyclesPerRequest": 46673,
+          "kernelCyclesPerRequest": 50096,
+          "userL1iMissesPerRequest": 2947
+         },
+         {
+          "userPerRequest": 56147,
+          "kernelPerRequest": 32013,
+          "userCyclesPerRequest": 46609,
+          "kernelCyclesPerRequest": 50923,
+          "userL1iMissesPerRequest": 2993
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 2,
+      "recorded": true,
+      "first": "head",
+      "base": 96217,
+      "head": 97183,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56218,
+        "kernelPerRequest": 32487,
+        "userCyclesPerRequest": 45373,
+        "kernelCyclesPerRequest": 50844,
+        "userL1iMissesPerRequest": 2904
+       },
+       "head": {
+        "userPerRequest": 56089,
+        "kernelPerRequest": 32108,
+        "userCyclesPerRequest": 46444,
+        "kernelCyclesPerRequest": 50739,
+        "userL1iMissesPerRequest": 2883
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56218,
+          "kernelPerRequest": 32487,
+          "userCyclesPerRequest": 45373,
+          "kernelCyclesPerRequest": 50844,
+          "userL1iMissesPerRequest": 2904
+         },
+         {
+          "userPerRequest": 56138,
+          "kernelPerRequest": 32054,
+          "userCyclesPerRequest": 45493,
+          "kernelCyclesPerRequest": 50783,
+          "userL1iMissesPerRequest": 2917
+         },
+         {
+          "userPerRequest": 56174,
+          "kernelPerRequest": 32199,
+          "userCyclesPerRequest": 51412,
+          "kernelCyclesPerRequest": 54651,
+          "userL1iMissesPerRequest": 2944
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56192,
+          "kernelPerRequest": 31559,
+          "userCyclesPerRequest": 47140,
+          "kernelCyclesPerRequest": 50992,
+          "userL1iMissesPerRequest": 2901
+         },
+         {
+          "userPerRequest": 56089,
+          "kernelPerRequest": 32108,
+          "userCyclesPerRequest": 46444,
+          "kernelCyclesPerRequest": 50739,
+          "userL1iMissesPerRequest": 2883
+         },
+         {
+          "userPerRequest": 56128,
+          "kernelPerRequest": 32271,
+          "userCyclesPerRequest": 47414,
+          "kernelCyclesPerRequest": 50601,
+          "userL1iMissesPerRequest": 2893
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 3,
+      "recorded": true,
+      "first": "base",
+      "base": 96453,
+      "head": 94304,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56124,
+        "kernelPerRequest": 32434,
+        "userCyclesPerRequest": 46789,
+        "kernelCyclesPerRequest": 49664,
+        "userL1iMissesPerRequest": 2862
+       },
+       "head": {
+        "userPerRequest": 56015,
+        "kernelPerRequest": 32081,
+        "userCyclesPerRequest": 44716,
+        "kernelCyclesPerRequest": 49588,
+        "userL1iMissesPerRequest": 2869
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56182,
+          "kernelPerRequest": 32074,
+          "userCyclesPerRequest": 53798,
+          "kernelCyclesPerRequest": 56856,
+          "userL1iMissesPerRequest": 2902
+         },
+         {
+          "userPerRequest": 56124,
+          "kernelPerRequest": 32434,
+          "userCyclesPerRequest": 46789,
+          "kernelCyclesPerRequest": 49664,
+          "userL1iMissesPerRequest": 2862
+         },
+         {
+          "userPerRequest": 56194,
+          "kernelPerRequest": 32172,
+          "userCyclesPerRequest": 52327,
+          "kernelCyclesPerRequest": 54391,
+          "userL1iMissesPerRequest": 2906
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56015,
+          "kernelPerRequest": 32081,
+          "userCyclesPerRequest": 44716,
+          "kernelCyclesPerRequest": 49588,
+          "userL1iMissesPerRequest": 2869
+         },
+         {
+          "userPerRequest": 56236,
+          "kernelPerRequest": 32208,
+          "userCyclesPerRequest": 51242,
+          "kernelCyclesPerRequest": 54226,
+          "userL1iMissesPerRequest": 2945
+         },
+         {
+          "userPerRequest": 56178,
+          "kernelPerRequest": 32195,
+          "userCyclesPerRequest": 54702,
+          "kernelCyclesPerRequest": 57211,
+          "userL1iMissesPerRequest": 2971
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 4,
+      "recorded": true,
+      "first": "head",
+      "base": 95651,
+      "head": 93300,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56124,
+        "kernelPerRequest": 33042,
+        "userCyclesPerRequest": 45619,
+        "kernelCyclesPerRequest": 50032,
+        "userL1iMissesPerRequest": 2971
+       },
+       "head": {
+        "userPerRequest": 56224,
+        "kernelPerRequest": 31674,
+        "userCyclesPerRequest": 44473,
+        "kernelCyclesPerRequest": 48827,
+        "userL1iMissesPerRequest": 2886
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56034,
+          "kernelPerRequest": 31905,
+          "userCyclesPerRequest": 47740,
+          "kernelCyclesPerRequest": 52429,
+          "userL1iMissesPerRequest": 2984
+         },
+         {
+          "userPerRequest": 56124,
+          "kernelPerRequest": 33042,
+          "userCyclesPerRequest": 45619,
+          "kernelCyclesPerRequest": 50032,
+          "userL1iMissesPerRequest": 2971
+         },
+         {
+          "userPerRequest": 56106,
+          "kernelPerRequest": 32315,
+          "userCyclesPerRequest": 47612,
+          "kernelCyclesPerRequest": 50390,
+          "userL1iMissesPerRequest": 2934
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56246,
+          "kernelPerRequest": 32386,
+          "userCyclesPerRequest": 49843,
+          "kernelCyclesPerRequest": 54148,
+          "userL1iMissesPerRequest": 2944
+         },
+         {
+          "userPerRequest": 56224,
+          "kernelPerRequest": 31674,
+          "userCyclesPerRequest": 44473,
+          "kernelCyclesPerRequest": 48827,
+          "userL1iMissesPerRequest": 2886
+         },
+         {
+          "userPerRequest": 56072,
+          "kernelPerRequest": 31552,
+          "userCyclesPerRequest": 65734,
+          "kernelCyclesPerRequest": 65303,
+          "userL1iMissesPerRequest": 3102
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 5,
+      "recorded": true,
+      "first": "base",
+      "base": 96294,
+      "head": 95557,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56109,
+        "kernelPerRequest": 32360,
+        "userCyclesPerRequest": 45874,
+        "kernelCyclesPerRequest": 50420,
+        "userL1iMissesPerRequest": 2985
+       },
+       "head": {
+        "userPerRequest": 56130,
+        "kernelPerRequest": 32406,
+        "userCyclesPerRequest": 45176,
+        "kernelCyclesPerRequest": 50381,
+        "userL1iMissesPerRequest": 2886
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56070,
+          "kernelPerRequest": 32336,
+          "userCyclesPerRequest": 47148,
+          "kernelCyclesPerRequest": 52899,
+          "userL1iMissesPerRequest": 2997
+         },
+         {
+          "userPerRequest": 56183,
+          "kernelPerRequest": 32394,
+          "userCyclesPerRequest": 53690,
+          "kernelCyclesPerRequest": 56521,
+          "userL1iMissesPerRequest": 2979
+         },
+         {
+          "userPerRequest": 56109,
+          "kernelPerRequest": 32360,
+          "userCyclesPerRequest": 45874,
+          "kernelCyclesPerRequest": 50420,
+          "userL1iMissesPerRequest": 2985
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56130,
+          "kernelPerRequest": 32406,
+          "userCyclesPerRequest": 45176,
+          "kernelCyclesPerRequest": 50381,
+          "userL1iMissesPerRequest": 2886
+         },
+         {
+          "userPerRequest": 56274,
+          "kernelPerRequest": 31865,
+          "userCyclesPerRequest": 46063,
+          "kernelCyclesPerRequest": 50759,
+          "userL1iMissesPerRequest": 2910
+         },
+         {
+          "userPerRequest": 56107,
+          "kernelPerRequest": 32548,
+          "userCyclesPerRequest": 46182,
+          "kernelCyclesPerRequest": 50574,
+          "userL1iMissesPerRequest": 2912
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 6,
+      "recorded": true,
+      "first": "head",
+      "base": 94639,
+      "head": 94893,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56121,
+        "kernelPerRequest": 32110,
+        "userCyclesPerRequest": 45009,
+        "kernelCyclesPerRequest": 49630,
+        "userL1iMissesPerRequest": 2946
+       },
+       "head": {
+        "userPerRequest": 56244,
+        "kernelPerRequest": 32285,
+        "userCyclesPerRequest": 44690,
+        "kernelCyclesPerRequest": 50203,
+        "userL1iMissesPerRequest": 2946
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56220,
+          "kernelPerRequest": 31399,
+          "userCyclesPerRequest": 46868,
+          "kernelCyclesPerRequest": 50617,
+          "userL1iMissesPerRequest": 2972
+         },
+         {
+          "userPerRequest": 56225,
+          "kernelPerRequest": 32232,
+          "userCyclesPerRequest": 61267,
+          "kernelCyclesPerRequest": 62257,
+          "userL1iMissesPerRequest": 3080
+         },
+         {
+          "userPerRequest": 56121,
+          "kernelPerRequest": 32110,
+          "userCyclesPerRequest": 45009,
+          "kernelCyclesPerRequest": 49630,
+          "userL1iMissesPerRequest": 2946
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56244,
+          "kernelPerRequest": 32285,
+          "userCyclesPerRequest": 44690,
+          "kernelCyclesPerRequest": 50203,
+          "userL1iMissesPerRequest": 2946
+         },
+         {
+          "userPerRequest": 56191,
+          "kernelPerRequest": 32471,
+          "userCyclesPerRequest": 47735,
+          "kernelCyclesPerRequest": 51987,
+          "userL1iMissesPerRequest": 3011
+         },
+         {
+          "userPerRequest": 56245,
+          "kernelPerRequest": 32180,
+          "userCyclesPerRequest": 45256,
+          "kernelCyclesPerRequest": 50188,
+          "userL1iMissesPerRequest": 2960
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 7,
+      "recorded": true,
+      "first": "base",
+      "base": 96311,
+      "head": 96717,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56130,
+        "kernelPerRequest": 32206,
+        "userCyclesPerRequest": 45961,
+        "kernelCyclesPerRequest": 50350,
+        "userL1iMissesPerRequest": 2935
+       },
+       "head": {
+        "userPerRequest": 56181,
+        "kernelPerRequest": 31851,
+        "userCyclesPerRequest": 46618,
+        "kernelCyclesPerRequest": 50099,
+        "userL1iMissesPerRequest": 2977
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56188,
+          "kernelPerRequest": 32388,
+          "userCyclesPerRequest": 57677,
+          "kernelCyclesPerRequest": 59329,
+          "userL1iMissesPerRequest": 3051
+         },
+         {
+          "userPerRequest": 56130,
+          "kernelPerRequest": 32206,
+          "userCyclesPerRequest": 45961,
+          "kernelCyclesPerRequest": 50350,
+          "userL1iMissesPerRequest": 2935
+         },
+         {
+          "userPerRequest": 56144,
+          "kernelPerRequest": 31921,
+          "userCyclesPerRequest": 60410,
+          "kernelCyclesPerRequest": 60534,
+          "userL1iMissesPerRequest": 3053
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56216,
+          "kernelPerRequest": 31938,
+          "userCyclesPerRequest": 47011,
+          "kernelCyclesPerRequest": 49842,
+          "userL1iMissesPerRequest": 2991
+         },
+         {
+          "userPerRequest": 56181,
+          "kernelPerRequest": 31851,
+          "userCyclesPerRequest": 46618,
+          "kernelCyclesPerRequest": 50099,
+          "userL1iMissesPerRequest": 2977
+         },
+         {
+          "userPerRequest": 56119,
+          "kernelPerRequest": 32100,
+          "userCyclesPerRequest": 47109,
+          "kernelCyclesPerRequest": 49841,
+          "userL1iMissesPerRequest": 2972
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 8,
+      "recorded": true,
+      "first": "head",
+      "base": 101708,
+      "head": 110135,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56197,
+        "kernelPerRequest": 32287,
+        "userCyclesPerRequest": 48416,
+        "kernelCyclesPerRequest": 53292,
+        "userL1iMissesPerRequest": 3071
+       },
+       "head": {
+        "userPerRequest": 56077,
+        "kernelPerRequest": 32462,
+        "userCyclesPerRequest": 53534,
+        "kernelCyclesPerRequest": 56601,
+        "userL1iMissesPerRequest": 2955
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56228,
+          "kernelPerRequest": 31725,
+          "userCyclesPerRequest": 63086,
+          "kernelCyclesPerRequest": 63321,
+          "userL1iMissesPerRequest": 3131
+         },
+         {
+          "userPerRequest": 56132,
+          "kernelPerRequest": 32087,
+          "userCyclesPerRequest": 55694,
+          "kernelCyclesPerRequest": 58146,
+          "userL1iMissesPerRequest": 3055
+         },
+         {
+          "userPerRequest": 56197,
+          "kernelPerRequest": 32287,
+          "userCyclesPerRequest": 48416,
+          "kernelCyclesPerRequest": 53292,
+          "userL1iMissesPerRequest": 3071
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 55954,
+          "kernelPerRequest": 31985,
+          "userCyclesPerRequest": 55870,
+          "kernelCyclesPerRequest": 57641,
+          "userL1iMissesPerRequest": 2935
+         },
+         {
+          "userPerRequest": 55976,
+          "kernelPerRequest": 32437,
+          "userCyclesPerRequest": 60632,
+          "kernelCyclesPerRequest": 61960,
+          "userL1iMissesPerRequest": 2989
+         },
+         {
+          "userPerRequest": 56077,
+          "kernelPerRequest": 32462,
+          "userCyclesPerRequest": 53534,
+          "kernelCyclesPerRequest": 56601,
+          "userL1iMissesPerRequest": 2955
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 9,
+      "recorded": true,
+      "first": "base",
+      "base": 96888,
+      "head": 96099,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56235,
+        "kernelPerRequest": 32254,
+        "userCyclesPerRequest": 46622,
+        "kernelCyclesPerRequest": 50266,
+        "userL1iMissesPerRequest": 2973
+       },
+       "head": {
+        "userPerRequest": 56230,
+        "kernelPerRequest": 32313,
+        "userCyclesPerRequest": 45841,
+        "kernelCyclesPerRequest": 50258,
+        "userL1iMissesPerRequest": 2957
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56099,
+          "kernelPerRequest": 31789,
+          "userCyclesPerRequest": 46322,
+          "kernelCyclesPerRequest": 50578,
+          "userL1iMissesPerRequest": 3007
+         },
+         {
+          "userPerRequest": 56235,
+          "kernelPerRequest": 32254,
+          "userCyclesPerRequest": 46622,
+          "kernelCyclesPerRequest": 50266,
+          "userL1iMissesPerRequest": 2973
+         },
+         {
+          "userPerRequest": 56310,
+          "kernelPerRequest": 32050,
+          "userCyclesPerRequest": 46893,
+          "kernelCyclesPerRequest": 51460,
+          "userL1iMissesPerRequest": 2995
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56230,
+          "kernelPerRequest": 32313,
+          "userCyclesPerRequest": 45841,
+          "kernelCyclesPerRequest": 50258,
+          "userL1iMissesPerRequest": 2957
+         },
+         {
+          "userPerRequest": 56137,
+          "kernelPerRequest": 31700,
+          "userCyclesPerRequest": 46937,
+          "kernelCyclesPerRequest": 49900,
+          "userL1iMissesPerRequest": 2922
+         },
+         {
+          "userPerRequest": 56268,
+          "kernelPerRequest": 32249,
+          "userCyclesPerRequest": 47671,
+          "kernelCyclesPerRequest": 51476,
+          "userL1iMissesPerRequest": 2954
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 10,
+      "recorded": true,
+      "first": "head",
+      "base": 93901,
+      "head": 97901,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56124,
+        "kernelPerRequest": 32583,
+        "userCyclesPerRequest": 44654,
+        "kernelCyclesPerRequest": 49247,
+        "userL1iMissesPerRequest": 2885
+       },
+       "head": {
+        "userPerRequest": 56022,
+        "kernelPerRequest": 31888,
+        "userCyclesPerRequest": 46895,
+        "kernelCyclesPerRequest": 51006,
+        "userL1iMissesPerRequest": 2916
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56206,
+          "kernelPerRequest": 32949,
+          "userCyclesPerRequest": 50289,
+          "kernelCyclesPerRequest": 54301,
+          "userL1iMissesPerRequest": 2958
+         },
+         {
+          "userPerRequest": 56268,
+          "kernelPerRequest": 32649,
+          "userCyclesPerRequest": 50722,
+          "kernelCyclesPerRequest": 54467,
+          "userL1iMissesPerRequest": 3000
+         },
+         {
+          "userPerRequest": 56124,
+          "kernelPerRequest": 32583,
+          "userCyclesPerRequest": 44654,
+          "kernelCyclesPerRequest": 49247,
+          "userL1iMissesPerRequest": 2885
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56203,
+          "kernelPerRequest": 32071,
+          "userCyclesPerRequest": 53751,
+          "kernelCyclesPerRequest": 56403,
+          "userL1iMissesPerRequest": 3022
+         },
+         {
+          "userPerRequest": 56022,
+          "kernelPerRequest": 31888,
+          "userCyclesPerRequest": 46895,
+          "kernelCyclesPerRequest": 51006,
+          "userL1iMissesPerRequest": 2916
+         },
+         {
+          "userPerRequest": 56173,
+          "kernelPerRequest": 32574,
+          "userCyclesPerRequest": 48122,
+          "kernelCyclesPerRequest": 51755,
+          "userL1iMissesPerRequest": 2972
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 11,
+      "recorded": true,
+      "first": "base",
+      "base": 95356,
+      "head": 94208,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56002,
+        "kernelPerRequest": 32335,
+        "userCyclesPerRequest": 45856,
+        "kernelCyclesPerRequest": 49500,
+        "userL1iMissesPerRequest": 2905
+       },
+       "head": {
+        "userPerRequest": 56214,
+        "kernelPerRequest": 32154,
+        "userCyclesPerRequest": 44237,
+        "kernelCyclesPerRequest": 49971,
+        "userL1iMissesPerRequest": 2957
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56280,
+          "kernelPerRequest": 32059,
+          "userCyclesPerRequest": 61849,
+          "kernelCyclesPerRequest": 63066,
+          "userL1iMissesPerRequest": 2980
+         },
+         {
+          "userPerRequest": 56040,
+          "kernelPerRequest": 32507,
+          "userCyclesPerRequest": 56949,
+          "kernelCyclesPerRequest": 58776,
+          "userL1iMissesPerRequest": 2940
+         },
+         {
+          "userPerRequest": 56002,
+          "kernelPerRequest": 32335,
+          "userCyclesPerRequest": 45856,
+          "kernelCyclesPerRequest": 49500,
+          "userL1iMissesPerRequest": 2905
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56217,
+          "kernelPerRequest": 32117,
+          "userCyclesPerRequest": 62036,
+          "kernelCyclesPerRequest": 62451,
+          "userL1iMissesPerRequest": 3045
+         },
+         {
+          "userPerRequest": 56052,
+          "kernelPerRequest": 32449,
+          "userCyclesPerRequest": 65399,
+          "kernelCyclesPerRequest": 65943,
+          "userL1iMissesPerRequest": 3113
+         },
+         {
+          "userPerRequest": 56214,
+          "kernelPerRequest": 32154,
+          "userCyclesPerRequest": 44237,
+          "kernelCyclesPerRequest": 49971,
+          "userL1iMissesPerRequest": 2957
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 12,
+      "recorded": true,
+      "first": "head",
+      "base": 95214,
+      "head": 96622,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56029,
+        "kernelPerRequest": 32522,
+        "userCyclesPerRequest": 45737,
+        "kernelCyclesPerRequest": 49477,
+        "userL1iMissesPerRequest": 2893
+       },
+       "head": {
+        "userPerRequest": 56244,
+        "kernelPerRequest": 32252,
+        "userCyclesPerRequest": 46170,
+        "kernelCyclesPerRequest": 50452,
+        "userL1iMissesPerRequest": 2928
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56168,
+          "kernelPerRequest": 32008,
+          "userCyclesPerRequest": 56838,
+          "kernelCyclesPerRequest": 58892,
+          "userL1iMissesPerRequest": 3049
+         },
+         {
+          "userPerRequest": 56029,
+          "kernelPerRequest": 32522,
+          "userCyclesPerRequest": 45737,
+          "kernelCyclesPerRequest": 49477,
+          "userL1iMissesPerRequest": 2893
+         },
+         {
+          "userPerRequest": 56167,
+          "kernelPerRequest": 32494,
+          "userCyclesPerRequest": 46879,
+          "kernelCyclesPerRequest": 50638,
+          "userL1iMissesPerRequest": 2943
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56244,
+          "kernelPerRequest": 32252,
+          "userCyclesPerRequest": 46170,
+          "kernelCyclesPerRequest": 50452,
+          "userL1iMissesPerRequest": 2928
+         },
+         {
+          "userPerRequest": 56122,
+          "kernelPerRequest": 32117,
+          "userCyclesPerRequest": 54458,
+          "kernelCyclesPerRequest": 56800,
+          "userL1iMissesPerRequest": 2977
+         },
+         {
+          "userPerRequest": 56101,
+          "kernelPerRequest": 32689,
+          "userCyclesPerRequest": 46411,
+          "kernelCyclesPerRequest": 50704,
+          "userL1iMissesPerRequest": 2930
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 13,
+      "recorded": true,
+      "first": "base",
+      "base": 94594,
+      "head": 96309,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56240,
+        "kernelPerRequest": 32341,
+        "userCyclesPerRequest": 44724,
+        "kernelCyclesPerRequest": 49870,
+        "userL1iMissesPerRequest": 2950
+       },
+       "head": {
+        "userPerRequest": 56282,
+        "kernelPerRequest": 32575,
+        "userCyclesPerRequest": 45571,
+        "kernelCyclesPerRequest": 50738,
+        "userL1iMissesPerRequest": 2889
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56110,
+          "kernelPerRequest": 32324,
+          "userCyclesPerRequest": 71248,
+          "kernelCyclesPerRequest": 69299,
+          "userL1iMissesPerRequest": 3098
+         },
+         {
+          "userPerRequest": 56216,
+          "kernelPerRequest": 32217,
+          "userCyclesPerRequest": 54442,
+          "kernelCyclesPerRequest": 57502,
+          "userL1iMissesPerRequest": 3018
+         },
+         {
+          "userPerRequest": 56240,
+          "kernelPerRequest": 32341,
+          "userCyclesPerRequest": 44724,
+          "kernelCyclesPerRequest": 49870,
+          "userL1iMissesPerRequest": 2950
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56282,
+          "kernelPerRequest": 32575,
+          "userCyclesPerRequest": 45571,
+          "kernelCyclesPerRequest": 50738,
+          "userL1iMissesPerRequest": 2889
+         },
+         {
+          "userPerRequest": 56121,
+          "kernelPerRequest": 31827,
+          "userCyclesPerRequest": 51092,
+          "kernelCyclesPerRequest": 54454,
+          "userL1iMissesPerRequest": 2926
+         },
+         {
+          "userPerRequest": 56190,
+          "kernelPerRequest": 32297,
+          "userCyclesPerRequest": 50682,
+          "kernelCyclesPerRequest": 54396,
+          "userL1iMissesPerRequest": 2885
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 14,
+      "recorded": true,
+      "first": "head",
+      "base": 95611,
+      "head": 94129,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56358,
+        "kernelPerRequest": 32596,
+        "userCyclesPerRequest": 45705,
+        "kernelCyclesPerRequest": 49906,
+        "userL1iMissesPerRequest": 2861
+       },
+       "head": {
+        "userPerRequest": 56068,
+        "kernelPerRequest": 31812,
+        "userCyclesPerRequest": 44539,
+        "kernelCyclesPerRequest": 49590,
+        "userL1iMissesPerRequest": 2899
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56358,
+          "kernelPerRequest": 32596,
+          "userCyclesPerRequest": 45705,
+          "kernelCyclesPerRequest": 49906,
+          "userL1iMissesPerRequest": 2861
+         },
+         {
+          "userPerRequest": 55985,
+          "kernelPerRequest": 32430,
+          "userCyclesPerRequest": 49775,
+          "kernelCyclesPerRequest": 53219,
+          "userL1iMissesPerRequest": 2925
+         },
+         {
+          "userPerRequest": 56295,
+          "kernelPerRequest": 32278,
+          "userCyclesPerRequest": 47234,
+          "kernelCyclesPerRequest": 50240,
+          "userL1iMissesPerRequest": 2900
+         }
+        ]
+       },
+       "head": {
+        "least": 1,
+        "slow": 1,
+        "rows": [
+         {
+          "userPerRequest": 56104,
+          "kernelPerRequest": 32306,
+          "userCyclesPerRequest": 76052,
+          "kernelCyclesPerRequest": 72812,
+          "userL1iMissesPerRequest": 3144
+         },
+         {
+          "userPerRequest": 56068,
+          "kernelPerRequest": 31812,
+          "userCyclesPerRequest": 44539,
+          "kernelCyclesPerRequest": 49590,
+          "userL1iMissesPerRequest": 2899
+         },
+         {
+          "userPerRequest": 56175,
+          "kernelPerRequest": 31702,
+          "userCyclesPerRequest": 46064,
+          "kernelCyclesPerRequest": 51047,
+          "userL1iMissesPerRequest": 2930
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 15,
+      "recorded": true,
+      "first": "base",
+      "base": 94705,
+      "head": 99116,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56276,
+        "kernelPerRequest": 31893,
+        "userCyclesPerRequest": 44628,
+        "kernelCyclesPerRequest": 50077,
+        "userL1iMissesPerRequest": 2843
+       },
+       "head": {
+        "userPerRequest": 56152,
+        "kernelPerRequest": 32041,
+        "userCyclesPerRequest": 47726,
+        "kernelCyclesPerRequest": 51390,
+        "userL1iMissesPerRequest": 3000
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 1,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56210,
+          "kernelPerRequest": 32253,
+          "userCyclesPerRequest": 62162,
+          "kernelCyclesPerRequest": 62597,
+          "userL1iMissesPerRequest": 2979
+         },
+         {
+          "userPerRequest": 56276,
+          "kernelPerRequest": 31893,
+          "userCyclesPerRequest": 44628,
+          "kernelCyclesPerRequest": 50077,
+          "userL1iMissesPerRequest": 2843
+         },
+         {
+          "userPerRequest": 56226,
+          "kernelPerRequest": 32556,
+          "userCyclesPerRequest": 50688,
+          "kernelCyclesPerRequest": 54303,
+          "userL1iMissesPerRequest": 2891
+         }
+        ]
+       },
+       "head": {
+        "least": 0,
+        "slow": 0,
+        "rows": [
+         {
+          "userPerRequest": 56152,
+          "kernelPerRequest": 32041,
+          "userCyclesPerRequest": 47726,
+          "kernelCyclesPerRequest": 51390,
+          "userL1iMissesPerRequest": 3000
+         },
+         {
+          "userPerRequest": 56099,
+          "kernelPerRequest": 32360,
+          "userCyclesPerRequest": 50132,
+          "kernelCyclesPerRequest": 52254,
+          "userL1iMissesPerRequest": 2974
+         },
+         {
+          "userPerRequest": 56307,
+          "kernelPerRequest": 32602,
+          "userCyclesPerRequest": 48087,
+          "kernelCyclesPerRequest": 52199,
+          "userL1iMissesPerRequest": 2989
+         }
+        ]
+       }
+      }
+     },
+     {
+      "pair": 16,
+      "recorded": true,
+      "first": "head",
+      "base": 108441,
+      "head": 93858,
+      "why": [],
+      "rows": {
+       "base": {
+        "userPerRequest": 56185,
+        "kernelPerRequest": 32228,
+        "userCyclesPerRequest": 52785,
+        "kernelCyclesPerRequest": 55656,
+        "userL1iMissesPerRequest": 2903
+       },
+       "head": {
+        "userPerRequest": 56365,
+        "kernelPerRequest": 32435,
+        "userCyclesPerRequest": 44446,
+        "kernelCyclesPerRequest": 49412,
+        "userL1iMissesPerRequest": 2941
+       }
+      },
+      "loads": {
+       "base": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56226,
+          "kernelPerRequest": 32263,
+          "userCyclesPerRequest": 60146,
+          "kernelCyclesPerRequest": 61173,
+          "userL1iMissesPerRequest": 3019
+         },
+         {
+          "userPerRequest": 56085,
+          "kernelPerRequest": 32593,
+          "userCyclesPerRequest": 59312,
+          "kernelCyclesPerRequest": 61145,
+          "userL1iMissesPerRequest": 2991
+         },
+         {
+          "userPerRequest": 56185,
+          "kernelPerRequest": 32228,
+          "userCyclesPerRequest": 52785,
+          "kernelCyclesPerRequest": 55656,
+          "userL1iMissesPerRequest": 2903
+         }
+        ]
+       },
+       "head": {
+        "least": 2,
+        "slow": 2,
+        "rows": [
+         {
+          "userPerRequest": 56169,
+          "kernelPerRequest": 31980,
+          "userCyclesPerRequest": 61071,
+          "kernelCyclesPerRequest": 62696,
+          "userL1iMissesPerRequest": 3069
+         },
+         {
+          "userPerRequest": 56206,
+          "kernelPerRequest": 32342,
+          "userCyclesPerRequest": 60239,
+          "kernelCyclesPerRequest": 61578,
+          "userL1iMissesPerRequest": 3007
+         },
+         {
+          "userPerRequest": 56365,
+          "kernelPerRequest": 32435,
+          "userCyclesPerRequest": 44446,
+          "kernelCyclesPerRequest": 49412,
+          "userL1iMissesPerRequest": 2941
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  }
+ }
+}

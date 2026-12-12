@@ -1,0 +1,329 @@
+{
+ "runs": 20000,
+ "seed": 2150,
+ "measured": {
+  "page": {
+   "loads": 120,
+   "more than 10% above their image's median": 24,
+   "more than 5% below their image's median": 0,
+   "largest above their image's median": "+50.0%",
+   "largest above the target's pooled median": "+49.5%",
+   "Pearson r, kernel cycles with user cycles": "0.992",
+   "the change's pairs past +4.33%": 11,
+   "of those, a slow head load against a base load not slow": 10
+  },
+  "json": {
+   "loads": 120,
+   "more than 10% above their image's median": 33,
+   "more than 5% below their image's median": 0,
+   "largest above their image's median": "+61.0%",
+   "largest above the target's pooled median": "+59.5%",
+   "Pearson r, kernel cycles with user cycles": "0.993",
+   "the change's pairs past +4.33%": 7,
+   "of those, a slow head load against a base load not slow": 6
+  }
+ },
+ "binomial": {
+  "P(Binomial(30, 0.2) >= 10)": "0.0611"
+ },
+ "table": {
+  "one load": {
+   "page A/A not resolved": "12.8%",
+   "page no-change miss": "5.6%",
+   "page miss at +3%": "53%",
+   "page miss at +5%": "86.2%",
+   "json A/A not resolved": "40.9%",
+   "json no-change miss": "12.2%"
+  },
+  "least of three": {
+   "page A/A not resolved": "0.0%",
+   "page no-change miss": "0.0%",
+   "page miss at +3%": "8%",
+   "page miss at +5%": "99.9%",
+   "json A/A not resolved": "0.0%",
+   "json no-change miss": "0.0%"
+  },
+  "median of three": {
+   "page A/A not resolved": "0.7%",
+   "page no-change miss": "0.3%",
+   "page miss at +3%": "34%",
+   "page miss at +5%": "99.0%",
+   "json A/A not resolved": "14.3%",
+   "json no-change miss": "6.0%"
+  },
+  "one load, 100 pairs": {
+   "page A/A not resolved": "0.0%",
+   "page no-change miss": "0.0%",
+   "page miss at +3%": "21%",
+   "page miss at +5%": "99.9%",
+   "json A/A not resolved": "0.5%",
+   "json no-change miss": "0.2%"
+  }
+ },
+ "byShare": {
+  "page": {
+   "20%": {
+    "A/A not resolved, least of three": "0.0%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "20.9%",
+    "invocations whose least is >10% above the side's median least": "1.1%",
+    "a side of 30 with more than 3 such": "0.0%",
+    "more than 4": "0.0%",
+    "more than 5": "0.0%"
+   },
+   "30%": {
+    "A/A not resolved, least of three": "0.0%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "29.2%",
+    "invocations whose least is >10% above the side's median least": "3.3%",
+    "a side of 30 with more than 3 such": "1.5%",
+    "more than 4": "0.2%",
+    "more than 5": "0.0%"
+   },
+   "40%": {
+    "A/A not resolved, least of three": "0.0%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "36.5%",
+    "invocations whose least is >10% above the side's median least": "7.1%",
+    "a side of 30 with more than 3 such": "15.6%",
+    "more than 4": "5.4%",
+    "more than 5": "1.5%"
+   },
+   "50%": {
+    "A/A not resolved, least of three": "0.6%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "42.2%",
+    "invocations whose least is >10% above the side's median least": "13.0%",
+    "a side of 30 with more than 3 such": "56.2%",
+    "more than 4": "34.7%",
+    "more than 5": "17.9%"
+   },
+   "60%": {
+    "A/A not resolved, least of three": "9.0%",
+    "A/A not resolved, least of five": "0.1%",
+    "slow loads reported (against the invocation's least)": "45.9%",
+    "invocations whose least is >10% above the side's median least": "21.7%",
+    "a side of 30 with more than 3 such": "92.4%",
+    "more than 4": "82.0%",
+    "more than 5": "66.3%"
+   },
+   "70%": {
+    "A/A not resolved, least of three": "41.4%",
+    "A/A not resolved, least of five": "2.4%",
+    "slow loads reported (against the invocation's least)": "47.4%",
+    "invocations whose least is >10% above the side's median least": "32.1%",
+    "a side of 30 with more than 3 such": "98.1%",
+    "more than 4": "96.7%",
+    "more than 5": "94.2%"
+   },
+   "80%": {
+    "A/A not resolved, least of three": "76.6%",
+    "A/A not resolved, least of five": "31.0%",
+    "slow loads reported (against the invocation's least)": "46.1%",
+    "invocations whose least is >10% above the side's median least": "23.1%",
+    "a side of 30 with more than 3 such": "67.1%",
+    "more than 4": "57.4%",
+    "more than 5": "50.7%"
+   }
+  },
+  "json": {
+   "20%": {
+    "A/A not resolved, least of three": "0.0%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "20.9%",
+    "invocations whose least is >10% above the side's median least": "1.0%",
+    "a side of 30 with more than 3 such": "0.0%",
+    "more than 4": "0.0%",
+    "more than 5": "0.0%"
+   },
+   "30%": {
+    "A/A not resolved, least of three": "0.0%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "29.3%",
+    "invocations whose least is >10% above the side's median least": "2.9%",
+    "a side of 30 with more than 3 such": "1.1%",
+    "more than 4": "0.2%",
+    "more than 5": "0.0%"
+   },
+   "40%": {
+    "A/A not resolved, least of three": "0.0%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "36.6%",
+    "invocations whose least is >10% above the side's median least": "6.7%",
+    "a side of 30 with more than 3 such": "13.9%",
+    "more than 4": "4.7%",
+    "more than 5": "1.3%"
+   },
+   "50%": {
+    "A/A not resolved, least of three": "1.2%",
+    "A/A not resolved, least of five": "0.0%",
+    "slow loads reported (against the invocation's least)": "42.6%",
+    "invocations whose least is >10% above the side's median least": "12.8%",
+    "a side of 30 with more than 3 such": "54.8%",
+    "more than 4": "33.6%",
+    "more than 5": "17.4%"
+   },
+   "60%": {
+    "A/A not resolved, least of three": "12.4%",
+    "A/A not resolved, least of five": "0.1%",
+    "slow loads reported (against the invocation's least)": "46.8%",
+    "invocations whose least is >10% above the side's median least": "21.7%",
+    "a side of 30 with more than 3 such": "92.1%",
+    "more than 4": "81.6%",
+    "more than 5": "66.4%"
+   },
+   "70%": {
+    "A/A not resolved, least of three": "48.7%",
+    "A/A not resolved, least of five": "3.5%",
+    "slow loads reported (against the invocation's least)": "49.1%",
+    "invocations whose least is >10% above the side's median least": "30.8%",
+    "a side of 30 with more than 3 such": "98.7%",
+    "more than 4": "96.8%",
+    "more than 5": "93.1%"
+   },
+   "80%": {
+    "A/A not resolved, least of three": "81.3%",
+    "A/A not resolved, least of five": "35.8%",
+    "slow loads reported (against the invocation's least)": "49.0%",
+    "invocations whose least is >10% above the side's median least": "24.3%",
+    "a side of 30 with more than 3 such": "89.8%",
+    "more than 4": "79.0%",
+    "more than 5": "65.5%"
+   }
+  }
+ },
+ "byShareRun": {
+  "20%": {
+   "such invocations, mean share of a run's": "1.0%",
+   "runs with more than one in eight": "0.0%",
+   "runs with an A/A not resolved": "0.0%"
+  },
+  "30%": {
+   "such invocations, mean share of a run's": "3.1%",
+   "runs with more than one in eight": "0.0%",
+   "runs with an A/A not resolved": "0.0%"
+  },
+  "40%": {
+   "such invocations, mean share of a run's": "6.9%",
+   "runs with more than one in eight": "0.1%",
+   "runs with an A/A not resolved": "0.0%"
+  },
+  "50%": {
+   "such invocations, mean share of a run's": "12.9%",
+   "runs with more than one in eight": "51.8%",
+   "runs with an A/A not resolved": "1.9%"
+  },
+  "60%": {
+   "such invocations, mean share of a run's": "21.7%",
+   "runs with more than one in eight": "100.0%",
+   "runs with an A/A not resolved": "20.3%"
+  },
+  "70%": {
+   "such invocations, mean share of a run's": "31.5%",
+   "runs with more than one in eight": "100.0%",
+   "runs with an A/A not resolved": "70.0%"
+  }
+ },
+ "splitRule": {
+  "page": {
+   "16 pairs": {
+    "change's split wider than its A/A's, no change": "46.2%",
+    "slow invocations, mean share": "1.1%",
+    "a side above one in eight": "0.1%"
+   },
+   "30 pairs": {
+    "change's split wider than its A/A's, no change": "47.3%",
+    "slow invocations, mean share": "1.1%",
+    "a side above one in eight": "0.0%"
+   },
+   "100 pairs": {
+    "change's split wider than its A/A's, no change": "49.0%",
+    "slow invocations, mean share": "1.1%",
+    "a side above one in eight": "0.0%"
+   },
+   "slow share 25% to 50%, 30 pairs": {
+    "split wider than its A/A's": "95.1%",
+    "read a miss": "0.8%",
+    "mean bound": "+1.76%"
+   },
+   "slow share 25% to 50%, 100 pairs": {
+    "split wider than its A/A's": "100.0%",
+    "read a miss": "0.0%",
+    "mean bound": "+1.23%"
+   }
+  },
+  "json": {
+   "16 pairs": {
+    "change's split wider than its A/A's, no change": "46.9%",
+    "slow invocations, mean share": "2.3%",
+    "a side above one in eight": "0.5%"
+   },
+   "30 pairs": {
+    "change's split wider than its A/A's, no change": "47.6%",
+    "slow invocations, mean share": "2.3%",
+    "a side above one in eight": "0.4%"
+   },
+   "100 pairs": {
+    "change's split wider than its A/A's, no change": "48.6%",
+    "slow invocations, mean share": "2.3%",
+    "a side above one in eight": "0.0%"
+   },
+   "slow share 25% to 50%, 30 pairs": {
+    "split wider than its A/A's": "95.6%",
+    "read a miss": "1.5%",
+    "mean bound": "+1.82%"
+   },
+   "slow share 25% to 50%, 100 pairs": {
+    "split wider than its A/A's": "100.0%",
+    "read a miss": "0.0%",
+    "mean bound": "+1.26%"
+   }
+  }
+ },
+ "intermittent": {
+  "page, 30 pairs, +5% in 25% of loads": {
+   "one load": "+1.75%",
+   "least of three": "+0.58%"
+  },
+  "page, 30 pairs, +5% in 50% of loads": {
+   "one load": "+3.38%",
+   "least of three": "+1.78%"
+  },
+  "page, 30 pairs, +5% in 75% of loads": {
+   "one load": "+4.42%",
+   "least of three": "+3.79%"
+  },
+  "page, 30 pairs, +5% in 90% of loads": {
+   "one load": "+4.84%",
+   "least of three": "+4.63%"
+  },
+  "page, 30 pairs, +5% in 100% of loads": {
+   "one load": "+5.10%",
+   "least of three": "+5.03%"
+  },
+  "page, 100 pairs, +5% in 25% of loads": {
+   "one load": "+1.34%",
+   "least of three": "+0.51%"
+  },
+  "page, 100 pairs, +5% in 50% of loads": {
+   "one load": "+3.12%",
+   "least of three": "+1.50%"
+  },
+  "page, 100 pairs, +5% in 75% of loads": {
+   "one load": "+4.32%",
+   "least of three": "+3.59%"
+  },
+  "page, 100 pairs, +5% in 90% of loads": {
+   "one load": "+4.79%",
+   "least of three": "+4.58%"
+  },
+  "page, 100 pairs, +5% in 100% of loads": {
+   "one load": "+5.04%",
+   "least of three": "+5.02%"
+  }
+ },
+ "leastOfThreeNormals": {
+  "simulated": "-0.846",
+  "exact": "-0.846"
+ }
+}

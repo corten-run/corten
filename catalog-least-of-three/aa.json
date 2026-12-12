@@ -1,0 +1,207 @@
+{
+ "page": {
+  "verdict as the run read it": "inside the default band: not decided",
+  "comparisons": {
+   "the change": {
+    "pairs": 16,
+    "rank": 12,
+    "least": {
+     "bound": "+0.70%",
+     "swapped": "+2.62%",
+     "resolved": true,
+     "per-pair change, median": "-1.56%",
+     "least": "-9.40%"
+    },
+    "first load": {
+     "bound": "-1.22%",
+     "swapped": "+17.71%",
+     "resolved": false,
+     "per-pair change, median": "-4.07%",
+     "least": "-30.07%"
+    },
+    "median load": {
+     "bound": "-1.76%",
+     "swapped": "+6.39%",
+     "resolved": false,
+     "per-pair change, median": "-4.13%",
+     "least": "-20.07%"
+    },
+    "slow": {
+     "base": {
+      "slow": 17,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 0
+     },
+     "head": {
+      "slow": 12,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 1
+     }
+    },
+    "least on load 1, 2, 3": [
+     10,
+     12,
+     10
+    ]
+   },
+   "its A/A": {
+    "pairs": 16,
+    "rank": 12,
+    "least": {
+     "bound": "+1.89%",
+     "swapped": "+0.77%",
+     "resolved": true,
+     "per-pair change, median": "+1.26%",
+     "least": "-15.51%"
+    },
+    "first load": {
+     "bound": "+3.54%",
+     "swapped": "+8.29%",
+     "resolved": false,
+     "per-pair change, median": "-2.31%",
+     "least": "-32.54%"
+    },
+    "median load": {
+     "bound": "+4.15%",
+     "swapped": "+2.58%",
+     "resolved": true,
+     "per-pair change, median": "+0.08%",
+     "least": "-12.50%"
+    },
+    "slow": {
+     "base": {
+      "slow": 12,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 1
+     },
+     "head": {
+      "slow": 17,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 0
+     }
+    },
+    "least on load 1, 2, 3": [
+     14,
+     10,
+     8
+    ]
+   }
+  },
+  "slow-load split, head less base": {
+   "the change": "-10.4 points",
+   "its A/A": "+10.4 points",
+   "the change's wider": false
+  }
+ },
+ "json": {
+  "verdict as the run read it": "inside the default band: not decided",
+  "comparisons": {
+   "the change": {
+    "pairs": 16,
+    "rank": 12,
+    "least": {
+     "bound": "+0.69%",
+     "swapped": "+1.07%",
+     "resolved": true,
+     "per-pair change, median": "-0.12%",
+     "least": "-9.21%"
+    },
+    "first load": {
+     "bound": "+12.35%",
+     "swapped": "+1.67%",
+     "resolved": false,
+     "per-pair change, median": "+0.63%",
+     "least": "-23.62%"
+    },
+    "median load": {
+     "bound": "+1.71%",
+     "swapped": "+13.41%",
+     "resolved": false,
+     "per-pair change, median": "-1.44%",
+     "least": "-20.08%"
+    },
+    "slow": {
+     "base": {
+      "slow": 16,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 1
+     },
+     "head": {
+      "slow": 14,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 0
+     }
+    },
+    "least on load 1, 2, 3": [
+     10,
+     11,
+     11
+    ]
+   },
+   "its A/A": {
+    "pairs": 16,
+    "rank": 12,
+    "least": {
+     "bound": "+1.48%",
+     "swapped": "+1.22%",
+     "resolved": true,
+     "per-pair change, median": "+0.34%",
+     "least": "-13.45%"
+    },
+    "first load": {
+     "bound": "+1.99%",
+     "swapped": "+17.34%",
+     "resolved": false,
+     "per-pair change, median": "-1.74%",
+     "least": "-31.48%"
+    },
+    "median load": {
+     "bound": "+0.22%",
+     "swapped": "+3.40%",
+     "resolved": true,
+     "per-pair change, median": "-0.39%",
+     "least": "-17.22%"
+    },
+    "slow": {
+     "base": {
+      "slow": 21,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 1
+     },
+     "head": {
+      "slow": 12,
+      "loads": 48,
+      "invocations": 16,
+      "slowInvocations": 1
+     }
+    },
+    "least on load 1, 2, 3": [
+     9,
+     13,
+     10
+    ]
+   }
+  },
+  "slow-load split, head less base": {
+   "the change": "-4.2 points",
+   "its A/A": "-18.8 points",
+   "the change's wider": false
+  }
+ },
+ "invocations": {
+  "started": 136,
+  "ended": 136,
+  "exit 0": 136,
+  "seconds, median": "40.1",
+  "seconds, least": "39.9",
+  "seconds, most": "40.3",
+  "minutes, first start to last end": "91.3"
+ }
+}
