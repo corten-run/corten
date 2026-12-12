@@ -1022,11 +1022,8 @@ async fn digest_responses_keep_their_bytes(status: StatusCode, content_type: &'s
             .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(reply))))
             .router();
         for uri in ["/api/slow", "/reply"] {
-            let req = Request::get(uri)
-                .header("accept", "text/html")
-                .header("accept-encoding", "gzip")
-                .body(Body::empty())
-                .unwrap();
+            let req =
+                Request::get(uri).header("accept", "text/html").header("accept-encoding", "gzip").body(Body::empty()).unwrap();
             let res = router.clone().oneshot(req).await.unwrap();
             assert_eq!(res.status(), status);
             assert_eq!(res.headers()["content-type"], content_type);
