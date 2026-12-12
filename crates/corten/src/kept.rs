@@ -844,9 +844,8 @@ pub(crate) struct Entry {
     cache: crate::cache::Typed,
     style: Option<crate::security::StyleBlock>,
     body: Bytes,
-    /// The tag's hasher once it has read the body ([`crate::cache::tag`]).
-    hashed: OnceLock<DefaultHasher>,
-    public_tag: OnceLock<Option<HeaderValue>>,
+    /// Allocated only for a tagged answer; the entry itself stays in its 448-byte class.
+    tags: OnceLock<Box<Tags>>,
     /// The body in each coding, once a request asked for it.
     #[cfg(feature = "compress")]
     coded: [OnceLock<Bytes>; 3],
@@ -862,25 +861,49 @@ pub(crate) struct Entry {
 #[derive(Clone)]
 pub(crate) struct Kept(Arc<Entry>);
 
+struct Tags {
+    body: DefaultHasher,
+    public: OnceLock<Option<HeaderValue>>,
+}
+
+fn body_hash<S: BuildHasher<Hasher = DefaultHasher>>(body: &Bytes, key: &S) -> DefaultHasher {
+    let mut hasher = key.build_hasher();
+    // The length first, so no body and headers read as another body and fewer headers.
+    hasher.write_usize(body.len());
+    hasher.write(body);
+    hasher
+}
+
+impl Entry {
+    fn has_body(&self, bytes: &Bytes) -> bool {
+        self.body.as_ptr() == bytes.as_ptr() && self.body.len() == bytes.len()
+    }
+
+    fn tags<S: BuildHasher<Hasher = DefaultHasher>>(&self, key: &S) -> &Tags {
+        self.tags.get_or_init(|| Box::new(Tags { body: body_hash(&self.body, key), public: OnceLock::new() }))
+    }
+}
+
 impl Kept {
     /// Only reuse the finished validator on the original representation. A middleware may
     /// change the body, add a field or mark, or reorder the lines included in the hash.
-    pub(crate) fn public_tag(res: &Response) -> Option<HeaderValue> {
+    pub(crate) fn public_tag(&self, res: &Response) -> Option<HeaderValue> {
         if res.status() != StatusCode::OK || res.extensions().len() != 1 {
             return None;
         }
         let bytes = res.body().held()?;
-        let entry = Self::of(res.extensions(), bytes)?;
+        let entry = &self.0;
+        if !entry.has_body(bytes) {
+            return None;
+        }
         let headers = res.headers();
         if headers.len() != entry.head.len() + 1
             || !headers.iter().filter(|(n, _)| *n != header::AGE).eq(entry.head.iter().map(|(n, v)| (n, v)))
         {
             return None;
         }
-        entry
-            .public_tag
-            .get_or_init(|| crate::cache::public_tag(headers, || Self::hashed(res.extensions(), bytes, &*crate::cache::TAG_KEY)))
-            .clone()
+        let tags = entry.tags(&*crate::cache::TAG_KEY);
+        tags.public.get_or_init(|| crate::cache::public_tag(headers, &tags.body)).clone()
     }
 
     /// The cache's mark of the kept answer these are the extensions of, which its handler's
@@ -891,7 +914,7 @@ impl Kept {
 
     fn of<'a>(extensions: &'a http::Extensions, body: &Bytes) -> Option<&'a Entry> {
         let Kept(entry) = extensions.get::<Kept>()?;
-        (entry.body.as_ptr() == body.as_ptr() && entry.body.len() == body.len()).then_some(&**entry)
+        entry.has_body(body).then_some(&**entry)
     }
 
     /// The tag's hasher with `body` read, which `start` makes: kept with the answer `body` is
@@ -901,16 +924,9 @@ impl Kept {
         body: &Bytes,
         key: &S,
     ) -> DefaultHasher {
-        let start = || {
-            let mut hasher = key.build_hasher();
-            // Its length first, so no body and headers read as another body and fewer headers.
-            hasher.write_usize(body.len());
-            hasher.write(body);
-            hasher
-        };
         match Kept::of(extensions, body) {
-            Some(entry) => entry.hashed.get_or_init(start).clone(),
-            None => start(),
+            Some(entry) => entry.tags(key).body.clone(),
+            None => body_hash(body, key),
         }
     }
 
@@ -1593,8 +1609,7 @@ impl Missed {
             cache,
             style,
             body: body.clone(),
-            hashed: OnceLock::new(),
-            public_tag: OnceLock::new(),
+            tags: OnceLock::new(),
             #[cfg(feature = "compress")]
             coded: Default::default(),
             used: AtomicBool::new(false),
@@ -2088,8 +2103,7 @@ mod tests {
             cache: crate::cache::Typed::for_test(),
             style: None,
             body: Bytes::from(vec![b'x'; body]),
-            hashed: OnceLock::new(),
-            public_tag: OnceLock::new(),
+            tags: OnceLock::new(),
             #[cfg(feature = "compress")]
             coded: Default::default(),
             used: AtomicBool::new(false),
@@ -2575,9 +2589,9 @@ mod tests {
         let key = std::hash::RandomState::new();
         let hash = |body: &Bytes| Kept::hashed(&extensions, body, &key).finish();
         let copy = Bytes::copy_from_slice(&kept.body);
-        assert!(kept.hashed.get().is_none());
+        assert!(kept.tags.get().is_none());
         assert_eq!(hash(&copy), hash(&kept.body), "the same bytes, the same hash, kept or not");
-        assert!(kept.hashed.get().is_some(), "kept for the next tag");
+        assert!(kept.tags.get().is_some(), "kept for the next tag");
         assert_eq!(hash(&kept.body), hash(&copy));
         let other = Bytes::from_static(b"another body");
         assert_ne!(hash(&other), hash(&kept.body), "a body a middleware put in its place");

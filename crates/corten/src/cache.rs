@@ -1068,7 +1068,7 @@ impl BesideATag {
 
 /// For these kept handler lines, security only adds unrelated fields, and settling an
 /// anonymous document only appends Vary: cookie. Other answers take both ordinary stages.
-pub(crate) fn public_tag(headers: &HeaderMap, hashed: impl FnOnce() -> std::hash::DefaultHasher) -> Option<HeaderValue> {
+pub(crate) fn public_tag(headers: &HeaderMap, hashed: &std::hash::DefaultHasher) -> Option<HeaderValue> {
     if headers.keys().any(|n| {
         !counts(n) && n != header::CACHE_CONTROL && n != header::VARY && n != header::CONTENT_LANGUAGE && n != header::AGE
     }) || untagged(headers)
@@ -1080,7 +1080,7 @@ pub(crate) fn public_tag(headers: &HeaderMap, hashed: impl FnOnce() -> std::hash
         return None;
     }
     let opted_out = cfg!(feature = "compress") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
-    Some(HeaderValue::from_bytes(&tagged(hashed(), headers, false, opted_out)).expect("hex is a header value"))
+    Some(HeaderValue::from_bytes(&tagged(hashed.clone(), headers, false, opted_out)).expect("hex is a header value"))
 }
 
 /// The tag from `hasher`, which has read the body with its length

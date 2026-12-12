@@ -5578,6 +5578,59 @@ async fn a_kept_page_still_passes_every_middleware() {
     assert!(none.is_empty() && headers["x-request"] == "3", "{headers:?}");
 }
 
+/// Compare an unconditional hit to the ordinary tag stage (a nonmatching condition).
+/// The entry survives all these middleware edits; neither its cached tag nor its public
+/// cache policy may overwrite the answer this particular request would have been given.
+#[tokio::test]
+async fn a_kept_validator_follows_the_response_out_of_middleware() {
+    struct Edit;
+    impl crate::Middleware for Edit {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let edit = req.headers().get("x-edit").cloned();
+            let mut res = next.run(req).await;
+            match edit.as_ref().map(HeaderValue::as_bytes) {
+                Some(b"body") => *res.body_mut() = Body::from("different body"),
+                Some(b"field") => {
+                    res.headers_mut().append("corten-shell", HeaderValue::from_static("changed"));
+                }
+                Some(b"type") => {
+                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                }
+                Some(b"private") => {
+                    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("test=1"));
+                }
+                Some(b"no-store") => {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                }
+                Some(b"no-transform") => {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
+                }
+                Some(b"mark") => crate::cache::unrepeatable(&mut res),
+                _ => {}
+            }
+            res
+        }
+    }
+    let runs = Runs::default();
+    let router = App::new(Routes::from(kept_routes(&runs))).middleware(Edit).router();
+    let (_, filled, _) = fetch(&router, "GET", "/", &[]).await;
+    let original = &filled[header::ETAG];
+    for edit in ["none", "body", "field", "type", "private", "no-store", "no-transform", "mark", "none"] {
+        let (status, mut hit, body) = fetch(&router, "GET", "/", &[("x-edit", edit)]).await;
+        let (other, mut ordinary, bytes) = fetch(&router, "GET", "/", &[("x-edit", edit), ("if-none-match", "\"other\"")]).await;
+        assert!(hit.remove(header::AGE).is_some() && ordinary.remove(header::AGE).is_some());
+        assert_eq!((status, &hit, body), (other, &ordinary, bytes), "{edit}");
+        match edit {
+            "none" => assert_eq!(&hit[header::ETAG], original),
+            "body" | "field" | "type" => assert_ne!(&hit[header::ETAG], original),
+            "private" => assert_eq!(hit[header::CACHE_CONTROL], "private, no-cache"),
+            "no-store" | "mark" => assert!(!hit.contains_key(header::ETAG)),
+            _ => {}
+        }
+    }
+    assert_eq!(runs.count(), 1);
+}
+
 /// A kept page's tag and its bytes in every coding are those the handler's own answer has in an
 /// app that keeps none: only who makes them, and how often, differs.
 #[tokio::test]
