@@ -13539,7 +13539,9 @@ rules something out.
 
     The probe, the sweep, the load scripts, their outputs and their SHA-256 digests are kept under
     the tag `evidence/request-gzip-rust`, whose history also holds the prototype and coder commits
-    named below.
+    named below. The program that pins the seeded answers' digest to libdeflate's, and the
+    Request Cost kit's readings of the coder at `ebbf6e5f98` against main `f739eadf1d`, are kept
+    under the tag `evidence/request-gzip-rust-2`.
 
     Measured codec by codec on one Linux x86-64 host (a probe built with fat LTO, one thread's CPU
     time over 3,000 calls a round on one pinned CPU, the codecs' order turned each round, the
