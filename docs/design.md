@@ -12953,8 +12953,8 @@ rules something out.
     main, passed them again with both long differentials at 257,818 streams
     ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
     2026-12-11, CONNECT callback admission and shutdown on `e1335ef610` ([Limit 13](#limit-protocol-switch));
-    2026-12-12, an admitted CONNECT's `2xx` without the handler's acceptance, against RFC 9110 9.3.6, now a
-    closing `501` on both connections
+    2026-12-12, on `c1ed486fe1`, an admitted CONNECT's `2xx` without the handler's acceptance, against
+    RFC 9110 9.3.6, now a closing `501` on both connections
     ([#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176));
     2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
     flood's new-client wait above;
