@@ -109,11 +109,11 @@ process.on("exit", () => { for (const n of started) docker("rm", "-f", "fsw-" + 
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(/** @type {NodeJS.Signals} */ (signal), () => process.exit(/** @type {number} */ (code)));
 docker("network", "create", network);
 docker("rm", "-f", "fsw-items");
-const items = docker("run", "-d", "--name", "fsw-items", "--network", network, ...loadCpus, "-v", here + ":/b:ro", "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389", "node", "/b/conform-items.mjs", "/b/fixtures/items.json");
+const items = docker("run", "-d", "--name", "fsw-items", "--network", network, ...loadCpus, "-v", here + ":/b:ro", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818", "node", "/b/conform-items.mjs", "/b/fixtures/items.json");
 if (items.status !== 0) throw new Error("fsw-items: " + items.stderr);
 docker("rm", "-f", "fsw-probe");
 // The probe holds thousands of connections; the apps keep the file limit their image and Docker give them.
-const prober = docker("run", "-d", "--name", "fsw-probe", "--network", network, ...loadCpus, "--ulimit", "nofile=65536:65536", "-v", here + ":/b:ro", "node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb", "sleep", "infinity");
+const prober = docker("run", "-d", "--name", "fsw-probe", "--network", network, ...loadCpus, "--ulimit", "nofile=65536:65536", "-v", here + ":/b:ro", "node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e", "sleep", "infinity");
 if (prober.status !== 0) throw new Error("fsw-probe: " + prober.stderr);
 
 const git = (/** @type {string[]} */ ...args) => {

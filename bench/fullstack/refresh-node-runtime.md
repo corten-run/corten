@@ -7,26 +7,28 @@ frozen author lane, plus the two explicitly authorized Node recipe pins in
 It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
 historical results, htmx, root tooling or CI. Integration and independent review are pending.
 
-## Node 26.14.0 refresh, 2026-12-11
+## Node 26.15.0 refresh, 2026-12-11
 
 This partial refresh for [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684)
 moves `.node-version`, the Fullstack and Live Express images, the Live Laravel
-asset stage, and non-Browser tools, upstreams, and probes to Node 26.14.0.
-This is the selected version for this change, not the newest stable Node release.
-Playwright and the later Node 26.15.0 security release are outside this refresh.
+asset stage, and non-Browser tools, upstreams, and probes to Node 26.15.0.
+It skips the original 26.14.0 target because
+[Node 26.15.0 is a security release](https://github.com/nodejs/node/releases/tag/v26.15.0),
+also marked `security: true` in the [official release index](https://nodejs.org/dist/index.json).
+Playwright is outside this refresh.
 
 | Previous image | Previous index digest | New image | Verified new index digest |
 |---|---|---|---|
-| `node:26.13.1-trixie-slim` | `sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067` | `node:26.14.0-trixie-slim` | `sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389` |
-| `node:26.13.1-alpine` (3.24) | `sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5` | `node:26.14.0-alpine3.25` | `sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb` |
+| `node:26.13.1-trixie-slim` | `sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067` | `node:26.15.0-trixie-slim` | `sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818` |
+| `node:26.13.1-alpine` (3.24) | `sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5` | `node:26.15.0-alpine3.25` | `sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e` |
 
 Checked the official `library/node` repository via the Docker Hub Registry v2 API.
 For each new tag, the SHA-256 of the returned index matched `Docker-Content-Digest`.
 The linux/amd64 manifest and config bytes matched their descriptors, and both
-configs declared `NODE_VERSION=26.14.0`. Their manifest digests are
-`sha256:978934d865338a577408d699044dc4a7adfad546af0114143d72c00589645247`
+configs declared `NODE_VERSION=26.15.0`. Their manifest digests are
+`sha256:162e49f454d1aae9f0eaf79a79b81d26bb1adc3f0a8d696c1edeee2247bd5ca3`
 (trixie-slim) and
-`sha256:25872ce423ce85ce4998f8add762111cafba01acd22447fb776e30ec0b11938b`
+`sha256:1901ffc4729c63a7d7da13cd16ed929906263dae22d7f6dad02bdbb0dd4ecad8`
 (alpine3.25). This verifies registry metadata, not a container or app build.
 
 Fullstack Browser builds Astro, Next.js, Nuxt, React Router, SvelteKit Marketplace,

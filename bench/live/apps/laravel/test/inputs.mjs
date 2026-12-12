@@ -24,7 +24,7 @@ for (const name of ['laravel-echo', 'pusher-js', 'esbuild']) {
 for (const [url, extract, expected] of [
   ['https://www.php.net/releases/?json&version=8.6', value => value.version, '8.6.0'],
   ['https://api.github.com/repos/php/frankenphp/releases/latest', value => value.tag_name, 'v1.14.1'],
-  ['https://nodejs.org/dist/index.json', value => value.find(item => /^v\d+\.\d+\.\d+$/.test(item.version)).version, 'v26.14.0'],
+  ['https://nodejs.org/dist/index.json', value => value.find(item => /^v\d+\.\d+\.\d+$/.test(item.version)).version, 'v26.15.0'],
   ['https://api.github.com/repos/composer/composer/releases/latest', value => value.tag_name, '2.11.3'],
 ]) {
   const { value, ...receipt } = await metadata(url), version = extract(value);

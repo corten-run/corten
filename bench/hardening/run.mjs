@@ -28,7 +28,7 @@ const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2)
 
 export async function prepareToolImages(docker, version) {
   assert.match(version, /^\d+\.\d+\.\d+$/, "Playwright must have a pinned image-compatible version");
-  const refs = { node: "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389",
+  const refs = { node: "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818",
     checker: `mcr.microsoft.com/playwright:v${version}-noble`, edge: edgeImage, cert: edgeCertImage };
   const tools = {};
   for (const [key, ref] of Object.entries(refs)) {

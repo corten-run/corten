@@ -20,7 +20,7 @@ const waitForExit = async () => {
   }
 };
 try {
-  await docker(["run", "-d", "--name", name, "--network", "none", ...labels, ...limits, "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389", "node", "--input-type=module", "-e",
+  await docker(["run", "-d", "--name", name, "--network", "none", ...labels, ...limits, "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818", "node", "--input-type=module", "-e",
     'import {createServer} from "node:http";const server=createServer((req,res)=>{res.end("alive");if(req.url==="/exit")setTimeout(()=>{server.close();server.closeAllConnections();},250);});server.listen(8080,"127.0.0.1");']);
   await docker(["exec", name, "node", "-e", 'fetch("http://127.0.0.1:8080/health").then(r=>r.arrayBuffer())']);
   const before = await inspect(), since = new Date().toISOString();
@@ -28,7 +28,7 @@ try {
   const result = await collectTerminalHealth({ role: "application", source: "api", path: "/health", inspect, observe: async () => {
     await docker(["exec", name, "node", "-e", 'fetch("http://127.0.0.1:8080/exit").then(r=>r.arrayBuffer()).then(()=>process.exit(0))']);
     await waitForExit();
-    await docker(["create", "--name", observer, "--network", `container:${name}`, ...labels, ...limits, "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389", "node", "-e", "process.exit(0)"]);
+    await docker(["create", "--name", observer, "--network", `container:${name}`, ...labels, ...limits, "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818", "node", "-e", "process.exit(0)"]);
     try { await docker(["start", "-a", observer]); }
     catch (error) { assert.match(error.stderr, /cannot join network namespace of a non running container/); throw error; }
     assert.fail("Docker unexpectedly joined an exited target");

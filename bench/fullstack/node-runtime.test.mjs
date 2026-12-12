@@ -3,14 +3,14 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const repo = new URL("../../", import.meta.url);
-const trixie = "node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389";
-const alpine = "node:26.14.0-alpine3.25@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb";
+const trixie = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
+const alpine = "node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e";
 const browserTrixie = "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067";
 const source = (path) => readFileSync(new URL(path, repo), "utf8");
 const nodeStages = (file) => [...source(file).matchAll(/^FROM (node:\S+)/gm)].map((match) => match[1]);
 
 test("CI and refreshed application stages use the verified Node runtime", () => {
-  assert.equal(source(".node-version").trim(), "26.14.0");
+  assert.equal(source(".node-version").trim(), "26.15.0");
   for (const file of ["bench/fullstack/apps/express/Dockerfile", "bench/live/apps/express/Dockerfile",
     "bench/live/apps/laravel/Dockerfile"]) {
     assert.deepEqual(nodeStages(file), [trixie], file);

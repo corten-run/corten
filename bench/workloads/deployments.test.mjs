@@ -113,13 +113,13 @@ test("actual launch topologies stay distinct, without a framework replacement or
   const n = manifest("catalog-page", "express").configuration;
   const dockerfile = readFileSync(new URL("../fullstack/apps/express/Dockerfile", import.meta.url), "utf8");
   assert.ok(dockerfile.includes(JSON.stringify(n.command).replaceAll(",", ", ")));
-  assert.equal(n.framework, "Express + EJS"); assert.equal(n.runtime, "Node 26.14.0");
+  assert.equal(n.framework, "Express + EJS"); assert.equal(n.runtime, "Node 26.15.0");
   assert.equal(n.environment.NODE_ENV, "production");
 });
 
 test("server deployment descriptions match the refreshed production runtimes", () => {
   for (const [group, app, runtime] of [
-    ["live-delivery", "express", "Node 26.14.0"],
+    ["live-delivery", "express", "Node 26.15.0"],
     ["fullstack-browser", "nextjs", "Node 26.13.1"],
     ["catalog-page", "fastapi", "CPython 3.15.2"],
     ["localized-marketplace", "django", "CPython 3.15.2"],
