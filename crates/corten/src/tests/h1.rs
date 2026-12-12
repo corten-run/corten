@@ -4470,6 +4470,88 @@ async fn the_future_a_connection_is_served_in_is_small() {
     own.stop().await;
 }
 
+/// A stream as large as a TLS library's connection (tokio-rustls 0.26's server stream is 1,216
+/// bytes on x86-64 Linux), for the size of a wrapped connection's task.
+struct Wide {
+    io: TcpStream,
+    _state: [u64; 148],
+}
+
+impl AsyncRead for Wide {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Wide {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A step that holds its stream across a wait, as a TLS handshake holds its connection.
+async fn widen(io: TcpStream) -> Result<(Wide, ()), std::convert::Infallible> {
+    let wide = Wide { io, _state: [0; 148] };
+    tokio::task::yield_now().await;
+    Ok((wide, ()))
+}
+
+/// The size of the task of a connection served on what `wrap` gives, after one request.
+async fn task_size<W, F, Io>(wrap: W) -> usize
+where
+    W: Fn(TcpStream) -> F + Send + Sync + 'static,
+    F: std::future::Future<Output = Result<(Io, ()), std::convert::Infallible>> + Send + 'static,
+    Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    crate::h1::TASK.set(0);
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, wrap, App::new(routes()).test_connection(true), async {
+        let _ = stopped.await;
+    }));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let (got, closed) = read(&mut client, SOON).await;
+    assert!(closed && statuses(&got) == [200], "{got}");
+    let _ = stop.send(());
+    tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();
+    crate::h1::TASK.get()
+}
+
+/// A connection's task is held by every connection from when it is accepted, so its size is part
+/// of a held connection's memory. A wrapping step's state (a handshake holds a whole TLS
+/// connection) and the connection served on the IO it gives are never alive together, so the task
+/// has room for the larger of them, not for both: a wider stream makes the task wider by as much
+/// as the stream, once.
+#[tokio::test]
+async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
+    let plain = task_size(crate::app::plain).await;
+    let wrapped = task_size(widen).await;
+    let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
+    eprintln!("connection task: {plain} bytes over TCP, {wrapped} over a stream {wider} bytes wider");
+    assert!(wrapped > plain && wrapped - plain <= wider + 64, "{plain} bytes over TCP, {wrapped} wrapped");
+}
+
 /// A service for a test that drives a connection itself: each request is answered by a function.
 struct Does<F>(F);
 

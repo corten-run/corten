@@ -3147,13 +3147,21 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, service, peer)));
+        let task = crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer));
+        #[cfg(test)]
+        crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
+        tokio::spawn(task);
     }
 
-    /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
-    /// end, under the listener's clock, cap and shutdown.
-    fn serve<F, Io, D, S>(self, step: F, service: S, peer: Peer) -> impl Future<Output = ()>
+    /// One connection, from its step (made by `step`: the IO it gives, or `None` when it fails)
+    /// to its end, under the listener's clock, cap and shutdown.
+    ///
+    /// The step is made inside the task and lives in a scope of its own, so the task keeps room
+    /// for the step's state (a TLS handshake holds a whole TLS connection) or for the connection
+    /// served after it, not for both: a step the task captured would be kept for its whole life.
+    fn serve<M, F, Io, D, S>(self, step: M, service: S, peer: Peer) -> impl Future<Output = ()>
     where
+        M: FnOnce() -> F + Send + 'static,
         F: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
@@ -3165,7 +3173,7 @@ impl OwnConnection {
             use std::task::Poll;
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
-                let mut step = std::pin::pin!(step);
+                let mut step = std::pin::pin!(step());
                 let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
@@ -3183,44 +3191,58 @@ impl OwnConnection {
             let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
-            let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
-                    io,
-                    data.service(connection),
-                    http,
-                    send_timeout,
-                    tunnels,
-                    &ending,
-                ));
-                let stopped = until_stopped(conn.as_mut(), &mut stop).await;
-                let closing = match stopped {
-                    Ok(handed) => break 'own handed,
-                    Err(closing) => closing,
-                };
-                ending.store(true, std::sync::atomic::Ordering::Relaxed);
-                // The server gone without a shutdown: close now.
-                let Some(closing) = closing else {
-                    break 'own tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
-                };
-                let until = |settled| closing.until(bound.as_deref(), settled);
-                let mut by = until(false);
-                loop {
-                    match tokio::time::timeout_at(by, conn.as_mut()).await {
-                        Ok(handed) => break 'own handed,
-                        // As in `serve_listener`: a request may give its connection longer.
-                        Err(_) => match until(true) {
-                            later if later > by => by = later,
-                            _ => {
-                                let _ = alive.send(()).await;
-                                break 'own None;
-                            }
-                        },
-                    }
-                }
-            };
-            if let Some((io, read, offer)) = switched {
+            let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
+                io,
+                data.service(connection),
+                http,
+                send_timeout,
+                tunnels,
+                &ending,
+            ));
+            // One future awaited once, as the step is, so the two share the task's room.
+            if let Some((io, read, offer)) = until_done(conn, &mut stop, &ending, bound.as_deref(), &alive).await {
                 offer.start(io, read);
             }
+        }
+    }
+}
+
+/// `conn` polled until it ends, under the server's shutdown: once shutdown begins the connection
+/// is told by `ending` and polled again, and it has until the closing's bound to end (a request
+/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`. Its own
+/// future, so that the connection's task awaits it once: the task's room for it and for the
+/// connection is then shared with the room the step before HTTP took.
+async fn until_done<C, T>(
+    mut conn: std::pin::Pin<&mut C>,
+    stop: &mut tokio::sync::watch::Receiver<Option<Closing>>,
+    ending: &std::sync::atomic::AtomicBool,
+    bound: Option<&Bound>,
+    alive: &tokio::sync::mpsc::Sender<()>,
+) -> Option<T>
+where
+    C: Future<Output = Option<T>>,
+{
+    let closing = match until_stopped(conn.as_mut(), stop).await {
+        Ok(handed) => return handed,
+        Err(closing) => closing,
+    };
+    ending.store(true, std::sync::atomic::Ordering::Relaxed);
+    // The server gone without a shutdown: close now.
+    let Some(closing) = closing else {
+        return tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
+    };
+    let until = |settled| closing.until(bound, settled);
+    let mut by = until(false);
+    loop {
+        match tokio::time::timeout_at(by, conn.as_mut()).await {
+            Ok(handed) => return handed,
+            Err(_) => match until(true) {
+                later if later > by => by = later,
+                _ => {
+                    let _ = alive.send(()).await;
+                    return None;
+                }
+            },
         }
     }
 }
