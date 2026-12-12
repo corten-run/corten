@@ -568,6 +568,8 @@ Only the unnamespaced `aria-current="page"` on enrolled links is ignored when co
 markup. Attributes with that name in other namespaces stay in the comparison, and ranking
 does not change them. App-owned `aria-current` changes on other links are drawn on navigation
 or a whole-page write, even if a label or another attribute contains the text `data-nav`.
+When a region mixes app-owned and managed marks, the runtime can compare it without copying
+the region if the real attributes account for every serialized mark in order.
 HTML anchors in SVG `foreignObject` content behave like any other HTML anchor. The full load
 renders `aria-current`, and the runtime moves it after each client navigation, so the header is
 right without rendering again. It does the same after a patch that adds, removes or replaces a nav

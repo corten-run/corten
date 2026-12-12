@@ -38,6 +38,8 @@ export async function svgNavigation(browser, report = check, bundle) {
       const { origin: from, pathname: path } = new URL(request.url());
       if (from !== origin) return route.abort();
       if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
+      if (path === "/hidden.js") return route.fulfill({ contentType: "text/javascript", body:
+        'const hidden = document.querySelector("#ordered a").cloneNode(true); document.querySelector("#void-child").append(hidden);' });
       if (path === "/namespace") return route.fulfill({ contentType: "text/html", headers: csp,
         body: `<!doctype html>${shell}<main>
           <a id="html-mark" data-corten-page data-nav href="/namespace"><!--${mark(true)}--></a>
@@ -91,6 +93,11 @@ export async function svgNavigation(browser, report = check, bundle) {
         `<svg>${managed(!home)}${foreign(home && mode === "nav")}${owned("stable-owned", true)}</svg>` + peer(!home));
       const ownedMark = mark(home || path === "/write");
       const parts = retained + part("solo-region", `<a href="/home" data-nav${mark(home)}>Solo</a>`) +
+        part("ordered", `<a href="/home" data-nav${mark(home)}>Home</a>` + owned("between", true) +
+          `<a href="/items/current" data-nav${mark(!home)}>Item</a>` + owned("last", true)) +
+        // On the first snapshot a DOM child of the input has a real mark but no serialized
+        // bytes. It must not be paired with the mark in the comment ahead of it.
+        part("hidden-mark", `<!--${mark(home)}--><input id="void-child"><a data-nav href="/home"${mark(true)}>Home</a>`) +
         part("two-region", ["First", "Second"].map((label) =>
           `<a href="/items/current" data-nav data-nav-group="${label}+" data-nav-also="/older/current"${mark(home)}>${label}</a>`).join("")) +
         part("comment-region", `<!--<a href="/home" data-nav=""${ownedMark}>Comment</a>-->`) +
@@ -107,11 +114,13 @@ export async function svgNavigation(browser, report = check, bundle) {
       return route.fulfill({
         contentType: "text/html",
         headers: mode === "nav" ? { "corten-page": "1" } : written ? { "corten-shell": "fixture" } : csp,
-        body: mode === "nav" ? parts + body : `<!doctype html>${shell}${parts}<main>${body}</main>`,
+        body: mode === "nav" ? parts + body : `<!doctype html>${shell}${parts}<main>${body}${home ? '<script src="/hidden.js"></script>' : ""}</main>`,
       });
     });
     await page.goto(`${origin}/home`);
     const state = () => page.evaluate(() => {
+      const orderedKept = /** @type {any} */ (window).__ordered === document.getElementById("ordered");
+      const hiddenComment = document.getElementById("hidden-mark")?.firstChild?.textContent;
       const kept = /** @type {any} */ (window).__retained === document.getElementById("retained");
       const ownedKept = /** @type {any} */ (window).__owned === document.getElementById("owned-region");
       const marks = ["section", "svg", "peer", "foreign", "stable-owned", "owned"].map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
@@ -126,12 +135,15 @@ export async function svgNavigation(browser, report = check, bundle) {
       const appComment = document.getElementById("comment-region")?.firstChild;
       const commentMarked = appComment instanceof Comment && appComment.data.includes(' aria-current="page"');
       const drafts = Array.from(document.querySelectorAll("#retained input, #owned-region input"), (el) => /** @type {HTMLInputElement} */ (el).value).join(" ");
-      return { kept, ownedKept, marks, ownedMarks, keptComment, soloKept, soloMark, twoKept, twoMarks, commentMarked, drafts,
+      return { kept, ownedKept, marks, ownedMarks, keptComment, soloKept, soloMark, twoKept, twoMarks, commentMarked, drafts, orderedKept, hiddenComment,
         foreignHTML: document.getElementById("foreign") instanceof HTMLAnchorElement };
     });
     const drawn = (/** @type {string} */ label) => page.waitForFunction((label) => document.querySelector("main h1")?.textContent === label, label);
     // The full-load fixture leaves foreignObject's link unmarked so only the runtime can mark it.
     const loaded = await state();
+    report("an omitted marked link balances the serialized comment, not an attribute",
+      loaded.hiddenComment === mark(true) && await page.locator("#void-child").evaluate((input) =>
+        input.querySelector("a[aria-current=page]") !== null && !input.outerHTML.includes("aria-current")));
     const shadowed = await page.evaluate(() => document.implementation instanceof HTMLFormElement);
     report("a form named implementation does not stop the first snapshot",
       shadowed && loaded.marks === "page - - page page page" && !errors.length,
@@ -147,6 +159,7 @@ export async function svgNavigation(browser, report = check, bundle) {
       await page.locator("#retained input").fill("retained-edit");
       await page.locator("#owned-region input").fill("owned-edit");
       const remember = () => page.evaluate(() => {
+        /** @type {any} */ (window).__ordered = document.getElementById("ordered");
         /** @type {any} */ (window).__retained = document.getElementById("retained");
         /** @type {any} */ (window).__owned = document.getElementById("owned-region");
         /** @type {any} */ (window).__solo = document.getElementById("solo-region");
@@ -154,6 +167,8 @@ export async function svgNavigation(browser, report = check, bundle) {
       });
       const after = async (name, expected, marks) => {
         const seen = await state();
+        report(`mixed mark order retains the region after ${name}`, seen.orderedKept, JSON.stringify(seen));
+        report(`an omitted link cannot hide a changed comment after ${name}`, seen.hiddenComment === "", JSON.stringify(seen));
         report(`SVG nav after ${name}`, modes.join() === expected && seen.kept && !seen.ownedKept &&
           seen.marks === marks && seen.keptComment && seen.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ seen, modes, errors }));
         report(`app-owned nav marks after ${name}`, seen.ownedMarks === (name === "whole write" ? "page page page page" : "- - - -"),
@@ -192,7 +207,8 @@ export async function svgNavigation(browser, report = check, bundle) {
       await drawn("Written");
       const unmarked = await state();
       report("a whole-page write removes app-owned nav marks", unmarked.ownedMarks === "- - - -" &&
-        unmarked.kept && unmarked.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ unmarked, modes, errors }));
+        unmarked.kept && unmarked.orderedKept && unmarked.hiddenComment === "" &&
+        unmarked.drafts === "retained-edit owned-edit" && !errors.length, JSON.stringify({ unmarked, modes, errors }));
 
       for (const kind of ["HTML", "SVG"]) {
         errors.length = 0;

@@ -824,18 +824,18 @@ function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop 
 
 // Native (zero-based) call sites of the stable registrations in this exact
 // Corten runtime body. A new body is unknown until its own sites are reviewed.
-const cortenRuntime = "1e6a0ad7ef348d2f29672cf1f6d454d0c652fe188a4c19bd6a6d322614ea769e";
+const cortenRuntime = "6c52a0fc41b0f80ad521afb529578787752c3c2381243eb8a8d6a67756af3253";
 const cortenHoverClock = ([kind, , , target, line, column]) =>
-  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 33444;
+  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 33375;
 export function cortenHoverReleaseAt(sample, receipt) {
   if (receipt?.scriptSha256 === cortenRuntime && sample.unattributed.timers === 1
     && receipt.registrations.filter(([kind]) => kind === "timers").length === 1
     && receipt.registrations.some(cortenHoverClock)) return sample.at + 65;
 }
 const cortenSites = Object.entries({
-  document: [2162, 2796, 27116, 33389, 33487, 33548, 39274, 39274],
-  window: [40723, 46319, 46349],
-  navigation: [35357, 39109],
+  document: [2162, 2796, 27074, 33320, 33418, 33479, 39205, 39205],
+  window: [40654, 46250, 46280],
+  navigation: [35288, 39040],
   "document-element": [13620],
 }).flatMap(([target, columns]) => columns.map((column) => JSON.stringify([
   target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
