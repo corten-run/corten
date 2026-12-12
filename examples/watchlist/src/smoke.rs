@@ -835,11 +835,17 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
 }
 
 #[component]
+fn DocumentKey() -> impl Render {
+    html! { <span on:document:keydown={shared_ref_scope::run(scope)}></span> }
+}
+
+#[component]
 fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Render {
     let boundary = refs();
     html! {
         <div ref={boundary}>
             <input aria-label="Check shared handler scope" on:change={on_change}>
+            <DocumentKey />
             {children}
         </div>
     }
