@@ -84,6 +84,14 @@ function idleFrames(stdout) {
  */
 export class WithoutOwnHttp1 extends Error {}
 
+// The byte driver may die during startup or a synchronous dump. Bind both
+// commands to that driver before exec, without wrapping any other readings.
+/** @param {string} command @param {string[]} args @returns {[string, string[]]} */
+function byteChild(command, args) {
+  const script = fileURLToPath(new URL("./byte-window.py", import.meta.url));
+  return ["python3", ["-I", script, "--exec", String(process.pid), command, ...args]];
+}
+
 /**
  * The probe, serving `configuration` on 127.0.0.1:`port` on CPU `cpu`, with `HOSTS` set to
  * `hosts` or, without it, not set, `PROBE_OWN_HTTP1=1` with `own` or, without it, not set, and
@@ -114,7 +122,9 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   // the switch on a mode it recognizes; it must still print the exact refusal and exit 1.
   const modeCheck = without && configuration === "fin-reply" ? "check-mode" : configuration;
   const order = strict ? ["--strict-pipelining"] : [];
-  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), modeCheck, ...order], {
+  const args = ["-c", cpu, ...under, binary, String(port), modeCheck, ...order];
+  const [command, argv] = byteFile ? byteChild("taskset", args) : ["taskset", args];
+  const child = spawn(command, argv, {
     env,
     stdio: [syscallLog ? "pipe" : "ignore", idleMemory ? "pipe" : "ignore", "pipe"],
     ...(deadline && !syscallLog && { signal: deadline, killSignal: "SIGKILL" }),
@@ -512,7 +522,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const otherProfiles = (/** @type {number} */ part) => written(part).filter((file) => file !== `callgrind.${part}-01`).map(read);
   // callgrind_control exits 0 whether or not it reached the process: a dump is known by its files.
   const profileDump = (/** @type {number} */ part) => {
-    execFileSync("callgrind_control", ["-d", String(probe.pid)], { stdio: "ignore" });
+    const args = ["-d", String(probe.pid)];
+    const [command, argv] = byteFile ? byteChild("callgrind_control", args) : ["callgrind_control", args];
+    execFileSync(command, argv, { stdio: "ignore" });
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
   };
   const dump = byteFile && cuts ? (/** @type {number} */ part) => {

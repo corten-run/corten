@@ -56,7 +56,8 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Select the compiled writer, or name the original handler for the ordinary stages.
-    fn planned(&self, _: &Request) -> Result<&ReadWriter, Option<&Route>> {
+    /// `offered` says the stages already negotiated a coding, which the writer cannot apply.
+    fn planned(&self, _: &Request, _offered: bool) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
 
@@ -1011,8 +1012,8 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
         self.ordinary.call(req)
     }
 
-    fn planned(&self, req: &Request) -> Result<&ReadWriter, Option<&Route>> {
-        if self.plan.accepts(req) {
+    fn planned(&self, req: &Request, offered: bool) -> Result<&ReadWriter, Option<&Route>> {
+        if !offered && self.plan.accepts(req) {
             Ok(&self.planned)
         } else {
             Err(Some(&self.ordinary))
