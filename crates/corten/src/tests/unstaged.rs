@@ -195,6 +195,32 @@ async fn unstaged_serves(req: Req) -> String {
     format!("{} {}", serves("/ping"), serves("/page"))
 }
 
+#[tokio::test]
+async fn unstaged_plain_answers_leave_room_to_reuse_a_wide_request_map() {
+    let router = App::new(unstaged_url::router()).router();
+    let wide = [
+        ("host", "localhost"),
+        ("accept", "text/plain"),
+        ("accept-encoding", "identity"),
+        ("accept-language", "en-US"),
+        ("cache-control", "no-cache"),
+        ("user-agent", "test"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+    let mut small = http::HeaderMap::new();
+    small.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("text/plain"));
+    assert!(small.capacity() < wide.len());
+    for (path, text) in [("/ping", "pong"), ("/where/7", "7 /where/7")] {
+        let narrow = call_with_any(router.clone(), "GET", path, &wide[..1]).await;
+        let broad = call_with_any(router.clone(), "GET", path, &wide).await;
+        assert_eq!((narrow.0, narrow.2.as_str()), (StatusCode::OK, text));
+        assert_eq!(broad, narrow, "only allocation capacity differs: {path}");
+        assert_eq!(narrow.1.capacity(), small.capacity(), "compact map on a narrow request: {path}");
+        assert!(broad.1.capacity() >= wide.len(), "the decoder can reuse this map without growing it: {path}");
+    }
+}
+
 /// `unstaged` sends the handler's answer as it made it, with `nosniff` and
 /// `Content-Security-Policy: sandbox` always added, after the host check: no other security headers,
 /// `Cache-Control` (unless it sets a cookie), error page or tag. It answers reads only. The route

@@ -128,6 +128,25 @@ pub trait IntoResponse {
     /// The response.
     fn into_response(self) -> Response;
 
+    /// Whether this conversion uses the map supplied to `into_compact_response`.
+    #[doc(hidden)]
+    #[inline]
+    fn uses_compact_headers() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    fn into_compact_response(self, _: CompactHeaders) -> Response
+    where
+        Self: Sized,
+    {
+        self.into_response()
+    }
+
     /// Only the native buffered JSON method binds fixed fields to its answer.
     #[doc(hidden)]
     fn __json_read(self, _: crate::app::JsonOutput) -> Response
@@ -137,6 +156,9 @@ pub trait IntoResponse {
         self.into_response()
     }
 }
+
+/// Only an unstaged handler can select a small map or supply a cleared ordinary one.
+pub struct CompactHeaders(pub(crate) Option<Box<HeaderMap>>);
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
 /// (`[(name, value)]`, a `HeaderMap`) or extensions.
@@ -268,11 +290,18 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 /// `body` as a response with `content_type`.
 #[inline]
 pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
+    typed_with::<false>(body, content_type)
+}
+
+#[inline]
+fn typed_with<const COMPACT: bool>(body: Body, content_type: &'static str) -> Response {
     let mut res = Response::new(body);
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
-    *headers = HeaderMap::with_capacity(APP_HEADERS);
+    if !COMPACT {
+        *headers = HeaderMap::with_capacity(APP_HEADERS);
+    }
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     res
 }
@@ -292,6 +321,11 @@ macro_rules! bodies {
     ($content_type:expr => $($ty:ty),*) => {$(
         impl IntoResponse for $ty {
             #[inline]
+            fn uses_compact_headers() -> bool {
+                true
+            }
+
+            #[inline]
             fn may_share() -> MayShare {
                 MayShare::NO
             }
@@ -299,6 +333,18 @@ macro_rules! bodies {
             #[inline]
             fn into_response(self) -> Response {
                 typed(Body::from(self), $content_type)
+            }
+
+            #[inline]
+            fn into_compact_response(self, headers: CompactHeaders) -> Response {
+                if let Some(map) = headers.0 {
+                    let mut res = Response::new(Body::from(self));
+                    *res.headers_mut() = *map;
+                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static($content_type));
+                    res
+                } else {
+                    typed_with::<true>(Body::from(self), $content_type)
+                }
             }
         }
     )*};
@@ -308,6 +354,11 @@ bodies!(OCTETS => Bytes, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
 
 impl IntoResponse for BytesMut {
     #[inline]
+    fn uses_compact_headers() -> bool {
+        true
+    }
+
+    #[inline]
     fn may_share() -> MayShare {
         MayShare::NO
     }
@@ -315,9 +366,19 @@ impl IntoResponse for BytesMut {
     fn into_response(self) -> Response {
         self.freeze().into_response()
     }
+
+    #[inline]
+    fn into_compact_response(self, headers: CompactHeaders) -> Response {
+        self.freeze().into_compact_response(headers)
+    }
 }
 
 impl<const N: usize> IntoResponse for [u8; N] {
+    #[inline]
+    fn uses_compact_headers() -> bool {
+        true
+    }
+
     #[inline]
     fn may_share() -> MayShare {
         MayShare::NO
@@ -326,9 +387,19 @@ impl<const N: usize> IntoResponse for [u8; N] {
     fn into_response(self) -> Response {
         self.to_vec().into_response()
     }
+
+    #[inline]
+    fn into_compact_response(self, headers: CompactHeaders) -> Response {
+        self.to_vec().into_compact_response(headers)
+    }
 }
 
 impl<const N: usize> IntoResponse for &'static [u8; N] {
+    #[inline]
+    fn uses_compact_headers() -> bool {
+        true
+    }
+
     #[inline]
     fn may_share() -> MayShare {
         MayShare::NO
@@ -336,6 +407,11 @@ impl<const N: usize> IntoResponse for &'static [u8; N] {
 
     fn into_response(self) -> Response {
         self.as_slice().into_response()
+    }
+
+    #[inline]
+    fn into_compact_response(self, headers: CompactHeaders) -> Response {
+        self.as_slice().into_compact_response(headers)
     }
 }
 

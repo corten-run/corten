@@ -12344,6 +12344,37 @@ rules something out.
     against hyper's ordinary service and counts both native writes. Separate wire tests compare
     refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
 
+    The connection clears the response header map and reuses it to decode the next request.
+    For a direct unstaged text or bytes answer, keep the small map when the decoded request's
+    map had at most six slots: the answer needs only its content type and two security headers.
+    Above six slots the plain reply uses the ordinary reservation (`APP_HEADERS`, twelve slots).
+    When the decoded map has exactly that capacity and the handler reads only the URL or nothing,
+    reuse the cleared map's backing storage for the reply. `capacity() == 12` bounds the index,
+    not the storage retained for repeated values. Only these plain answers carry a box rather
+    than the whole map across the await. Other response types keep their ordinary conversion,
+    and a larger decoded index is not retained for the reply. The decoder reserves for the scanned header
+    lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
+    thirteen-field requests with the ordinary reservation. Staged answers still reserve for
+    the headers the app adds.
+    In the [controlled release-candidate comparison](https://github.com/corten-run/corten/issues/2132#issuecomment-7449627314),
+    removing the reservation saved 656 live requested bytes per idle socket after one unstaged
+    answer, but none before a request or after a staged answer. That is not an attribution of
+    the entire historical RSS difference. Revisit the split if the decoder stops reusing the
+    response map, the small map's capacity changes, or the unstaged defaults need more room.
+
+    The other 56 live requested bytes in the 0.2.0 to 0.3.0-candidate comparison were
+    already present **before** any request. Massif snapshots at 8 and 24 accepted, silent
+    sockets, with each parent/commit pair repeated in reverse order, separated three changes.
+    [The wake counter](https://github.com/corten-run/corten/commit/1a23717b74f0055332c06d68cc9188785a318ab8)
+    added 8 bytes per socket so replacing the writer's waker cannot lose a concurrent wake.
+    [The pending-write flag](https://github.com/corten-run/corten/commit/d38969a724e6b91da5c746b36dbb770abaac946b)
+    added 8 including padding so a successful flush cannot restart another write's stall deadline.
+    [The shutdown waker](https://github.com/corten-run/corten/commit/679c56cbd4ea9bd246cf24ba3cfe07af4e04f54c)
+    added 40 so the connection hears shutdown even when the first poll woke itself instead
+    of registering with the channel. Keep those guarantees; a smaller representation must
+    still pass the concurrent-wake, flush and shutdown controls. These are changes in the
+    historical builds' heap use, not estimates of current object sizes.
+
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces
     of evidence, comparing it against hyper on the same tree in each comparison:

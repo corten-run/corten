@@ -4896,6 +4896,8 @@ pub mod __private {
         // Known from the answer's type, folded in a release build.
         if <<H as crate::answer::Signature<T>>::Out as crate::response::IntoResponse>::may_share().0 {
             UnstagedMethods(crate::router::get(super::Watched(handler)))
+        } else if <<H as crate::answer::Signature<T>>::Out as crate::response::IntoResponse>::uses_compact_headers() {
+            UnstagedMethods(crate::router::get(crate::handler::Unstaged(handler)))
         } else {
             UnstagedMethods(crate::router::get(handler))
         }

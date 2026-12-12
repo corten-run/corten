@@ -14,7 +14,7 @@ use http::{request::Parts, HeaderMap, Method, StatusCode, Uri, Version};
 
 use crate::{
     extract::BodyRejection,
-    response::{IntoResponse, Response},
+    response::{CompactHeaders, IntoResponse, Response},
 };
 
 /// A request as a handler or a middleware takes it whole.
@@ -354,6 +354,68 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     /// The answer to `req`.
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static;
+
+    fn call_with_headers(self, req: Request, state: S, _: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+}
+
+/// Choose the answer's header allocation without making staged futures hold a runtime flag.
+pub trait AnswerHeaders: Send + 'static {
+    fn convert(self, answer: impl IntoResponse) -> Response;
+}
+
+struct StandardHeaders;
+
+impl AnswerHeaders for StandardHeaders {
+    #[inline]
+    fn convert(self, answer: impl IntoResponse) -> Response {
+        answer.into_response()
+    }
+}
+
+enum UnstagedHeaders {
+    Compact,
+    Ordinary,
+    Reuse(Box<HeaderMap>),
+}
+
+impl AnswerHeaders for UnstagedHeaders {
+    #[inline]
+    fn convert(self, answer: impl IntoResponse) -> Response {
+        match self {
+            Self::Compact => answer.into_compact_response(CompactHeaders(None)),
+            Self::Ordinary => answer.into_response(),
+            Self::Reuse(map) => answer.into_compact_response(CompactHeaders(Some(map))),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Unstaged<H>(pub(crate) H);
+
+impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
+    type Output = Response;
+
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
+
+    #[inline]
+    fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        // Keep narrow replies small. A URL-only handler cannot read the request headers:
+        // reuse their ordinary reservation for a plain reply, but not an oversized map.
+        // Carry only a pointer across the await; the connection gets the cleared reply map next.
+        let headers = match req.headers().capacity() {
+            0..=6 => UnstagedHeaders::Compact,
+            crate::response::APP_HEADERS if H::URL_ONLY => {
+                let mut map = std::mem::take(req.headers_mut());
+                map.clear();
+                UnstagedHeaders::Reuse(Box::new(map))
+            }
+            _ => UnstagedHeaders::Ordinary,
+        };
+        self.0.call_with_headers(req, state, headers)
+    }
 }
 
 impl<F, Fut, S, Res> Handler<((),), S> for F
@@ -377,13 +439,19 @@ where
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
     #[inline]
-    fn call(self, _: Request, _: S) -> impl Future<Output = Response> + Send + 'static {
-        async move { self().await.into_response() }
+    fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        self.call_with_headers(req, state, StandardHeaders)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    #[inline]
+    fn call_with_headers(self, _: Request, _: S, headers: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+        async move { headers.convert(self().await) }
     }
 }
 
 macro_rules! handlers {
-    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $finish:ident($($arg:ident)?)) => {{
+    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $answer:ident => $finish:expr) => {{
         let (mut parts, body) = $req.into_parts();
         async move {
             $(
@@ -397,7 +465,8 @@ macro_rules! handlers {
                 Ok(value) => value,
                 Err(rejection) => return crate::cache::unshared(rejection.into_response()),
             };
-            $handler($($ty,)* $last,).await.$finish($($arg)?)
+            let $answer = $handler($($ty,)* $last,).await;
+            $finish
         }
     }};
     ([$($ty:ident),*], $last:ident) => {
@@ -421,11 +490,17 @@ macro_rules! handlers {
             const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
 
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-                handlers!(@read self, req, state, [$($ty),*], $last, into_response())
+                self.call_with_headers(req, state, StandardHeaders)
+            }
+
+            fn call_with_headers(
+                self, req: Request, state: S, headers: impl AnswerHeaders,
+            ) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, answer => headers.convert(answer))
             }
 
             fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
-                handlers!(@read self, req, state, [$($ty),*], $last, __json_read(fields))
+                handlers!(@read self, req, state, [$($ty),*], $last, answer => answer.__json_read(fields))
             }
         }
     };
