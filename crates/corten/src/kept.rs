@@ -846,6 +846,7 @@ pub(crate) struct Entry {
     body: Bytes,
     /// The tag's hasher once it has read the body ([`crate::cache::tag`]).
     hashed: OnceLock<DefaultHasher>,
+    public_tag: OnceLock<Option<HeaderValue>>,
     /// The body in each coding, once a request asked for it.
     #[cfg(feature = "compress")]
     coded: [OnceLock<Bytes>; 3],
@@ -862,6 +863,26 @@ pub(crate) struct Entry {
 pub(crate) struct Kept(Arc<Entry>);
 
 impl Kept {
+    /// Only reuse the finished validator on the original representation. A middleware may
+    /// change the body, add a field or mark, or reorder the lines included in the hash.
+    pub(crate) fn public_tag(res: &Response) -> Option<HeaderValue> {
+        if res.status() != StatusCode::OK || res.extensions().len() != 1 {
+            return None;
+        }
+        let bytes = res.body().held()?;
+        let entry = Self::of(res.extensions(), bytes)?;
+        let headers = res.headers();
+        if headers.len() != entry.head.len() + 1
+            || !headers.iter().filter(|(n, _)| *n != header::AGE).eq(entry.head.iter().map(|(n, v)| (n, v)))
+        {
+            return None;
+        }
+        entry
+            .public_tag
+            .get_or_init(|| crate::cache::public_tag(headers, || Self::hashed(res.extensions(), bytes, &*crate::cache::TAG_KEY)))
+            .clone()
+    }
+
     /// The cache's mark of the kept answer these are the extensions of, which its handler's
     /// answer carried as an extension of its own (`crate::cache::Typed`).
     pub(crate) fn typed(extensions: &http::Extensions) -> Option<crate::cache::Typed> {
@@ -1573,6 +1594,7 @@ impl Missed {
             style,
             body: body.clone(),
             hashed: OnceLock::new(),
+            public_tag: OnceLock::new(),
             #[cfg(feature = "compress")]
             coded: Default::default(),
             used: AtomicBool::new(false),
@@ -2067,6 +2089,7 @@ mod tests {
             style: None,
             body: Bytes::from(vec![b'x'; body]),
             hashed: OnceLock::new(),
+            public_tag: OnceLock::new(),
             #[cfg(feature = "compress")]
             coded: Default::default(),
             used: AtomicBool::new(false),

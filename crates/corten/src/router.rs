@@ -1484,7 +1484,6 @@ pub struct MatchedPath {
     params: Ranges,
     /// The path matched, kept (a count on the request's own bytes, not a copy).
     path: PathAndQuery,
-    head: HeadRoute,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1496,8 +1495,8 @@ enum HeadRoute {
 
 #[derive(Clone, Debug)]
 enum Ranges {
-    Few(u8, [(u32, u32); 4]),
-    Many(Box<[(u32, u32)]>),
+    Few(u8, HeadRoute, [(u32, u32); 4]),
+    Many(HeadRoute, Box<[(u32, u32)]>),
 }
 
 impl MatchedPath {
@@ -1514,7 +1513,8 @@ impl MatchedPath {
     /// Use the dispatch decision as well as the method after middleware. An explicit HEAD
     /// or a rewritten HEAD must not read or replace the GET handler's answer.
     pub(crate) fn keeps_method(&self, head: bool) -> bool {
-        self.head == if head { HeadRoute::OfGet } else { HeadRoute::NotHead }
+        let (Ranges::Few(_, dispatched, _) | Ranges::Many(dispatched, _)) = &self.params;
+        *dispatched == if head { HeadRoute::OfGet } else { HeadRoute::NotHead }
     }
 
     /// Borrow two matched parameters only when neither needs percent decoding.
@@ -1539,19 +1539,19 @@ impl MatchedPath {
             for (slot, (_, value)) in few.iter_mut().zip(params.iter()) {
                 *slot = at(value);
             }
-            Ranges::Few(params.len() as u8, few)
+            Ranges::Few(params.len() as u8, head, few)
         } else {
-            Ranges::Many(params.iter().map(|(_, value)| at(value)).collect())
+            Ranges::Many(head, params.iter().map(|(_, value)| at(value)).collect())
         };
         // A URI with no path (`*`, an authority) matches no route, so it never has parameters.
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
-        MatchedPath { route: route.clone(), params, path, head }
+        MatchedPath { route: route.clone(), params, path }
     }
 
     fn ranges(&self) -> &[(u32, u32)] {
         match &self.params {
-            Ranges::Few(len, few) => &few[..*len as usize],
-            Ranges::Many(many) => many,
+            Ranges::Few(len, _, few) => &few[..*len as usize],
+            Ranges::Many(_, many) => many,
         }
     }
 
