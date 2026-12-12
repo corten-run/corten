@@ -41,6 +41,13 @@ commits. This measures neither an early refusal nor socket work or latency. Repo
 staged GET (`--ignored --exact request_cost`, with `ROUTER_TARGET` unset) alongside the 405.
 Do not subtract that GET's count from the 405: the two cases do different work.
 
+For a middleware that returns another router's HEAD, build the all-feature release library
+tests and count `--ignored --exact tests::cache::relayed_head_cost` with the same two
+`ROUTER_REQUESTS` values. Set `EXACT_HEAD=1` for an exact-size unheld event stream or leave
+it unset for an unsized stream. Leave `HEAD_ROUTE` unset for two staged routers, or set it to
+`outer` for coding only at the outer router, `direct` for one staged router, or `held` for
+the direct held-text control. All offer gzip; none includes writing the wire head.
+
 ## The cases
 
 Each case measures one request unless the table names a request pair. The `api` and `pages`
@@ -76,7 +83,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unsendable-head-own` | `unsendable-head`, with `App::own_http1(true)` | `GET /unsendable-head`: an unstaged route returns `Content-Length: 3` with a two-byte body | No bytes, then clean EOF |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
-| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
+| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF; over HTTP/1.1, a build that probes a FIN ([Choice 78](../../docs/design.md#choice-own-http1)) sends one `100 Continue` before it, which the kit accepts on either build |
 | `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
@@ -622,7 +629,7 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
 finishes its first ready turn and waits again. It holds the body byte through the same two
@@ -650,9 +657,17 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
-startup before the first accept, or shutdown after the final cut. Earlier receipts
-require their original kit.
+Only this counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
+`madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
+futex after TCP socket setup. The clock thread woke that same futex before the next accept.
+That wait is extra counted work, not an alternative spelling of the would-block accept.
+The witness still refuses it and now also refuses off-thread `madvise` or `futex` in the
+trace window, even without a serving-thread wait. The clock and its required warm and counted
+watch frees stay enabled. Earlier receipts require their original kit; do not compare
+their figures to v5 as a change in server cost.
+This is guest syscall evidence, not a trace of arbitrary userspace work, a full check of
+other threads, or a check of startup before the first accept or shutdown after the final cut.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
@@ -938,6 +953,10 @@ selects the job and is not what either probe is built with: such a change is mea
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
 
+A draft pull request is not counted: the job skips its preparation and readings, and the
+`request-cost` verdict fails with a note that the count runs once the pull request is marked
+ready for review, which starts a run of its own.
+
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
 `request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
 stay together on one runner; all turnover readings use the other.
@@ -971,11 +990,19 @@ stay together on one runner; all turnover readings use the other.
    exit status. If neither attempt gives a count, the summary says `no figure` for the row
    and lists each reason under **Runs that gave no figure**. A reading is never taken again
    for its figure.
+   When `body-reset-own` refuses an unsupported syscall, the uploaded `.refused` line and
+   the verdict summary show the traced name and number, argument types and digit widths
+   without values, and the expected step. The one-based entry index counts serving-thread syscall
+   entries from the first accept in warmup and starts over after the warmup dump. The line
+   is bounded; the raw Valgrind log is not saved as evidence.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
-   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
-   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   comparison on a counted run cannot count as a completed verdict. To retry an inconclusive
+   verdict, rerun the full workflow with `gh run rerun <id>`, not `--failed` or `--job`.
+   A partial rerun can leave the build or readings in a previous attempt, and the verdict
+   does not combine artifacts across attempts. A full rerun rebuilds both probes and takes
+   both readings again. The verdict runs
    `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other
@@ -1104,14 +1131,23 @@ whether an older miss still keeps a pull request measured is read in review, by
 by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
-read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
-edit starts no run, since it would count the same commits again and so draw them again. So a
+read by the next run a push, a reopening or marking the pull request ready starts, not by a
+rerun, and an edit starts no run, since it would count the same commits again and so draw them
+again. Converting a pull request to draft and marking it ready again counts the same commits
+again too, and is held to the rule below against taking a count again for its result, as a
+reopening is. So a
 red check on a pull request that has since declared `measured` stands, with its reason in its
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required
 on `main`, so unless the maintainer bypasses it with a written reason, that pull request does
-not merge until such a run has read the line and passed. Under `measured` the figures decide
-nothing, but an ordinary head build failure still fails the job.
+not merge until such a run has read the line and passed. Under `measured`, the figures do not
+set the hosted job's status; an ordinary head build failure still fails the job. A green job
+is not a pass in review: the original counted miss remains in the description, and a cycle
+pass cannot clear it under [item 2.1](../../CONTRIBUTING.md#pull-requests). The proposed
+unaffected-case exception is not available until this kit prints a reach map. Until the fix for
+[#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
+lands, measured cycles decide a `body-reset-own` instruction row made inconclusive by the
+window span rule. This is not a waiver for a decided counted miss.
 
 **Build and reading exits.** GNU `timeout` returns 124 when it stops a command at its limit
 and 137 when it has to kill it. A command that exits 124 on its own or is killed by something

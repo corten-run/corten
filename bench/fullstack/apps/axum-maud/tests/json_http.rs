@@ -562,7 +562,7 @@ fn serve_until_idle(
 }
 
 #[tokio::test]
-async fn native_json_does_not_reuse_upstream_connections() {
+async fn native_json_reuses_one_connection_per_source() {
     let upstream = ClosingUpstream::start(
         vec![("/catalog/", expected("catalog").to_string()), ("/marketplace/", expected("marketplace").to_string())],
         FIXTURE_KEEP_ALIVE,
@@ -578,7 +578,7 @@ async fn native_json_does_not_reuse_upstream_connections() {
     let seen = upstream.stop();
     let requests = ["GET /catalog/records/record_1 HTTP/1.1", "GET /marketplace/records/item_1 HTTP/1.1"];
     for (i, line) in requests.into_iter().enumerate() {
-        assert_eq!(connections(&seen, line), [2 * i, 2 * i + 1], "{seen:?}");
+        assert_eq!(connections(&seen, line), [i], "{seen:?}");
     }
     assert_eq!(seen.iter().filter(|(_, _, event)| matches!(event, Seen::Answered(_))).count(), 4, "{seen:?}");
 }

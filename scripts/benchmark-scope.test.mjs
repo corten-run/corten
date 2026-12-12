@@ -19,6 +19,8 @@ import { fixtureGitEnv } from "./fixture-git.mjs";
 import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
 
 const root = new URL("../", import.meta.url);
+const notDraft = "!(github.event_name == 'pull_request' && github.event.pull_request.draft)";
+const prTypes = { types: ["opened", "synchronize", "reopened", "ready_for_review"] };
 const workflow = parse(readFileSync(new URL(".github/workflows/catalog.yml", root), "utf8"));
 const allApps = JSON.parse(workflow.jobs.scope.env.PARITY_APPS);
 const packageScripts = JSON.parse(readFileSync(new URL("package.json", root), "utf8")).scripts;
@@ -376,11 +378,11 @@ test("the Live Rails lock and guide do not select Catalog builds", () => {
   assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten", "rails"], json: true });
 });
 
-test("Catalog always starts its scope job and gates parity and JSON on the selected inputs", () => {
-  assert.equal(workflow.on.pull_request, null);
+test("Catalog starts its scope job for all but a draft and gates parity and JSON on the selected inputs", () => {
+  assert.deepEqual(workflow.on.pull_request, prTypes);
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
   const { scope, harness, parity, "json-harness": jsonHarness, "json-aot": jsonAot } = workflow.jobs;
-  assert.equal(scope.if, undefined);
+  assert.equal(scope.if, notDraft);
   assert.equal(harness.if, "needs.scope.outputs.apps != '[]' || needs.scope.outputs.json == 'true'");
   assert.equal(parity.if, "needs.scope.outputs.apps != '[]'");
   assert.equal(jsonHarness.if, "needs.scope.outputs.json == 'true'");
@@ -392,7 +394,7 @@ test("the Actions lookup gets a read-only token in the benchmark scope jobs and 
     const { permissions, jobs } = parse(readFileSync(new URL(`.github/workflows/${name}`, root), "utf8"));
     assert.deepEqual(permissions, { contents: "read" });
     assert.deepEqual(jobs.scope.permissions, { contents: "read", actions: "read" });
-    assert.equal(jobs.scope.if, undefined);
+    assert.equal(jobs.scope.if, notDraft);
     assert.equal(jobs.scope.steps.find(step => step.uses?.startsWith("actions/checkout")).with["fetch-depth"], 0);
     const step = jobs.scope.steps.find(step => step.run === `node scripts/benchmark-scope.mjs ${mode}-cumulative-v1`);
     assert.deepEqual(step.env, { GITHUB_TOKEN: "${{ github.event_name == 'push' && github.token || '' }}" });
@@ -588,6 +590,8 @@ test("a first direct main push or manual CI dispatch checks admission before hea
     const expected = (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit;
     if (name === "rust-checks" || name === "rust-release") {
       assert.equal(job.if.split(" && !(")[0], expected, name);
+    } else if (name === "smoke") {
+      assert.equal(job.if, `${expected} && ${notDraft}`, name);
     } else {
       assert.equal(job.if, expected, name);
     }
@@ -2720,7 +2724,7 @@ test("Request Cost does not load the Catalog policy module", t => {
 test("Request Cost pairs two disjoint reads and requires one verdict, even when a prerequisite fails", (t) => {
   const source = readFileSync(new URL(".github/workflows/request-cost.yml", root), "utf8");
   const requestCost = parse(source);
-  assert.deepEqual(requestCost.on, { pull_request: null });
+  assert.deepEqual(requestCost.on, { pull_request: prTypes });
   assert.deepEqual(requestCost.permissions, { contents: "read" });
   assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost"]);
   const { prepare, read, "request-cost": verdict } = requestCost.jobs;
@@ -2758,6 +2762,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.deepEqual([verdict.needs, verdict.if, verdict.steps[0].if], [["prepare", "read"], "${{ always() }}", "${{ !cancelled() }}"]);
   assert.deepEqual(verdict.steps[0].env, {
     PREPARE_RESULT: "${{ needs.prepare.result }}", PLAN_RUN: "${{ needs.prepare.outputs.run }}", READ_RESULT: "${{ needs.read.result }}",
+    DRAFT: "${{ github.event.pull_request.draft }}",
   });
   assert.equal(verdict.steps[0].id, "prerequisites");
   assert.ok(verdict.steps.slice(1, -2).every(step => step.if === "${{ success() && !cancelled() && needs.prepare.outputs.run == 'true' }}"));
@@ -2770,6 +2775,8 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.equal(upload(read).with.name, `request-cost-evidence-${attempt}-` + "${{ matrix.part }}");
   assert.deepEqual(download(verdict).map(step => step.with.name),
     [build, `request-cost-evidence-${attempt}-kept`, `request-cost-evidence-${attempt}-turnover`]);
+  const verdictDownloads = ["download-build", "download-kept", "download-turnover"];
+  assert.deepEqual(download(verdict).map(step => step.id), verdictDownloads);
   assert.ok([...download(read), ...download(verdict)].every(step =>
     step.uses === "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
     && !("run-id" in step.with) && !("merge-multiple" in step.with)));
@@ -2793,6 +2800,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.deepEqual(complete.env, {
     PREREQUISITES_RESULT: "${{ steps.prerequisites.outcome }}",
     PLAN_RUN: "${{ needs.prepare.outputs.run }}", COMPARE_RESULT: "${{ steps.compare.outcome }}",
+    DOWNLOAD_FAILED: "${{ " + verdictDownloads.map(id => `steps.${id}.outcome == 'failure'`).join(" || ") + " }}",
   });
   const cancelled = verdict.steps.at(-1);
   assert.equal(cancelled.if, "${{ cancelled() }}");
@@ -2818,18 +2826,22 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
       assert.equal(run.status, status, `${prep}:${plan}:${result}`);
       assert.equal(readFileSync(summary, "utf8").startsWith("Not counted"), status === 0 && plan === "false");
     }
-    for (const [prep, plan, compare, status] of [
+    for (const [prep, plan, compare, status, downloadFailed = false] of [
       ["success", "false", "skipped", 0], ["success", "true", "success", 0],
-      ["success", "true", "skipped", 1], ["success", "true", "cancelled", 1],
+      ["success", "true", "skipped", 1], // Checkout or setup failed; downloads were skipped.
+      ["success", "true", "skipped", 1, true], // A download failed.
+      ["success", "true", "cancelled", 1],
       ["success", "true", "failure", 1], ["failure", "false", "skipped", 1],
       ["skipped", "false", "skipped", 1], ["skipped", "true", "skipped", 1],
       ["cancelled", "true", "skipped", 1], ["", "true", "success", 1],
     ]) {
       const run = spawnSync("bash", ["-eu", "-c", complete.run], {
         encoding: "utf8", timeout: 5_000,
-        env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare },
+        env: { ...process.env, PREREQUISITES_RESULT: prep, PLAN_RUN: plan, COMPARE_RESULT: compare,
+          DOWNLOAD_FAILED: String(downloadFailed), GITHUB_RUN_ID: "12345" },
       });
-      assert.equal(run.status, status, `${prep}:${plan}:${compare}`);
+      assert.equal(run.status, status, `${prep}:${plan}:${compare}:${downloadFailed}`);
+      assert.equal(run.stdout.includes("gh run rerun 12345 (not --failed or --job)"), downloadFailed);
     }
     assert.equal(spawnSync("bash", ["-eu", "-c", cancelled.run], { encoding: "utf8", timeout: 5_000 }).status, 1);
   }
@@ -3276,5 +3288,88 @@ test("Catalog, Benchmark Evidence and Request Cost take Node from .node-version 
     [edit("catalog.yml", "json-aot", "actions/upload-artifact@", (step) => { step.uses = "actions/upload-artifact@v6"; }), /catalog\.yml json-aot/],
   ]) {
     assert.throws(() => assertToolchain(workflowSet, pin), message);
+  }
+});
+
+test("only main saves a Rust cache, in every workflow", () => {
+  const dir = new URL(".github/workflows/", root);
+  let checked = 0;
+  for (const file of globSync("*.yml", { cwd: fileURLToPath(dir) })) {
+    const { jobs } = parse(readFileSync(new URL(file, dir), "utf8"));
+    for (const [name, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!step.uses?.startsWith("Swatinem/rust-cache@")) continue;
+        checked++;
+        assert.equal(step.with?.["save-if"], "${{ github.ref == 'refs/heads/main' }}", `${file} ${name}`);
+      }
+    }
+  }
+  assert.equal(checked, 4);
+});
+
+function draftWorkflows() {
+  const read = file => parse(readFileSync(new URL(`.github/workflows/${file}`, root), "utf8"));
+  return { ci: read("ci.yml"), requestCost: read("request-cost.yml"), catalog: read("catalog.yml"), evidence: read("benchmark-evidence.yml") };
+}
+
+test("a draft pull request skips the heavy jobs, and marking it ready runs them", () => {
+  const { ci, requestCost, catalog, evidence } = draftWorkflows();
+  for (const flow of [ci, requestCost, catalog, evidence]) assert.deepEqual(flow.on.pull_request, prTypes);
+  // Exactly these CI jobs skip a draft; the fast Rust jobs and the verdicts still run.
+  const skipping = Object.entries(ci.jobs).filter(([, job]) => job.if?.includes(notDraft)).map(([name]) => name);
+  assert.deepEqual(skipping.sort(), ["rust-release", "smoke"]);
+  const admit = "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
+  assert.ok(ci.jobs["rust-release"].if.startsWith(`${admit} && ${notDraft} && !(`));
+  assert.equal(ci.jobs.smoke.if, `${admit} && ${notDraft}`);
+  for (const name of ["rust-checks", "msrv", "rust", "browser"]) assert.doesNotMatch(ci.jobs[name].if, /draft/, name);
+  // The other workflows skip their first job, and every later job needs it.
+  assert.equal(requestCost.jobs.prepare.if, notDraft);
+  for (const flow of [catalog, evidence]) {
+    assert.equal(flow.jobs.scope.if, notDraft);
+    for (const [name, job] of Object.entries(flow.jobs)) if (name !== "scope") assert.ok([job.needs].flat().includes("scope"), name);
+  }
+});
+
+test("the required verdicts fail on a draft's run instead of passing on its skipped jobs", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { ci, requestCost } = draftWorkflows();
+  const dir = mkdtempSync(join(tmpdir(), "corten-draft-verdicts-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const summary = join(dir, "summary.md");
+  const bash = (script, env) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
+    env: { ...process.env, GITHUB_STEP_SUMMARY: summary, ...env }, encoding: "utf8", timeout: 10_000,
+  });
+  const rust = ci.jobs.rust.steps[0];
+  assert.equal(rust.env.DRAFT, "${{ github.event.pull_request.draft }}");
+  for (const [EVENT, DRAFT, CHECKS, RELEASE, status] of [
+    ["pull_request", "true", "success", "skipped", 1],
+    ["pull_request", "true", "success", "success", 1],
+    ["pull_request", "false", "success", "success", 0],
+    ["pull_request", "false", "success", "skipped", 1],
+    ["push", "", "success", "success", 0],
+  ]) {
+    const run = bash(rust.run, { EVENT, DRAFT, SCOPE: "skipped", DECISION: "", CHECKS, RELEASE });
+    assert.equal(run.status, status, `${EVENT}:${DRAFT}:${CHECKS}:${RELEASE}: ${run.stdout}${run.stderr}`);
+    if (DRAFT === "true") assert.match(run.stdout, /::error::Draft pull request: rust-release runs when it is marked ready for review\./);
+  }
+  const groups = ci.jobs.browser.steps.find(step => step.name === "Every group passed");
+  assert.deepEqual(groups.env, { EVENT: "${{ github.event_name }}", DRAFT: "${{ github.event.pull_request.draft }}" });
+  for (const [EVENT, DRAFT, smoke, status] of [
+    ["pull_request", "true", "success", 1], ["pull_request", "true", "skipped", 1],
+    ["pull_request", "false", "success", 0], ["pull_request", "false", "skipped", 1], ["push", "", "success", 0],
+  ]) {
+    const run = bash(groups.run.replaceAll("${{ needs.smoke.result }}", smoke), { EVENT, DRAFT });
+    assert.equal(run.status, status, `${EVENT}:${DRAFT}:${smoke}: ${run.stdout}${run.stderr}`);
+  }
+  const prerequisites = requestCost.jobs["request-cost"].steps[0];
+  for (const [DRAFT, PREPARE_RESULT, PLAN_RUN, READ_RESULT, status] of [
+    ["true", "skipped", "", "skipped", 1],
+    ["true", "success", "false", "skipped", 1],
+    ["false", "success", "false", "skipped", 0],
+    ["false", "skipped", "", "skipped", 1],
+  ]) {
+    const run = bash(prerequisites.run, { DRAFT, PREPARE_RESULT, PLAN_RUN, READ_RESULT });
+    assert.equal(run.status, status, `${DRAFT}:${PREPARE_RESULT}:${PLAN_RUN}:${READ_RESULT}: ${run.stdout}${run.stderr}`);
   }
 });

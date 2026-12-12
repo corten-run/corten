@@ -5,7 +5,7 @@ import { once } from "node:events";
 import net from "node:net";
 import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
-import { mkdtempSync, appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, appendFileSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, checkFileRepresentation, connect, send, sendEach } from "./probe.mjs";
@@ -120,7 +120,7 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const finish = [ok(48, "shutdown", "4, 1", "Failure(0x6b)"), ok(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 4, 0x0"), close, clock, poll];
   const complete = [...prefix, ...asyncReset, ...finish];
   const countedTrace = (lines, bounds = plan) => checkBodyResets([...lines, resetDumpStart], bounds);
-  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v4" });
+  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v5" });
   const two = { ...plan, connections: 2 };
   const counted = { ...plan, connections: WARM + 1 };
   const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
@@ -168,6 +168,50 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     for (const [nr, name] of [[7, "poll"], [270, "pselect6"], [426, "io_uring_enter"], [777, "unknown_call"]]) {
       await assert.rejects(countedTrace([...complete, ...next, ok(nr, name, "0"), ...complete], two), /body reset trace/);
     }
+  });
+  await t.test("refuses the observed private futex wait and the clock thread's page purge", async () => {
+    // One real Valgrind 3.26 accept through the following EAGAIN, PID and addresses rebased.
+    const rows = readFileSync(new URL("./fixtures/body-reset-contended.trace", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+    await assert.rejects(countedTrace(rows),
+      /unsupported syscall at warmup entry 4: sys_futex \(202\).*expected accept4 then result -11/);
+    // Even if the serving thread didn't have to wait, the window counted this other work.
+    for (const name of ["madvise", "futex"]) {
+      const row = rows.find(line => line.startsWith("SYSCALL[7,2]") && line.includes("sys_" + name)) ?? assert.fail(name);
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, row)), { message: `body reset trace has an off-thread ${name} during warmup` });
+      // The same entry with a number that disagrees with its name is still that call.
+      const renumbered = row.replace(/^(SYSCALL\[\d+,\d+\]\()\d+(\))/, "$1777$2");
+      assert.notEqual(renumbered, row);
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, renumbered)), { message: `body reset trace has an off-thread ${name} during warmup` });
+    }
+  });
+  await t.test("identifies the unknown syscall or wrong number without publishing arguments", async () => {
+    const pointer = "0x1ffefeddb0";
+    const args = `3, ${pointer}, 0x0, 526336`;
+    for (const [nr, name] of [[777, "unknown_call"], [43, "accept4"]]) {
+      const rejected = ok(nr, name, args, "Failure(0xb)");
+      const lines = complete.with(setup.length - 1, rejected);
+      await assert.rejects(countedTrace(lines), {
+        message: `body reset trace has an unsupported syscall at warmup entry 4: sys_${name} (${nr}), args [dec:1, hex:10, hex:1, dec:6]; expected accept4 then result -11`,
+      });
+    }
+  });
+  await t.test("names both valid paths when a syscall replaces the optional clock or first read", async () => {
+    const lines = complete.with(setup.length, ok(777, "unknown_call", ""));
+    await assert.rejects(countedTrace(lines), {
+      message: "body reset trace has an unsupported syscall at warmup entry 5: sys_unknown_call (777), args []; expected clock_gettime then result 0, or recvfrom then result -11",
+    });
+  });
+  await t.test("bounds the refusal for oversized names, numbers and arguments", async () => {
+    const secret = "private_argument";
+    const rejected = ok("9".repeat(1000), "unknown_" + "x".repeat(1000),
+      ["0x" + "b".repeat(1000), secret, ...Array(20).fill("-99")].join(", "));
+    await assert.rejects(countedTrace(complete.with(setup.length - 1, rejected)), error =>
+      error instanceof Error &&
+      error.message.includes("warmup entry 4: sys_unknown_") &&
+      error.message.includes("args [hex:99+, symbol, signed:2") &&
+      error.message.includes("16 more]; expected accept4 then result -11") &&
+      !error.message.includes(secret) && !error.message.includes("bbbb") && !error.message.includes("9999") &&
+      !error.message.includes("-99") && error.message.length <= 300 && !error.message.includes("\n"));
   });
   await t.test("refuses duplicate and orphan wait completions", async () => {
     for (const orphan of [wake, interrupted]) {
@@ -221,6 +265,10 @@ test("an incomplete body reset is proved by a same-socket read error after the i
       await assert.rejects(checkBodyResetTrace(path, { ...cuts, [key]: cuts[key] - 1 }, counted), /partial line/);
     }
     await assert.rejects(checkBodyResetTrace(path, { ...cuts, after: shutdown }, counted), /blocked final poll/);
+    const withMismatch = complete.with(setup.length - 1, listenerEmpty.replace("(288)", "(43)"));
+    await assert.rejects(countedTrace([...warm, warmDumpStart, ...repair, warmDumpEnd, ...next, ...withMismatch], counted), {
+      message: "body reset trace has an unsupported syscall at counted entry 6: sys_accept4 (43), args [dec:1, hex:2, hex:2, dec:6]; expected accept4 then result -11",
+    });
   });
   for (const [name, between] of [
     ["two ready events", [wake.replace("0x1", "0x2"), ...clocks(2)]],

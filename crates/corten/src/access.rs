@@ -137,7 +137,7 @@ impl Access {
         {
             Some(0)
         } else {
-            http_body::Body::size_hint(res.body()).exact()
+            http_body::Body::size_hint(res.body()).exact().or_else(|| (self.method == Method::HEAD).then_some(0))
         };
         match size {
             Some(bytes) => line!(bytes),

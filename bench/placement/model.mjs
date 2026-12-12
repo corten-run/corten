@@ -304,8 +304,8 @@ export function pearson(a, b) {
  * smallest placement median as recorded, or the j-th smallest with the labels swapped. `draw`
  * fills one placement's [recorded, swapped] medians.
  */
-function failRate(K, draws, seed, draw, stopAfter = Infinity) {
-  const j = upperRank(K), margin = MARGIN;
+function failRate(K, draws, seed, draw, stopAfter = Infinity, margin = MARGIN) {
+  const j = upperRank(K);
   if (K < 5 || !(j >= 1 && j <= K)) return { K, rank: null, rate: NaN, draws };
   const u = rng(seed), pair = [0, 0];
   if (stopAfter < Infinity) {
@@ -334,7 +334,7 @@ function failRate(K, draws, seed, draw, stopAfter = Infinity) {
 // Each K starts at the same seed and groups the same sequence of placement outcomes
 // into different widths. Cache only the two threshold comparisons, not evidence or
 // floating-point values. Beyond 4 MiB use the original bounded evaluator for that K.
-function boundedScan(draw, draws, seed, stopAfter) {
+function boundedScan(draw, draws, seed, stopAfter, margin = MARGIN) {
   const cache = new Uint8Array(4 * 1024 * 1024), u = rng(seed), pair = [0, 0];
   let seen = 0;
   return (K) => {
@@ -344,10 +344,10 @@ function boundedScan(draw, draws, seed, stopAfter) {
     let fail = 0;
     for (let start = 0, n = 0; n < draws; n++, start += K) {
       const end = start + K;
-      if (end > cache.length) return failRate(K, draws, seed, draw, stopAfter);
+      if (end > cache.length) return failRate(K, draws, seed, draw, stopAfter, margin);
       for (; seen < end; seen++) {
         draw(u, pair);
-        cache[seen] = (pair[0] >= MARGIN) | ((pair[1] >= MARGIN) << 1);
+        cache[seen] = (pair[0] >= margin) | ((pair[1] >= margin) << 1);
       }
       let a = 0, b = 0;
       for (let i = start; i < end; i++) { a += cache[i] & 1; b += cache[i] >> 1; }
@@ -362,10 +362,10 @@ function boundedScan(draw, draws, seed, stopAfter) {
  * of a median x is -x.
  */
 const normalDraw = (s) => (u, out) => { const x = gauss(u) * s; out[0] = x; out[1] = -x; };
-export const failRateNormal = (K, s, draws = 200000, seed = 1983, stopAfter) =>
-  failRate(K, draws, seed, normalDraw(s), stopAfter);
-export const boundedScanNormal = (s, draws, seed, stopAfter) =>
-  boundedScan(normalDraw(s), draws, seed, stopAfter);
+export const failRateNormal = (K, s, draws = 200000, seed = 1983, stopAfter, margin) =>
+  failRate(K, draws, seed, normalDraw(s), stopAfter, margin);
+export const boundedScanNormal = (s, draws, seed, stopAfter, margin) =>
+  boundedScan(normalDraw(s), draws, seed, stopAfter, margin);
 /**
  * The resampling model: K placements drawn with replacement from a pilot's placements, each its
  * pair of medians (as recorded, labels swapped), each reading centred on its own median of the
@@ -397,12 +397,12 @@ function smoothedDraw(pilot) {
   const draw = (u, out) => { const i = Math.floor(u() * n), e = h * gauss(u); out[0] = (rec[i] + e) * shrink; out[1] = (swp[i] - e) * shrink; };
   return { draw, bandwidth: h };
 }
-export function failRateSmoothed(pilot, K, draws = 200000, seed = 1983, stopAfter) {
+export function failRateSmoothed(pilot, K, draws = 200000, seed = 1983, stopAfter, margin) {
   const { draw, bandwidth } = smoothedDraw(pilot);
-  return { ...failRate(K, draws, seed, draw, stopAfter), bandwidth };
+  return { ...failRate(K, draws, seed, draw, stopAfter, margin), bandwidth };
 }
-export const boundedScanSmoothed = (pilot, draws, seed, stopAfter) =>
-  boundedScan(smoothedDraw(pilot).draw, draws, seed, stopAfter);
+export const boundedScanSmoothed = (pilot, draws, seed, stopAfter, margin) =>
+  boundedScan(smoothedDraw(pilot).draw, draws, seed, stopAfter, margin);
 /**
  * The smallest K (from 5 to `maxK`) whose failure rate is at most `target`, by `rate(K, draws)`:
  * a scan in steps of 5 with `coarse` draws, then each K back from the first one under the target
