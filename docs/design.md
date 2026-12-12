@@ -8948,7 +8948,7 @@ rules something out.
     An eligible `HEAD` dispatched to the route's `GET` handler can read that same entry
     ([#1797 A `HEAD` for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797)).
     The matched route records the selection before middleware; an explicit `HEAD` or a method
-    rewritten to or from `HEAD` does not use the entry. A hit goes through the ordinary
+    rewritten to or from `HEAD` after the route was picked does not use the entry. A hit goes through the ordinary
     validator and coding stages before the router drops the content, so the length is that of
     the negotiated `GET` representation (RFC 9110 section 9.3.2). A kept hit sends an otherwise
     eligible validator on both methods, even without a coding offer, rather than dropping the
@@ -9743,8 +9743,8 @@ rules something out.
     rule should be the route's to widen; an app's kept pictures or downloads turn its pages
     out of its store, or hold more memory than its handler's own copy of them is worth, so
     files should have a bound or a rule of their own; most requests for an app's kept files
-    name no coding (a CDN or a client that asks for none), which pay for asking the store
-    and gain no tag by it, so the rule should read how a route's files are asked for; most
+    name no coding (a CDN or a client that asks for none), and a kept hit still costs more
+    than the handler's own answer, so the rule should read how a route's files are asked for; most
     of an app's visitors carry a cookie, so its kept files are given to few of them and the
     second copy is held for little; an app's page route answers pictures or small files
     in its page's place (`PageOr`) often enough that keeping them, which the page's rule does

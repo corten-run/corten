@@ -5799,6 +5799,9 @@ async fn a_kept_page_from_any_with_gives_merged_beside_a_write_is_kept_and_dropp
     assert_eq!(status, StatusCode::OK);
     assert!(headers.contains_key(header::AGE), "kept: {headers:?}");
     assert_eq!(COUNTER_RUNS.load(Ordering::Relaxed), 1);
+    let (status, headers, body) = fetch(&router, "HEAD", "/counter", &[]).await;
+    assert!(status == StatusCode::OK && headers.contains_key(header::AGE) && body.is_empty());
+    assert_eq!(COUNTER_RUNS.load(Ordering::Relaxed), 1, "the shared any handler is not called again");
     let (status, _, body) = fetch(&router, "POST", "/counter", &[("sec-fetch-site", "same-origin")]).await;
     assert_eq!((status, &body[..]), (StatusCode::OK, &b"store=true counted=true"[..]));
     let (_, headers, _) = fetch(&router, "GET", "/counter", &[]).await;

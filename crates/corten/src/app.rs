@@ -4112,7 +4112,7 @@ impl<S: Steps> Layer<S> {
             credentials.personal(|| headers.contains_key(header::AUTHORIZATION))
         };
         let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
-        let tag_kept = self.shared.kept.is_some() && !own && mount.is_none() && *req.method() == Method::GET;
+        let tag_kept = self.shared.kept.is_some() && !own && mount.is_none() && *req.method() == http::Method::GET;
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
         #[cfg(feature = "compress")]
