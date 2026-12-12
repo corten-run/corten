@@ -885,6 +885,60 @@ async fn api_failure_media_type_uses_the_whole_type_without_case() {
     }
 }
 
+#[tokio::test]
+async fn failure_media_type_only_shows_detail_it_can_decode() {
+    let utf8 = "café".as_bytes();
+    let legacy = b"caf\xe9";
+    for (content_type, bytes, detail) in [
+        ("Text/Plain; charset=iso-8859-1", legacy.as_slice(), None),
+        ("text/plain; charset=iso-8859-1", utf8, None),
+        ("text/plain; charset=us-ascii", utf8, None),
+        ("text/plain; charset=us-ascii", b"bad input".as_slice(), Some("bad input")),
+        ("text/plain", legacy.as_slice(), None),
+        ("text/plain", utf8, Some("café")),
+        ("text/plain; note=\"x;charset=iso-8859-1\"; CHARSET=\"UTF-8\"", utf8, Some("café")),
+        ("text/plain; charset=\"UTF-\\8\"", utf8, Some("café")),
+        ("text/plain; charset=utf-8; charset=iso-8859-1", utf8, None),
+        ("text/plain; charset=utf-8; charset=utf-8", utf8, None),
+        ("text/plain; charset", utf8, None),
+        ("text/plain; charset=\"utf-8", utf8, None),
+        ("text/plain; note=\"unterminated; charset=iso-8859-1", utf8, None),
+        ("text/plain; charset=\" utf-8 \"", utf8, None),
+    ] {
+        for (status, dev) in [
+            (StatusCode::BAD_REQUEST, true),
+            (StatusCode::BAD_REQUEST, false),
+            (StatusCode::INTERNAL_SERVER_ERROR, true),
+            (StatusCode::INTERNAL_SERVER_ERROR, false),
+        ] {
+            let failure = move || async move {
+                Response::builder().status(status).header("content-type", content_type).body(Body::from(bytes)).unwrap()
+            };
+            let routes = Table::new().route("/failure", get(failure));
+            let router = App::new(Routes::from(routes))
+                .dev(dev)
+                .error_page(test_error_page, ())
+                .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+                .router();
+            let (actual, headers, body) = call_with(router.clone(), "GET", "/api/slow", None, Some("text/html")).await;
+            assert_eq!(actual, status);
+            assert_eq!(headers["content-type"], "application/problem+json");
+            assert_eq!(
+                body,
+                crate::api::problem(status, detail.filter(|_| status.is_client_error() || dev).unwrap_or(""), ""),
+                "API: {content_type} {status} dev={dev}"
+            );
+            let (actual, headers, body) = call_with(router, "GET", "/failure", None, Some("text/html")).await;
+            assert_eq!(actual, status);
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            match detail.filter(|_| dev) {
+                Some(text) => assert!(body.contains(&format!("<pre>{text}</pre>")), "{content_type}: {body}"),
+                None => assert!(!body.contains("<pre>"), "{content_type}: {body}"),
+            }
+        }
+    }
+}
+
 // gzip("bad input").
 const GZIP_BAD_INPUT: &[u8] =
     &[31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 75, 74, 76, 81, 200, 204, 43, 40, 45, 1, 0, 163, 181, 130, 238, 9, 0, 0, 0];
