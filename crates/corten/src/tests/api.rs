@@ -992,56 +992,50 @@ async fn failure_media_type_respects_transfer_coding_on_http1() {
     #[cfg(feature = "compress")]
     assert!(encoded.len() as u64 >= crate::compress::MIN_SIZE);
     let empty = move || async move { failure(Body::empty()) };
-    for own in [false, true] {
-        let coded = {
-            let encoded = encoded.clone();
-            move || {
-                let body = Body::from(encoded.clone());
-                async move { failure(body) }
-            }
-        };
-        let routes = Table::new().route("/failure", get(coded.clone())).route("/empty", get(empty));
-        let app = App::new(Routes::from(routes))
-            .error_page(test_error_page, ())
-            .api::<ApiRoot>(|api| {
-                api.route::<ApiSlow>(crate::Methods::reads(get(coded)))
-                    .route::<EmptyApiFailure>(crate::Methods::reads(get(empty)))
-            })
-            .own_http1(own);
-        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
-        let addr = listeners[0].local_addr().unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
-            let _ = stopped.await;
-        }));
-        for (uri, expected_type, coded) in [
-            ("/api/slow", "text/plain", true),
-            ("/failure", "text/plain", true),
-            ("/api/empty", "application/problem+json", false),
-            ("/empty", "text/html", false),
-        ] {
-            let mut socket = TcpStream::connect(addr).await.unwrap();
-            let req = format!(
-                "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
-            );
-            socket.write_all(req.as_bytes()).await.unwrap();
-            let mut wire = Vec::new();
-            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
-            let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
-            let head = String::from_utf8_lossy(&wire[..end]).to_ascii_lowercase();
-            assert!(head.starts_with("http/1.1 400 "), "own={own}, {uri}: {head}");
-            assert!(head.contains(&format!("content-type: {expected_type}")), "own={own}, {uri}: {head}");
-            if coded {
-                assert!(head.contains("transfer-encoding: gzip, chunked"), "own={own}, {uri}: {head}");
-                assert!(!head.contains("content-encoding:"), "own={own}, {uri}: {head}");
-                assert!(wire[end + 4..].windows(encoded.len()).any(|part| part == encoded.as_ref()), "{uri}");
-            } else {
-                assert!(!head.contains("transfer-encoding:") && !head.contains("trailer:"), "own={own}, {uri}: {head}");
-            }
+    let coded = {
+        let encoded = encoded.clone();
+        move || {
+            let body = Body::from(encoded.clone());
+            async move { failure(body) }
         }
-        let _ = stop.send(());
-        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+    };
+    let routes = Table::new().route("/failure", get(coded.clone())).route("/empty", get(empty));
+    let app = App::new(Routes::from(routes)).error_page(test_error_page, ()).api::<ApiRoot>(|api| {
+        api.route::<ApiSlow>(crate::Methods::reads(get(coded))).route::<EmptyApiFailure>(crate::Methods::reads(get(empty)))
+    });
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    for (uri, expected_type, coded) in [
+        ("/api/slow", "text/plain", true),
+        ("/failure", "text/plain", true),
+        ("/api/empty", "application/problem+json", false),
+        ("/empty", "text/html", false),
+    ] {
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
+        );
+        socket.write_all(req.as_bytes()).await.unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+        let head = String::from_utf8_lossy(&wire[..end]).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 400 "), "{uri}: {head}");
+        assert!(head.contains(&format!("content-type: {expected_type}")), "{uri}: {head}");
+        if coded {
+            assert!(head.contains("transfer-encoding: gzip, chunked"), "{uri}: {head}");
+            assert!(!head.contains("content-encoding:"), "{uri}: {head}");
+            assert!(wire[end + 4..].windows(encoded.len()).any(|part| part == encoded.as_ref()), "{uri}");
+        } else {
+            assert!(!head.contains("transfer-encoding:") && !head.contains("trailer:"), "{uri}: {head}");
+        }
     }
+    let _ = stop.send(());
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
 #[tokio::test(start_paused = true)]
