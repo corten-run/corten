@@ -7386,6 +7386,43 @@ async fn a_kept_page_keeps_the_hash_its_policy_allows_its_style_block_by() {
 
 // ---- The whole bodies the app keeps: JSON, text and files ----
 
+#[tokio::test]
+async fn a_kept_body_reads_accept_as_the_handler_receives_it() {
+    struct Rewrite;
+    impl crate::Middleware for Rewrite {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> Response {
+            if let Some(accept) = req.headers_mut().remove("x-test-accept") {
+                req.headers_mut().insert(header::ACCEPT, accept);
+            }
+            next.run(req).await
+        }
+    }
+    for rewrite in [false, true] {
+        let runs = Runs::default();
+        let ran = runs.clone();
+        let body = move |req: Req| {
+            ran.ran();
+            async move {
+                let text = if req.mode == crate::Mode::Data { "data" } else { "page" };
+                Public::new(Duration::from_secs(60), text.repeat(256))
+            }
+        };
+        let app = App::new(Routes::from(Table::new().route("/", crate::route::get(body).0)));
+        let router = if rewrite { app.middleware(Rewrite).router() } else { app.router() };
+        for (accept, expected) in [("text/html", "page"), ("application/json", "data")] {
+            let headers = if rewrite { vec![("accept", "text/html"), ("x-test-accept", accept)] } else { vec![("accept", accept)] };
+            let (status, first, body) = fetch(&router, "GET", "/", &headers).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.as_ref(), expected.repeat(256).as_bytes());
+            assert!(!first.contains_key(header::AGE));
+            let (hit_status, mut hit, kept) = fetch(&router, "GET", "/", &headers).await;
+            assert_eq!(hit.remove(header::AGE).unwrap(), "0");
+            assert_eq!((hit_status, hit, kept), (status, first, body));
+        }
+        assert_eq!(runs.count(), 2);
+    }
+}
+
 /// Which answers may be kept as a whole body is known when the app compiles: JSON, text and a
 /// file, in a `Result` or not. A page is kept as a page, and a relay or a status is its
 /// handler's for every request.

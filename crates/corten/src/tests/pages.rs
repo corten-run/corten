@@ -1,5 +1,20 @@
 use super::*;
 
+#[tokio::test]
+async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_header() {
+    let route = get(|req: Request| async move {
+        let signal = req.extensions().get::<crate::Signal>().unwrap();
+        let mut page = crate::page::RequestPage::read(&req, true);
+        assert_eq!(req.headers()["accept-language"], "fr");
+        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, None, signal).parts();
+        assert!(!parts.headers.contains_key("accept-language"));
+        "ok"
+    });
+    let router = App::new(Routes::from(Table::new().route("/", route))).router();
+    let res = router.oneshot(Request::get("/").header("accept-language", "fr").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
 /// Every reader of the language at the error page still gets the request's: an error page of the
 /// app's that reads messages without `App::messages`, Corten's own with it, and a layout read
 /// started for Corten's own.

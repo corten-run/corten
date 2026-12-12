@@ -1,1 +1,1 @@
-- Page requests no longer copy `Accept-Language` for the built-in error page when neither locales nor layout reads can use it. [Error pages](../docs/guide/app.md#error-pages) send the same response.
+- Page requests skip copying `Accept-Language` for the built-in error page when neither locales nor layout reads can use it. A directly dispatched kept answer reuses the request's `Accept` decision. [Error pages](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#error-pages) and kept answers are unchanged.
