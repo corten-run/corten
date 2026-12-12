@@ -56,9 +56,9 @@ export async function* resetRecords(lines, expectedStep) {
     if (row[2] !== "1") {
       // Turnover counts all threads. A clock sweep that purges pages or contends
       // on a lock is extra work even if the serving thread never blocks.
-      if (row[3] === "28" || row[3] === "202") {
-        throw new Error(`body reset trace has an off-thread ${row[3] === "28" ? "madvise" : "futex"} during ${window}`);
-      }
+      // By number, or by name on an entry whose number disagrees: a result row has no name.
+      const call = row[3] === "28" || /^sys_madvise\b/.test(row[4]) ? "madvise" : row[3] === "202" || /^sys_futex\b/.test(row[4]) ? "futex" : undefined;
+      if (call) throw new Error(`body reset trace has an off-thread ${call} during ${window}`);
       continue;
     }
     const [, , , nr, body] = row;

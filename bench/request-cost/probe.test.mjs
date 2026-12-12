@@ -178,6 +178,10 @@ test("an incomplete body reset is proved by a same-socket read error after the i
     for (const name of ["madvise", "futex"]) {
       const row = rows.find(line => line.startsWith("SYSCALL[7,2]") && line.includes("sys_" + name)) ?? assert.fail(name);
       await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, row)), { message: `body reset trace has an off-thread ${name} during warmup` });
+      // The same entry with a number that disagrees with its name is still that call.
+      const renumbered = row.replace(/^(SYSCALL\[\d+,\d+\]\()\d+(\))/, "$1777$2");
+      assert.notEqual(renumbered, row);
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, renumbered)), { message: `body reset trace has an off-thread ${name} during warmup` });
     }
   });
   await t.test("identifies the unknown syscall or wrong number without publishing arguments", async () => {
