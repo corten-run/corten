@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|short-head|pages|public-page|answers|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -336,6 +336,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("pages") => App::new(pages::router()),
         Some("public-page") => App::new(public_pages::router()).kept_answers(0),
         Some("answers") => App::new(answers::router()),
+        Some("json-read") => App::new(Routes::new()).dev(false).api(json_reads::api),
         Some("response-fields") => App::new(response_fields::router()),
         Some("static") => App::new(Routes::new()).assets(Static),
         Some("screen") => App::new(screens::router()),
@@ -446,6 +447,21 @@ async fn media_stream() -> corten::Media {
 
 async fn typed_json() -> Json<i64> {
     Json(42)
+}
+
+#[corten::routes(api = Root)]
+mod json_reads {
+    #[route("/read")]
+    pub struct Root;
+
+    #[route("/read/{id}", get = crate::json_read)]
+    pub struct Read {
+        pub id: u32,
+    }
+}
+
+async fn json_read(Params(at): Params<json_reads::Read>) -> Json<u32> {
+    Json(at.id)
 }
 
 #[corten::routes]

@@ -78,6 +78,36 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     }
 }
 
+#[cfg(all(feature = "json", feature = "compress"))]
+#[tokio::test]
+async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json("data".repeat(1024)) })))
+    };
+    let native = app().build_router(true);
+    let staged = app().router();
+    for (first, second) in [("gzip", "identity"), ("identity", "gzip"), ("br;q=0.5", "gzip")] {
+        let req = || {
+            Request::builder()
+                .uri("/api/slow")
+                .header(header::HOST, "localhost")
+                .header(header::ACCEPT_ENCODING, first)
+                .header(header::ACCEPT_ENCODING, second)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = staged.clone().oneshot(req()).await.unwrap();
+        assert!(got.body().json_fields().is_none(), "{first}, {second}");
+        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_leaves_scoped_middleware_on_the_native_path() {

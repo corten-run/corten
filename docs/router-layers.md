@@ -328,9 +328,9 @@ shorter, not how much each change saved. So:
    [design Choice 76](design.md#choice-counted-or-measured)'s budget and no other case over
    it, with the binary's size and the build's time recorded beside it, and a cycle reading
    before any claim of speed. The planned JSON read is the one such shape on `main`: 11,763
-   instructions in place of 17,119 and 9 allocations in place of 14 (measured, in
-   [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request on
-   its `core` workload
+   instructions in place of 17,119 and 9 allocations in place of 14 (measured on a `Host`-only
+   GET in [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request
+   on its `core` workload
    ([#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049)).
    By the table the `unstaged` lane does not qualify, and stays as it is.
 3. A stack with middleware, error pages or a document stays one boxed stage future: its steps
@@ -428,8 +428,9 @@ Smallest first, each pull request reviewable and readable alone.
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
    1. The planned read for text and byte answers: the security and cache lines written from
-      the scope's encoded block to the wire for a request that carries only `Host`, as the
-      planned JSON read does. This is not the "compiled API header maps" variant measured at
+      the scope's encoded block to the wire for a request that carries only `Host`, the
+      planned JSON read's original case. Its current admission is in
+      [design Choice 28](design.md#choice-fixed-stages). This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
       that one cloned a compiled `HeaderMap` for every answer and then grew it to insert

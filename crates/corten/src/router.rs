@@ -930,6 +930,12 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
 pub(crate) trait Stages: Send + Sync + 'static {
     /// The request through the stages, `route` last.
     fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering;
+
+    /// Run the same stages after a planned route has already read the offer.
+    #[cfg(feature = "compress")]
+    fn run_with_coding(self: Arc<Self>, req: Request, route: &Route, _: crate::compress::Accepts) -> Answering {
+        self.run(req, route)
+    }
 }
 
 /// The finished app: its routes, Corten's own, the stages around them and the app's
@@ -1024,6 +1030,15 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
     // This method may be hot on a JSON API, so it is not marked cold.
     #[inline(never)]
     fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
+        #[cfg(feature = "compress")]
+        if req.headers().len() != 1 {
+            let coding = crate::compress::negotiate(req.headers());
+            return if !coding.any() && self.plan.accepts(&req) {
+                (self.planned)(req)
+            } else {
+                stages.clone().run_with_coding(req, &self.ordinary, coding)
+            };
+        }
         if self.plan.accepts(&req) {
             (self.planned)(req)
         } else {

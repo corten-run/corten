@@ -2600,13 +2600,37 @@ rules something out.
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
     The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
     future at startup. It needs a single API scope with no middleware or CORS, and readers that
-    are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
-    lookup establish that the request has one field, `Host`; the normal host check still applies.
-    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
-    to the writer, leaving the request's emptied header map for the next request. An explicit
-    HEAD handler is classified separately. No second path match or author option.
-    The public service, an outer layer, an access log, page tags, compression offers and error
-    responses never receive deferred fields.
+    are all Corten's `Params` (or none). On HTTP/1.1 the request must pass the ordinary host
+    check with `Host` present. Each additional field is on a closed list: `User-Agent`,
+    `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, `Sec-Fetch-Dest`,
+    `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`, `Sec-CH-UA`, `Sec-CH-UA-Mobile`,
+    `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Accept` of `*/*` or `application/json`,
+    `Connection` of `keep-alive` or a single `Connection: close`, or `Accept-Encoding` of
+    `identity`. Every occurrence must pass. The API does not choose a page mode, language, or
+    kept answer, it has no allowed origins, the same-origin check is for writes, and nothing
+    reads the request's cache directives or client hints here. Only `ClientIp` reads
+    `X-Forwarded-For`, and the handler cannot take it. The native parser has already decided
+    persistence and framing, and the planned writer honors its decision to close.
+    Credentials, `Origin`, validators, ranges, framing fields, upgrades, all other encoding
+    offers, and unknown fields go through the ordinary stages.
+
+    The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
+    the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
+    `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
+    staged because the plan is for ordinary HTTP/1.1 reads. A proxy that passes the browser's
+    or Node `fetch`'s default coding offer leaves the read staged for encoding negotiation;
+    one that adds `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded` also leaves it staged
+    because those names are not on the closed list. `Host`, not a forwarding field, still
+    determines whether Corten serves the request.
+
+    With compression enabled, a multi-field candidate reads the ordinary encoding offer before
+    checking the other admission rules. A supported coding goes straight to the ordinary stages
+    with the result of that read, not through a second lookup. An offer with no supported coding
+    is still held to the exact `identity` rule. The JSON body carries the scope's compiled type,
+    security, cache and compression `Vary` fields to the writer, leaving the request's emptied
+    header map for the next request. An explicit HEAD handler is classified separately. No
+    second path match or author option. The public service, an outer layer, an access log, page
+    tags, and error responses never receive deferred fields.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
@@ -3113,9 +3137,26 @@ rules something out.
     types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
-    JSON answer. Both depths took 9 allocations instead of 14. Callgrind, one kept connection,
+    JSON answer to an HTTP/1.1 GET carrying only `Host: localhost`. Both depths took 9 allocations
+    instead of 14. Callgrind, one kept connection,
     two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
     replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
+    measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind, release,
+    `9564eb69cf` against `9775f49abe`, three windows of 1,000 requests per build and head,
+    one kept native HTTP/1.1 connection at depth one, medians below. The probe serves `/read/7`,
+    `Params` in and `Json<u32>` out. The six replies matched after masking `Date` and `ETag`.
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,233 instead of 16,077
+    instructions. The Firefox `read()` head with its encoding offer replaced by `identity`
+    took 17,639 instead of 22,183. Both took 7 allocations instead of 12. The `Host`-only
+    control, planned in both builds, took 9,686 instead of 9,684 and 7 allocations in both.
+    Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent coding
+    offers and stayed staged, taking 19,147 instead of 19,103, 22,069 instead of 22,025, and
+    22,064 instead of 22,021, respectively, with 12 allocations in both builds. A separate
+    field scan before ordinary negotiation previously added 135 instructions on the Node
+    head in the paired repeat at `39d537ae72`, over the +0.5% budget. Giving the staged path
+    the already read offer brought that to 44 instructions (+0.23%). The probe's ordinary
+    stage box and the one given that offer each allocate 2,472 bytes, the same as base.
+    These are instruction counts on those heads, not a latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -3391,7 +3432,8 @@ rules something out.
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
     Corten's own failure), another reader enters the fixed JSON response path, its scope's
-    lines change, or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    lines change, an admitted field starts to affect a stage, or a different answer class wins a
+    byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -3469,13 +3511,17 @@ rules something out.
     the full stages now keep the same mark and the parity test compares it, not just the
     headers. The separate early refusal test checks the error page's caller read, including
     controls without a read and without an HTML page;
+    2026-12-11, the six client-head Request Cost rows at `9564eb69cf` against `9775f49abe`,
+    the native wire tests for admission and failures with the new fields (only `Date` masked),
+    and, at `2ed9208659`, the staged compressed response's headers and body bytes with
+    repeated offers in both orders;
     2026-12-10, historical Request Cost counts at `a4c3ff385c` against
     `257184eca7` (no instruction row over budget). At `1660a54193`, the parameter rejection,
     timeout and panic replies matched the ordinary stages on the wire, including field order,
     except for `Date`. The final code at `6913d53a88` in the head of
     [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits)
     also requires the declared answer to equal the concrete handler's output before it can select
-    these stages. Offered encodings still use ordinary negotiation. A planned read's failure
+    these stages. At that head every encoding field declined admission. A planned read's failure
     takes compression's final header checks, not a proof about the successful body;
     2026-12-09, buffered compression using scope defaults: the Request Cost counts at
     `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
@@ -12340,9 +12386,10 @@ rules something out.
     or tests of the reference, not runtime choices. The alternate writer for a planned JSON
     read emits the fixed fields with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
-    `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
-    against hyper's ordinary service and counts both native writes. Separate wire tests compare
-    refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
+    `json` feature the HTTP/1.1 differential compares a planned GET and HEAD with only `Host`
+    on one connection against hyper's ordinary service and counts both native writes. Separate
+    wire tests compare admitted and refused heads ([Choice 28](#choice-fixed-stages)), failures,
+    mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
 
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces

@@ -3754,14 +3754,55 @@ impl JsonRead {
         Some(Arc::new(Self { fields, host: layer.policy.host_check(), bounds: layer.bounds, scope: scope.clone(), failure }))
     }
 
+    #[inline]
     pub(crate) fn accepts(&self, req: &Request) -> bool {
-        // The parser already counted fields in HeaderMap::append. One entry, the Host, excludes
-        // credentials, encoding offers, framing and upgrades without scanning any header list.
-        matches!(*req.method(), http::Method::GET | http::Method::HEAD)
-            && req.version() == http::Version::HTTP_11
-            && req.headers().len() == 1
-            && req.headers().contains_key(header::HOST)
+        if !matches!(*req.method(), http::Method::GET | http::Method::HEAD) || req.version() != http::Version::HTTP_11 {
+            return false;
+        }
+        let headers = req.headers();
+        (headers.len() == 1 || Self::accepts_fields(headers))
+            // The ordinary host check also rejects repeated Host lines.
+            && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
+    }
+
+    #[inline(never)]
+    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+        // An API does not negotiate a page mode or locale, revalidate a page, or apply
+        // the write's Fetch Metadata check here. Only ClientIp reads X-Forwarded-For,
+        // and a URL-only handler cannot take it. The native parser handles persistence
+        // and framing before dispatch; the planned writer honors its close decision.
+        // HeaderName classifies standard names already and lowercases the rest.
+        // Inspect a value only where it matters, including on repeated lines.
+        headers.iter().all(|(name, value)| match *name {
+            header::ACCEPT_ENCODING => value.as_bytes() == b"identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"),
+            header::ACCEPT => value.as_bytes() == b"*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"),
+            header::CONNECTION => {
+                // A lone close token, not a list spread over more than one line.
+                let value = value.as_bytes();
+                value == b"keep-alive"
+                    || value.eq_ignore_ascii_case(b"keep-alive")
+                    || (value.eq_ignore_ascii_case(b"close") && headers.get_all(header::CONNECTION).iter().nth(1).is_none())
+            }
+            header::HOST
+            | header::USER_AGENT
+            | header::ACCEPT_LANGUAGE
+            | header::CACHE_CONTROL
+            | header::PRAGMA
+            | header::REFERER => true,
+            _ => matches!(
+                name.as_str().as_bytes(),
+                b"priority"
+                    | b"sec-fetch-dest"
+                    | b"sec-fetch-mode"
+                    | b"sec-fetch-site"
+                    | b"sec-fetch-user"
+                    | b"sec-ch-ua"
+                    | b"sec-ch-ua-mobile"
+                    | b"sec-ch-ua-platform"
+                    | b"x-forwarded-for"
+            ),
+        })
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(
@@ -3832,13 +3873,37 @@ const _: fn() = || {
 /// every request (`Next`) on top of the future.
 impl<S: Steps> crate::router::Stages for At<S> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        #[cfg(feature = "compress")]
+        return self.answer(req, route, crate::compress::negotiate);
+        #[cfg(not(feature = "compress"))]
+        self.answer(req, route)
+    }
+
+    #[cfg(feature = "compress")]
+    fn run_with_coding(
+        self: Arc<Self>,
+        req: Request,
+        route: &Route,
+        coding: crate::compress::Accepts,
+    ) -> crate::router::Answering {
+        self.answer(req, route, move |_| coding)
+    }
+}
+
+impl<S: Steps> At<S> {
+    fn answer(
+        self: Arc<Self>,
+        req: Request,
+        route: &Route,
+        #[cfg(feature = "compress")] offer: impl FnOnce(&http::HeaderMap) -> crate::compress::Accepts + Send + 'static,
+    ) -> crate::router::Answering {
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
         let mut held = Some(req);
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
-            let coding = crate::compress::negotiate(pending.get().headers());
+            let coding = offer(pending.get().headers());
             #[cfg(feature = "compress")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]

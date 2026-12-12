@@ -104,9 +104,9 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
     use crate::h1::head::PLANNED_WRITES;
     let before = PLANNED_WRITES.get();
     let got = planned.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3);
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
     let expected = eager.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3, "the layer saw ordinary headers on all four");
+    assert_eq!(PLANNED_WRITES.get() - before, 4, "the layer saw ordinary headers on all four");
     assert_eq!(statuses(&got), [200; 4]);
     assert_eq!(got.matches("content-length: 2\r\n").count(), 4);
     assert_eq!(got.matches("\r\n\r\n42").count(), 3);
@@ -222,7 +222,61 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let many = format!("Host: localhost\r\n{}", (0..64).map(|i| format!("X-Test-{i}: v\r\n")).collect::<String>());
     let host = "Host: localhost\r\n";
     let get = "GET /api/slow HTTP/1.1";
-    for (label, line, fields, body, planned) in [
+    let curl = "User-Agent: curl/8.23.0\r\nAccept: */*\r\n";
+    let runtime_read = "User-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
+    let admitted = [
+        "User-Agent: curl/8.23.0\r\n",
+        "Accept: */*\r\n",
+        "Accept: Application/JSON\r\n",
+        "Accept: */*\r\nAccept: application/json\r\n",
+        "Accept-Language: en-US,fr;q=0.5\r\n",
+        "Accept-Encoding: Identity\r\n",
+        "Connection: Keep-Alive\r\n",
+        "Connection: close\r\n",
+        "Connection: Close\r\n",
+        "X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n",
+        "Cache-Control: no-cache, no-transform\r\n",
+        "Pragma: no-cache\r\n",
+        "Referer: https://elsewhere.test/\r\n",
+        "Priority: u=4\r\n",
+        "Sec-Fetch-Dest: empty\r\n",
+        "Sec-Fetch-Mode: cors\r\n",
+        "Sec-Fetch-Site: cross-site\r\n",
+        "Sec-Fetch-User: ?1\r\n",
+        "Sec-CH-UA: \"Chromium\";v=\"159\"\r\n",
+        "Sec-CH-UA-Mobile: ?0\r\n",
+        "Sec-CH-UA-Platform: \"Windows\"\r\n",
+        curl,
+        runtime_read,
+    ];
+    let staged = [
+        "Cookie: session=test\r\n",
+        "Authorization: Bearer test\r\n",
+        "Origin: https://elsewhere.test\r\n",
+        "If-Match: *\r\n",
+        "If-None-Match: *\r\n",
+        "If-Modified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
+        "If-Unmodified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
+        "If-Range: \"test\"\r\n",
+        "Range: bytes=0-0\r\n",
+        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
+        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
+        "Accept-Encoding: identity, gzip\r\n",
+        "Accept-Encoding: gzip;q=0\r\n",
+        "Accept: text/html\r\n",
+        "Accept: */*\r\nAccept: application/json;q=0\r\n",
+        "Connection: keep-alive, X-Marker\r\n",
+        "Connection: keep-alive\r\nConnection: close\r\n",
+        "Connection: close, keep-alive\r\n",
+        "X-Forwarded-Proto: https\r\n",
+        "X-Forwarded-Host: localhost\r\n",
+        "Forwarded: for=192.0.2.7\r\n",
+        "Trailer: X-Final\r\n",
+        "Corten: patch\r\n",
+        "X-Unknown: test\r\n",
+        "Sec-Fetch-Other: test\r\n",
+    ];
+    let usual = [
         ("admitted GET", get, host, "", 1),
         ("admitted HEAD", "HEAD /api/slow HTTP/1.1", host, "", 1),
         ("older version", "GET /api/slow HTTP/1.0", host, "", 0),
@@ -238,8 +292,14 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("chunked", get, "Host: localhost\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n", 0),
         ("expect", get, "Host: localhost\r\nExpect: 100-continue\r\n", "", 0),
         ("upgrade", get, "Host: localhost\r\nConnection: upgrade\r\nUpgrade: example\r\n", "", 0),
-        ("many fields", get, &many, "", 0),
-    ] {
+        ("many fields", get, many.as_str(), "", 0),
+    ];
+    let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
+    let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
+    let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
+    let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
+    let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
+    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]) {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
@@ -269,15 +329,17 @@ async fn planned_json_failure_bytes_match_the_layered_service() {
         true,
     )
     .await;
-    for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
-        // Close on the second request, leaving the first eligible even when the handler waits.
-        let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        let before = PLANNED_WRITES.get();
-        let got = native.closed(&req).await;
-        let expected = eager.closed(&req).await;
-        assert_eq!(statuses(&got), [status, 200], "{id}");
-        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200));
-        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}");
+    for fields in ["", "Accept: application/json\r\nAccept-Encoding: identity\r\nAccept-Language: fr\r\n"] {
+        for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
+            // Close on the second request, leaving the first eligible even when the handler waits.
+            let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let before = PLANNED_WRITES.get();
+            let got = native.closed(&req).await;
+            let expected = eager.closed(&req).await;
+            assert_eq!(statuses(&got), [status, 200], "{id}: {fields:?}");
+            assert_eq!(PLANNED_WRITES.get() - before, 1 + usize::from(status == 200), "{id}: {fields:?}");
+            assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}: {fields:?}");
+        }
     }
     native.stop().await;
     eager.stop().await;
