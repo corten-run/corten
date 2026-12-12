@@ -71,7 +71,9 @@ counts its own polls that return pending after at least one deadline made its ow
 poll. On the second such poll it makes a timer, if its runtime has a time driver. On its first
 wait, a deadline borrows the connection's timer if it is there to take in that poll; otherwise
 it tries to make one on the runtime it is polled on, as every deadline did. One that borrows
-it sets it again and, as a rule, leaves it set. A connection with only one such poll keeps no
+it leaves it set when it fires no later than the deadline, and sets it otherwise; when it fires
+before the deadline of the request that has it, it is set again, to that deadline. As a rule
+the timer is left set. A connection with only one such poll keeps no
 timer. A deadline fires when it did. What an app can see of the kept timer (the counts of
 requests below are those of the workloads measured, where each request that waited was one
 such poll; they are not the rule):
@@ -84,9 +86,10 @@ such poll; they are not the rule):
   8,471 with it, so a connection may hold less than 128 more, or nothing more
   ([design.md, Choice 77](../design.md#choice-deadline-timer), cost 3). A connection that sits
   idle after its third request that waited, or a later one, is woken once, for nothing, when
-  the time the last such request's deadline was set for comes.
+  the time its timer was last set for comes, no later than the last such request's deadline.
 - While any connection's timer is set (from that connection's third request that waited until
-  the time its last such request's deadline was set for, 30 seconds after it by default), the
+  the time it was last set for, no later than its last such request's deadline, 30 seconds after
+  it by default), the
   runtime that serves it works out a timeout each time the runtime's driver parks (the wait
   for the next event, which one thread of the runtime makes when it has no work left): about
   190 instructions each time, whichever connection is served next. A server whose driver

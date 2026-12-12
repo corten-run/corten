@@ -12060,8 +12060,9 @@ rules something out.
     connection's timer leaves it set when it fires no later than the deadline's own time, and
     otherwise sets it to that time (`Sleep::reset`); a fire before the deadline's own time sets
     it again, to that time, so a connection whose requests follow one another resets it about
-    once a deadline's length rather than once a request (2026-12-12: about 100 fewer
-    instructions a request in a local measurement, this Choice's figures above not rerun). A
+    once a deadline's length rather than once a request (2026-12-12: 90 to 160 fewer user
+    instructions a request, 0.8 to 1.4%, measured with `perf stat` on one machine for a handler
+    that sleeps 10 ms over 1,000 keep-alive connections; this Choice's figures above not rerun). A
     deadline polled again by the waker it registered, while the timer has not fired, does not
     register again. When that deadline is
     dropped, it returns the timer if its own connection is the one being polled and the
