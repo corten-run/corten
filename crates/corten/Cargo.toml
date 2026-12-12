@@ -78,7 +78,7 @@ corten-feed = { workspace = true, optional = true }
 brotli = { version = "9", optional = true }
 flate2 = { version = "1", optional = true }
 # gzip for a body compressed per request: smaller and cheaper than flate2's deflate and brotli
-# at level 1 (docs/design.md, Choice 82). Its -sys crate compiles libdeflate's C.
+# at level 1 (docs/design.md#choice-request-gzip-first). Its -sys crate compiles libdeflate's C.
 libdeflater = { version = "1", optional = true }
 zstd = { version = "0.14", default-features = false, optional = true }
 # The tz database, bundled so an image without /usr/share/zoneinfo has it too.

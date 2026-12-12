@@ -9,7 +9,7 @@
 //! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes, and libdeflate's gzip 1 is both
 //! smaller and cheaper than brotli 1 (2,220 bytes in 11.3 µs against 2,373 in 19.5 on a 9,793-byte
 //! item page, one thread's CPU time), so a client that offers both at the same weight gets gzip
-//! (`docs/design.md`, Choice 82).
+//! (`docs/design.md#choice-request-gzip-first`).
 //! brotli's other fast levels cost
 //! more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds
 //! 745,000 for 2,492. The runtime and [`crate::assets`] files never change, so they are compressed
@@ -1920,7 +1920,8 @@ mod tests {
         };
         assert_eq!(at("gzip, deflate, br, zstd"), (Some(Coding::Zstd), Some(Coding::Brotli)));
         // Per request gzip 1 is smaller and cheaper than brotli 1, so it takes a tie, wherever
-        // the client lists it; a stored form is brotli 11 or 9 (Choice 82).
+        // the client lists it; a stored form is brotli 11 or 9
+        // (docs/design.md#choice-request-gzip-first).
         assert_eq!(at("gzip, deflate, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
         assert_eq!(at("gzip, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
         assert_eq!(at("br,gzip"), (Some(Coding::Gzip), Some(Coding::Brotli)), "as CloudFront sends it");
