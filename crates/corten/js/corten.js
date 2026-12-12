@@ -220,6 +220,7 @@ const nodeNameOf = getter(Node.prototype, "nodeName");
 const baseURIOf = getter(Node.prototype, "baseURI");
 const textOf = getter(Node.prototype, "textContent");
 const localNameOf = getter(elementOwn, "localName");
+const namespaceOf = getter(elementOwn, "namespaceURI");
 const outerOf = getter(elementOwn, "outerHTML");
 /** @param {Element} el @param {string} name */
 const attrOf = (el, name) => elementOwn.getAttribute.call(el, name);
@@ -1711,20 +1712,30 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
 
 /** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
 const NAV = "a[href][data-nav]";
-// A value selector can read the wrong attribute when two namespaces use the same local name.
-const MARKED_NAV = `${NAV}[aria-current]`;
 const ARIA_CURRENT = "aria-current";
 const PAGE_MARK = ' aria-current="page"';
 const HTML_NS = "http://www.w3.org/1999/xhtml";
-// The serializer can omit descendants of these elements, even when a patch inserted them.
-const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,track,wbr";
+
+/** An attribute on this node appears in root's outerHTML only if all its parents up to and
+ * including root serialize their children. Ancestors outside root do not matter.
+ * @param {Element} node @param {Element} root */
+function serializedIn(node, root) {
+  while (node !== root) {
+    node = /** @type {Element} */ (parentElementOf(node));
+    if (/^(template|area|base|basefont|bgsound|br|col|embed|frame|hr|img|input|keygen|link|meta|param|source|track|wbr)$/i.test(localNameOf(node))) return false;
+  }
+  return true;
+}
 
 /** @param {string | null} ns */
 const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
 
 /** @param {Element} link */
-const navPageMark = (link) => navNamespace(link.namespaceURI) &&
-  elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT) === "page";
+const currentOf = (link) => elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
+/** @param {Element} node */
+const managedNav = (node) => matchesOf(node, NAV) && navNamespace(namespaceOf(node));
+/** @param {Element} el */
+const markedNodes = (el) => [el, ...elementOwn.querySelectorAll.call(el, "[aria-current]")];
 
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
@@ -1739,40 +1750,33 @@ let comparisonDocument;
 /**
  * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
  * the anchor's namespace, not to what its serialized label or another attribute happens to say.
- * When every occurrence in the serialization belongs to an enrolled link, remove them together.
- * Otherwise use an inert copy rather than removing and restoring attributes on the page.
+ * Match occurrences to real attributes in serialization order. When text or a hidden child
+ * prevents that proof, use an inert copy rather than removing and restoring attributes on the page.
  * @param {Element} el
  */
 function withoutNavMark(el) {
   const html = outerOf(el);
-  const first = html.indexOf(PAGE_MARK);
-  if (first < 0 || !html.includes(' data-nav="')) return html;
-  if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
-    const link = queryOne(el, MARKED_NAV) ?? (matchesOf(el, MARKED_NAV) ? el : null);
-    if (!link) return html;
-    // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
-    if (navPageMark(link) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
-      return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
-    }
+  if (html.indexOf(PAGE_MARK) < 0 || !html.includes(' data-nav="')) return html;
+  const pieces = html.split(PAGE_MARK);
+  // For one occurrence, try just one element. A value selector alone does not prove
+  // the namespace of the attribute, so check it even on that path.
+  const nodes = pieces.length === 2 ? [elementOwn.querySelector.call(el, '[aria-current="page"]') ?? el] : markedNodes(el);
+  // Each visible, unnamespaced page mark contributes one occurrence, in preorder.
+  // Only when that accounts for all of them do we know which substrings to keep.
+  let i = 0;
+  for (const node of nodes) {
+    if (currentOf(node) !== "page") continue;
+    if (++i >= pieces.length || !serializedIn(node, el)) return withoutAmbiguousNavMark(el);
+    if (!managedNav(node)) pieces[i] = PAGE_MARK + pieces[i];
   }
-  // Each serialized enrolled link contributes one occurrence. More occurrences than links
-  // mean there is a mark or text to keep, and the string alone cannot say which.
-  const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
-  let next = matchesOf(el, MARKED_NAV) && navPageMark(el) ? advance(first) : first;
-  for (const link of queryAll(el, MARKED_NAV)) {
-    if (!navPageMark(link)) continue;
-    if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
-    next = advance(next);
-  }
-  return next < 0 ? html.replaceAll(PAGE_MARK, "") : next === first ? html : withoutAmbiguousNavMark(el);
+  return i === pieces.length - 1 ? pieces.join("") : withoutAmbiguousNavMark(el);
 }
 
 /** @param {Element} el */
 function withoutAmbiguousNavMark(el) {
   // A form named "implementation" can shadow the live document's getter.
   const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
-  if (matchesOf(copy, MARKED_NAV) && navPageMark(copy)) elementOwn.removeAttributeNS.call(copy, null, ARIA_CURRENT);
-  for (const link of queryAll(copy, MARKED_NAV)) if (navPageMark(link)) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
+  for (const node of markedNodes(copy)) if (managedNav(node) && currentOf(node) === "page") elementOwn.removeAttributeNS.call(node, null, ARIA_CURRENT);
   return outerOf(copy);
 }
 /**
@@ -2306,7 +2310,7 @@ function markCurrent(kept = []) {
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
-    const ns = link.namespaceURI;
+    const ns = namespaceOf(link);
     if (!navNamespace(ns)) continue;
     const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
@@ -2337,7 +2341,7 @@ function markCurrent(kept = []) {
   const made = [];
   for (const [link, group, rank, order] of links) {
     const best = winners.get(group);
-    const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
+    const current = currentOf(link);
     if (rank >= 0 && best && (best[1] === null ? navRankDepth(rank) === navRankDepth(best[0]) : rank === best[0] && order === best[1])) {
       if (current !== "page") {
         elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
