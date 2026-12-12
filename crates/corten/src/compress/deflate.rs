@@ -330,8 +330,8 @@ impl Gzip {
         }
         dynamic += self.codes.litlen_lens[END_OF_BLOCK] as u32;
         fixed += 7;
-        for slot in 0..LENGTH_EXTRA.len() {
-            let (sym, extra) = (FIRST_LEN_SYM + slot, LENGTH_EXTRA[slot] as u32);
+        for (slot, &extra) in LENGTH_EXTRA.iter().enumerate() {
+            let (sym, extra) = (FIRST_LEN_SYM + slot, extra as u32);
             dynamic += litlen[sym] * (extra + self.codes.litlen_lens[sym] as u32);
             fixed += litlen[sym] * (extra + self.fixed.litlen_lens[sym] as u32);
         }
@@ -515,9 +515,8 @@ fn extend(data: &[u8], at: usize, from: usize, len: usize, max_len: usize) -> us
     // Both runs checked once here, so the loops below index without checks.
     let (ahead, behind) = (&data[at + len..at + max_len], &data[from + len..from + max_len]);
     let mut same = 0;
-    for (a, b) in ahead.chunks_exact(8).zip(behind.chunks_exact(8)) {
-        let diff =
-            u64::from_le_bytes(a.try_into().expect("eight bytes")) ^ u64::from_le_bytes(b.try_into().expect("eight bytes"));
+    for (a, b) in ahead.as_chunks::<8>().0.iter().zip(behind.as_chunks::<8>().0) {
+        let diff = u64::from_le_bytes(*a) ^ u64::from_le_bytes(*b);
         if diff != 0 {
             return len + same + (diff.trailing_zeros() >> 3) as usize;
         }
