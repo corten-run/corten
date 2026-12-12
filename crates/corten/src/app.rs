@@ -4112,6 +4112,7 @@ impl<S: Steps> Layer<S> {
             credentials.personal(|| headers.contains_key(header::AUTHORIZATION))
         };
         let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
+        let tag_kept = self.shared.kept.is_some() && !own && mount.is_none() && *req.method() == Method::GET;
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
         #[cfg(feature = "compress")]
@@ -4229,6 +4230,9 @@ impl<S: Steps> Layer<S> {
         let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
         if !nonced {
+            // A HEAD needs a validator so it cannot freshen a stale same-length GET (RFC 9111
+            // 4.3.5). Give a kept GET the same validator, even without a coding offer.
+            let has = has.or_else(|| (tag_kept && crate::kept::Kept::typed(res.extensions()).is_some()).then(Vec::new));
             if let Some(has) = has {
                 #[cfg(feature = "compress")]
                 {

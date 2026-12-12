@@ -255,6 +255,11 @@ impl<const TELL: bool> Endpoint for Keeping<TELL> {
             }
             return Box::pin(std::future::ready(kept));
         }
+        // The handler and layout can answer HEAD differently. A miss neither admits that
+        // answer for a GET nor leaves a full-store mark or a body-route miss.
+        if *req.method() == Method::HEAD {
+            return self.inner.call(req);
+        }
         // In a full store a URL not asked for before is the handler's as any other request.
         let Some(missed) = asked.missed(&req, self.unkept.clone()) else { return self.inner.call(req) };
         let here = req.extensions().get::<crate::layout::StartHere>().cloned();
@@ -1192,7 +1197,16 @@ impl Dispatch {
         let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
-                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params);
+                let head = if *req.method() != Method::HEAD {
+                    HeadRoute::NotHead
+                } else if entry.slots[HEAD].is_some() {
+                    HeadRoute::Explicit
+                } else {
+                    // An implicit HEAD reaches the GET slot or the same any handler as GET.
+                    // A refusal has no Keeping endpoint.
+                    HeadRoute::OfGet
+                };
+                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
                 // A segment without the text the route writes after its parameter is not the
                 // route's, whatever the method; no other route answers it either.
                 let route = match entry.written {
@@ -1470,6 +1484,14 @@ pub struct MatchedPath {
     params: Ranges,
     /// The path matched, kept (a count on the request's own bytes, not a copy).
     path: PathAndQuery,
+    head: HeadRoute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadRoute {
+    NotHead,
+    Explicit,
+    OfGet,
 }
 
 #[derive(Clone, Debug)]
@@ -1489,6 +1511,12 @@ impl MatchedPath {
         &self.path
     }
 
+    /// Use the dispatch decision as well as the method after middleware. An explicit HEAD
+    /// or a rewritten HEAD must not read or replace the GET handler's answer.
+    pub(crate) fn keeps_method(&self, head: bool) -> bool {
+        self.head == if head { HeadRoute::OfGet } else { HeadRoute::NotHead }
+    }
+
     /// Borrow two matched parameters only when neither needs percent decoding.
     #[inline]
     pub(crate) fn unescaped_pair(&self) -> Option<(&str, &str)> {
@@ -1499,7 +1527,7 @@ impl MatchedPath {
     }
 
     #[inline]
-    fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>) -> Self {
+    fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>, head: HeadRoute) -> Self {
         let path = uri.path();
         let base = path.as_ptr() as usize;
         let at = |value: &str| {
@@ -1517,7 +1545,7 @@ impl MatchedPath {
         };
         // A URI with no path (`*`, an authority) matches no route, so it never has parameters.
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
-        MatchedPath { route: route.clone(), params, path }
+        MatchedPath { route: route.clone(), params, path, head }
     }
 
     fn ranges(&self) -> &[(u32, u32)] {

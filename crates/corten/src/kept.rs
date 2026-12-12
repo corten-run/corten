@@ -5,6 +5,8 @@
 //! whole document its handler made for a `GET` that tells nothing about who is asking, and for
 //! that lifetime (`s-maxage` where the answer has one, else `max-age`, RFC 9111 section 4.2.1)
 //! gives it to the next such request in the handler's place, with an `Age`.
+//! A HEAD dispatched to the GET handler may read that entry, but on a miss it neither keeps
+//! the answer nor records demand for the URL.
 //!
 //! While the store has room every such answer is kept. Once it is full, keeping an answer may
 //! drop another page, so an answer is kept then only when its URL was asked for before, as far
@@ -1201,7 +1203,7 @@ impl Answers {
     }
 }
 
-/// A request a kept answer can stand for: a `GET` that shows nothing about who is asking, for
+/// A request a kept answer can stand for: a `GET` (or a `HEAD` using its handler) that shows nothing about who is asking, for
 /// the whole document where the route answers a page, read as the handler would see it (after
 /// the app's middleware).
 pub(crate) struct Asked<'a> {
@@ -1298,9 +1300,11 @@ impl<'a> Asked<'a> {
     /// code `of` always was.
     #[inline(always)]
     pub(crate) fn checked<const TELL: bool>(req: &'a Request, shape: Shape, data: Option<bool>) -> Result<Self, Option<Verdict>> {
-        if *req.method() != http::Method::GET {
-            return Err(None);
-        }
+        let head = match *req.method() {
+            http::Method::GET => false,
+            http::Method::HEAD if !TELL => true,
+            _ => return Err(None),
+        };
         let signal = req.extensions().get::<crate::Signal>().ok_or(None)?;
         let answers = signal.shared().and_then(|shared| shared.kept.as_ref());
         // An app that keeps no answers asks nothing more. Under `corten dev` that is said, below,
@@ -1330,9 +1334,12 @@ impl<'a> Asked<'a> {
         // The URL the router matched: a route's parameters are read from the path as it was then
         // ([`crate::router::MatchedPath`]), so after a middleware changed the URI, the one the
         // handler sees no longer names the page it makes.
-        let matched = req.extensions().get::<crate::router::MatchedPath>();
-        if matched.is_none_or(|matched| matched.matched() != at) {
-            return Err(if TELL && matched.is_some() { Some(Verdict::Rewritten) } else { None });
+        let matched = req.extensions().get::<crate::router::MatchedPath>().ok_or(None)?;
+        if !matched.keeps_method(head) {
+            return Err(None);
+        }
+        if matched.matched() != at {
+            return Err(if TELL { Some(Verdict::Rewritten) } else { None });
         }
         let hash = answers.0.keys.hash_one(at.as_str());
         Ok(Asked { answers, signal, at, hash, host, language, data })

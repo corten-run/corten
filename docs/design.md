@@ -8945,6 +8945,18 @@ rules something out.
     marks a page is known to carry: one added later that this code does not know is not
     replayed by mistake, the page is simply not kept.
 
+    An eligible `HEAD` dispatched to the route's `GET` handler can read that same entry
+    ([#1797 A `HEAD` for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797)).
+    The matched route records the selection before middleware; an explicit `HEAD` or a method
+    rewritten to or from `HEAD` does not use the entry. A hit goes through the ordinary
+    validator and coding stages before the router drops the content, so the length is that of
+    the negotiated `GET` representation (RFC 9110 section 9.3.2). A kept hit sends an otherwise
+    eligible validator on both methods, even without a coding offer, rather than dropping the
+    `HEAD` validator and risking freshening a stale same-length copy (RFC 9111 section 4.3.5).
+    On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
+    read the method and the layout does not start its reads). The miss never inserts an entry,
+    trains the full store's URL marks, or advances a body route's run of misses.
+
     While the store has room every such answer is kept, the first time it is made. Once it is
     full (the bytes kept within an eighth of the bound, which is the largest answer that is
     kept), keeping an answer may drop another page, and an answer is kept then only when its
@@ -9016,8 +9028,8 @@ rules something out.
     request than one made each time, a CSV in a build without `compress` 8.1% fewer and a
     PNG of 1 MiB 47.7% fewer; one of 1,024 bytes, the least kept, took the same (below).
     Once kept, a body is given to a request that accepts
-    no coding too, which gets no tag and so saves nothing by it where its handler makes
-    nothing: that request pays for asking the store. In a build with `compress` that was 1.3%
+    no coding too. In the measurements below that request got no tag, so it saved nothing
+    by the tag where its handler made nothing and paid for asking the store. In a build with `compress` that was 1.3%
     more cycles for a PNG of 8,000 bytes (1.2% fewer to 4.0% more) and 3.0% more for one of
     1,024 (0.3% fewer to 7.8% more), the means and ranges of five builds of the same code each
     run on two CPUs, the second at the 3% set for it and over it by 0.02 of a point (below). A body's size is known only once it is made, so a route whose bodies are
@@ -13770,11 +13782,12 @@ by design; where it is known, a limit says what would lift it or why it is so.
     a restart, or behind a load balancer that sends a client to another instance, the page is sent
     whole, as it was before pages had tags. WebKit 27.2 sends no `If-None-Match` on a reload or a
     `fetch` (probed), so the runtime's navigations there always get the whole page. A `GET` that
-    does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag:
+    does not explicitly accept a non-identity coding and sends no `If-None-Match` gets no tag
+    unless it is given a kept answer ([Choice 70](#choice-kept-pages)):
     for a client like `curl` or a benchmark, the hash would cost about a third of the render for
-    nothing. A CDN that fetches pages without asking for a coding gets no tag to revalidate them.
+    nothing. A CDN that fetches pages without asking for a coding gets no tag from a fresh render.
     What counts is the header as it reaches the app: behind a proxy that takes `Accept-Encoding`
-    off, a browser that holds no tag is never sent one (one that still holds a tag names it, and
+    off, a browser that holds no tag gets one only on a kept hit (one that still holds a tag names it, and
     is answered when the proxy passes `If-None-Match` on too;
     [deploying](guide/deploy.md#response-compression)).
     With `compress`, only explicitly named codings Corten can send count.
