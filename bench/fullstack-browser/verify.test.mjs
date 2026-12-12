@@ -751,11 +751,11 @@ test("Corten action replay accounts for exact live history and a released hover 
   const urlSha256 = sha256("http://127.0.0.1/runtime.js");
   const binding = { realm: "realm", context: 1, uniqueId: "native-context", frame: "frame", loader: "loader" };
   const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
-  const fixed = Object.entries({ window: [40701, 46297, 46327], navigation: [35335, 39087],
-    document: [2162, 2796, 27131, 33367, 33465, 33526, 39252, 39252], "document-element": [13645] })
+  const fixed = Object.entries({ window: [40970, 46566, 46596], navigation: [35604, 39356],
+    document: [2162, 2796, 27400, 33636, 33734, 33795, 39521, 39521], "document-element": [13914] })
     .flatMap(([type, columns], target) => columns.map((column) => [type === "document-element" ? "subscriptions" : "listeners", 0, target + 1, type, 1, column]))
     .map(([kind, , ...fields], index) => [kind, index + 1, ...fields]);
-  const history = ["listeners", 15, 5, "history-entry", 1, rememberDispose + 1], hover = ["timers", 16, 6, "one-shot-clock", 1, 33422];
+  const history = ["listeners", 15, 5, "history-entry", 1, rememberDispose + 1], hover = ["timers", 16, 6, "one-shot-clock", 1, 33691];
   const make = (id, scope, at, dynamic) => {
     const registrations = [...fixed, ...dynamic];
     const snapshot = { realm: binding.realm, observer: id, scope, at, document: { path }, scriptExecutionEnabled: true, unsupported: [],
