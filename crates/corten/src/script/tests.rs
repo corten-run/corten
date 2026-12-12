@@ -559,12 +559,12 @@ mod handler_roots {
     #[component]
     fn Attribute() -> impl Render {
         let scope = "value";
-        html! { <div data-on:x-y={scope}></div> }
+        html! { <div data-on:x-y={scope} data-on:1={scope}></div> }
     }
 
     #[test]
     fn an_attribute_suffix_is_not_a_handler() {
-        assert_eq!(Attribute {}.to_html(), r#"<div data-on:x-y="value"></div>"#);
+        assert_eq!(Attribute {}.to_html(), r#"<div data-on:x-y="value" data-on:1="value"></div>"#);
     }
 }
 

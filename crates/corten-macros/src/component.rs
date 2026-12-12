@@ -790,9 +790,14 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     tokens.iter().enumerate().any(|(i, token)| match token {
         TokenTree::Ident(on) if on.to_string() == "on" && is_punct(tokens.get(i + 1), ':') => {
             let end = crate::html::attr_name_end(&tokens, i);
-            // Keep the single-name check as it was. Don't pick up a new suffix of an attribute like data-on:x-y.
-            let suffix = i > 0 && matches!(&tokens[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | ':'));
-            (end == i + 3 || !suffix)
+            let handler = if end == i + 3 {
+                // Keep the existing single-identifier check.
+                matches!(tokens[i + 2], TokenTree::Ident(_))
+            } else {
+                // Don't pick up a new suffix of an attribute like data-on:x-y.
+                i == 0 || !matches!(&tokens[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | ':'))
+            };
+            handler
                 && is_punct(tokens.get(end), '=')
                 && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
                     if crate::html::passes_keyword(value.stream(), "scope")
