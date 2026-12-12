@@ -29,6 +29,11 @@ force unsupported dependencies, substitute its renderer, silently downgrade a ru
 or remove it from its approved groups. An unresolved refresh is not a qualified current
 configuration, and prereleases are not stable alternatives.
 
+Adapter labels identify the stack, not its installed versions. Read the measured checkout
+and image provenance for configured versions, and use runtime or build-toolchain observations
+when the run actually recorded them. An unobserved version stays unknown. Reports that use
+recorded labels keep the round's original wording; do not rewrite earlier evidence.
+
 ## Read-only inventory
 
 ```sh
@@ -148,7 +153,7 @@ Adapters currently exist only for `catalog-page` (`bench/catalog/run.mjs`), `jso
 (`bench/json-api/run.mjs`) and `localized-marketplace` (`bench/marketplace/run.mjs`).
 `options` must equal that runner's native `parseArgs` result, with explicit complete app/group
 selection, round, boolean build/check-only fields and numeric passes, duration, warmup, rate
-and startup timeout (plus the native JSON receipts field). Native parsers enforce their
+and startup timeout. Native parsers enforce their
 actual bounds and round semantics; check-only is not a timed reservation. `cpus` must equal
 the native CPU parser's complete `app`/`api`/`load` output, including quota, placement and
 Docker arguments. Invalid or overlapping CPU sets, wrong quotas and omissions fail closed.
@@ -212,9 +217,9 @@ For JSON, use the existing `inspectJson` in `bench/json-api/report.mjs` with the
 artifact reader and expected full commit, and inspect its whole-matrix rows/warnings, native
 source/runtime/image provenance and derived measurements. Run from a repository with that
 commit locally available: inspection checks its producer policy and source blobs.
-Check-only results are not timed baselines. The native source audit remains an unsigned
-operator trust boundary. A future
-deployment adapter must bind those native results to this descriptor, not just copy saved
+Check-only results are not timed baselines. JSON timing no longer takes an audit bundle;
+the evidence for an alternative deployment still needs independent review. A future
+deployment adapter must bind the native results to this descriptor, not just copy saved
 `complete` flags. Other groups need their own native validators; none are auto-certified here.
 
 ## Fixed phases
@@ -254,6 +259,43 @@ derivation changes, not this policy text. Marketplace's existing `run-contract.m
 `readOutcome`/`phaseEnd` already records app-capacity outcomes (retained in later versions).
 That does not mean all nine groups have been updated or that any result can be reinterpreted.
 Keep functional admission, app-capacity outcomes and harness validity separate.
+
+## Build-toolchain evidence in native images
+
+The ASP.NET Native AOT image contains `/app/dotnet-sdk-version.txt`, the
+output of `dotnet --version` in the same build stage and directory as
+`dotnet publish`. The finished image has no SDK or .NET CLI. The version
+file names the build SDK, not an installed runtime or the native linker.
+
+The Catalog and Live Phoenix images retain `/app/releases/OTP_VERSION`
+from the Erlang installation used to build the release. That is the
+builder's OTP patch version; the running release can independently report
+Elixir, OTP major and ERTS. Neither ERTS alone nor an unrelated image with
+the same BEAM executable establishes the OTP patch.
+
+The image builds compare the shipped file against the builder's file. The hosted Phoenix
+Catalog parity check also runs the standalone image-bound probe and requires the build
+patch in its report.
+
+New [Catalog group attempts](../catalog/README.md) retain normalized image runtime
+observations after timing and verify the receipt on replay. This is not yet a
+receipt for other workload groups, and it does not infer an unobserved version from a
+build label or prove what the serving process resolved.
+
+For a local check, use the full image ID from the exact build
+(`docker build --iidfile`), not its tag. Read the appropriate file without
+starting the app or pulling an image:
+
+```sh
+docker run --rm --pull=never --network=none --read-only --no-healthcheck \
+  --entrypoint /bin/cat "$image_id" "$version_file"
+```
+
+A missing file on an older image is unknown, not a reason to use the
+current recipe's version. The image-side files are inputs for future builds.
+The Catalog runtime probe can read the OTP file, but the AOT SDK file is
+not yet collected into a round receipt. Neither changes past results or
+qualifies a new round.
 
 ## Primary sources
 

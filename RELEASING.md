@@ -22,21 +22,43 @@ keeping or changing the cadence. No schedule is in effect until approved.
 2. Require passing [checks](CONTRIBUTING.md#checks), [independent review](CONTRIBUTING.md#review)
    and [performance evidence](CONTRIBUTING.md#pull-requests) where a change affects rendering,
    the runtime or the request path. Apply these to the changes being shipped, not only the
-   version bump. Take
-   [`bench/request-cost`](bench/request-cost/README.md)'s counts of the candidate and of the
-   last release's tag and record both in the release-preparation pull request, or that its
-   probe does not build against that tag, unless
-   [the trend's page](bench/placement/trend/README.md) has a row to cite in their place: its
-   base is the last release's tag, its head is the commit of `main` to which the candidate
-   adds that pull request alone, and every workload is read. The row stands in for the counts
-   only when that pull request adds no change to code a request runs. The first row, of
-   2026-11-26, reads `main` at `056aba61c` against `v0.2.0`, so a candidate made from a later
-   commit of `main` has no such row until a run reads that commit. A row past its threshold is
-   no gate. The first release to record the counts is
-   the baseline:
-   the changes before it were not counted. From the release after it, a case that counts over
-   2% more is no gate: it reopens
-   [design Choice 76](docs/design.md#choice-counted-or-measured).
+   version bump. A necessary correctness, security, privacy or reliability fix can ship with an
+   [accepted performance cost](CONTRIBUTING.md#accepting-a-correctness-cost). Record the decision
+   for the candidate and link the recovery issue in the release-preparation pull request, or
+   keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
+   required checks, candidate-versus-tag evidence below, publication approval or any applicable
+   P0/P1 defect. For a release from `main`, take the
+   [standing trend](bench/placement/trend/README.md) row for the candidate against the last
+   release's tag. Normally every standing workload must be read, its A/A must resolve, and no
+   workload may be flagged. The current threshold is a lower bound at or above +2% against the
+   release. When the runner adds a matched comparison with the previous row's head, a
+   row-over-row lower bound above +0.5% also flags the row; do not infer one from old rows.
+   A row for another commit or tag does not qualify, except for the preparation-only allowance
+   below. Keep the row and its receipts with the release record before tagging; do not advance
+   the candidate by merging its results into `main` first. Publish the row to the trend page
+   separately. Request Cost's counts do not replace the row. An unread row may be taken again
+   on a later date only if no workload was flagged; keep both rows.
+
+   For an urgent patch prepared on `main` or a fix there with an accepted correctness cost, still
+   take and record the row. An unread or flagged row goes to the maintainer for a recorded
+   decision rather than automatically blocking release. For an accepted correctness cost, the
+   exception covers only the cost accepted under the correctness-cost policy; unrelated findings
+   still block. If the patch cannot wait for the turns to finish, record the row as unread at the
+   decision and attach its result when it finishes. Record why shipping without a pass is
+   necessary, with the evidence and follow-up as above. If a row finishes after shipping and is
+   flagged, open the performance follow-up. For an embargoed fix keep the row, receipts,
+   decision and follow-up in the private record until disclosure.
+
+   For a patch from a release tag, use
+   [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
+   of the candidate and the last release's tag and record both commits and the results in the
+   release record, or record that its probe does not build against that tag. Compare only
+   equivalent rows. For an intentional wire change, give both checked expectations and why
+   the row was not compared. An unexplained missing or different answer, missing figure, or
+   failed tool is incomplete evidence, not a release comparison. Report a `sameProbeInconsistent`
+   row as a disagreement between counts of identical probes, not a release regression. A case
+   that counts over 2% more reopens [Choice 76](docs/design.md#choice-counted-or-measured); it
+   does not by itself establish a regression in cycles.
 3. Make the changelog explain what users get and what they need to do. Ship related breaking
    changes as one coherent upgrade, with updated guides and migration steps, not successive
    releases that leave users between APIs. Before 1.0, a release that changes the API bumps the
@@ -62,6 +84,11 @@ the [GitHub advisory page](https://docs.github.com/en/code-security/tutorials/fi
 not from a public pull request. Verify the fix is on `main` and the release candidate passes the
 normal gates. Publish the advisory only after the fix is on `main` and the maintainer approves
 publication. Coordinate disclosure with the fixed release so users know what to install.
+While a fix is embargoed, record any accepted performance cost, its evidence and a recovery
+task in the private advisory before merge. This satisfies the follow-up requirement without
+opening a public issue or linking private details from a public pull request. After coordinated
+disclosure, open and link the public performance follow-up using only details cleared for
+publication.
 
 ## Prepare the candidate
 
@@ -70,17 +97,25 @@ publication. Coordinate disclosure with the fixed release so users know what to 
    yet on crates.io, plan the [bootstrap](#before-a-release-that-adds-a-crate) before proceeding.
    Open its temporary token window only after validating the candidate and before pushing the tag.
 2. Open one release-preparation pull request. Set `version` in `[workspace.package]` and the same
-   version on every `corten*` entry in `[workspace.dependencies]` in `Cargo.toml`. Update
+   exact requirement (for example `version = "=0.4.0"`) on every `corten*` entry in
+   `[workspace.dependencies]` in `Cargo.toml`. A published sibling needs the crate it was built
+   with, not a newer compatible release already on the registry. CI checks the requirements
+   before verifying the actual package tarballs. Update
    `Cargo.lock` and the benchmark app lockfiles that build from `crates/`: `bench/catalog/corten`
    and `bench/marketplace/corten` (built with `--locked`), `bench/live/apps/corten` and
    `bench/nodelay/app`. `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's
-   lockfile. Update `crates/corten/tests/openapi.json` (the test that checks it rewrites it) and
+   lockfile. In `bench/http2/probe/Cargo.lock`, synchronize only the local `corten-run` and
+   `corten-macros` versions and verify with
+   `cargo tree --locked --manifest-path bench/http2/probe/Cargo.toml`. Leave the registry pins
+   unchanged. Update `crates/corten/tests/openapi.json` (the test that checks it rewrites it) and
    the README's Status where the version shown there changes.
 3. Run `node scripts/changelog.mjs release X.Y.Z YYYY-MM-DD` with the release version and date.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
-   pending-notes link under `## Unreleased`. It moves the previous release section unchanged to
+   pending-notes link under `## Unreleased`. It moves the previous release to
    `CHANGELOG.X.Y.Z.md` beside `CHANGELOG.md` and adds its link under `## Release archive`.
+   The archive preserves the release text and its line endings, but ends with one newline
+   instead of the blank lines that separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
    Review the changelog diff and include the archive and fragment deletions in the preparation
@@ -92,8 +127,12 @@ publication. Coordinate disclosure with the fixed release so users know what to 
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
    commit, including green CI, a passing
    [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
-   the workspace publish dry run in the checks and
-   `node scripts/changelog.mjs --check-release` from a clean checkout of that SHA. The command
+   the workspace publish dry run in the checks, the trend evidence from
+   [Readiness checkpoints](#readiness-checkpoints), and `node scripts/changelog.mjs --check-release`
+   from a clean checkout of that SHA. For the trend only, a row on the preparation merge's
+   first parent may stand for the candidate if the preparation PR changed no request-path
+   code or other input that could change the standing workloads' measurements. Record both
+   SHAs and why the row still applies. The command
    fails if any fragments or inline Unreleased entries remain. The pending-notes link may stay.
    If a fragment or an inline entry lands after collection, rerun preparation from the updated
    base. If preparation already merged, restore its consumed fragments and prior inline
@@ -101,7 +140,7 @@ publication. Coordinate disclosure with the fixed release so users know what to 
    alone), and rerun step 3 in a follow-up preparation PR, keeping any notes that arrived since
    the original cut. A check on the pull
    request head or a later tip is not a check on this candidate. If the candidate changes,
-   repeat validation on the new SHA before tagging it.
+   repeat validation on the new SHA before tagging it, except for the trend allowance above.
 
 ### Patch from a release tag
 
@@ -131,19 +170,39 @@ branch for one patch, not a maintained release branch.
 4. Record the merged commit's SHA on the patch branch as the candidate. At that SHA, confirm
    `git diff origin/main CANDIDATE_SHA -- .github/workflows/release.yml` prints nothing and
    `git diff vX.Y.W CANDIDATE_SHA -- .github/workflows/ci.yml` prints nothing beyond what step 3
-   added. Run `node scripts/changelog.mjs --check-release` at that SHA too. CI does not run on
-   pushes to that branch, so run the [checks](CONTRIBUTING.md#checks)
-   the tag's tree has on that commit before tagging it; the Release run also reuses CI on the
-   tagged commit before anything publishes. Right before tagging, confirm `vX.Y.W` is still the
-   newest published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
+   added. Run `node scripts/changelog.mjs --check-release` and the
+   [patch candidate checks](#patch-candidate-checks) at that SHA. The Release run still reuses
+   CI on the tagged commit before anything publishes. Confirm `vX.Y.W` is still the newest
+   published release: check the [`corten-run` versions on crates.io](https://crates.io/api/v1/crates/corten-run/versions)
    and take the highest version that is not yanked. This is the framework package users install. If a
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
-   newest release in `CHANGELOG.md`. Move the older of the two sections unchanged into its
-   own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
+   newest release in `CHANGELOG.md`. Move the older section into its own `CHANGELOG.X.Y.Z.md`,
+   following the archive rule in [Prepare the candidate](#prepare-the-candidate), and link it
+   under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
+
+### Patch candidate checks
+
+CI does not start on a patch branch push. If the candidate's CI supports the `candidate` input,
+dispatch its read-only preflight instead of running the same matrix locally:
+
+```sh
+gh workflow run ci.yml --ref patch/X.Y.Z -f candidate=CANDIDATE_SHA
+```
+
+Omit `base`, which is only for `main` dispatches. Confirm that the workflow and its
+`patch-preflight` job both succeeded for the requested SHA. It checks the branch tip before
+and after the ordinary Rust, MSRV and browser gates, including the locked package dry run,
+without creating a tag or accessing the release environment. If the branch moves, dispatch
+for the new candidate after review. For a retry at the same SHA, dispatch fresh or use
+**Re-run all jobs** so both tip checks run; rerunning selected or failed jobs alone may reuse
+the earlier admission check.
+
+If the candidate's CI predates the `candidate` input, run the applicable
+[checks](CONTRIBUTING.md#checks) from the candidate's tree locally on the exact merged SHA.
 
 ## Publish
 
@@ -162,6 +221,10 @@ broader pattern would let something other than a release tag deploy). If either 
 and do not push the tag. GitHub creates an environment a
 workflow names without protection rules, so `publish` would run with no approval. A repository
 admin restores the protection first.
+
+For a candidate prepared on `patch/X.Y.Z`, run
+`git ls-remote --exit-code origin refs/heads/patch/X.Y.Z` with the actual patch ref immediately
+before tagging. Stop if the remote lookup fails or returns a SHA different from `CANDIDATE_SHA`.
 
 Then replace `X.Y.Z` and `CANDIDATE_SHA` below, tag the validated commit explicitly and push
 only that tag:

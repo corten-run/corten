@@ -12,8 +12,8 @@ on:
         description: Run only the native Linux check
         type: boolean
         default: false
-      docker_exit_control:
-        description: Also exercise the experimental Docker cgroup exit control
+      cold_tools:
+        description: Build each Evidence suite's tools from signed source instead of sharing the Git install
         type: boolean
         default: false
 
@@ -71,16 +71,81 @@ jobs:
           GITHUB_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: node scripts/benchmark-scope.mjs evidence-cumulative-v1
 
-  evidence:
+  evidence-tools:
     needs: scope
-    if: needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.native_only)
+    if: needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      base: ${{ steps.export.outputs.base }}
+      binding: ${{ steps.export.outputs.binding }}
+      sha256: ${{ steps.export.outputs.sha256 }}
+      main-artifact: ${{ steps.main-tools.outputs.artifact }}
+      main-run: ${{ steps.main-tools.outputs.run }}
+      main-base: ${{ steps.main-tools.outputs.base }}
+      main-key: ${{ steps.main-tools.outputs.key }}
+      main-sha256: ${{ steps.main-tools.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Check strict APT retry against a signed loopback repository
+        run: python3 scripts/benchmark-evidence-apt.test.py --helper bench/fullstack/apps/aspnet-aot/apt-update.sh
+      - name: Find a matching signed Git install on main
+        id: main-tools
+        if: >-
+          github.event_name == 'pull_request' &&
+          startsWith(github.workflow_ref, format('{0}/.github/workflows/benchmark-evidence.yml@', github.repository))
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(bash scripts/benchmark-evidence-tools.sh base)
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+          key=$(bash scripts/benchmark-evidence-tools.sh input-key "$base")
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+          node scripts/ci-apparatus-tools.mjs "$key"
+      - id: export
+        if: steps.main-tools.outputs.artifact == ''
+        continue-on-error: true
+        env:
+          RESOLVED_PLAYWRIGHT_BASE: ${{ steps.main-tools.outputs.base }}
+        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git" "$RESOLVED_PLAYWRIGHT_BASE"
+      - id: upload
+        if: steps.export.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: evidence-git-v1-${{ steps.export.outputs.input_key }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence-git/git-install.tar.gz
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+
+  evidence:
+    needs: [scope, evidence-tools]
+    # An unavailable/expired handoff must not skip the suites or require rerunning their siblings.
+    if: >-
+      ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.run == 'true'
+      && !(github.event_name == 'workflow_dispatch' && inputs.native_only) }}
+    permissions:
+      contents: read
+      actions: read
     name: benchmark evidence (${{ matrix.suite }})
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        suite: [core, contracts, browser]
+        suite: [contracts, browser]
     steps:
       # Source replay needs the actual history and evidence tags, without lazy fetching.
       - uses: actions/checkout@v7
@@ -100,11 +165,49 @@ jobs:
       - run: npm --prefix bench ci
       - run: npm --prefix bench/browser ci
         if: matrix.suite == 'browser'
-      - name: Prepare the existing Git-capable Playwright test image
+      - id: download
+        name: Download the immutable Git install from this run
+        if: needs.evidence-tools.result == 'success' && needs.evidence-tools.outputs.artifact != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.evidence-tools.outputs.artifact }}
+          path: ${{ runner.temp }}/evidence-git
+      - id: download-main
+        name: Download the verified main-run Git install
+        if: needs.evidence-tools.result == 'success' && needs.evidence-tools.outputs.main-artifact != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.evidence-tools.outputs.main-run }}
+          artifact-ids: ${{ needs.evidence-tools.outputs.main-artifact }}
+          path: ${{ runner.temp }}/main-evidence-git
+          # Check the retained ZIP against the lookup's expected digest before extraction below.
+          # Transport failure can use signed source; complete but invalid bytes must fail.
+          skip-decompress: true
+          digest-mismatch: warn
+      - name: Verify the install and prepare the Git-capable Playwright image
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          MAIN_DOWNLOAD_OUTCOME: ${{ steps.download-main.outcome }}
+          MAIN_PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.main-base }}
+          MAIN_TOOL_KEY: ${{ needs.evidence-tools.outputs.main-key }}
+          MAIN_TOOL_SHA256: ${{ needs.evidence-tools.outputs.main-sha256 }}
+          PLAYWRIGHT_BASE: ${{ needs.evidence-tools.outputs.base }}
+          TOOL_BINDING: ${{ needs.evidence-tools.outputs.binding }}
+          TOOL_SHA256: ${{ needs.evidence-tools.outputs.sha256 }}
         run: |
-          image="mcr.microsoft.com/playwright:v$(node -p 'require("@playwright/test/package.json").version')-noble"
-          docker pull "$image"
-          docker build --build-arg PLAYWRIGHT_IMAGE="$image" -f bench/workloads/test-tools.Dockerfile -t corten-evidence-tools .
+          if [[ "$MAIN_DOWNLOAD_OUTCOME" == success ]]; then
+            bash scripts/benchmark-evidence-tools.sh reuse-main "$RUNNER_TEMP/main-evidence-git" "$MAIN_PLAYWRIGHT_BASE" "$MAIN_TOOL_KEY" "$MAIN_TOOL_SHA256"
+          elif [[ "$DOWNLOAD_OUTCOME" == success ]]; then
+            bash scripts/benchmark-evidence-tools.sh reuse "$RUNNER_TEMP/evidence-git" "$PLAYWRIGHT_BASE" "$TOOL_BINDING" "$TOOL_SHA256"
+          else
+            echo "::notice::No verified Git install downloaded; using the cold build."
+            bash scripts/benchmark-evidence-tools.sh cold
+          fi
       - name: Run serial evidence controls as the checkout owner
         env:
           SUITE: ${{ matrix.suite }}
@@ -135,15 +238,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-      - name: Exercise dedicated SSH ingress bootstrap with simulated APT contention
-        run: node --test --test-name-pattern='SSH ingress' bench/workloads/cloud-bootstrap-execution.test.mjs
-      - name: Exercise dedicated SSH ingress in private Linux namespaces
-        run: |
-          if [[ ! -x /usr/sbin/nft ]]; then
-            sudo apt-get update -qq
-            sudo env NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends nftables
-          fi
-          sudo /bin/bash scripts/benchmark-ssh-ingress-ci.sh "$(command -v node)"
       # Docker Hub has refused this job's image pull with toomanyrequests (#1499).
       # Adds Google's Hub cache to the daemon's registry mirrors, which it tries before falling
       # back to Hub, and reloads Docker without restarting it; the reference stays Hub's. The
@@ -152,10 +246,8 @@ jobs:
       - name: Add Google's Docker Hub cache to Docker's registry mirrors
         # sudo resets the environment, so the two variables the script's guard reads are passed on.
         run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"
-      - name: Exercise actual delegated process and Docker participant boundaries
-        env:
-          CORTEN_NATIVE_DOCKER_EXIT: ${{ github.event_name == 'workflow_dispatch' && inputs.docker_exit_control && '1' || '0' }}
-        run: sudo env CORTEN_NATIVE_DOCKER_EXIT="$CORTEN_NATIVE_DOCKER_EXIT" /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"
+      - name: Prove Mixed source mounts on a synthetic Docker participant
+        run: sudo /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"
       - name: Prove bracketed JSON resource reads on a synthetic Docker participant
         timeout-minutes: 3
         run: |

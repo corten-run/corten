@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import { writeFileSync, renameSync } from "node:fs";
+import { writeFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { maxPackedPageBytes } from "./json-records.mjs";
 
@@ -8,6 +8,12 @@ export const recordSchema = "native-fullstack-browser/v2";
 export const cellRecordName = (app, index) => `cell-${app}-${index}`;
 
 export function saveSummary(folder, summary) {
+  stageSummary(folder, summary)();
+}
+
+// Writes the complete summary beside summary.json and returns its commit: the
+// rename that publishes it. Nothing is visible to a reader until that call.
+export function stageSummary(folder, summary) {
   assert.equal(summary.schema, recordSchema);
   for (const cells of Object.values(summary.cells)) for (const cell of cells) if (cell.evidence !== null) {
     const ref = cell.evidence;
@@ -17,7 +23,12 @@ export function saveSummary(folder, summary) {
   }
   const text = JSON.stringify(summary, null, 2) + "\n";
   assert.ok(Buffer.byteLength(text) <= 32 * 1024 ** 2, "Summary exceeds bounded JSON parser budget");
-  writeFileSync(join(folder, "summary.json.tmp"), text); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json"));
+  const stage = join(folder, "summary.json.tmp");
+  writeFileSync(stage, text);
+  return () => {
+    try { renameSync(stage, join(folder, "summary.json")); }
+    catch (error) { rmSync(stage, { force: true }); throw error; }
+  };
 }
 
 export function retainCell(store, app, index, cell) {

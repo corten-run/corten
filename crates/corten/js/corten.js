@@ -217,6 +217,7 @@ const elementOwn = Element.prototype;
 const parentElementOf = getter(Node.prototype, "parentElement");
 const childNodesOf = getter(Node.prototype, "childNodes");
 const nodeNameOf = getter(Node.prototype, "nodeName");
+const baseURIOf = getter(Node.prototype, "baseURI");
 const textOf = getter(Node.prototype, "textContent");
 const localNameOf = getter(elementOwn, "localName");
 const outerOf = getter(elementOwn, "outerHTML");
@@ -861,6 +862,8 @@ observer.observe(document.documentElement, { childList: true, subtree: true });
  */
 export function subscribe(url, handlers, { signal } = {}) {
   if (signal?.aborted) return;
+  // A retained subscription must keep its feed when a same-document navigation changes the URL.
+  const base = baseURIOf(document);
   /** @type {EventSource | null} */
   let source = null;
   /** @type {AbortController | null} */
@@ -869,6 +872,7 @@ export function subscribe(url, handlers, { signal } = {}) {
   let timer;
   let seq = 0;
   let failures = 0;
+  let quick = true;
   // Snapshots in a row whose own cursor the stream refused as it opened.
   let refused = 0;
   // Snapshots in a row whose stream then sent a patch that is not one.
@@ -884,22 +888,33 @@ export function subscribe(url, handlers, { signal } = {}) {
     { once: true },
   );
 
+  /** @param {() => void} next @param {number} ms */
+  function later(next, ms) {
+    if (signal?.aborted) return;
+    clearTimeout(timer);
+    timer = setTimeout(next, ms);
+  }
+
   /** Runs `next` after a backoff that grows with `times`. @param {() => void} next @param {number} times */
   function wait(next, times) {
-    clearTimeout(timer);
-    timer = setTimeout(next, Math.min(30_000, 500 * 2 ** times));
+    later(next, Math.min(30_000, 500 * 2 ** times));
   }
 
   /**
    * Runs `next` after a backoff that doubles every second failure in a row: 1, 1, 1, 2, 2, 4, 4 s
-   * and on to 30 s, for a failed snapshot and a stream answered with an HTTP error alike. After
-   * the browser's own retry at 1 s, the tries come about 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 s after a
-   * cut (modeled): sooner after a short outage than doubling from 1 s, 2 s later after some long
-   * ones.
+   * and on to 30 s, for a failed snapshot and a failed stream alike.
    * @param {() => void} next
    */
   function retry(next) {
     wait(next, Math.max(1, (failures += 1) >> 1));
+  }
+
+  /** Keep credit for quiet live time when a new snapshot is needed. @param {number} age */
+  function rearm(age) {
+    if (age >= 1000) {
+      failures = 0;
+      quick = true;
+    }
   }
 
   /** @param {boolean} [shown] the status already says `syncing` */
@@ -911,11 +926,12 @@ export function subscribe(url, handlers, { signal } = {}) {
     if (!shown) status("syncing");
     const current = (request = new AbortController());
     try {
-      const res = await fetch(url, { headers: { accept: "application/json" }, signal: current.signal });
+      const res = await fetch(new URL(url, base), { headers: { accept: "application/json" }, signal: current.signal });
       if (!res.ok) throw new Error(`corten: feed ${url} answered ${res.status}`);
       const snap = snapshotOf(await res.json());
       if (!snap) throw new Error(`corten: feed ${url} sent no snapshot`);
-      failures = 0;
+      // A resnapshot after a quick retry is not proof that its stream made progress.
+      if (quick) failures = 0;
       seq = snap.seq;
       // The rows are the server's own type, which the runtime does not check (`Row` is erased).
       handlers.snapshot(/** @type {Row[]} */ (snap.rows), snap.seq, snap.epoch);
@@ -929,30 +945,41 @@ export function subscribe(url, handlers, { signal } = {}) {
 
   /** @param {string} liveUrl @param {boolean} [fresh] its cursor is the snapshot's just loaded */
   function listen(liveUrl, fresh = false) {
-    const es = new EventSource(liveUrl);
+    if (signal?.aborted) return;
+    const address = new URL(liveUrl, base);
+    const es = new EventSource(address.href);
     source = es;
-    let cursor = new URL(liveUrl, location.href).searchParams.get("since") ?? "";
-    let opened = 0;
-    let opens = 0;
+    let cursor = address.searchParams.get("since") ?? "";
+    /** @type {number | undefined} */
+    let opened;
     es.addEventListener("open", () => {
-      failures = 0;
       opened = performance.now();
-      opens += 1;
       status("live");
     });
-    // EventSource retries by itself and sends Last-Event-ID, so the server resumes after `seq`.
-    // It gives up for good on an HTTP error (a load balancer with no healthy server, say); then
-    // listen again from the last event, with backoff, so no snapshot is needed.
+    // Use the same retry policy for a dropped stream and an HTTP error. Close before EventSource
+    // can retry on its own, and resume at the last applied cursor without another snapshot.
     es.addEventListener("error", () => {
+      if (source !== es || signal?.aborted) return;
+      es.close();
+      source = null;
+      const resume = () => listen(`${url}/live?since=${encodeURIComponent(cursor)}`);
+      // A patch or a second of quiet live time earns another quick retry. Repeated opens
+      // that end immediately without delivering anything must not keep retrying quickly.
+      if (opened !== undefined && (quick || performance.now() - opened >= 1000)) {
+        quick = false;
+        failures = 0;
+        later(resume, 20 + Math.random() * 60);
+      } else retry(resume);
       status("reconnecting");
-      if (es.readyState === EventSource.CLOSED && source === es) retry(() => listen(`${url}/live?since=${encodeURIComponent(cursor)}`));
     });
     // A stream that answers the cursor the snapshot just gave with `sync` as it first opens
     // refuses it (the URL serves more than one feed, say): load the snapshot again after a
     // backoff that grows, not straight away in a loop. A `sync` later, or after a reconnect (a
     // reset), loads it at once. 900 ms leaves room for a task that delays the event.
     es.addEventListener("sync", () => {
-      if (!fresh || opens > 1 || performance.now() - opened > 900) {
+      const age = opened === undefined ? 0 : performance.now() - opened;
+      if (!fresh || age > 900) {
+        rearm(age);
         refused = 0;
         return void sync();
       }
@@ -964,19 +991,20 @@ export function subscribe(url, handlers, { signal } = {}) {
     es.addEventListener("patch", (event) => {
       const receivedAt = performance.now();
       const batch = patchOf(/** @type {MessageEvent<string>} */ (event).data);
-      // Not a patch (a server of another version, a route that sends other events): the write it
-      // carried is lost, so load the snapshot, after a backoff that grows while the patches after it
-      // are not either.
-      if (!batch) {
+      if (batch && batch.seq <= seq) return;
+      if (batch?.seq !== seq + 1) {
+        rearm(receivedAt - (opened ?? receivedAt));
+        if (batch) return void sync();
+        // Not a patch: back off before resnapshotting, even if the stream had stayed live.
         console.error(new Error(`corten: feed ${url} sent a bad patch`));
         es.close();
         source = null;
         status("syncing");
         return void wait(() => sync(true), (rejected += 1));
       }
-      if (batch.seq <= seq) return;
-      if (batch.seq !== seq + 1) return void sync();
       seq = batch.seq;
+      quick = true;
+      failures = 0;
       fresh = false;
       refused = 0;
       rejected = 0;
@@ -1124,6 +1152,7 @@ async function apply(html, signal, sent, took, own, asked, within) {
         changedIn(target, ["a", id, Array.from(childNodesOf(el.content))]);
         elementOwn.append.call(target, el.content);
       } else {
+        navs ||= holdsNav(target);
         const parent = parentElementOf(target);
         if (parent) changedIn(parent, ["r", id, [el]]);
         replacements?.set(target, el);
@@ -1132,8 +1161,8 @@ async function apply(html, signal, sent, took, own, asked, within) {
       }
     }
     // The server marked a nav link in the patch against the request that made it (a form's action),
-    // not this page: mark it as a navigation would. Only then: a patch without one (a ticker's)
-    // only looks through what it put.
+    // not this page: mark it as a navigation would. A patch can also take away a winner without
+    // drawing any nav links. Only look across the page if the patch changed some.
     if (navs || put.some(holdsNav)) markCurrent();
     for (const el of put) setVars(el);
   } finally {
@@ -1680,14 +1709,72 @@ async function swapPage(html, signal, stay, notice = null, layout = null, conten
   return true;
 }
 
+/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
+const NAV = "a[href][data-nav]";
+// A value selector can read the wrong attribute when two namespaces use the same local name.
+const MARKED_NAV = `${NAV}[aria-current]`;
+const ARIA_CURRENT = "aria-current";
+const PAGE_MARK = ' aria-current="page"';
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+// The serializer can omit descendants of these elements, even when a patch inserted them.
+const OMITTED_CHILDREN = "template,area,base,basefont,bgsound,br,col,embed,frame,hr,img,input,keygen,link,meta,param,source,track,wbr";
+
+/** @param {string | null} ns */
+const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/svg";
+
+/** @param {Element} link */
+const navPageMark = (link) => navNamespace(link.namespaceURI) &&
+  elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT) === "page";
+
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
  * with DOMParser: a `<noscript>`'s content and a nonce are dropped, as one or the other hides them,
- * and `aria-current="page"`, which the runtime moves to the page's link after each navigation
+ * and an enrolled link's `aria-current="page"`, which the runtime moves after each navigation
  * (`markCurrent`).
  * @param {Element} el
  */
-const markupOf = (el) => comparable(outerOf(el));
+const markupOf = (el) => comparable(withoutNavMark(el));
+/** @type {Document | undefined} */
+let comparisonDocument;
+/**
+ * Ignore a page mark only on a link the runtime ranks. Bind the decision to actual attributes and
+ * the anchor's namespace, not to what its serialized label or another attribute happens to say.
+ * When every occurrence in the serialization belongs to an enrolled link, remove them together.
+ * Otherwise use an inert copy rather than removing and restoring attributes on the page.
+ * @param {Element} el
+ */
+function withoutNavMark(el) {
+  const html = outerOf(el);
+  const first = html.indexOf(PAGE_MARK);
+  if (first < 0 || !html.includes(' data-nav="')) return html;
+  if (html.indexOf(PAGE_MARK, first + PAGE_MARK.length) === -1) {
+    const link = queryOne(el, MARKED_NAV) ?? (matchesOf(el, MARKED_NAV) ? el : null);
+    if (!link) return html;
+    // A serialized enrolled link accounts for the only occurrence; no second serialization needed.
+    if (navPageMark(link) && (link === el || !closestOf(link, OMITTED_CHILDREN))) {
+      return html.slice(0, first) + html.slice(first + PAGE_MARK.length);
+    }
+  }
+  // Each serialized enrolled link contributes one occurrence. More occurrences than links
+  // mean there is a mark or text to keep, and the string alone cannot say which.
+  const advance = (/** @type {number} */ at) => html.indexOf(PAGE_MARK, at + PAGE_MARK.length);
+  let next = matchesOf(el, MARKED_NAV) && navPageMark(el) ? advance(first) : first;
+  for (const link of queryAll(el, MARKED_NAV)) {
+    if (!navPageMark(link)) continue;
+    if (next < 0 || closestOf(link, OMITTED_CHILDREN)) return withoutAmbiguousNavMark(el);
+    next = advance(next);
+  }
+  return next < 0 ? html.replaceAll(PAGE_MARK, "") : next === first ? html : withoutAmbiguousNavMark(el);
+}
+
+/** @param {Element} el */
+function withoutAmbiguousNavMark(el) {
+  // A form named "implementation" can shadow the live document's getter.
+  const copy = (comparisonDocument ??= Reflect.get(Document.prototype, "implementation", document).createHTMLDocument()).importNode(el, true);
+  if (matchesOf(copy, MARKED_NAV) && navPageMark(copy)) elementOwn.removeAttributeNS.call(copy, null, ARIA_CURRENT);
+  for (const link of queryAll(copy, MARKED_NAV)) if (navPageMark(link)) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
+  return outerOf(copy);
+}
 /**
  * Each pattern runs only on markup that holds its start: a load compares the head's tags, which
  * hold none, and a pattern's first use costs more than the rest of the load's comparison.
@@ -1696,7 +1783,6 @@ const markupOf = (el) => comparable(outerOf(el));
 const comparable = (html) => {
   if (/<noscript/i.test(html)) html = html.replace(/<noscript\b([^>]*)>[\s\S]*?<\/noscript>/gi, "<noscript$1></noscript>");
   if (html.includes(' nonce="')) html = html.replace(/ nonce="[^"]*"/g, "");
-  if (html.includes("<a")) html = html.replace(/<a\b[^>]*>/g, (tag) => (tag.includes(" data-nav") ? tag.replace(' aria-current="page"', "") : tag));
   return html;
 };
 
@@ -1786,9 +1872,9 @@ function drawnAs(was) {
   return was.startsWith("\0") ? null : was;
 }
 for (let el = document.querySelector("main"); el && el !== document.body; el = parentElementOf(el)) {
-  // As sent, made comparable only if a write's page is compared with it, so a load pays for the copy alone.
+  // Take the server's markup before ranking changes it; the other comparisons are deferred to a write.
   const parent = parentElementOf(el);
-  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, outerOf(beside));
+  for (const beside of parent ? Array.from(childrenOf(parent)) : []) if (beside !== el) drawn.set(beside, withoutNavMark(beside));
 }
 for (const part of Array.from(document.querySelectorAll("[data-corten-page]"))) partSent.set(part, markupOf(part)), notePart(part);
 
@@ -1857,8 +1943,8 @@ function layoutChanges(doc, notice, covers) {
       if (el === here) continue;
       if (!their || localNameOf(el) !== localNameOf(their)) return null;
       const was = drawn.get(el);
-      const as = was === undefined ? "" : drawnAs(was);
-      if (as === null || comparable(as) !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
+      const before = was === undefined ? "" : typeof was !== "string" ? markupOf(was.copy) : was.startsWith("\0") ? null : comparable(was);
+      if (before === null || before !== markupOf(their) || shows(their, said)) changed.push([el, their, was]);
     }
     here = up;
     there = upThere;
@@ -1962,7 +2048,7 @@ function drawLayout(old, fresh, before, said, inside = false) {
       return;
     }
     const fresh = /** @type {Element} */ (there);
-    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && comparable(outerOf(was)) === markupOf(fresh);
+    const same = was instanceof Element && localNameOf(was) === localNameOf(n) && markupOf(was) === markupOf(fresh);
     if (!same || shows(fresh, said)) drawLayout(n, fresh, was instanceof Element ? was : null, said, true);
   });
 }
@@ -2183,9 +2269,6 @@ function preload(content) {
   }
 }
 
-/** A nav link the runtime keeps `aria-current` on (`Req::nav`). */
-const NAV = "a[href][data-nav]";
-
 /**
  * True when `el` is or holds a nav link. Called through the prototype: a form's field named
  * `matches` would hide the form's own.
@@ -2194,14 +2277,16 @@ const NAV = "a[href][data-nav]";
 const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
 
 /**
- * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page
- * (`data-nav="section"`: to this page or any page under it) and removes it from the rest, after a
- * navigation and after a patch that puts one on the page or removes one. A link whose `href` is
- * not a path on this site (`isPath`) is never current, and its URL is not parsed: one no browser
- * can parse (`//[`) does not stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
- * only the deepest that holds the page is current; a link holds it at its own URL or, in a group the
- * server named with a trailing `+`, at one of the paths in its `data-nav-also` (`NavTo::also`), all
- * of them compared by comparison key there (`alsoDepth`). The shell is not re-rendered by client
+ * Sets `aria-current="page"` on HTML and SVG `<a href data-nav>` links to this page (`data-nav="section"`: to this
+ * page or any page under it) and removes it from the rest, after a navigation and after a patch
+ * that puts one on the page or removes one. A link whose `href` is not a path on this site
+ * (`isPath`) is never current, and its URL is not parsed: one no browser can parse (`//[`) does not
+ * stop the rest from being ranked. Of the links of one `data-nav-group` (`Req::nav_of`),
+ * only the deepest entry that holds the page is current. On a tie, its own URL beats an alias,
+ * then `data-nav-order` breaks the tie, not DOM order. Copies of the same entry agree. If any
+ * deepest link has no order (markup from an older server), all deepest links stay current as
+ * before. A trailing `+` in the group enables comparison keys and `data-nav-also` (`alsoRank`).
+ * The shell is not re-rendered by client
  * navigation, so its menu would otherwise keep pointing at the first page. A link made current,
  * or current when first seen (the server's mark on a full load, or in a row a write's page or a
  * patch drew again), is brought into view in the row that scrolls it, so a long nav row does not
@@ -2213,44 +2298,60 @@ const holdsNav = (el) => matchesOf(el, NAV) || !!queryOne(el, NAV);
  */
 function markCurrent(kept = []) {
   const here = location.pathname;
-  /** Each link, its group (itself when it has none) and how deep it is when it holds the page. @type {[Element, Element | string, number][]} */
+  /** Each link, group (itself when ungrouped), rank, and entry order. @type {[Element, Element | string, number, string | null][]} */
   const links = [];
-  /** The deepest link that holds the page in each group. @type {Map<Element | string, number>} */
-  const deepest = new Map();
+  /** Winning rank and order per group; null order means a tie is resolved by depth alone. @type {Map<Element | string, [number, string | null]>} */
+  const winners = new Map();
   /** The comparison key of `here`, made for the first group with other addresses. @type {string | undefined} */
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
     const ns = link.namespaceURI;
-    const html = ns === "http://www.w3.org/1999/xhtml";
-    if (!html && ns !== "http://www.w3.org/2000/svg") continue;
+    if (!navNamespace(ns)) continue;
+    const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
     const group = named ?? link;
-    let depth = -1;
+    let rank = -1;
     const href = /** @type {string} */ (link.getAttribute("href"));
     const path = isPath(href) ? (html ? /** @type {HTMLAnchorElement} */ (link).pathname : svgNavPath(link, href)) : "";
     if (path) {
-      const base = path.replace(/\/+$/, "");
-      if (named?.endsWith("+")) depth = alsoDepth(link, path, (page ??= keyOf(here)));
-      else if (here === path || (link.getAttribute("data-nav") === "section" && here.startsWith(`${base}/`))) depth = base.length;
+      const section = link.getAttribute("data-nav") === "section";
+      if (named?.endsWith("+")) rank = alsoRank(link, path, (page ??= keyOf(here)), section);
+      else rank = 2 * navDepth(here, path, section) + 1;
     }
-    links.push([link, group, depth]);
-    deepest.set(group, Math.max(deepest.get(group) ?? -1, depth));
+    const order = rank < 0 || named === null ? null : link.getAttribute("data-nav-order");
+    links.push([link, group, rank, order]);
+    if (rank < 0) continue;
+    const best = winners.get(group);
+    const depth = navRankDepth(rank);
+    const bestDepth = best ? navRankDepth(best[0]) : -1;
+    if (!best || depth > bestDepth) {
+      winners.set(group, [rank, order]);
+    } else if (depth === bestDepth && best[1] !== null &&
+      // The server writes unsigned entry numbers as ASCII-ordered digits, shortest first.
+      (order === null || rank > best[0] || (rank === best[0] && (order.length < best[1].length || (order.length === best[1].length && order < best[1]))))) {
+      winners.set(group, [rank, order]);
+    }
   }
   /** Each link to bring into view, and the rows to leave as they are for it. @type {[Element, Element[]][]} */
   const made = [];
-  for (const [link, group, depth] of links) {
-    if (depth >= 0 && depth === deepest.get(group)) {
-      if (link.getAttribute("aria-current") !== "page") {
-        link.setAttribute("aria-current", "page");
+  for (const [link, group, rank, order] of links) {
+    const best = winners.get(group);
+    const current = elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
+    if (rank >= 0 && best && (best[1] === null ? navRankDepth(rank) === navRankDepth(best[0]) : rank === best[0] && order === best[1])) {
+      if (current !== "page") {
+        elementOwn.setAttributeNS.call(link, null, ARIA_CURRENT, "page");
         made.push([link, []]);
       } else if (!seenNav.has(link)) made.push([link, kept]);
-    } else if (link.hasAttribute("aria-current")) link.removeAttribute("aria-current");
+    } else if (current !== null) elementOwn.removeAttributeNS.call(link, null, ARIA_CURRENT);
     seenNav.add(link);
   }
   // In the next frame, once the page is laid out.
   if (made.length) requestAnimationFrame(() => made.forEach(([link, leave]) => inView(link, leave)));
 }
+
+/** @param {number} rank */
+const navRankDepth = (rank) => Math.floor(rank / 2);
 
 /**
  * SVG exposes an animated `href`, not a URL; resolve the written attribute against its base.
@@ -2267,23 +2368,25 @@ function svgNavPath(link, href) {
 }
 
 /**
- * How deep `link`, in a group with other addresses, is when it holds the page at its own URL's
- * pathname `path` or at one of the paths of its `data-nav-also` (`NavTo::also`), by the same rule:
- * -1 when it holds it at none. The server wrote each of those paths as a comparison key and compared
- * them with the request path's key, so `path` and the page are made the same key (`page`, of
- * `location.pathname`) and compared as text, not parsed again.
+ * How deep an entry is, with own URL breaking a tie at that depth. The low bit of the rank
+ * distinguishes own URL from alias; negative means no match. Aliases are already comparison keys.
  * @param {Element} link
  * @param {string} path
  * @param {string} page
+ * @param {boolean} section
  */
-function alsoDepth(link, path, page) {
-  const section = link.getAttribute("data-nav") === "section";
-  let depth = -1;
-  for (const at of [keyOf(path), ...(link.getAttribute("data-nav-also")?.split(" ") ?? [])]) {
-    const base = at.replace(/\/+$/, "");
-    if (page === at || (section && page.startsWith(`${base}/`))) depth = Math.max(depth, base.length);
+function alsoRank(link, path, page, section) {
+  let rank = 2 * navDepth(page, keyOf(path), section) + 1;
+  for (const at of link.getAttribute("data-nav-also")?.split(" ") ?? []) {
+    rank = Math.max(rank, 2 * navDepth(page, at, section));
   }
-  return depth;
+  return rank;
+}
+
+/** @param {string} page @param {string} path @param {boolean} section */
+function navDepth(page, path, section) {
+  const base = path.replace(/\/+$/, "");
+  return page === path || (section && page.startsWith(`${base}/`)) ? base.length : -1;
 }
 
 /**
@@ -2484,9 +2587,11 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   prefetched.delete(key);
   const fresh = hit && performance.now() - hit.at < PREFETCH_FRESH_MS;
   // A redirected visit has its answer already, so a prefetch of the same page goes unused.
-  if (!fresh || redirected) discard(hit);
   // A visit left before its prefetched answer is used stops that request too.
-  else signal.addEventListener("abort", () => discard(hit), { once: true });
+  const stopPrefetch = fresh && !redirected ? () => discard(hit) : undefined;
+  if (stopPrefetch && !signal.aborted) signal.addEventListener("abort", stopPrefetch, { once: true });
+  else discard(hit);
+  signal.throwIfAborted();
   // Marked busy as this visit's (past a form control named setAttribute): a newer visit's mark
   // is not cleared when this one ends. A form's navigation marks the form and the button that
   // sent it, one outside it (`form=`) too.
@@ -2494,8 +2599,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
   const form = source instanceof HTMLButtonElement || source instanceof HTMLInputElement ? source.form : null;
   const busy = again ? [] : [document.querySelector("main"), form ?? source, form && source];
   for (const el of busy) if (el) busyBy.set(el, mine), formCall(el, "setAttribute", "aria-busy", "true");
-  // Cleared when the visit ends, or at once when it is abandoned: a prefetched answer it awaits
-  // is not cancelled with it.
+  // Cleared when the visit ends, or at once when it is abandoned.
   const idle = () => {
     for (const el of busy) if (el && busyBy.get(el) === mine) formCall(el, "removeAttribute", "aria-busy");
   };
@@ -2589,6 +2693,7 @@ async function visit(url, signal, redirected, again, place, source, whole, throu
       : await swapPage(html, signal, stay, notice, null, undefined, undefined, drew);
     if (swappedIn && !again) announce(notice);
   } finally {
+    if (stopPrefetch) signal.removeEventListener("abort", stopPrefetch);
     signal.removeEventListener("abort", idle);
     idle();
     if (fetching === going) fetching = null;
@@ -2997,8 +3102,10 @@ function interceptVisit(event, run, after, options, early = true) {
   // The commit's handler runs once the address is the page's; an abandoned navigation never gets
   // there, so its abort lets the visit stop waiting.
   const ready = new Promise((resolve) => {
-    committed = () => resolve(undefined);
-    event.signal.addEventListener("abort", committed, { once: true });
+    committed = () => {
+      event.signal.removeEventListener("abort", committed);
+      resolve(undefined);
+    };
   });
   /** @type {Promise<void>} */
   let visiting = Promise.resolve();
@@ -3023,17 +3130,27 @@ function interceptVisit(event, run, after, options, early = true) {
           await ready;
           return took;
         };
-        visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        try {
+          visiting = run({ commit, history: event.navigationType === "replace" ? "replace" : "push" });
+        } catch (error) {
+          committed();
+          throw error;
+        }
         // A visit that ends before its answer (a full load) lets the navigation end too. One left
         // for another (back, or a second link) ends quietly: the browser does not handle a
         // precommit handler's failure once its navigation is aborted, and would log it.
-        visiting.then(answered, (error) => (event.signal.aborted ? answered(undefined) : failed(error)));
+        visiting.then(answered, (error) => {
+          committed();
+          return event.signal.aborted ? answered(undefined) : failed(error);
+        });
       }),
     handler: () => {
       committed();
       return visiting.then(after);
     },
   });
+  if (event.signal.aborted) committed();
+  else event.signal.addEventListener("abort", committed, { once: true });
 }
 
 /**

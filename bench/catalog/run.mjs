@@ -2,7 +2,7 @@
 // node bench/catalog/run.mjs c1 [--apps corten,nextjs] [--build] [--check-only] [--passes 3]
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,8 +12,9 @@ import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 import { collectTimedPhase, verifyTimedPhase } from "./timed.mjs";
-import { apparatus, digest, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
+import { apparatus, digest, runtimeAware, runtimeRawSchema, runtimeReceiptFile, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
 import { admission, preflightArtifacts, preflightBinding, preflightCases, preflightSchema, requiredRoundArtifacts } from "./preflight.mjs";
+import { collectRuntimeReceipt, observeRuntime } from "./runtime-version.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
@@ -29,7 +30,6 @@ try {
   contract = await import("./contract.mjs");
   grouping = await import("./group.mjs");
   inventory = (await import("../fullstack/apps.mjs")).pageApps;
-  if (process.argv.includes("--group")) inventory = { ...inventory, ...catalogPeers };
   observations = await import("./raw.mjs");
 }
 finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
@@ -37,9 +37,9 @@ const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanPro
   validateCatalog, verifyDocumentHeaderChecks, workload } = contract;
 const { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } = grouping;
 const { containerEvidence, rawSchema, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
-const options = parseArgs(process.argv.slice(2), inventory);
+const options = parseArgs(process.argv.slice(2), inventory, catalogPeers);
 const group = options.group === undefined ? null : groupDescriptor(options.group);
-const effectiveLeanApps = contract.recordedLeanApps({ group });
+const effectiveLeanApps = contract.recordedLeanApps({ group, options });
 const plan = timingPlan(options, sources, targets);
 const loadLayout = process.env.CATALOG_LOAD_LAYOUT;
 if (loadLayout !== undefined) assert.equal(options.group, "catalog-page", "generator qualification requires the catalog-page group");
@@ -164,6 +164,45 @@ async function removeStartId(cleanup, name, id) {
 function recordStartCleanup(resource, e) {
   summary.cleanupFailures.push({ resource, error: e instanceof CleanupUnconfirmed ? e.message : "failed app start: cleanup unconfirmed" });
 }
+async function probeRuntimeImage(name, cidfile, { image, argv, ...opts }) {
+  checkInterrupted(); // No create was sent, so there is nothing to reconcile.
+  const [entrypoint, ...args] = argv;
+  const unbound = () => Object.assign(new Error("runtime probe container not bound"), { code: "CATALOG_PROBE_UNBOUND" });
+  try {
+    let output, failure;
+    try {
+      output = await docker(["run", "--name", name, "--label", `${label}=${runId}`, "--cidfile", cidfile,
+        "--pull=never", "--network=none", "--no-healthcheck", "--log-driver=none", "--cap-drop=ALL",
+        // FrankenPHP's executable carries this file capability, even for its version command.
+        ...(entrypoint === "frankenphp" ? ["--cap-add=NET_BIND_SERVICE"] : []), "--security-opt=no-new-privileges",
+        // Docker can inject client-configured proxies even into a container with no network.
+        ...["HTTP", "HTTPS", "NO", "FTP", "ALL"].flatMap(prefix => ["--env", `${prefix}_PROXY=`, "--env", `${prefix.toLowerCase()}_proxy=`]),
+        "--cpus=1", "--memory=256m", "--pids-limit=256", "--entrypoint", entrypoint, image, ...args], opts);
+    } catch (error) { failure = error; }
+    let id;
+    try { id = readFileSync(cidfile, "utf8").trim(); } catch { /* A failed start may not acknowledge an ID. */ }
+    if (!/^[0-9a-f]{64}$/.test(id ?? "")) {
+      failedStarts.set(name, "pending");
+      await remove(name);
+      throw failure ?? unbound();
+    }
+    const cleanup = cleanupWindow(performance.now() + 10_000);
+    try {
+      if (failure) throw failure;
+      const found = await ownedContainer(args => cleanup("runtime version inspect", args), name, ownedByRun, { id });
+      const info = found.info;
+      if (!info || info.Image !== image || info.State?.Status !== "exited" || info.State.ExitCode !== 0) throw unbound();
+      return output;
+    } finally {
+      try { await removeStartId(cleanup, name, id); }
+      catch (error) {
+        failedStarts.set(name, "blocked");
+        recordStartCleanup(name, error);
+        throw unbound();
+      }
+    }
+  } finally { rmSync(cidfile, { force: true }); }
+}
 async function removeFailedStart(name) {
   const deadline = performance.now() + 10_000, cleanup = cleanupWindow(deadline);
   const lookup = "failed app start lookup";
@@ -287,7 +326,7 @@ async function coldStart(name, source, target, image, raw) {
     assert.equal(exit, "0", `cold probe: ${output}`);
     const result = JSON.parse(output.split("\n").findLast((line) => line.startsWith("{")));
     const info = await inspect(name);
-    if (loadLayout === "c16-generator-v1") {
+    if (contract.wideLayout(loadLayout)) {
       const observed = await inspect(probe);
       writeFileSync(join(raw, "cold-probe.json"), JSON.stringify({ ...containerEvidence(observed),
         name: observed.Name, command: observed.Config.Cmd, finishedAt: observed.State.FinishedAt }, null, 2));
@@ -368,16 +407,17 @@ try {
   const generated = (await import("./fixtures.mjs")).records();
   assert.deepEqual(catalog, generated, "generated fixture is stale: run node bench/catalog/fixtures.mjs");
   summary.fixtureSha256 = createHash("sha256").update(fixture).digest("hex");
-  summary.savedEvidence = { schema: group ? workerRawSchema : rawSchema, fixtureSha256: summary.fixtureSha256 };
+  summary.savedEvidence = { schema: group ? (options.checkOnly ? workerRawSchema : runtimeRawSchema) : rawSchema, fixtureSha256: summary.fixtureSha256 };
   if (group) {
-    const proof = JSON.stringify(sourceProof(summary.commit), null, 2);
+    const proof = JSON.stringify(sourceProof(summary.commit, summary.savedEvidence.schema), null, 2);
     writeFileSync(join(folder, "apparatus-source.json"), proof);
     summary.savedEvidence.apparatusSourceSha256 = digest(proof);
   }
   if (group) summary.targetFailures = [];
   writeFileSync(join(folder, "fixture.json"), fixture);
   for (const app of options.apps) {
-    const entry = summary.apps[app] = { label: inventory[app].label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
+    const entry = summary.apps[app] = { label: (inventory[app] ?? catalogPeers[app]).label, image: `cb-catalog-${app}`, checks: {}, runs: {}, phases: {} };
+    if (options.runtimeVersions) entry.runtimeObservation = { status: "unavailable", reason: "fixture-parity-not-complete" };
     try {
       if (options.build) {
         log(`building ${app}`);
@@ -476,6 +516,10 @@ try {
         if (!checked.failure) {
           assert.equal(checked.jsonRecords, 500, "incomplete JSON checks");
           assert.equal(checked.profiles.length, 8, "incomplete browser profiles");
+          if (options.runtimeVersions && source === "fixture") {
+            entry.runtimeObservation = await observeRuntime(
+              (probe) => probeRuntimeImage(`${name}-version`, join(out, ".runtime-version.cid"), probe), { app, image: entry.imageId });
+          }
         }
       } catch (e) { fail(app, source, "checks", e); }
       finally {
@@ -561,6 +605,12 @@ try {
       }
       save();
     }
+  }
+  if (runtimeAware(summary) && summary.failures.length === 0) {
+    suiteStage = "runtime observations";
+    const receipt = await collectRuntimeReceipt(summary, (app, probe) =>
+      probeRuntimeImage(`${runId}-${app}-version`, join(folder, ".runtime-version.cid"), probe));
+    writeFileSync(join(folder, runtimeReceiptFile), JSON.stringify(receipt, null, 2));
   }
   summary.complete = summary.checksPassed && summary.failures.length === 0 && !(summary.targetFailures?.length);
   if (group && summary.checksPassed && !options.checkOnly) summary.attemptComplete = summary.failures.length === 0

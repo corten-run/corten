@@ -1,33 +1,6 @@
 import { base, swapped, shadowing, engine, skip, check, precommits, entriesWhileRecordingAddresses, pollFor } from "./helpers.mjs";
 
-export async function sectionNavigation(feedSources, page, redirectName, openFeeds, holdWatch, abandoned, openStreams, swaps) {
-  // The feed sources before the write: a write that swaps the page in brings the component a new one.
-  const feedsBeforeGo = (await feedSources()).length;
-  let goSwapped = false;
-  if (!(await page.evaluate(() => "navigation" in window))) skip(redirectName, "without the Navigation API the browser loads that page in full");
-  else {
-    goSwapped = true;
-    // Pressed and read in one task in the page, so the mark is read before the write's answer
-    // can come back, however slowly the browser runs.
-    const goBusy = await page.evaluate(() => {
-      /** @type {HTMLButtonElement} */ (document.getElementById("busy-wgo")).click();
-      return /** @type {any} */ (window).__goHeld.getAttribute("aria-busy");
-    });
-    // Settled within 5 s, a page that settles after them failing the check.
-    const goSettled = !!(await pollFor(5000, () =>
-      page.evaluate(() => !document.getElementById("busy-w") && /** @type {any} */ (window).__goHeld.getAttribute("aria-busy") !== "true" && !document.querySelector("main[aria-busy]")),
-    ));
-    const goAfter = await page.evaluate(() => ({
-      held: /** @type {any} */ (window).__goHeld.getAttribute("aria-busy"),
-      cleared: /** @type {any} */ (window).__goCleared ?? null,
-      path: location.pathname,
-      form: !!document.getElementById("busy-w"),
-    }));
-    check(redirectName, goSettled && goBusy === "true" && goAfter.held === null && goAfter.cleared?.pageIn === true && goAfter.path === "/" && !goAfter.form, JSON.stringify({ goSettled, goBusy, goAfter }));
-  }
-  await page.unroute("**/busy-write*");
-  await page.evaluate(() => ["busy-w", "busy-w-said", "busy-wa", "busy-wb", "busy-wgo"].forEach((id) => document.getElementById(id)?.remove()));
-
+export async function sectionNavigation(feedSources, page, { feedsBeforeGo, goSwapped }, openFeeds, holdWatch, abandoned, openStreams, swaps) {
   const current = () => page.$$eval("a[data-nav][aria-current=page]", (links) => links.map((l) => l.getAttribute("href")).join());
   check("the shell marks the current link", (await current()) === "/");
   // The sector links beside <main> are marked `page`: each navigation brings the page's.
@@ -279,6 +252,28 @@ export async function redirects(browser, bug, page, live, sectors, swaps, styleL
 export async function guardedNavigation(page, browser, bug) {
   // /account is guarded (Area::guard): signed out, a navigation there follows the redirect to the
   // watchlist, where the sign-in button is.
+  await page.addInitScript(() => {
+    const navigation = window.navigation;
+    if (location.pathname !== "/news" || !navigation || !("NavigationPrecommitController" in window)) return;
+    navigation.addEventListener("navigate", (event) => {
+      if (new URL(/** @type {NavigateEvent} */ (event).destination.url).pathname !== "/account") return;
+      const signal = /** @type {NavigateEvent} */ (event).signal;
+      const active = new Set();
+      const observe = () => ((/** @type {any} */ (window)).__visitAbortListeners = active.size);
+      const add = signal.addEventListener.bind(signal);
+      const remove = signal.removeEventListener.bind(signal);
+      signal.addEventListener = (type, listener, options) => {
+        add(type, listener, options);
+        if (type === "abort") active.add(listener);
+        observe();
+      };
+      signal.removeEventListener = (type, listener, options) => {
+        remove(type, listener, options);
+        if (type === "abort") active.delete(listener);
+        observe();
+      };
+    }, { once: true });
+  });
   await page.goto(`${base}/news`);
   // The formatter is a module of its own: the news page's handlers take no format, so it is not loaded.
   const formatLoaded = () => page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/corten-format.js")));
@@ -291,8 +286,26 @@ export async function guardedNavigation(page, browser, bug) {
   // A visitor's header has no account link (the sign-in button is in its place), so the page gets one.
   await page.evaluate(() => document.querySelector("main")?.insertAdjacentHTML("afterbegin", __html('<a id="to-account" href="/account">Account</a>')));
   const entriesBefore = await page.evaluate(entriesWhileRecordingAddresses);
-  await page.click("#to-account");
-  await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
+  const waitsForAnswer = await page.evaluate(precommits);
+  /** @type {string[]} */
+  const accountRequests = [];
+  const countAccount = (/** @type {import("@playwright/test").Request} */ request) => {
+    if (new URL(request.url()).pathname === "/account") accountRequests.push(request.headers()["purpose"] ?? "visit");
+  };
+  if (waitsForAnswer) page.on("request", countAccount);
+  try {
+    if (waitsForAnswer) {
+      // Exercise the prefetched-answer abort listener as well as the address wait.
+      await Promise.all([
+        page.waitForRequest((request) => new URL(request.url()).pathname === "/account" && request.headers()["purpose"] === "prefetch", { timeout: 5000 }),
+        page.hover("#to-account"),
+      ]);
+    }
+    await page.click("#to-account");
+    await page.waitForFunction(() => document.title === "Stocks | Watchlist", null, { timeout: 5000 }).catch(() => {});
+  } finally {
+    page.off("request", countAccount);
+  }
   check(
     "a guarded page sends someone signed out to sign in",
     (await page.title()) === "Stocks | Watchlist" && new URL(page.url()).pathname === "/",
@@ -300,7 +313,9 @@ export async function guardedNavigation(page, browser, bug) {
   );
   // Where the address waits for the answer, a redirect's target is the only address the link
   // gives, in one new history entry, as a full load's redirect is (#992).
-  if (await page.evaluate(precommits)) {
+  if (waitsForAnswer) {
+    const listeners = await page.evaluate(() => (/** @type {any} */ (window)).__visitAbortListeners);
+    check("a committed visit removes both abort listeners from a reused prefetch", accountRequests.join() === "prefetch" && listeners === 0, `${accountRequests.join()}, ${listeners} abort listeners`);
     // A page loaded in full in its place has no record: none, which fails the check.
     const [addresses, entries] = await page.evaluate(() => [/** @type {any} */ (window).__addresses ?? [], /** @type {any} */ (window).navigation.entries().length]);
     check(
@@ -340,6 +355,7 @@ export async function guardedNavigation(page, browser, bug) {
     await placed.context().close();
   } else {
     const why = "no precommitHandler: the address changes at the click";
+    skip("a committed visit removes both abort listeners from a reused prefetch", why);
     skip("a link the server redirects shows only the redirect's address, in one history entry", why);
     skip("a link the server sends to a place shows only the place's address, in one history entry", why);
   }
@@ -438,7 +454,7 @@ export async function navigationMarks(page) {
     const marks = ["patched-here", "patched-there", "appended-here"].map((id) => document.getElementById(id)?.getAttribute("aria-current") ?? "-").join(" ");
     // A group (Req::nav_of) whose deepest link a patch removes: the section at "/" takes the mark.
     await patch(
-      __html(`<div id="nav-part"><a id="group-root" href="/" data-nav="section" data-nav-group="p">All</a><span id="group-deep"><a href="${here}" data-nav data-nav-group="p">Here</a></span></div>`),
+      __html(`<div id="nav-part"><a id="group-root" href="/" data-nav="section" data-nav-group="dddddddd" data-nav-order="-">All</a><span id="group-deep"><a href="${here}" data-nav data-nav-group="dddddddd" data-nav-order="0">Here</a></span></div>`),
     );
     const root = () => document.getElementById("group-root")?.getAttribute("aria-current") ?? "-";
     const before = root();

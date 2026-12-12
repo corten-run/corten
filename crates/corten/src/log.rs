@@ -77,7 +77,7 @@ impl Subscriber for Stdout {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        let mut line = String::with_capacity(128);
+        let mut line = Line::default();
         let style = Style(self.color);
         style.paint(&mut line, DIM, |out| timestamp(out, SystemTime::now()));
         line.push(' ');
@@ -93,6 +93,61 @@ impl Subscriber for Stdout {
     fn exit(&self, _: &Id) {}
 }
 
+/// Keep a short line on the stack. Spill longer events without truncating them or splitting
+/// their output across writes.
+struct Line {
+    inline: [u8; 160],
+    len: usize,
+    spill: Option<Vec<u8>>,
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self { inline: [0; 160], len: 0, spill: None }
+    }
+}
+
+impl Line {
+    fn as_bytes(&self) -> &[u8] {
+        self.spill.as_deref().unwrap_or(&self.inline[..self.len])
+    }
+
+    fn push(&mut self, ch: char) {
+        self.push_str(ch.encode_utf8(&mut [0; 4]));
+    }
+
+    fn push_str(&mut self, value: &str) {
+        self.push_bytes(value.as_bytes());
+    }
+
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        if let Some(spill) = &mut self.spill {
+            spill.extend_from_slice(bytes);
+        } else if bytes.len() <= self.inline.len() - self.len {
+            let end = self.len + bytes.len();
+            self.inline[self.len..end].copy_from_slice(bytes);
+            self.len = end;
+        } else {
+            self.spill(bytes);
+        }
+    }
+
+    #[cold]
+    fn spill(&mut self, bytes: &[u8]) {
+        let mut spill = Vec::with_capacity((2 * self.inline.len()).max(self.len + bytes.len()));
+        spill.extend_from_slice(&self.inline[..self.len]);
+        spill.extend_from_slice(bytes);
+        self.spill = Some(spill);
+    }
+}
+
+impl fmt::Write for Line {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        self.push_str(value);
+        Ok(())
+    }
+}
+
 const DIM: &str = "2";
 const ITALIC: &str = "3";
 
@@ -101,7 +156,7 @@ const ITALIC: &str = "3";
 struct Style(bool);
 
 impl Style {
-    fn paint(self, out: &mut String, code: &str, text: impl FnOnce(&mut String)) {
+    fn paint(self, out: &mut Line, code: &str, text: impl FnOnce(&mut Line)) {
         if self.0 {
             let _ = write!(out, "\x1b[{code}m");
         }
@@ -113,23 +168,49 @@ impl Style {
 }
 
 /// `2026-11-06T21:20:29.018154Z`: UTC, to the microsecond.
-fn timestamp(out: &mut String, at: SystemTime) {
+fn timestamp(out: &mut Line, at: SystemTime) {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs() as i64;
     let (year, month, day) = crate::i18n::civil_from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
+    let of_day = seconds.rem_euclid(86_400) as u32;
+    if (0..10_000).contains(&year) {
+        let mut text = *b"0000-00-00T00:00:00.000000Z";
+        decimal(&mut text[0..4], year as u32);
+        decimal(&mut text[5..7], month);
+        decimal(&mut text[8..10], day);
+        decimal(&mut text[11..13], of_day / 3600);
+        decimal(&mut text[14..16], of_day / 60 % 60);
+        decimal(&mut text[17..19], of_day % 60);
+        decimal(&mut text[20..26], since.subsec_micros());
+        out.push_bytes(&text);
+    } else {
+        extended_timestamp(out, year, month, day, of_day, since.subsec_micros());
+    }
+}
+
+#[inline]
+fn decimal(out: &mut [u8], mut value: u32) {
+    for digit in out.iter_mut().rev() {
+        *digit = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    debug_assert_eq!(value, 0);
+}
+
+#[cold]
+fn extended_timestamp(out: &mut Line, year: i64, month: u32, day: u32, of_day: u32, micros: u32) {
     let _ = write!(
         out,
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
         of_day / 3600,
         of_day / 60 % 60,
         of_day % 60,
-        since.subsec_micros()
+        micros
     );
 }
 
 /// The level right-aligned in five columns, in its color.
-fn level(out: &mut String, level: &Level, style: Style) {
+fn level(out: &mut Line, level: &Level, style: Style) {
     let (text, code) = match *level {
         Level::ERROR => ("ERROR", "31"),
         Level::WARN => (" WARN", "33"),
@@ -143,7 +224,7 @@ fn level(out: &mut String, level: &Level, style: Style) {
 /// The message as it is written, then `name=value` for each other field: `Debug` (a `str`
 /// quoted), `Display` for `%value`, and an error's `Display` with the chain of its sources.
 struct Fields<'a> {
-    line: &'a mut String,
+    line: &'a mut Line,
     first: bool,
     style: Style,
 }
@@ -205,15 +286,30 @@ impl Visit for Fields<'_> {
 /// Text with every control character but a tab written as an escape: `\x1b` for the escape that
 /// starts a terminal's color or cursor command, `\n` and `\r` for a line break, `\u{9b}` for a C1
 /// control. The text between them is copied as it is, a run at a time.
-struct Escaped<'a>(&'a mut String);
+struct Escaped<'a, W>(&'a mut W);
 
-impl fmt::Write for Escaped<'_> {
+/// True only when all eight bytes are printable ASCII. After excluding the high bits, neither
+/// addition carries between bytes: adding 0x60 sets each byte's high bit at 0x20 and above, and
+/// adding 1 sets it only at 0x7f.
+#[inline]
+fn printable_chunk(bytes: [u8; 8]) -> bool {
+    const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+    let word = u64::from_ne_bytes(bytes);
+    word & HIGH == 0
+        && (!word.wrapping_add(u64::from_ne_bytes([0x60; 8])) | word.wrapping_add(u64::from_ne_bytes([1; 8]))) & HIGH == 0
+}
+
+impl<W: fmt::Write> fmt::Write for Escaped<'_, W> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let bytes = s.as_bytes();
         let (mut run, mut at) = (0, 0);
         while at < bytes.len() {
-            // Each control is one byte, or a C1 control's two (`0xc2` then `0x80..=0x9f`), so
-            // `at` is always where a character starts.
+            if let Some(chunk) = bytes[at..].first_chunk().filter(|chunk| printable_chunk(**chunk)) {
+                at += chunk.len();
+                continue;
+            }
+            // Each control is ASCII or a C1 control's two bytes (`0xc2` then `0x80..=0x9f`).
+            // Either can be identified at a UTF-8 character boundary from its leading byte.
             let len = match bytes[at] {
                 b'\t' => 0,
                 0..=0x1f | 0x7f => 1,
@@ -224,10 +320,10 @@ impl fmt::Write for Escaped<'_> {
                 at += 1;
                 continue;
             }
-            self.0.push_str(&s[run..at]);
+            self.0.write_str(&s[run..at])?;
             match bytes[at] {
-                b'\n' => self.0.push_str("\\n"),
-                b'\r' => self.0.push_str("\\r"),
+                b'\n' => self.0.write_str("\\n")?,
+                b'\r' => self.0.write_str("\\r")?,
                 0xc2 => {
                     let _ = write!(self.0, "\\u{{{:x}}}", bytes[at + 1]);
                 }
@@ -238,8 +334,7 @@ impl fmt::Write for Escaped<'_> {
             at += len;
             run = at;
         }
-        self.0.push_str(&s[run..]);
-        Ok(())
+        self.0.write_str(&s[run..])
     }
 }
 
@@ -368,6 +463,37 @@ mod tests {
         assert_eq!(lines[0], format!("  WARN {escaped} host={escaped} quoted={:?}", forged));
     }
 
+    #[test]
+    fn a_full_inline_line_spills_without_losing_utf8_or_the_prefix() {
+        let mut line = Line::default();
+        let prefix = "é".repeat(80);
+        line.push_str(&prefix);
+        assert!(line.spill.is_none());
+        assert_eq!(line.as_bytes(), prefix.as_bytes());
+
+        line.push_str("😀");
+        line.push('\n');
+        assert!(line.spill.is_some());
+        assert_eq!(line.as_bytes(), format!("{prefix}😀\n").as_bytes());
+    }
+
+    #[test]
+    fn a_long_escaped_event_goes_to_the_sink_in_one_write() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let captured = writes.clone();
+        let _logging = crate::tests::log_with(Stdout {
+            color: false,
+            write: Box::new(move |line| captured.lock().unwrap().push(line.to_vec())),
+        });
+        let message = "é".repeat(200);
+        tracing::warn!("{message}\n\x1bend");
+
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        let line = std::str::from_utf8(&writes[0]).unwrap();
+        assert_eq!(line.split_once('Z').unwrap().1, format!("  WARN {message}\\n\\x1bend\n"));
+    }
+
     /// Each control at either end of the text and beside another, and every other character,
     /// multibyte ones and the one after the C1 controls (`\u{a0}`) among them, copied as it is.
     #[test]
@@ -381,6 +507,18 @@ mod tests {
         assert_eq!(escape("plain é € 😀"), "plain é € 😀");
         assert_eq!(escape("\0a\x7f\x1f\t\u{80}\u{9f}\u{a0}ÿ\n"), "\\x00a\\x7f\\x1f\t\\u{80}\\u{9f}\u{a0}ÿ\\n");
         assert_eq!(escape("\r\r\u{85}é\u{9b}"), "\\r\\r\\u{85}é\\u{9b}");
+        assert_eq!(escape("1234567\u{9b}abcdefghi\n9876543210"), "1234567\\u{9b}abcdefghi\\n9876543210");
+    }
+
+    #[test]
+    fn the_printable_fast_path_accepts_only_printable_ascii_in_every_lane() {
+        for lane in 0..8 {
+            for byte in 0..=255 {
+                let mut word = [b'~'; 8];
+                word[lane] = byte;
+                assert_eq!(printable_chunk(word), (b' '..=b'~').contains(&byte), "lane {lane}, byte {byte}");
+            }
+        }
     }
 
     #[crate::routes]
@@ -640,7 +778,7 @@ mod tests {
         }
     }
 
-    /// Hyper's HTTP/1 server sends no final informational status but `101`: in place of a `100`
+    /// Corten's connection sends no final informational status but `101`: in place of a `100`
     /// or a `103` it writes an empty `500` and closes the connection, even one kept alive. The
     /// line says what the client got, over a real socket through `corten::serve`'s loop.
     #[test]
@@ -755,14 +893,12 @@ mod tests {
         let mut answer = String::new();
         let lines = access_lines(async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let routes = crate::router::Table::new().route(
-                "/",
-                crate::router::any(|| async {
+            let app = crate::App::new(crate::Routes::new())
+                .connect(|_| async {
                     let chunks = [Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"not content"))];
                     crate::http::Body::from_stream(futures_util::stream::iter(chunks))
-                }),
-            );
-            let app = crate::App::new(crate::Routes::from(routes)).access_log(true);
+                })
+                .access_log(true);
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             let addr = listeners[0].local_addr().unwrap();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -770,7 +906,7 @@ mod tests {
                 let _ = stopped.await;
             }));
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-            stream.write_all(b"CONNECT / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+            stream.write_all(b"CONNECT relay.example:443 HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
             // Everything sent until the connection closes or stays quiet.
             let mut read = Vec::new();
             let mut buf = [0u8; 256];
@@ -1068,11 +1204,18 @@ mod tests {
 
     #[test]
     fn a_timestamp_is_utc_to_the_microsecond() {
-        let mut out = String::new();
-        timestamp(&mut out, UNIX_EPOCH + std::time::Duration::from_micros(1_774_191_845_018_154));
-        assert_eq!(out, "2026-03-22T15:04:05.018154Z");
-        out.clear();
-        timestamp(&mut out, UNIX_EPOCH);
-        assert_eq!(out, "1970-01-01T00:00:00.000000Z");
+        use std::time::Duration;
+
+        for (elapsed, expected) in [
+            (Duration::ZERO, "1970-01-01T00:00:00.000000Z"),
+            (Duration::from_micros(951_868_799_999_999), "2000-02-29T23:59:59.999999Z"),
+            (Duration::from_micros(1_774_191_845_018_154), "2026-03-22T15:04:05.018154Z"),
+            (Duration::new(253_402_300_799, 999_999_000), "9999-12-31T23:59:59.999999Z"),
+            (Duration::from_secs(253_402_300_800), "10000-01-01T00:00:00.000000Z"),
+        ] {
+            let mut out = Line::default();
+            timestamp(&mut out, UNIX_EPOCH + elapsed);
+            assert_eq!(out.as_bytes(), expected.as_bytes());
+        }
     }
 }

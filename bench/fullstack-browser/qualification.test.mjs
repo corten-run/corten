@@ -30,6 +30,17 @@ test("group qualification recomputes the full matrix after native cleanup and st
   assert.equal(JSON.stringify({ summary, reports }), before);
 });
 
+test("an otherwise complete grouped matrix cannot qualify after interruption or forced removal", () => {
+  const { summary, reports } = receipts();
+  summary.options = { isolated: true };
+  const remove = (mode) => [{ event: "remove", kind: "container", code: 0, mode }];
+  assert.equal(runner.groupQualificationPassed(summary, reports, undefined, { events: remove("stopped") }), true);
+  assert.equal(runner.groupQualificationPassed(summary, reports, undefined, { interrupted: true, events: remove("stopped") }), false);
+  assert.equal(runner.groupQualificationPassed(summary, reports, undefined, { events: remove("forced") }), false);
+  summary.options.isolated = false;
+  assert.equal(runner.groupQualificationPassed(summary, reports, undefined, { events: remove("forced") }), true);
+});
+
 test("partial, unknown, failed and unverified native receipts never qualify", () => {
   const changes = [
     ({ summary: s }) => { s.complete = false; },

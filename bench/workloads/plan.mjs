@@ -2,15 +2,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { nightly } from "../marketplace/droplet-contract.mjs";
-import { cpuSettings, phases } from "../catalog/contract.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { phases } from "../catalog/contract.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
 import { descriptor as jsonDescriptor } from "../json-api/contract.mjs";
-import { coverage } from "./evidence.mjs";
-import { definition, groupNames, registrySchema, retainedFamilies, selectedApps, validateInventory } from "./registry.mjs";
+import { coverage, evidenceSchema } from "./evidence.mjs";
+import { contractSha256, definition, groupNames, registrySchema, retainedFamilies, selectedApps,
+  standaloneDiagnostics as registryDiagnostics, validateInventory } from "./registry.mjs";
 import { deploymentPlan } from "./deployments.mjs";
-import { runnerFor } from "./run.mjs";
-import { catalogFleetPlacement } from "./cloud-contract.mjs";
+import { runnerFor } from "./registry.mjs";
 
 const nativeScope = {
   "mixed-production": "Native functional captures; complete production qualification and reviewed mixed-load measurement are still required.",
@@ -20,42 +20,52 @@ const nativeScope = {
   "recoverable-live": "Native replay/resnapshot captures; complete native inventory and reviewed recovery load measurement are still required.",
   hardening: "Bounded request deadlines, request limits and dependency recovery; requires matching parity, controls and direct/edge evidence.",
 };
+const cellFields = new Set(["app", "case", "implementation", "parity", "measurement", "reason", "artifact", "measurementArtifact", "metrics"]);
 
-export function plan(name, evidence = []) {
+// Discoverable commands only. Keep additions out of the source-bound campaign registry.
+export const standaloneDiagnostics = Object.freeze([
+  ...registryDiagnostics,
+  Object.freeze({ id: "client-heavy-repeat-mount", entry: "bench/client-heavy/retention.mjs",
+    apps: Object.freeze(selectedApps("client-heavy")) }),
+]);
+
+function coverageRows(name, evidence, apps, cases) {
+  assert.ok(evidence && !Array.isArray(evidence) && Array.isArray(evidence.cells),
+    "supply a versioned coverage ledger, not detached cells");
+  assert.ok(evidence.schema === evidenceSchema && evidence.registry === registrySchema && evidence.group === name
+    && evidence.contractSha256 === contractSha256(name) && isDeepStrictEqual(evidence.apps, apps)
+    && isDeepStrictEqual(evidence.cases, cases), "supplied evidence does not match the current group contract");
+  assert.equal(evidence.cells.length, apps.length * cases.length, "supplied evidence must include every adapter/case cell");
+  return evidence.cells.map((row) => {
+    assert.ok(row && typeof row === "object" && !Array.isArray(row), "supplied coverage cells must be objects");
+    for (const reference of [row.artifact, row.measurementArtifact]) {
+      assert.ok(reference === undefined || typeof reference === "string" && reference.trim(),
+        "supplied coverage artifact references must be strings");
+    }
+    return Object.fromEntries(Object.entries(row).filter(([field]) => cellFields.has(field)));
+  });
+}
+
+export function plan(name, evidence) {
   validateInventory();
-  const d = definition(name);
+  const d = definition(name), apps = selectedApps(name);
   return {
     registry: registrySchema, group: name, title: d.title,
     capabilities: d.capabilities, popular: d.popular, performant: d.performant,
-    selected: selectedApps(name), coverage: coverage(name, evidence),
+    selected: apps, coverage: coverage(name, evidence === undefined ? undefined : coverageRows(name, evidence, apps, d.cases)),
+    ...(evidence === undefined ? {} : { coverageSource: "supplied-ledger-not-replayed" }),
     deploymentIntent: deploymentPlan(name),
-    execution: name === "localized-marketplace" ? {
-      runner: "bench/marketplace/droplet.mjs", group: name,
-      options: nightly, phases, placement: "bench/marketplace/droplet-contract.mjs remoteFiles; saved measurement.cpus is authoritative",
-      status: "requires-exact-image-qualification-and-browser-gates",
-    } : name === "catalog-page" ? {
-      runner: "bench/catalog/run.mjs", group: name, descriptor: groupDescriptor(name),
-      phases, settings: "bench/catalog/contract.mjs parseArgs defaults; saved options and measurement.cpus are authoritative",
-      status: "requires-exact-image-page-and-json-browser-gates",
-      cloud: {
-        runner: "bench/catalog/droplet.mjs", group: name,
-        hostContract: "bench/catalog/droplet-contract.mjs",
-        settings: "Standalone catalog measurements, host and cpuEnv; durable reservation is authoritative",
-        status: "explicit-merged-commit-independent-state-root-native-gates-required",
-      },
-      groupedFleet: { runner: "bench/workloads/fleet.mjs", hostContract: "bench/workloads/cloud-contract.mjs",
-        host: catalogFleetPlacement.host, loadLayout: catalogFleetPlacement.loadLayout,
-        cpus: cpuSettings(catalogFleetPlacement.cpuEnv, catalogFleetPlacement.loadLayout) },
-    } : name === "json-api" ? {
-      runner: "bench/json-api/run.mjs", group: name, descriptor: jsonDescriptor(), phases,
-      settings: "bench/json-api/contract.mjs parseArgs defaults; saved options, timingPlan and measurement.cpus are authoritative",
-      status: "requires-exact-image-json-gates-and-independent-native-source-audits",
-      cloud: "not-integrated; this native runner does not launch or collect droplets",
-    } : { runner: runnerFor(name).entry, dispatcher: "bench/workloads/run.mjs", group: name,
-      status: "native-apparatus-requires-complete-qualification", scope: nativeScope[name],
-      settings: "Discover the native runner's effective options and save them with raw evidence; no settings or passing results are inferred here.",
-      cloud: "not-integrated; this native runner does not launch or collect droplets" },
+    execution: {
+      runner: runnerFor(name).entry, args: runnerFor(name).selection, group: name,
+      remote: { runner: "bench/remote.mjs", guide: "bench/REMOTE.md" },
+      ...(name === "catalog-page" ? { descriptor: groupDescriptor(name), phases }
+        : name === "json-api" ? { descriptor: jsonDescriptor(), phases }
+          : nativeScope[name] ? { scope: nativeScope[name] } : {}),
+    },
+    retainedFamiliesNote: "retainedFamilies and deploymentIntent.retainedFamilies preserve historical wording. " +
+      "No grouped save-to-reload harness is implemented. Standalone diagnostics do not supply group evidence.",
     retainedFamilies,
+    standaloneDiagnostics,
   };
 }
 export function markdown() {
@@ -74,8 +84,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--markdown") console.log(markdown());
   else {
-    assert.ok(args.length === 1 || args.length === 3 && args[1] === "--evidence", "usage: node bench/workloads/plan.mjs <group> [--evidence cells.json], or --markdown");
-    const evidence = args.length === 3 ? JSON.parse(readFileSync(args[2], "utf8")) : [];
+    assert.ok(args.length === 1 || args.length === 3 && args[1] === "--evidence", "usage: node bench/workloads/plan.mjs <group> [--evidence coverage.json], or --markdown");
+    const evidence = args.length === 3 ? JSON.parse(readFileSync(args[2], "utf8")) : undefined;
     console.log(JSON.stringify(plan(args[0], evidence), null, 2));
   }
 }

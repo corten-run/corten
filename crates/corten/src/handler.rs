@@ -20,16 +20,70 @@ use crate::{
 /// A request as a handler or a middleware takes it whole.
 pub type Request<T = crate::body::Body> = http::Request<T>;
 
+/// Which implementation fills an extractor: Corten's own, which reads only what Corten knows it
+/// reads, or the app's, which may read any header. The kept store answers in a handler's place
+/// only when Corten fills every argument (`Handler::FILLED_BY_CORTEN`), so an extractor of the
+/// app's own for one of Corten's types (`State<T>` of a state of the app's) does not let a page
+/// that reads a header be kept for everyone (#2031). An app cannot name the type, so it cannot
+/// claim Corten's.
+pub struct Filled(bool);
+
+impl Filled {
+    pub(crate) const BY_CORTEN: Self = Self(true);
+    const BY_APP: Self = Self(false);
+}
+
+/// Private-module proof; an app cannot classify its extractor as a built-in URL reader.
+#[doc(hidden)]
+pub struct UrlOnly(pub(crate) bool);
+
 /// A value read from a request's head (its method, URL and headers, and what the stages put in
 /// its extensions), which a handler takes as an argument. A refusal is `Rejection`, answered as
-/// it is.
+/// it is. A custom reader can observe the caller and cannot opt into Corten's URL-only plan:
+///
+/// ```compile_fail,E0326
+/// use corten::extract::FromRequestParts;
+/// struct Reader;
+/// impl FromRequestParts<()> for Reader {
+///     type Rejection = std::convert::Infallible;
+///     const URL_ONLY: bool = true;
+///     async fn from_request_parts(_: &mut corten::http::request::Parts, _: &()) -> Result<Self, Self::Rejection> { Ok(Reader) }
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "a request cannot fill `{Self}`",
     note = "a handler's arguments are Corten's extractors (Req, Params, Form, Caller, ..), State<T> of the routes' state, or an extractor of the app's own that implements corten::extract::FromRequestParts; axum's extractors are not read by Corten's router"
 )]
 pub trait FromRequestParts<S>: Sized {
+    /// Which implementation fills it ([`Filled`]): the app's, unless it is Corten's own. An app's
+    /// extractor cannot say otherwise:
+    ///
+    /// ```compile_fail,E0326
+    /// use corten::{extract::FromRequestParts, http::request::Parts};
+    /// use std::convert::Infallible;
+    ///
+    /// struct AppInput;
+    /// impl FromRequestParts<()> for AppInput {
+    ///     const __FILLED: bool = true;
+    ///     type Rejection = Infallible;
+    ///     async fn from_request_parts(_: &mut Parts, _: &()) -> Result<Self, Infallible> {
+    ///         Ok(Self)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0603
+    /// use corten::handler::Filled;
+    /// ```
+    #[doc(hidden)]
+    const __FILLED: Filled = Filled::BY_APP;
+
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
+
+    /// Only Corten's URL readers set this. Other extractors may observe the signal or the caller.
+    #[doc(hidden)]
+    const URL_ONLY: crate::handler::UrlOnly = UrlOnly(false);
 
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
@@ -38,6 +92,9 @@ pub trait FromRequestParts<S>: Sized {
 /// A value read from a request's head that a handler may go without, as `Option<T>`: `None`
 /// where the request does not have it, a refusal (`Rejection`) where it has it and it is wrong.
 pub trait OptionalFromRequestParts<S>: Sized {
+    #[doc(hidden)]
+    const __FILLED: Filled = Filled::BY_APP;
+
     /// What answers the request when what it has cannot be read.
     type Rejection: IntoResponse;
 
@@ -63,15 +120,23 @@ mod private {
     note = "a handler's last argument may read the body (Form, Json, Upload, the whole Request); an extractor of the app's own implements corten::extract::FromRequest or FromRequestParts; axum's extractors are not read by Corten's router"
 )]
 pub trait FromRequest<S, M = private::ViaRequest>: Sized {
+    #[doc(hidden)]
+    const __FILLED: Filled = Filled::BY_APP;
+
     /// What answers the request when the value cannot be read.
     type Rejection: IntoResponse;
+
+    #[doc(hidden)]
+    const URL_ONLY: UrlOnly = UrlOnly(false);
 
     /// Reads the value from the request.
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
 }
 
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> for T {
+    const __FILLED: Filled = <T as FromRequestParts<S>>::__FILLED;
     type Rejection = <T as FromRequestParts<S>>::Rejection;
+    const URL_ONLY: UrlOnly = T::URL_ONLY;
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
@@ -80,6 +145,7 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> f
 }
 
 impl<S: Send + Sync, T: OptionalFromRequestParts<S>> FromRequestParts<S> for Option<T> {
+    const __FILLED: Filled = <T as OptionalFromRequestParts<S>>::__FILLED;
     type Rejection = <T as OptionalFromRequestParts<S>>::Rejection;
 
     #[inline]
@@ -91,6 +157,7 @@ impl<S: Send + Sync, T: OptionalFromRequestParts<S>> FromRequestParts<S> for Opt
 /// The value, or the refusal that would have answered the request, for a handler that answers
 /// it itself.
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequestParts<S> for Result<T, T::Rejection> {
+    const __FILLED: Filled = <T as FromRequestParts<S>>::__FILLED;
     type Rejection = Infallible;
 
     #[inline]
@@ -102,6 +169,7 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequestParts<S> for Result<T, T
 
 /// The value read from the whole request, or the refusal that would have answered it.
 impl<S: Send + Sync, T: FromRequest<S>> FromRequest<S> for Result<T, T::Rejection> {
+    const __FILLED: Filled = <T as FromRequest<S>>::__FILLED;
     type Rejection = Infallible;
 
     #[inline]
@@ -112,6 +180,7 @@ impl<S: Send + Sync, T: FromRequest<S>> FromRequest<S> for Result<T, T::Rejectio
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Method {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -120,6 +189,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Method {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Uri {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -128,6 +198,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Uri {
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Version {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -137,6 +208,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Version {
 
 /// The request's headers, copied.
 impl<S: Send + Sync> FromRequestParts<S> for HeaderMap {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Infallible> {
@@ -147,6 +219,7 @@ impl<S: Send + Sync> FromRequestParts<S> for HeaderMap {
 /// The whole request, for a handler that reads it as it came (its body with
 /// [`crate::extract::bytes_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for Request {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
@@ -157,6 +230,7 @@ impl<S: Send + Sync> FromRequest<S> for Request {
 /// The whole body as [`crate::http::Bytes`], refused with a `413` over the route's limit
 /// ([`crate::App::body_limit`], 2 MiB unless set; [`BodyRejection`]).
 impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
@@ -168,6 +242,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
 /// The whole body as text, refused with a `400` when it is not UTF-8 and a `413` over the
 /// route's limit ([`crate::App::body_limit`], 2 MiB unless set; [`BodyRejection`]).
 impl<S: Send + Sync> FromRequest<S> for String {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
@@ -185,6 +260,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
 /// The body as it comes, unread, for a handler that reads it itself
 /// ([`crate::extract::pieces_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for crate::http::Body {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
@@ -213,6 +289,7 @@ impl<T: Clone> FromRef<T> for T {
 pub struct State<S>(pub S);
 
 impl<Outer: Send + Sync, Inner: FromRef<Outer>> FromRequestParts<Outer> for State<Inner> {
+    const __FILLED: Filled = Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     async fn from_request_parts(_: &mut Parts, state: &Outer) -> Result<Self, Infallible> {
@@ -239,8 +316,22 @@ impl<S> std::ops::DerefMut for State<S> {
 /// impl from another's. Public in a private module: functions an app calls name it as a bound,
 /// and an app cannot name or implement it.
 pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
+    /// The value before conversion; internal handlers wrapping an HTTP response use `Response`.
+    type Output: IntoResponse;
+
+    const URL_ONLY: bool = false;
+    const JSON_READ: bool = false;
+
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
+
+    /// Calling this handler with no request extensions cannot expose the request to app code.
+    const DISCARDS_BARE_REQUEST: bool = false;
+
+    /// Corten's own implementation fills every argument ([`Filled`]), so what the handler reads
+    /// is what Corten knows its extractors read, and the kept store may answer in its place
+    /// (`answer::Endpoint::public`). No default: each handler, wrapper and stand-in says.
+    const FILLED_BY_CORTEN: bool;
 
     /// The typed route's answer is one that is the same for everyone (`Public`), a page or a
     /// whole body (JSON, text, a file), which the app keeps and gives again
@@ -256,6 +347,11 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         None
     }
 
+    /// Called only for a startup-proved JSON route with URL-only arguments.
+    fn read(self, req: Request, state: S, _: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+
     /// The answer to `req`.
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static;
 }
@@ -267,6 +363,17 @@ where
     S: Send + Sync + 'static,
     Res: IntoResponse,
 {
+    type Output = Res;
+
+    const DISCARDS_BARE_REQUEST: bool = true;
+    const FILLED_BY_CORTEN: bool = true;
+    const URL_ONLY: bool = true;
+
+    #[allow(clippy::manual_async_fn)]
+    fn read(self, _: Request, _: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+        async move { self().await.__json_read(fields) }
+    }
+
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
     #[inline]
@@ -276,6 +383,23 @@ where
 }
 
 macro_rules! handlers {
+    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $finish:ident($($arg:ident)?)) => {{
+        let (mut parts, body) = $req.into_parts();
+        async move {
+            $(
+                let $ty = match $ty::from_request_parts(&mut parts, &$state).await {
+                    Ok(value) => value,
+                    Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                };
+            )*
+            let req = Request::from_parts(parts, body);
+            let $last = match $last::from_request(req, &$state).await {
+                Ok(value) => value,
+                Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+            };
+            $handler($($ty,)* $last,).await.$finish($($arg)?)
+        }
+    }};
     ([$($ty:ident),*], $last:ident) => {
         #[allow(non_snake_case, unused_mut)]
         impl<F, Fut, S, Res, M, $($ty,)* $last> Handler<(M, $($ty,)* $last,), S> for F
@@ -288,22 +412,20 @@ macro_rules! handlers {
             $( $ty: FromRequestParts<S> + Send + 'static, )*
             $last: FromRequest<S, M> + Send + 'static,
         {
+            type Output = Res;
+
+            const FILLED_BY_CORTEN: bool =
+                <$last as FromRequest<S, M>>::__FILLED.0
+                    $(&& <$ty as FromRequestParts<S>>::__FILLED.0)*;
+
+            const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
+
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-                let (mut parts, body) = req.into_parts();
-                async move {
-                    $(
-                        let $ty = match $ty::from_request_parts(&mut parts, &state).await {
-                            Ok(value) => value,
-                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                        };
-                    )*
-                    let req = Request::from_parts(parts, body);
-                    let $last = match $last::from_request(req, &state).await {
-                        Ok(value) => value,
-                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
-                    };
-                    self($($ty,)* $last,).await.into_response()
-                }
+                handlers!(@read self, req, state, [$($ty),*], $last, into_response())
+            }
+
+            fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, __json_read(fields))
             }
         }
     };

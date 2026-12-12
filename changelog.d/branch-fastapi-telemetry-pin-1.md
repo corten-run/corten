@@ -1,0 +1,1 @@
+- Pin the FastAPI benchmark's OpenTelemetry API to 1.45.3 so Catalog and Marketplace no longer return HTTP 500 without disabling telemetry. [FastAPI benchmark returns HTTP 500 after resolving OpenTelemetry 1.46.0](https://github.com/corten-run/corten/issues/2756).

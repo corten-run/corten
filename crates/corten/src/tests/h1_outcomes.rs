@@ -5,7 +5,7 @@ use super::h1_fuzz::{count_panics, serve_app, Piped, Sent, PANICS};
 use super::*;
 use bytes::Bytes;
 use futures_util::{stream, StreamExt};
-use std::future::{pending, ready};
+use std::future::{pending, poll_fn, ready};
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -71,12 +71,16 @@ fn sized(body: Body, length: &'static str) -> Response {
     response
 }
 
-/// Checks a complete head and consumes exactly that head, not whatever bytes follow it.
 fn framed<'a>(wire: &'a [u8], tag: &str, framing: (&str, &[u8])) -> &'a [u8] {
+    framed_in(wire, 1, tag, framing)
+}
+
+/// Checks a complete head and consumes exactly that head, not whatever bytes follow it.
+fn framed_in<'a>(wire: &'a [u8], minor: u8, tag: &str, framing: (&str, &[u8])) -> &'a [u8] {
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut head = httparse::Response::new(&mut headers);
     let httparse::Status::Complete(at) = head.parse(wire).unwrap() else { panic!("incomplete {tag} head") };
-    assert_eq!((head.version, head.code, head.reason), (Some(1), Some(200), Some("OK")), "{tag}");
+    assert_eq!((head.version, head.code, head.reason), (Some(minor), Some(200), Some("OK")), "{tag}");
     let named = |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
     assert!(named("x-reply-tag").eq([tag.as_bytes()]), "wrong reply tag: {head:?}");
     let mut frames = head
@@ -225,6 +229,298 @@ async fn an_unsendable_response_head_leaves_the_previous_reply_whole() {
     }
 }
 
+#[cfg(feature = "log")]
+#[tokio::test(start_paused = true)]
+async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
+    let lines = Lines(Arc::default());
+    let _logging = log_to(&lines);
+    for (method, headers, streaming, reason) in [
+        ("GET", &[("content-length", "4")][..], false, Some("Content-Length does not match the response body size")),
+        ("GET", &[("content-length", "not-a-length")][..], false, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "not-a-length")][..], true, Some("invalid Content-Length")),
+        ("GET", &[("content-length", "5"), ("content-length", "4")][..], true, Some("conflicting Content-Length values")),
+        ("HEAD", &[("content-length", "5"), ("content-length", "5")][..], false, Some("more than one Content-Length")),
+        (
+            "GET",
+            &[("content-length", "5"), ("transfer-encoding", "chunked")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        (
+            "GET",
+            &[("transfer-encoding", "chunked"), ("content-length", "5")][..],
+            false,
+            Some("conflicting response framing fields"),
+        ),
+        ("GET", &[("content-length", "5")][..], false, None),
+    ] {
+        for minor in [0, 1] {
+            let scenario = format!("{method} HTTP/1.{minor} {headers:?}, streaming: {streaming}");
+            let ran = Ledger::default();
+            let case = move || {
+                let body = if method == "HEAD" {
+                    Body::empty()
+                } else if streaming {
+                    unknown(stream::iter([Ok(Bytes::from_static(b"five!"))]))
+                } else {
+                    Body::from("five!")
+                };
+                let mut response = reply("case", body);
+                for (name, value) in headers {
+                    response.headers_mut().append(*name, http::HeaderValue::from_static(value));
+                }
+                response
+            };
+            let mut client = connect(app(&ran, case), true, PIPE);
+            let requests = format!(
+                "{method} /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n\
+                 GET /after HTTP/1.{minor}\r\nhost: localhost\r\nconnection: close\r\n\r\n"
+            );
+            client.write_all(requests.as_bytes()).await.unwrap();
+            let wire = eof(&mut client).await;
+            if reason.is_some() {
+                assert!(wire.is_empty(), "{scenario}: no bytes from the refused reply");
+                assert_eq!(*ran.lock().unwrap(), ["case"], "{scenario}");
+            } else {
+                let rest = framed_in(&wire, minor, "case", ("content-length", b"5"));
+                let rest = rest.strip_prefix(b"five!").expect("whole case body");
+                assert_eq!(framed_in(rest, minor, "after", ("content-length", b"5")), b"after", "{scenario}");
+                assert_eq!(*ran.lock().unwrap(), ["case", "after"], "{scenario}");
+            }
+            let bytes = std::mem::take(&mut *lines.0.lock().unwrap());
+            let text = std::str::from_utf8(&bytes).unwrap();
+            let warnings: Vec<_> = text.lines().map(str::trim_start).filter(|line| line.starts_with("WARN ")).collect();
+            let expected =
+                reason.map(|reason| format!("WARN corten::h1: cannot send response head; closing connection: {reason}"));
+            assert_eq!(warnings, expected.as_slice(), "{scenario}");
+        }
+    }
+}
+
+/// A final informational answer is replaced with an empty `500` that ends the connection, while a
+/// task the handler started holds the request's unfinished upload. The own connection's `101` to
+/// HTTP/1.0 is a switch it refuses: as for a refused switch on HTTP/1.1, the connection closes
+/// without waiting for the rest of the upload, and the task's read fails. Any other final status
+/// is replaced by the encoder as hyper's replaces it, and both connections read the rest of the
+/// upload for the task before they close (hyper ends a connection whose encoder failed only once
+/// its reading is done).
+#[tokio::test(start_paused = true)]
+async fn a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a_switch() {
+    use http_body_util::BodyExt;
+
+    for (own, minor, status, sent) in [
+        (true, 0, 101, "HTTP/1.0 500"),
+        (true, 0, 103, "HTTP/1.0 500"),
+        (true, 1, 103, "HTTP/1.1 500"),
+        (false, 0, 103, "HTTP/1.1 500"),
+        (false, 1, 103, "HTTP/1.1 500"),
+    ] {
+        let scenario = (own, minor, status);
+        let refused = status == 101;
+        let (finished, read) = tokio::sync::oneshot::channel();
+        let finished = Arc::new(Mutex::new(Some(finished)));
+        let case = crate::router::any(move |req: Request<Body>| {
+            let finished = finished.lock().unwrap().take().unwrap();
+            tokio::spawn(async move {
+                let mut body = req.into_body();
+                finished.send(matches!(body.frame().await, Some(Err(_)))).unwrap();
+            });
+            ready(StatusCode::from_u16(status).unwrap())
+        });
+        let app = App::new(Routes::from(Table::new().route("/case", case)));
+        let mut client = BufReader::new(connect(app, own, PIPE));
+        let request =
+            format!("POST /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 2\r\n\r\n");
+        client.get_mut().write_all(request.as_bytes()).await.unwrap();
+        let written = head(&mut client).await;
+        let expected = format!("{sent} Internal Server Error\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
+        assert_eq!(Sent(undated(&written)), Sent(expected.into_bytes()), "{scenario:?}");
+        // The upload stays unfinished and the client's side open while it waits for the end.
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(SOON, client.read_to_end(&mut rest)).await;
+        if refused {
+            assert!(matches!(ended, Ok(Ok(0))), "{scenario:?}; closed without the upload: {ended:?}");
+        } else {
+            assert!(ended.is_err(), "{scenario:?}; open while the upload is unfinished: {ended:?}");
+            client.get_mut().write_all(b"hi").await.unwrap();
+            assert!(eof(&mut client).await.is_empty(), "{scenario:?}; closed behind the upload");
+        }
+        let failed = tokio::time::timeout(SOON, read).await.unwrap().unwrap();
+        assert_eq!(failed, refused, "{scenario:?}; the task's read fails only where the upload was given up");
+    }
+}
+
+/// The body an HTTP/1.0 answer's framing fields are tried with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Content {
+    /// `hi`, its size known.
+    Exact,
+    /// `hi`, its size unknown.
+    Unknown,
+    /// None: no length is written for it but `content-length: 0`.
+    Empty,
+}
+
+/// What follows the answer to a pipelined HTTP/1.1 request when a kept HTTP/1.0 request behind it
+/// is answered with `headers`, in that order, and then a last HTTP/1.0 request is sent.
+async fn http10_reply_after_previous(own: bool, content: Content, headers: [(&'static str, &'static str); 2]) -> Vec<u8> {
+    let ran = Ledger::default();
+    let case = move || {
+        let body = match content {
+            Content::Exact => Body::from("hi"),
+            Content::Unknown => unknown(stream::iter([Ok(Bytes::from_static(b"hi"))])),
+            Content::Empty => Body::empty(),
+        };
+        let mut response = reply("case", body);
+        for (name, value) in headers {
+            response.headers_mut().append(name, http::HeaderValue::from_static(value));
+        }
+        response
+    };
+    let panics = PANICS.get();
+    let mut client = connect(app(&ran, case), own, PIPE);
+    let old = "GET /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
+    let after = "GET /after HTTP/1.0\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    client.write_all([BEFORE, old, after].concat().as_bytes()).await.unwrap();
+    let wire = eof(&mut client).await;
+    let scenario = (own, content, headers);
+    assert_eq!(PANICS.get(), panics, "{scenario:?}; a refusal is not a panic");
+    let rest = tagged(&wire, "before");
+    let expected: &[_] = if rest.is_empty() { &["before", "case"] } else { &["before", "case", "after"] };
+    assert_eq!(ran.lock().unwrap().as_slice(), expected, "{scenario:?}");
+    undated(rest)
+}
+
+/// The kept answer `case` with `length` and `body`, then the answer `after`, each HTTP/1.0.
+fn kept_http10_reply(wire: &[u8], length: &[u8], body: &[u8]) {
+    let rest = framed_in(wire, 0, "case", ("content-length", length)).strip_prefix(body).expect("whole case body");
+    assert_eq!(framed_in(rest, 0, "after", ("content-length", b"5")), b"after");
+}
+
+/// Where a length is written, lengths that disagree are refused before any of the head is
+/// written, whichever comes first. hyper refuses them on a body of unknown size; on an exactly
+/// sized body it asserts that each matches in debug builds and writes the first in release, so
+/// it is not compared there. Where no length is written, both connections drop them.
+#[tokio::test(start_paused = true)]
+async fn http10_conflicting_response_lengths_are_refused_in_either_order() {
+    count_panics();
+    let mut sent = Vec::new();
+    for (own, content) in [(false, Content::Unknown), (true, Content::Unknown), (true, Content::Exact)] {
+        for (first, second) in [("2", "3"), ("3", "2")] {
+            let wire = http10_reply_after_previous(own, content, [("content-length", first), ("content-length", second)]).await;
+            if !wire.is_empty() {
+                sent.push((own, content, first, second, Sent(wire)));
+            }
+        }
+    }
+    assert!(sent.is_empty(), "a refused head leaves only the preceding answer: {sent:?}");
+
+    for own in BOTH {
+        for content in [Content::Exact, Content::Unknown] {
+            let wire = http10_reply_after_previous(own, content, [("content-length", "02"), ("content-length", "2")]).await;
+            kept_http10_reply(&wire, b"02", b"hi");
+        }
+        for (first, second) in [("2", "3"), ("3", "2")] {
+            let wire =
+                http10_reply_after_previous(own, Content::Empty, [("content-length", first), ("content-length", second)]).await;
+            kept_http10_reply(&wire, b"0", b"");
+        }
+    }
+}
+
+/// Where a length is written, one beside a `Transfer-Encoding` is refused before any of the head
+/// is written, whichever comes first. hyper refuses a coding behind a length, but on HTTP/1.0
+/// skips a coding ahead of one and writes the length. Where no length is written, both
+/// connections drop the length and the coding.
+#[tokio::test(start_paused = true)]
+async fn http10_response_length_beside_transfer_coding_is_refused_in_either_order() {
+    count_panics();
+    let length = ("content-length", "2");
+    let coding = ("transfer-encoding", "chunked");
+    for content in [Content::Exact, Content::Unknown] {
+        assert!(http10_reply_after_previous(false, content, [length, coding]).await.is_empty(), "{content:?}");
+        let hyper = http10_reply_after_previous(false, content, [coding, length]).await;
+        kept_http10_reply(&hyper, b"2", b"hi");
+
+        let length_first = Sent(http10_reply_after_previous(true, content, [length, coding]).await);
+        let coding_first = Sent(http10_reply_after_previous(true, content, [coding, length]).await);
+        assert_eq!((length_first, coding_first), (Sent(vec![]), Sent(vec![])), "{content:?}");
+    }
+    for own in BOTH {
+        for headers in [[length, coding], [coding, length]] {
+            let wire = http10_reply_after_previous(own, Content::Empty, headers).await;
+            kept_http10_reply(&wire, b"0", b"");
+        }
+    }
+}
+
+/// What follows the answer to `BEFORE` when `case` answers `CASE`, pipelined behind it with
+/// `AFTER`, all HTTP/1.1.
+async fn http11_reply_after_previous(own: bool, case: impl Fn() -> Response + Clone + Send + Sync + 'static) -> Vec<u8> {
+    let ran = Ledger::default();
+    let panics = PANICS.get();
+    let mut client = connect(app(&ran, case), own, PIPE);
+    client.write_all([BEFORE, CASE, AFTER].concat().as_bytes()).await.unwrap();
+    let wire = eof(&mut client).await;
+    assert_eq!(PANICS.get(), panics, "own: {own}; a refusal is not a panic");
+    let rest = tagged(&wire, "before");
+    let expected: &[_] = if rest.is_empty() { &["before", "case"] } else { &["before", "case", "after"] };
+    assert_eq!(ran.lock().unwrap().as_slice(), expected, "own: {own}");
+    undated(rest)
+}
+
+/// Where an HTTP/1.1 answer sends a body of exact size, each `Content-Length` it carries has to
+/// be that size, or the bytes behind the body would be read as the next answer: the own
+/// connection refuses the answer with none of its head sent, whatever the order of the lines.
+/// hyper's release build writes the header and frames the body by its size; its debug build
+/// asserts that they agree, so hyper is not asked here.
+#[tokio::test(start_paused = true)]
+async fn a_length_that_is_not_the_size_of_the_body_is_refused() {
+    count_panics();
+    let case = |lengths: &'static [&'static str]| {
+        move || {
+            let mut response = reply("case", Body::from("hello"));
+            for length in lengths {
+                response.headers_mut().append(header::CONTENT_LENGTH, http::HeaderValue::from_static(length));
+            }
+            response
+        }
+    };
+    for lengths in [&["3"][..], &["10"], &["abc"], &["5", "7"], &["7", "5"]] {
+        let wire = http11_reply_after_previous(true, case(lengths)).await;
+        assert!(wire.is_empty(), "{lengths:?}: {:?}", Sent(wire));
+    }
+    for lengths in [&["5"][..], &["05", "5"]] {
+        let wire = http11_reply_after_previous(true, case(lengths)).await;
+        let rest = framed(&wire, "case", ("content-length", lengths[0].as_bytes())).strip_prefix(b"hello");
+        assert!(tagged(rest.expect("the whole body"), "after").is_empty(), "{lengths:?}");
+    }
+}
+
+/// A `204` cannot carry a `Content-Length` (RFC 9110 8.6). The own connection drops a handler's,
+/// as it does on HTTP/1.0; hyper writes it. Neither sends the body, and both go on to the next
+/// request.
+#[tokio::test(start_paused = true)]
+async fn a_204_is_sent_without_its_length() {
+    for own in BOTH {
+        let case = || {
+            let mut response = reply("case", Body::from("hello"));
+            *response.status_mut() = StatusCode::NO_CONTENT;
+            response.headers_mut().insert(header::CONTENT_LENGTH, http::HeaderValue::from_static("5"));
+            response
+        };
+        let wire = http11_reply_after_previous(own, case).await;
+        let mut headers = [httparse::EMPTY_HEADER; 32];
+        let mut head = httparse::Response::new(&mut headers);
+        let httparse::Status::Complete(at) = head.parse(&wire).unwrap() else { panic!("own: {own}: incomplete head") };
+        assert_eq!(head.code, Some(204), "own: {own}");
+        let lengths: Vec<_> = head.headers.iter().filter(|line| line.name.eq_ignore_ascii_case("content-length")).collect();
+        let expected: &[_] = if own { &[] } else { &[b"5".as_slice()] };
+        assert!(lengths.iter().map(|line| line.value).eq(expected.iter().copied()), "own: {own}: {head:?}");
+        assert!(tagged(&wire[at..], "after").is_empty(), "own: {own}; no body, and the next answer whole");
+    }
+}
+
 /// An IO that counts the times it is shut down, and passes everything on.
 struct Shut {
     io: DuplexStream,
@@ -310,30 +606,32 @@ impl tracing::Subscriber for Logged {
 }
 
 /// An answer marked with a version HTTP/1.1 cannot say (HTTP/3, HTTP/0.9) panicked hyper's
-/// connection task, and Corten's own connection refused it. Either connection now writes it as
-/// HTTP/1.1, as hyper writes one marked HTTP/2 (as HTTP/1.0 to an HTTP/1.0 request): the same
-/// bytes as the answer marked HTTP/1.1, on both connections, with the answers before it whole,
-/// the connection kept or closed (its transport shut down or not) as for that answer, and a `101`
-/// or a `2xx` to `CONNECT` so marked switching, the route's upgrade future given the socket, and
-/// the same `corten::access` events. Only a `debug!` says so: the answer marked HTTP/1.1 logs no
-/// warning or error.
+/// connection task, and Corten's own connection refused it. On both connections, compare ordinary
+/// replies, a `101` from Corten's helper and a successful `CONNECT` to a tunnel the app registers
+/// with `App::connect`, which both connections hand the socket. On hyper alone, also compare a raw
+/// `101`.
+/// A `103` to HTTP/1.0 becomes an empty `500`, written as HTTP/1.1 by hyper and as HTTP/1.0 by
+/// the own connection. In each case the HTTP/3 and HTTP/0.9 markers give the same bytes,
+/// transport shutdowns and access events as the HTTP/1.1 marker on that connection, with the
+/// preceding answers whole. Only the coercion adds a `debug!`; none of the cases logs a warning
+/// or error on the own connection, nor on hyper's but its replaced `103`, which is not held to it.
 #[tokio::test(start_paused = true)]
 async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     count_panics();
     const OLD: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\n\r\n";
     const OLD_KEPT: &str = "GET /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n";
     const UPGRADE: &str = "GET /case HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: test\r\n\r\n";
-    const TUNNEL: &str = "CONNECT /case HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    const TUNNEL: &str = "CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n";
     /// What the route writes on the connection it is switched to, then shuts it.
     const SWITCHED: &[u8] = b"switched";
-    // A case: its name, the requests before it in the same write, the request, the version (minor)
-    // of the answer's status line, its status, and what follows the answer: the next request's
-    // answer (kept), nothing (closed) or the route's bytes (switched).
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Then {
         Kept,
         Closed,
-        Switched,
+        ReplacedInformational,
+        HelperSwitch,
+        RawSwitch,
+        Tunnel,
     }
     /// What a connection did with an answer: the bytes it sent, how often it shut its transport
     /// down, the access events and the warnings and errors logged.
@@ -343,13 +641,15 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
         access: Vec<Line>,
         others: Vec<Line>,
     }
-    let cases: [(&str, &str, &str, u8, u16, Then); 6] = [
+    let cases = [
         ("HTTP/1.1, first", "", CASE, 1, 200, Then::Kept),
         ("HTTP/1.1, behind a pipelined answer", BEFORE, CASE, 1, 200, Then::Kept),
         ("HTTP/1.0", BEFORE, OLD, 0, 200, Then::Closed),
         ("HTTP/1.0 keep-alive", BEFORE, OLD_KEPT, 0, 200, Then::Kept),
-        ("101 to an Upgrade the route takes", BEFORE, UPGRADE, 1, 101, Then::Switched),
-        ("2xx to CONNECT", BEFORE, TUNNEL, 1, 200, Then::Switched),
+        ("103 to HTTP/1.0", BEFORE, OLD, 1, 103, Then::ReplacedInformational),
+        ("101 through Corten's Upgrade helper", BEFORE, UPGRADE, 1, 101, Then::HelperSwitch),
+        ("101 through raw hyper upgrade", BEFORE, UPGRADE, 1, 101, Then::RawSwitch),
+        ("2xx to CONNECT", BEFORE, TUNNEL, 1, 200, Then::Tunnel),
     ];
     let logged = Logged::default();
     // As `log_to` says: a second subscriber, so `tracing` asks this thread's for each event.
@@ -358,37 +658,55 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
     for (name, before, request, minor, status, then) in cases {
         // What each connection did with the answer marked HTTP/1.1, which the others are held to.
         let mut marked_http11: [Option<Seen>; 2] = [None, None];
+        let connections: &[bool] = if then == Then::RawSwitch { &[false] } else { &BOTH };
         for version in [http::Version::HTTP_11, http::Version::HTTP_3, http::Version::HTTP_09] {
-            for own in BOTH {
+            for &own in connections {
                 let scenario = (name, version, own);
                 let ran = Ledger::default();
                 let switched = Arc::new(AtomicUsize::new(0));
                 let case = {
                     let (ran, switched) = (ran.clone(), switched.clone());
-                    crate::router::any(move |mut req: Request<Body>| {
-                        ran.lock().unwrap().push("case");
-                        let mut response = if then == Then::Switched {
-                            let on = hyper::upgrade::on(&mut req);
+                    if then == Then::HelperSwitch {
+                        crate::router::any(move |upgrade: crate::upgrade::Upgrade| {
+                            ran.lock().unwrap().push("case");
                             let switched = switched.clone();
-                            tokio::spawn(async move {
-                                let Ok(upgraded) = on.await else { return };
-                                switched.fetch_add(1, Relaxed);
-                                let mut io = hyper_util::rt::TokioIo::new(upgraded);
-                                io.write_all(SWITCHED).await.unwrap();
-                                io.shutdown().await.unwrap();
-                            });
-                            reply("case", Body::empty())
-                        } else {
-                            reply("case", Body::from("case"))
-                        };
-                        *response.status_mut() = StatusCode::from_u16(status).unwrap();
-                        if status == 101 {
-                            response.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("upgrade"));
-                            response.headers_mut().insert(header::UPGRADE, http::HeaderValue::from_static("test"));
-                        }
-                        *response.version_mut() = version;
-                        ready(response)
-                    })
+                            let mut response = upgrade
+                                .switch(HeaderMap::new(), move |mut stream, _| async move {
+                                    switched.fetch_add(1, Relaxed);
+                                    stream.write_all(SWITCHED).await.unwrap();
+                                    stream.shutdown().await.unwrap();
+                                })
+                                .header(http::HeaderName::from_static("x-reply-tag"), http::HeaderValue::from_static("case"))
+                                .into_response();
+                            *response.version_mut() = version;
+                            ready(response)
+                        })
+                    } else {
+                        crate::router::any(move |mut req: Request<Body>| {
+                            ran.lock().unwrap().push("case");
+                            let mut response = if then == Then::RawSwitch {
+                                let on = hyper::upgrade::on(&mut req);
+                                let switched = switched.clone();
+                                tokio::spawn(async move {
+                                    let Ok(upgraded) = on.await else { return };
+                                    switched.fetch_add(1, Relaxed);
+                                    let mut io = hyper_util::rt::TokioIo::new(upgraded);
+                                    io.write_all(SWITCHED).await.unwrap();
+                                    io.shutdown().await.unwrap();
+                                });
+                                reply("case", Body::empty())
+                            } else {
+                                reply("case", Body::from("case"))
+                            };
+                            *response.status_mut() = StatusCode::from_u16(status).unwrap();
+                            if then == Then::RawSwitch {
+                                response.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("upgrade"));
+                                response.headers_mut().insert(header::UPGRADE, http::HeaderValue::from_static("test"));
+                            }
+                            *response.version_mut() = version;
+                            ready(response)
+                        })
+                    }
                 };
                 let tagged_route = |tag: &'static str| {
                     let ran = ran.clone();
@@ -401,7 +719,26 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     .route("/before", tagged_route("before"))
                     .route("/case", case)
                     .route("/after", tagged_route("after"));
-                let app = App::new(Routes::from(table)).own_http1(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let app = App::new(Routes::from(table)).test_connection(own).max_request_head(HEAD_LIMIT).access_log(true);
+                let app = if then == Then::Tunnel {
+                    let (ran, switched) = (ran.clone(), switched.clone());
+                    app.connect(move |mut req: Request<Body>| {
+                        ran.lock().unwrap().push("case");
+                        let on = crate::upgrade::on(&mut req);
+                        let switched = switched.clone();
+                        tokio::spawn(async move {
+                            let mut io = on.await.unwrap();
+                            switched.fetch_add(1, Relaxed);
+                            io.write_all(SWITCHED).await.unwrap();
+                            io.shutdown().await.unwrap();
+                        });
+                        let mut response = reply("case", Body::empty());
+                        *response.version_mut() = version;
+                        ready(response)
+                    })
+                } else {
+                    app
+                };
                 let shut = Arc::new(AtomicUsize::new(0));
                 let wrap = {
                     let shut = shut.clone();
@@ -413,7 +750,10 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 connect.send(io).unwrap();
                 logged.0.lock().unwrap().clear();
                 let panics = PANICS.get();
-                let after = if then == Then::Switched { "" } else { AFTER };
+                let status = if then == Then::ReplacedInformational { 500 } else { status };
+                // hyper writes its replacement as HTTP/1.1; Corten's own connection, in the request's version.
+                let minor = if own && then == Then::ReplacedInformational { 0 } else { minor };
+                let after = if matches!(then, Then::HelperSwitch | Then::RawSwitch | Then::Tunnel) { "" } else { AFTER };
                 client.write_all([before, request, after].concat().as_bytes()).await.unwrap();
                 let wire = eof(&mut client).await;
                 assert_eq!(PANICS.get(), panics, "{scenario:?}; not a panic");
@@ -433,7 +773,12 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
                 let named =
                     |name| head.headers.iter().filter(move |line| line.name.eq_ignore_ascii_case(name)).map(|line| line.value);
-                assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
+                if then == Then::ReplacedInformational {
+                    assert!(named("x-reply-tag").next().is_none(), "{scenario:?}: {head:?}");
+                    assert!(named("content-length").eq([b"0".as_slice()]), "{scenario:?}: {head:?}");
+                } else {
+                    assert!(named("x-reply-tag").eq([b"case".as_slice()]), "{scenario:?}: {head:?}");
+                }
                 let rest = &rest[at..];
                 match then {
                     Then::Kept => {
@@ -443,7 +788,8 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                         assert!(tagged(rest, "after").is_empty(), "{scenario:?}; the connection kept for the next request");
                     }
                     Then::Closed => assert_eq!(rest, b"case", "{scenario:?}; the answer whole, then closed"),
-                    Then::Switched => {
+                    Then::ReplacedInformational => assert!(rest.is_empty(), "{scenario:?}; no body or further reply: {rest:?}"),
+                    Then::HelperSwitch | Then::RawSwitch | Then::Tunnel => {
                         assert_eq!(rest, SWITCHED, "{scenario:?}; the route's bytes through the switched connection");
                         assert_eq!(switched.load(Relaxed), 1, "{scenario:?}; the route's upgrade future given the socket");
                     }
@@ -465,11 +811,14 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 let seen = Seen { wire: Sent(undated(&wire)), shut, access, others };
                 if version == http::Version::HTTP_11 {
                     assert!(coerced.is_empty(), "{scenario:?}: {coerced:?}");
-                    assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
+                    if own || then != Then::ReplacedInformational {
+                        assert!(seen.others.is_empty(), "{scenario:?}; no warning or error: {:?}", seen.others);
+                    }
                     let case = format!(" status={status}");
+                    let path = if then == Then::Tunnel { "path=\"\"" } else { "path=\"/case\"" };
                     assert!(
                         seen.access.iter().any(|(level, _, line)| *level == tracing::Level::INFO
-                            && line.contains("path=\"/case\"")
+                            && line.contains(path)
                             && line.contains(&case)),
                         "{scenario:?}; the answer's access event: {:?}",
                         seen.access
@@ -489,8 +838,10 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                 );
             }
         }
-        let [Some(hyper), Some(own)] = &marked_http11 else { unreachable!() };
-        assert_eq!(hyper.wire, own.wire, "{name}; the same bytes on both connections");
+        if !matches!(then, Then::RawSwitch | Then::Tunnel | Then::ReplacedInformational) {
+            let [Some(hyper), Some(own)] = &marked_http11 else { unreachable!() };
+            assert_eq!(hyper.wire, own.wire, "{name}; the same bytes on both connections");
+        }
     }
 }
 
@@ -565,7 +916,7 @@ impl AsyncWrite for Scripted {
 
 async fn written_exchange(own: bool, fail: Option<Fail>) -> (Vec<u8>, Ledger, Arc<Mutex<Written>>) {
     let ran = Ledger::default();
-    let app = app(&ran, || reply("case", Body::from(Bytes::from_static(&WRITE_BODY)))).own_http1(own);
+    let app = app(&ran, || reply("case", Body::from(Bytes::from_static(&WRITE_BODY)))).test_connection(own);
     let written = Arc::new(Mutex::new(Written::default()));
     let wrap = {
         let written = written.clone();
@@ -679,8 +1030,12 @@ async fn a_large_response_to_a_departing_reader_is_a_valid_prefix() {
                     release_last.notify_one();
                 }
                 data.extend(eof(&mut client).await);
-                if hold_last {
-                    assert!(data.len() < FULL, "own: {own}; finished the reply after the reader's end was observable");
+                // hyper's gives up the answer where it finds the reader's end; Corten's finishes it
+                // for a reader that has only closed its side (RFC 9112, section 9.6).
+                if own {
+                    assert_eq!(data.len(), FULL, "own: {own}; finished the reply for a reader that closed its side");
+                } else if hold_last {
+                    assert!(data.len() < FULL, "own: {own}; gave up the reply after the reader's end was observable");
                 }
                 let (heads, whole): &(Vec<u8>, Vec<u8>) = control.as_ref().unwrap();
                 assert_eq!(&undated(&before), heads, "own: {own}");
@@ -749,4 +1104,238 @@ async fn a_body_error_between_the_flush_thresholds_cuts_only_the_reply_that_bega
         preceding.push(undated(&wire[..prior]));
     }
     assert_eq!(preceding[0], preceding[1]);
+}
+
+/// Requests that have all arrived, such as one whose whole body of one-byte chunks has
+/// ([`Arrived::chunks`]): the IO gives all of them to the first read, then the client's end, and
+/// takes every write.
+struct Arrived {
+    request: Vec<u8>,
+    at: usize,
+    reply: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Arrived {
+    const CHUNKS: usize = 64;
+
+    /// The request of [`Arrived::CHUNKS`] one-byte chunks.
+    fn chunks() -> Vec<u8> {
+        let head = "POST /case HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+        [head.as_bytes(), &b"1\r\na\r\n".repeat(Self::CHUNKS), b"0\r\n\r\n"].concat()
+    }
+
+    fn new(request: Vec<u8>, reply: &Arc<Mutex<Vec<u8>>>) -> Arrived {
+        Arrived { request, at: 0, reply: reply.clone() }
+    }
+}
+
+impl AsyncRead for Arrived {
+    fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let at = self.at;
+        let take = (self.request.len() - at).min(buf.remaining());
+        buf.put_slice(&self.request[at..at + take]);
+        self.at += take;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Arrived {
+    fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        self.reply.lock().unwrap().extend_from_slice(buf);
+        Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Counts how often the connection's task asked to be polled again.
+struct Woken(AtomicUsize);
+
+impl std::task::Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+type Answering = Pin<Box<dyn std::future::Future<Output = Response> + Send>>;
+
+/// What [`poll_arrived`] saw: for each poll of the connection's task, to the one that finished
+/// the exchange, how many pieces of the body the app took and how often the task asked to be
+/// polled again; and what was written.
+struct Polled {
+    taken: Vec<usize>,
+    woken: Vec<usize>,
+    wire: Vec<u8>,
+}
+
+impl Polled {
+    /// Two pieces given in each poll, the first poll's the one handed over with the request and
+    /// one more, and the task woken after them: the app takes each poll's second at the start of
+    /// the next, and so two a poll, but for the first poll's one and the last poll's three, as
+    /// all that follows the last piece is the body's end, given with it in that poll. A poll
+    /// for each two, and no poll for the end.
+    fn assert_two_a_poll(&self) {
+        let polls = Arrived::CHUNKS / 2;
+        let mut taken = vec![2; polls];
+        (taken[0], taken[polls - 1]) = (1, 3);
+        assert_eq!(self.taken, taken, "pieces taken in each poll");
+        let mut wakes = vec![1; polls];
+        wakes[polls - 1] = 0;
+        assert_eq!(self.woken, wakes, "wakes in each poll");
+    }
+}
+
+/// Serves one [`Arrived`] request of one-byte chunks on Corten's connection with `answer`,
+/// which is given a counter to add each piece of the body it takes to, a poll at a time.
+fn poll_arrived(answer: impl Fn(Request<Body>, Arc<AtomicUsize>) -> Answering + 'static) -> Polled {
+    poll_sent(Arrived::chunks(), answer)
+}
+
+/// As [`poll_arrived`], for the requests in `request`, all of them in the first read.
+fn poll_sent(request: Vec<u8>, answer: impl Fn(Request<Body>, Arc<AtomicUsize>) -> Answering + 'static) -> Polled {
+    let reply = Arc::new(Mutex::new(Vec::new()));
+    let taken = Arc::new(AtomicUsize::new(0));
+    let service = {
+        let taken = taken.clone();
+        tower::service_fn(move |request: Request<Body>| {
+            let answering = answer(request, taken.clone());
+            crate::watch::Answer {
+                inner: Box::pin(async move { Ok::<_, std::convert::Infallible>(answering.await) }),
+                watch: None,
+                connect: false,
+            }
+        })
+    };
+    let config = crate::app::OwnHttp1 { head: HEAD_LIMIT, clock: false, ahead: 1 };
+    let closing = std::sync::atomic::AtomicBool::new(false);
+    let mut serving = std::pin::pin!(crate::h1::serve(Arrived::new(request, &reply), service, config, None, false, &closing));
+    let woken = Arc::new(Woken(AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    let (mut each, mut wakes) = (Vec::new(), Vec::new());
+    for _ in 0..2 * Arrived::CHUNKS {
+        let (before, woken_before) = (taken.load(Relaxed), woken.0.load(Relaxed));
+        let done = std::future::Future::poll(serving.as_mut(), &mut cx).is_ready();
+        each.push(taken.load(Relaxed) - before);
+        wakes.push(woken.0.load(Relaxed) - woken_before);
+        if done {
+            let wire = reply.lock().unwrap().clone();
+            return Polled { taken: each, woken: wakes, wire };
+        }
+    }
+    panic!("the request did not finish");
+}
+
+// A body of one-byte chunks that has all arrived is given to its handler two pieces in each
+// poll of the connection's task, which then lets other tasks run: under a flood of such bodies
+// a new client waits for each flooding connection's two, not sixteen (#2644; hyper gives one a
+// poll). The piece handed over with the request is one of the first poll's two, and the body's
+// end costs no poll of its own.
+#[tokio::test]
+async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
+    let polled = poll_arrived(|request, taken| {
+        Box::pin(async move {
+            let mut pieces = request.into_body().into_data_stream();
+            let mut body = Vec::new();
+            while let Some(piece) = pieces.next().await {
+                taken.fetch_add(1, Relaxed);
+                body.extend_from_slice(&piece.unwrap());
+            }
+            reply("case", Body::from(body))
+        })
+    });
+    polled.assert_two_a_poll();
+    let length = Arrived::CHUNKS.to_string();
+    assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(Arrived::CHUNKS));
+}
+
+// The same for an answer that streams from that body (an echo): each piece it is given comes
+// straight back as one of its own, and the two count across those turns of one poll, the piece
+// handed over with the request among the first poll's.
+#[tokio::test]
+async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
+    let polled = poll_arrived(|request, taken| {
+        let pieces = request.into_body().into_data_stream().inspect(move |_| {
+            taken.fetch_add(1, Relaxed);
+        });
+        Box::pin(ready(reply("case", Body::from_stream(pieces))))
+    });
+    polled.assert_two_a_poll();
+    let chunks = [b"1\r\na\r\n".repeat(Arrived::CHUNKS), b"0\r\n\r\n".to_vec()].concat();
+    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), chunks);
+}
+
+// A handler that takes the piece handed over with its request, asks for the next and answers
+// in that poll with a stream of the rest leaves the piece that fills the count to the look
+// before its answer's first write. The answer takes that piece in the same poll, and its next
+// ask, past the count, ends the poll with the task woken again (`Fed::Spent`): two wakes in
+// the first poll, then one piece in the second, which gives the next and ends, and two a poll
+// from there as for an echo.
+#[tokio::test]
+async fn an_answer_that_takes_the_piece_filling_the_count_ends_the_poll_at_its_next_ask() {
+    let polled = poll_arrived(|request, taken| {
+        Box::pin(async move {
+            let mut pieces = request.into_body().into_data_stream();
+            let first = pieces.next().await.expect("the piece handed over").unwrap();
+            taken.fetch_add(1, Relaxed);
+            let asked = poll_fn(|cx| Poll::Ready(pieces.poll_next_unpin(cx).is_pending())).await;
+            assert!(asked, "only the piece handed over is given before the handler answers");
+            let rest = pieces.inspect(move |_| {
+                taken.fetch_add(1, Relaxed);
+            });
+            reply("case", Body::from_stream(stream::iter([Ok(first)]).chain(rest)))
+        })
+    });
+    let polls = Arrived::CHUNKS / 2;
+    let mut taken = vec![2; polls];
+    (taken[1], taken[polls - 1]) = (1, 3);
+    assert_eq!(polled.taken, taken, "pieces taken in each poll");
+    let mut wakes = vec![1; polls];
+    (wakes[0], wakes[polls - 1]) = (2, 0);
+    assert_eq!(polled.woken, wakes, "wakes in each poll");
+    let chunks = [b"1\r\na\r\n".repeat(Arrived::CHUNKS), b"0\r\n\r\n".to_vec()].concat();
+    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), chunks);
+}
+
+// Each request answered in one poll begins its own count. The first of two that came in one
+// read takes both its pieces and its end in that poll (the end past the count); the second,
+// made in the same poll, is still handed its first piece, which its handler takes before it
+// drops the body unfinished and answers.
+#[tokio::test]
+async fn a_request_behind_one_that_filled_the_count_is_handed_its_first_piece() {
+    let first = "POST /first HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n";
+    let second =
+        "POST /second HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n1\r\nc\r\n0\r\n\r\n";
+    let polled = poll_sent([first, second].concat().into_bytes(), |request, taken| {
+        Box::pin(async move {
+            let tag = if request.uri().path() == "/first" { "first" } else { "second" };
+            let mut pieces = request.into_body().into_data_stream();
+            let mut body = Vec::new();
+            if tag == "first" {
+                while let Some(piece) = pieces.next().await {
+                    taken.fetch_add(1, Relaxed);
+                    body.extend_from_slice(&piece.unwrap());
+                }
+            } else if let Poll::Ready(Some(piece)) = poll_fn(|cx| Poll::Ready(pieces.poll_next_unpin(cx))).await {
+                taken.fetch_add(1, Relaxed);
+                body.extend_from_slice(&piece.unwrap());
+            }
+            drop(pieces);
+            reply(tag, Body::from(body))
+        })
+    });
+    assert_eq!(polled.taken, [3], "pieces taken: the first request's two and the second's handed over");
+    assert_eq!(polled.woken, [0], "wakes");
+    let rest = framed(&polled.wire, "first", ("content-length", b"2")).strip_prefix(b"ab").expect("the first body");
+    assert_eq!(framed(rest, "second", ("content-length", b"1")), b"c");
 }

@@ -8,9 +8,9 @@ import { parseStatsSample, summarizeSamples } from "../catalog/stats.mjs";
 import { records } from "./fixtures.mjs";
 import { admitted } from "./feature-contract.mjs";
 import { qualificationValidator, validateSummary } from "./report.mjs";
-import { browserRowsSchema, imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
+import { appUpstreamSysctls, browserRowsSchema, imageProvenance, inventory, loadPhases, parseArgs, passPlan, phaseEnd, profileEncoding, rawPassName, readLoadSummary, readOutcome, resultSchema, roundIdentity, sources, timedProfilesFor, upstreamErrors, v5Schema } from "./run-contract.mjs";
 import { validateLoadExecution } from "./load-evidence.mjs";
-import { encodingSampleWindowMs, evidenceVersion, k6Image, loadCommand, loadEnvironment, maxStatsSamples, nodeImage, producerSchema, readLoadWithCoding, sourceTree, upstreamInterpretation, validateEncodingSamples, validateLocaleCounters } from "./raw-contract.mjs";
+import { encodingSampleWindowMs, evidenceVersion, k6Image, loadCommand, loadEnvironment, maxStatsSamples, nodeImage, producerEvidence, readLoadWithCoding, runtimeObservationsFile, sourceTree, upstreamInterpretation, validateEncodingSamples, validateLocaleCounters, verifyRuntimeObservations } from "./raw-contract.mjs";
 import { savedFiles } from "./saved-files.mjs";
 import { assertSameEvidence, verifyK6Provenance } from "../load-tool.mjs";
 
@@ -90,7 +90,12 @@ function replay({ folder, round, commit }) {
   const source = files.json("source.json");
   same(source, { evidenceVersion, commit, tree: sourceTree(commit), dirty: false, finishedCommit: commit, finishedDirty: false,
     ...(browserRows ? { browserRows: true } : {}) }, "saved source and browser rows selection differ");
-  assert.equal(s.schema, producerSchema(source.tree, { browserRows }), "saved schema differs from the measured producer schema");
+  const producer = producerEvidence(source.tree, { browserRows });
+  assert.equal(s.schema, producer.schema, "saved schema differs from the measured producer schema");
+  same(s.measurement.appUpstreamSysctls, producer.upstreamSysctls ? appUpstreamSysctls : undefined,
+    "saved upstream socket settings differ from the measured producer requirement");
+  assert.ok(s.options.apps.every((app) => Object.hasOwn(s.apps[app], "runtimeObservation") === producer.runtimeObservations),
+    "saved runtime observations differ from the measured producer requirement");
   const fixture = files.text("fixture.json");
   assert.equal(createHash("sha256").update(fixture).digest("hex"), s.fixtureSha256, "wrong saved fixture bytes");
   assert.deepEqual(JSON.parse(fixture), records(), "saved fixture differs from the workload");
@@ -190,6 +195,8 @@ function replay({ folder, round, commit }) {
   same(cpu.entrypoint, toolImages.upstream.entrypoint, "CPU sidecar entrypoint differs from the pinned image");
   function appRuntime(c, app, source, { running = true } = {}) {
     const a = s.apps[app], rawImage = images[app];
+    same(c.appUpstreamSysctls, producer.upstreamSysctls && source === "api" ? appUpstreamSysctls : undefined,
+      "raw app upstream socket settings differ from the measured producer requirement");
     runtime(c, a.imageId, "app", 2 ** 30, { running });
     assert.equal(c.name, `${s.runId}-${app}`); assert.equal(c.image, a.imageId); assert.equal(c.network, network.name);
     same(c.cmd, rawImage.cmd, "app command differs from the inspected image");
@@ -451,6 +458,13 @@ function replay({ folder, round, commit }) {
   assert.equal(cleanup.evidenceVersion, evidenceVersion); assert.equal(cleanup.runId, s.runId);
   assert.ok(time(cleanup.finishedAt) >= time(cleanup.startedAt) && time(cleanup.startedAt) >= Math.max(...Object.values(s.apps).flatMap((a) => Object.values(a.runs).flatMap((rs) => rs.map((r) => time(r.finishedAt))))));
   assert.ok(time(cleanup.finishedAt) <= time(s.finishedAt));
+  if (producer.runtimeObservations) {
+    let receipt;
+    try { receipt = files.json(runtimeObservationsFile); }
+    catch { throw new Error("Marketplace runtime observation receipt missing or unreadable"); }
+    const rows = verifyRuntimeObservations(receipt, s, { lastRunEnd: new Date(lastRun).toISOString(), cleanupStart: cleanup.startedAt });
+    for (const app of s.options.apps) same(s.apps[app].runtimeObservation, rows[app].observation, "summary runtime observation differs from its receipt");
+  }
   assert.deepEqual(cleanup.remaining, { containers: "", networks: "" }, "owned resources survived cleanup");
   const created = new Map();
   for (const resource of cleanup.created) {

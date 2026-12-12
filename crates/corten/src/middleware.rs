@@ -228,6 +228,7 @@ pub(crate) type Stack = Arc<[Arc<dyn Erased>]>;
 pub(crate) struct Ends<'a> {
     pub(crate) route: Option<crate::router::Route>,
     pub(crate) signal: &'a crate::Signal,
+    pub(crate) asset: Option<&'a std::sync::OnceLock<Box<crate::assets::PendingMatch>>>,
 }
 
 /// The rest of the request after the app's middleware: the area's or API's middleware still to
@@ -268,18 +269,21 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
     // A whole document in an app with layout reads: the route's page is filled before the app's
     // middleware sees it. Looked for only in such an app, the one the stages start reads in
     // (`page::render_errors`): in any other app, the look it saves pays for the signal's below.
-    let here = if ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty()) {
-        req.extensions().get::<crate::layout::StartHere>().cloned()
-    } else {
-        None
-    };
+    let has_layout_reads = ends.signal.shared().is_some_and(|shared| !shared.layout_reads.is_empty());
+    let here = if has_layout_reads { req.extensions().get::<crate::layout::StartHere>().cloned() } else { None };
     // A request a middleware rebuilt, with a signal of its own or none: the signal its `Req`s
     // mark (`Req::rendered`), read as the answer comes back. The usual request carries the
     // stages' own, which `Keyed` marks.
     let theirs = if req.extensions().get::<crate::Signal>().is_some_and(|signal| signal.is(ends.signal)) {
         None
-    } else {
+    } else if has_layout_reads
+        || !req.extensions().is_empty()
+        || !ends.route.as_ref().is_some_and(|route| route.discards_bare_request())
+    {
         Some(rebuilt(&mut req))
+    } else {
+        // No extractor can read this request's signal. Keyed still watches the answer.
+        None
     };
     let answer = match &ends.route {
         Some(route) => Either::Left(route.call(req)),
@@ -306,10 +310,14 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
                 if theirs.key_drawn() {
                     crate::cache::unrepeatable(&mut res);
                 }
+                // Its caller and locale marks too, which work the handler moved the request to (a
+                // task it spawned and awaited) made off the poll: noted on this poll's thread,
+                // which `Keyed` gives the stages' signal (#3106).
+                theirs.carry();
                 res
             }) as std::pin::Pin<Box<dyn Future<Output = Response> + Send>>),
         };
-    Keyed { answer, signal: ends.signal }
+    Keyed { answer, ends }
 }
 
 /// The signal of a request a middleware rebuilt: the one it gave the request, or, for one it gave
@@ -321,7 +329,7 @@ fn rebuilt(req: &mut Request) -> crate::Signal {
     if let Some(theirs) = req.extensions().get::<crate::Signal>() {
         return theirs.clone();
     }
-    let made = crate::Signal::default();
+    let made = crate::Signal::untied();
     req.extensions_mut().insert(crate::signal::Detached(made.clone()));
     made
 }
@@ -339,10 +347,17 @@ pin_project_lite::pin_project! {
     /// not a thread's, so the mark reaches them on whatever thread the answer comes back: a
     /// middleware may poll `next`, or call it, on a scoped thread of its own (a [`Next`] and its
     /// future are `Send`). The usual answer has no extensions, so the look is a null check.
+    /// Each poll also gives the stages' signal what the route's work marked on the thread it ran
+    /// on, a key drawn, a caller read or a locale negotiated, of whatever signal it marked
+    /// (`crate::signal::Custody`): an extractor of the app's own, or a handler that takes the
+    /// whole request, can give its `Req`s another signal, but cannot move a mark off the poll it
+    /// was made in (#2205). A `Req` made in a poll with another signal is tied to the stages', so
+    /// work the handler moves it to marks theirs too, read as the app settles the answer
+    /// (`crate::Signal::gather`).
     struct Keyed<'a, F> {
         #[pin]
         answer: F,
-        signal: &'a crate::Signal,
+        ends: &'a Ends<'a>,
     }
 }
 
@@ -354,10 +369,20 @@ impl<F: Future<Output = Response>> Future for Keyed<'_, F> {
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Response> {
         let this = self.project();
-        let polled = this.answer.poll(cx);
-        if let std::task::Poll::Ready(res) = &polled {
+        // What the route's work marks on this thread, of whatever signal, reaches the stages' as
+        // the custody is dropped, and a `Req` it makes with another signal is tied to theirs.
+        let custody = crate::signal::Custody::start(this.ends.signal);
+        let mut polled = this.answer.poll(cx);
+        drop(custody);
+        if let std::task::Poll::Ready(res) = &mut polled {
             if res.extensions().get::<crate::cache::Unrepeatable>().is_some() {
-                keyed(this.signal);
+                keyed(this.ends.signal);
+            }
+            if let Some(slot) = this.ends.asset {
+                // Remember the check before middleware can wrap or replace the body.
+                if let Some(pending) = res.body_mut().take_asset_match() {
+                    let _ = slot.set(pending);
+                }
             }
         }
         polled

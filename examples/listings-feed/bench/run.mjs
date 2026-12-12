@@ -2,18 +2,20 @@
 // (1 CPU / 512 MiB each, fixed IPs) and an nginx load balancer on the feedbench network; then runs
 // failover.mjs in a node container (it kills and restarts instances on schedule) while a real
 // browser follows the same feed with corten.js through the load balancer.
-// Usage (from the repository root): node examples/listings-feed/bench/run.mjs [out=failover-<date>.json]
-//   [clients=200] [wps=50] [n=5] [seconds=80] [keep=1]
+// Usage (from the repository root): node examples/listings-feed/bench/run.mjs [out=filename.json]
+//   [clients=200] [wps=50] [n=5] [seconds=80] [keep=1] [resources=1]
 // Needs the image: docker build -f examples/listings-feed/Dockerfile -t corten-listings-feed .
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
+import { runOptions } from "./run-options.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = Object.fromEntries(process.argv.slice(2).map((a) => a.split("=")));
-const out = join(here, "..", "results", args.out ?? `failover-${new Date().toISOString().slice(0, 10)}.json`);
+const { observe, output } = runOptions(args);
+const out = join(here, "..", "results", output);
 const env = { CLIENTS: args.clients ?? "200", WPS: args.wps ?? "50", N: args.n ?? "5", SECONDS: args.seconds ?? "80", WORKERS: args.workers ?? "4" };
 if (args.schedule) env.SCHEDULE = args.schedule;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,9 +25,13 @@ const docker = (...a) => {
   if (r.status !== 0 && !optional) throw new Error(`docker ${a.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
-// nginx 1.31.10 since 2026-11-26 (1.31.9 from 2026-11-20); failover-r1 and -r2 ran nginx:1.27-alpine,
+const resources = observe ? await import("./resources.mjs") : null;
+const readEngine = resources?.engineReader(
+  (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST) || docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"),
+);
+// nginx 1.31.11 since 2026-12-11 (1.31.10 from 2026-11-26, 1.31.9 from 2026-11-20); failover-r1 and -r2 ran nginx:1.27-alpine,
 // so compare across those changes as a changed input. Each result records `nginx -v`.
-const nginxImage = "nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae";
+const nginxImage = "nginx:1.31.11-alpine@sha256:05bbdd396baa23e1a0d84ea5d8794b5fc2ff3f1039570159041fd859d7fec96e";
 const containers = ["fb-lb", "fb-a", "fb-b", "fb-nats", "fb-pg"];
 const net = ["--network", "feedbench"];
 const db = "postgres://postgres:postgres@10.77.77.10/feeds";
@@ -47,7 +53,7 @@ async function until(what, test, ms = 60_000) {
 }
 
 function instance(name, ip, letter) {
-  docker("run", "-d", "--name", name, ...net, "--ip", ip, "--cpus", "1", "--memory", "512m",
+  return docker("run", "-d", "--name", name, ...net, "--ip", ip, "--cpus", "1", "--memory", "512m",
     "-e", `INSTANCE=${letter}`, "-e", `DATABASE_URL=${db}`, "-e", "NATS_URL=nats://10.77.77.11:4222", "corten-listings-feed");
 }
 
@@ -56,16 +62,16 @@ docker("network", "rm", "feedbench");
 docker("network", "create", "--subnet", "10.77.77.0/24", "feedbench");
 // PostgreSQL 19 since 2026-11-20; failover-r1 and -r2 ran postgres:16-alpine, so compare across that
 // change as a changed input.
-docker("run", "-d", "--name", "fb-pg", ...net, "--ip", "10.77.77.10", "-e", "POSTGRES_PASSWORD=postgres", "-e", "POSTGRES_DB=feeds", "postgres:19-alpine");
-docker("run", "-d", "--name", "fb-nats", ...net, "--ip", "10.77.77.11", "nats:2-alpine", "-js");
+const pg = docker("run", "-d", "--name", "fb-pg", ...net, "--ip", "10.77.77.10", "-e", "POSTGRES_PASSWORD=postgres", "-e", "POSTGRES_DB=feeds", "postgres:19-alpine");
+const nats = docker("run", "-d", "--name", "fb-nats", ...net, "--ip", "10.77.77.11", "nats:2-alpine", "-js");
 await until("postgres", () => spawnSync("docker", ["exec", "fb-pg", "pg_isready", "-U", "postgres", "-d", "feeds"]).status === 0);
 // a starts first, so it is almost always the active relay when it is killed; each kill records
 // whether it was (event.relay), and one that was not gives no takeover time.
-instance("fb-a", "10.77.77.21", "a");
+const a = instance("fb-a", "10.77.77.21", "a");
 await until("a", () => /listening/.test(logs("fb-a")));
-instance("fb-b", "10.77.77.22", "b");
+const b = instance("fb-b", "10.77.77.22", "b");
 await until("b", () => /listening/.test(logs("fb-b")));
-docker("run", "-d", "--name", "fb-lb", ...net, "--ip", "10.77.77.30", "-p", "18420:8080", "-v", `${join(here, "nginx.conf")}:/etc/nginx/nginx.conf:ro`, nginxImage);
+const balancer = docker("run", "-d", "--name", "fb-lb", ...net, "--ip", "10.77.77.30", "-p", "18420:8080", "-v", `${join(here, "nginx.conf")}:/etc/nginx/nginx.conf:ro`, nginxImage);
 await until("load balancer", async () => (await fetch("http://localhost:18420/health/ready").catch(() => null))?.ok);
 
 // A real browser on the seller's page (ListingTable, corten.js subscribe()), through the load
@@ -80,24 +86,36 @@ const shown = () =>
   page.evaluate(() => Object.fromEntries([...document.querySelectorAll("output[name]")].map((o) => [o.getAttribute("name"), o.textContent ?? ""])));
 await until("the page's feed", async () => (await shown()).status === "live");
 
-const envArgs = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-const client = spawn("docker", ["run", "--rm", ...net, "--ulimit", "nofile=65536:65536", "-v", "/var/run/docker.sock:/var/run/docker.sock",
-  "-v", `${here}:/bench`, ...envArgs, "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067", "node", "/bench/failover.mjs"], { stdio: ["ignore", "pipe", "inherit"] });
-let stdout = "";
-client.stdout.on("data", (d) => (stdout += d));
-const code = await new Promise((r) => client.on("exit", r));
-if (code !== 0) throw new Error(`failover.mjs exited ${code}`);
-const result = JSON.parse(stdout.trim().split("\n").at(-1));
+let result, seen, stopResources;
+try {
+  stopResources = resources?.startResources({ "fb-a": a, "fb-b": b, "fb-pg": pg, "fb-nats": nats, "fb-lb": balancer }, readEngine);
+  const envArgs = Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  const client = spawn("docker", ["run", "--rm", ...net, "--ulimit", "nofile=65536:65536", "-v", "/var/run/docker.sock:/var/run/docker.sock",
+    "-v", `${here}:/bench`, ...envArgs, "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067", "node", "/bench/failover.mjs"], { stdio: ["ignore", "pipe", "inherit"] });
+  let stdout = "";
+  client.stdout.on("data", (d) => (stdout += d));
+  const code = await new Promise((resolve, reject) => client.on("exit", resolve).on("error", reject));
+  if (code !== 0) throw new Error(`failover.mjs exited ${code}`);
+  result = JSON.parse(stdout.trim().split("\n").at(-1));
 
-// subscribe() never skips a sequence: a gap loads a new snapshot. So the page has lost nothing once
-// it reaches the committed sequence, and each snapshot after the first is a resync.
+  // subscribe() never skips a sequence: a gap loads a new snapshot. So the page has lost nothing once
+  // it reaches the committed sequence, and each snapshot after the first is a resync.
+  await until("the page to reach the committed sequence", async () => Number((await shown()).through) >= result.committed, 20_000).catch((e) =>
+    console.error(`${e.message}: the browser's numbers are where it stopped`),
+  );
+  seen = await shown();
+} finally {
+  try {
+    if (stopResources) {
+      const observed = await stopResources();
+      if (result) result.resourceObservations = observed;
+    }
+  } finally {
+    await browser.close();
+  }
+}
 const committed = result.committed;
-await until("the page to reach the committed sequence", async () => Number((await shown()).through) >= committed, 20_000).catch((e) =>
-  console.error(`${e.message}: the browser's numbers are where it stopped`),
-);
-const seen = await shown();
 const probe = { status: seen.status, patches: Number(seen.changes), snapshots: Number(seen.snapshots), last: Number(seen.through) };
-await browser.close();
 result.browser = { ...probe, committed, resyncs: Math.max(0, probe.snapshots - 1), lost: Math.max(0, committed - probe.last), pageErrors };
 result.instanceLogs = Object.fromEntries(
   ["fb-a", "fb-b"].map((c) => {

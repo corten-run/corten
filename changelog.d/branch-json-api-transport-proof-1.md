@@ -1,0 +1,1 @@
+- [JSON API benchmark transport checks](https://github.com/corten-run/corten/issues/2412) now bind FastAPI's no-retry record client to its transport version and check FastAPI and Drogon against an upstream that drops the first request before headers.

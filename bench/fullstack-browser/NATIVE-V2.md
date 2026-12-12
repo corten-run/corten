@@ -360,13 +360,23 @@ The inventory precedes every retained read, is bounded by the existing list,
 scalar and JSON limits, and fails closed on unsupported private metadata children
 or populated file controls. It is not a parser for arbitrary scripts, framework
 state or a claim about secrets outside these fixed native field sources.
-One native hidden public control is recognized: the sole direct `offers=all`
-input of the sole marketplace listings GET form, only while the canonical page
-query also has offers=all. Its live/default/attribute value must all equal `all`,
-its only attributes must be name/type/value, and its same-origin action must be
-the current public path without query. Otherwise it stays in the private
-inventory. This is a fixed public form contract, not a substring exception:
-another private field with value `all` still filters colliding public reads.
+Two fixed public form contracts exclude values already known from the page:
+
+1. The sole direct `offers=all` input of the sole marketplace listings GET form,
+   only while the canonical page query also has offers=all. Its same-origin
+   action must be the current public path without query.
+2. The unique direct `tag` and `item_id` input pair of the sole marketplace alert
+   POST form, only when its canonical same-origin action keeps the current
+   item path. Both fields must repeat the path's locale and item respectively.
+   Native controls associated with that form, including image submitters, count
+   by name, not by ID. A form with a custom control or a `dirname` using one
+   of the route keys does not use the exception: either can submit a key that
+   differs from the control's name.
+
+Each excluded input must be hidden, have only name/type/value attributes, and
+agree in its live, default and attribute values. No hidden reads are added to
+the transcript. These are not substring exceptions: another private field
+with the same value still filters colliding public reads.
 Noncanonical aria-hidden guard strings are refused, not normalized into a
 semantic false and retained. Public text/guard reads containing private values or
 hidden/script/style/template/meta descendants fail closed. Existing fixed bounds
@@ -562,6 +572,13 @@ to `{event,at,seq}`:
 | remove | kind:container/network/image/volume, id, code |
 | inventory | kind, scope:all/owned, code, ids |
 
+New isolated runs use `native-browser-execution/v3`. Container removal receipts
+must say `mode: stopped` (ordinary non-force removal) or `mode: forced`
+(failed-run cleanup, never qualified). Ordinary teardown gives the inspections,
+observer waits and removal one 30-second deadline; the live stop still has a
+shorter mutation slot. Saved isolated v2 execution with paired monotonic windows
+still replays with a v2 host subject and its original checks.
+
 Roles are application/upstream/artifact. Application app/case must be fixed
 candidate/registry keys; upstream app/case are null; artifact app is a candidate,
 case null. Artifacts stay stopped. Record created snapshot before start, exact
@@ -659,6 +676,14 @@ Owner forms hostSubject only from replayed leaves, never saved claims:
  participants:[{id,role,app,case,imageId,window,terminal}],
  subjectSha256, filesSha256}
 ```
+
+The v3 host subject also carries each participant's acknowledged
+`removal: {mode, at}` from the bound execution ledger. Before an ordinary
+removal, the host journal must independently show the exact container exited
+(or still created if it never started). A removing row or disappearance alone
+is not that proof. An inspect started after acknowledgement cannot show that
+container, and the closing census must confirm absence. This absence rule also
+applies to acknowledged forced cleanup, which never qualifies an isolated run.
 
 Browser windows must be actual journal bounds converted with actual timeOrigin;
 participant window conservatively spans created through pre-removal terminal

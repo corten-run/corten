@@ -7,8 +7,9 @@
 //   node stand-in.mjs control -d <pid>                                         callgrind_control
 //
 // Both keep their notes in the directory $STAND_IN: `started.json` (the options, the
-// allocator's settings, and the `HOSTS` and `PROBE_OWN_HTTP1` the server was last started with), `control-<pid>` (the port a dump is
-// asked for on), `controls` (how often the control was run) and `parts.json` (what each dump of
+// allocator's settings, `HOSTS`, `PROBE_OWN_HTTP1` and `PROBE_ACCESS_LOG` the server was last
+// started with), `control-<pid>` (the port a dump is asked for on), `controls` (how often the
+// control was run) and `parts.json` (what each dump of
 // the last server held). A dump is callgrind's in name and shape: with `--separate-threads=yes`
 // a file a thread, `<out>.<part>-01` and `-02`, and `<out>-01` and `-02` when the server is
 // stopped. The thread that serves "ran" 1,000 instructions a request and 600 more, a hundred
@@ -47,11 +48,15 @@
 //   STAND_IN_BAD_TURNOVER=1      give the switch or close request a wrong answer
 //   STAND_IN_HUNG_TURNOVER       startup, eof, or stop: where a turnover capture stalls
 //   STAND_IN_CAPTURE_LOG         append the configurations and modes started to this file
+//   STAND_IN_OPTIONS            serve the OPTIONS * 204; trailing adds bytes and stall waits on EOF
+//   STAND_IN_OPTIONS_FIN        in stall mode, record reply count at the client's FIN
+//   STAND_IN_CONNECT            old or current response for the release turnover control
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { answer } from "./test-answer.mjs";
 
 const state = process.env.STAND_IN;
 if (!state) throw new Error("STAND_IN names no directory");
@@ -76,13 +81,22 @@ function serve() {
   const rest = argv.filter((arg) => !arg.startsWith("--"));
   const [port, configuration] = /** @type {[string, string]} */ (rest.slice(-2));
   const out = options.find((option) => option.startsWith("--callgrind-out-file="))?.slice("--callgrind-out-file=".length);
+  // The wire client still sends its RST. Omit just the selected receive from the stand-in's syscall log.
+  const trace = process.env.STAND_IN_MISSING_RESET && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
+  if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
   );
-  // As the probe built without its own-http1 feature refuses the switch.
+  // As the probe built without its own-http1 feature refuses the switch. It does not
+  // recognize the feature-gated fin-reply mode at all.
+  if (process.env.STAND_IN_NO_OWN && configuration === "fin-reply") {
+    process.stderr.write("usage: no fin-reply mode in this probe\n");
+    process.exit(1);
+  }
   if (process.env.STAND_IN_NO_OWN && (process.env.PROBE_OWN_HTTP1 !== undefined || process.env.STAND_IN_REFUSES_OFF)) {
     process.stderr.write(`${process.env.STAND_IN_REFUSAL ?? "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1"}\n`);
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
@@ -102,7 +116,7 @@ function serve() {
   let missingPause = false;
   let pending = 0;
   let forgotten = 0;
-  if (out && configuration === "switch") {
+  if (out && (configuration === "switch" || connectAnswer || trace)) {
     setInterval(() => {
       const delay = process.env.STAND_IN_DELAY_WATCHES;
       if (delay && delay === ["warm", "counted"][parts.length]) return;
@@ -180,6 +194,8 @@ function serve() {
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     part.opened += 1;
     sockets.add(socket);
+    const serial = connections.length + 1;
+    if (trace) appendFileSync(trace, "SYSCALL[7,1](288) sys_accept4 ( 3, 0x10, 0x20, 526336 ) [sync] --> Success(0x4)\n");
     // What this connection holds until it is closed, and the page it leaves behind once it is.
     let held = 2;
     hold(held);
@@ -190,8 +206,10 @@ function serve() {
     };
     const seen = /** @type {string[]} */ ([]);
     connections.push(seen);
+    let options = 0;
     let unread = "";
     socket.on("data", (chunk) => {
+      if (trace) appendFileSync(trace, `SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, ${chunk.length}, 0, 0x0, 0x0 ) [sync] --> Success(${chunk.length})\n`);
       unread += chunk.latin1Slice();
       const heads = [];
       for (;;) {
@@ -212,7 +230,29 @@ function serve() {
         part.requests += 1;
         requests += 1;
         lastAnswer = answered;
-        const line = /** @type {string} */ (head.split("\r\n")[0]).replace(/ HTTP\/1\.1$/, "");
+        const first = /** @type {string} */ (head.split("\r\n")[0]);
+        const http10 = first.endsWith(" HTTP/1.0");
+        const line = first.replace(/ HTTP\/1\.[01]$/, "");
+        if (configuration === "static" && line === "GET /assets/000000000000/track.vtt") {
+          socket.write(answer("static-range"));
+          continue;
+        }
+        if (line.startsWith("CONNECT ") && connectAnswer) {
+          const old = connectAnswer === "old";
+          const status = old ? "404 Not Found" : "501 Not Implemented";
+          const body = old ? '{"title":"Not Found","status":404}' : "Not implemented.";
+          const type = old ? "content-type: application/problem+json\r\n" : "";
+          part.closed += 1;
+          pending += 1;
+          release();
+          socket.end(`HTTP/1.1 ${status}\r\n${type}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`, "latin1");
+          return;
+        }
+        if (configuration === "api" && line === "OPTIONS *" && process.env.STAND_IN_OPTIONS) {
+          options += 1;
+          socket.write("HTTP/1.1 204 No Content\r\nallow: GET,HEAD,POST,OPTIONS\r\n\r\n", "latin1");
+          continue;
+        }
         if (configuration === "switch" && line === "GET /socket") {
           const date = `date: ${new Date().toUTCString()}\r\n`;
           const response = head.split("\r\n").includes("Upgrade: websocket")
@@ -230,9 +270,28 @@ function serve() {
         }
         let body = bodies[configuration]?.[line];
         let type = "";
+        let found = "200 OK";
+        let fields = "";
         if (configuration === "answers") {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
           if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
+        }
+        if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
+          body = "42";
+          type = "content-type: application/json\r\n";
+        }
+        if (configuration === "response-fields") {
+          if (line === "GET /cookie-path") {
+            body = "1";
+            type = "content-type: application/json\r\n";
+            const path = process.env.STAND_IN_COOKIE_PATH === "raw" ? "/caf\xc3\xa9" : "/caf%C3%A9";
+            fields = "set-cookie: a=1; Path=" + path + "; SameSite=Lax; HttpOnly; Secure\r\n";
+          }
+          if (line === "GET /redirect-target") {
+            body = "";
+            found = "301 Moved Permanently";
+            fields = Buffer.from("location: /caf\u00e9?city=Z\u00fcrich\r\n").toString("latin1");
+          }
         }
         if (configuration === "screen" && line === "GET /listing") {
           const json = process.env.STAND_IN_FIXED_JSON === "1" || head.split("\r\n").includes("Accept: application/json");
@@ -240,8 +299,14 @@ function serve() {
           type = `content-type: ${json ? "application/json" : "text/html; charset=utf-8"}\r\n`;
         }
         if (requests >= notFoundFrom) body = undefined;
-        const [status, sent] = body === undefined ? ["404 Not Found", ""] : ["200 OK", body];
-        socket.write(`HTTP/1.1 ${status}\r\n${type}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`, "latin1");
+        const [status, sent] = body === undefined ? ["404 Not Found", ""] : [found, body];
+        const keep = http10 && head.split("\r\n").includes("Connection: keep-alive");
+        const response = `HTTP/${http10 ? "1.0" : "1.1"} ${status}\r\n${body === undefined ? "" : fields}${type}${keep ? "connection: keep-alive\r\n" : ""}content-length: ${sent.length}\r\ndate: ${new Date().toUTCString()}\r\n\r\n${sent}`;
+        if (http10 && !keep) {
+          socket.end(response, "latin1");
+          return;
+        }
+        socket.write(response, "latin1");
         if (held > 0) {
           held += 1;
           hold(1);
@@ -251,9 +316,20 @@ function serve() {
     socket.on("end", () => {
       if (held > 0) part.closed += 1;
       release();
-      socket.end();
+      if (options && process.env.STAND_IN_OPTIONS === "stall") {
+        if (process.env.STAND_IN_OPTIONS_FIN) writeFileSync(process.env.STAND_IN_OPTIONS_FIN, `${options} replies before FIN\n`);
+        setTimeout(() => socket.end(), 3000).unref();
+        return;
+      }
+      socket.end(options && process.env.STAND_IN_OPTIONS === "trailing" ? "extra" : undefined);
     });
     socket.on("close", () => {
+      if (trace) {
+        part.closed++;
+        pending++;
+        if (serial !== Number(process.env.STAND_IN_MISSING_RESET)) appendFileSync(trace, "SYSCALL[7,1](45) sys_recvfrom ( 4, 0x10, 128, 0, 0x0, 0x0 ) [sync] --> Failure(0x68)\n");
+        appendFileSync(trace, "SYSCALL[7,1](3) sys_close ( 4 ) [sync] --> Success(0)\n");
+      }
       sockets.delete(socket);
       release();
     });
@@ -327,7 +403,8 @@ function serve() {
     control.listen(0, "127.0.0.1", () => {
       writeFileSync(join(/** @type {string} */ (state), `control-${process.pid}`), String(/** @type {net.AddressInfo} */ (control.address()).port));
       const mode = process.env.STAND_IN_READY_MODE ?? (process.env.PROBE_OWN_HTTP1 === "1" ? "on" : "off");
-      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}\n`);
+      const strict = options.includes("--strict-pipelining") && !process.env.STAND_IN_IGNORE_STRICT ? " strict_pipelining=on" : "";
+      if (hang !== "startup") process.stderr.write(`READY ${configuration} on ${port}${mode === "legacy" ? "" : ` own_http1=${mode}`}${strict}\n`);
     });
   });
 }

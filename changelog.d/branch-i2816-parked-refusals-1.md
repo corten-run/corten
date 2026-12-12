@@ -1,0 +1,1 @@
+- Request Cost keeps the close sequence consistent across four Corten refusal cases so unrelated changes are less likely to fail on scheduling noise. See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).

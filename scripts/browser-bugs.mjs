@@ -33,10 +33,15 @@ function reportOthers() {
  * WebKit 27.2 it also makes each context (`newPage` makes its own through `newContext`) report
  * every other CSP violation, so setting that line aside hides only the select's.
  * @param {import("@playwright/test").Browser} browser
+ * @param {(script: typeof reportOthers) => void} [register] a caller that owns context setup
  * @returns {(text: string) => boolean}
  */
-export function browserBug(browser) {
+export function browserBug(browser, register) {
   if (browser.browserType().name() !== "webkit" || browser.version() !== "27.2") return () => false;
+  if (register) {
+    register(reportOthers);
+    return (text) => shadowStyle.test(text);
+  }
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (...args) => {
     const context = await newContext(...args);

@@ -3,7 +3,7 @@ import test from "node:test";
 import { summaryFixture, writeSavedFixture } from "./saved-fixture.mjs";
 import { report, validateSummary } from "./report.mjs";
 import { validateSaved } from "./validate.mjs";
-import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerSchema, sourceTree } from "./raw-contract.mjs";
+import { containerReceipt, evidenceVersion, imageReceipt, k6Image, nodeImage, producerEvidence, producerSchema, runtimeObservationsFile, sourceTree } from "./raw-contract.mjs";
 import { ImagePinRefusal } from "../load-tool.mjs";
 import { inspect } from "node:util";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { browserRowsSchema, passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
+import { appUpstreamSysctls, browserRowsSchema, passPlan, resultSchema, stageAggregate, timedProfiles, v5Schema } from "./run-contract.mjs";
 import { compare } from "./compare.mjs";
 import { boundedFeatureProfile, featureProfile } from "./feature-contract.mjs";
 import { sampleStats, summarizeSamples } from "../catalog/stats.mjs";
@@ -30,8 +30,9 @@ function temporary(t) {
 
 // Real Git reads even on a depth-one checkout. Only redirect their working
 // directory; no objects are added to the checkout.
-function measuredSource(t, schema, declaration = "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n") {
-  if (schema === resultSchema) return { commit, tree: sourceTree(commit) };
+function measuredSource(t, schema, declaration) {
+  if (schema === resultSchema && declaration === undefined) return { commit, tree: sourceTree(commit) };
+  declaration ??= "  export\tconst resultSchema  =\n 'marketplace-results/v5' ;\n";
   const repo = temporary(t), exec = childProcess.execFileSync;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
   const git = (args, input) => exec("git", args, { cwd: repo, env, input, encoding: "utf8", windowsHide: true }).trim();
@@ -52,6 +53,72 @@ function measuredSource(t, schema, declaration = "  export\tconst resultSchema  
 
 test("a summary-only native round passes the read-only summary reader", () => {
   assert.equal(validateSummary(summaryFixture("a".repeat(40))).complete, true);
+});
+
+test("a current producer requires runtime observations from its exact images after load", (t) => {
+  const folder = temporary(t), args = { folder, round: "r17", commit }, tree = sourceTree(commit);
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: true, upstreamSysctls: true });
+  const summary = writeSavedFixture(folder, commit, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.match(report(summary), /Runtime evidence: 1\/8 candidate images reported installed versions after timing/);
+  const path = join(folder, runtimeObservationsFile), original = readFileSync(path, "utf8");
+  for (const [change, message] of [
+    [row => { row.apps.nextjs.imageId = "sha256:" + "c".repeat(64); }, /image binding differs/],
+    [row => { row.apps.nextjs.observation.version = "26.14.0"; }, /summary runtime observation differs/],
+    [row => { row.startedAt = summary.startedAt; }, /must follow load/],
+  ]) {
+    const row = JSON.parse(original); change(row); writeFileSync(path, JSON.stringify(row));
+    assert.throws(() => validateSaved(args), message);
+  }
+  unlinkSync(path);
+  assert.throws(() => validateSaved(args), /runtime observation receipt missing or unreadable/);
+  // Removing the sidecar and all summary fields must not turn a new producer back into a legacy one.
+  for (const app of Object.values(summary.apps)) delete app.runtimeObservation;
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
+});
+
+test("measured app socket settings are required on HTTP gates, cold starts and phase receipts only", (t) => {
+  const tree = sourceTree(commit), folder = temporary(t), args = { folder, round: "r17", commit };
+  const saved = writeSavedFixture(folder, commit, tree, { whole: true });
+  assert.deepEqual(saved.measurement.appUpstreamSysctls, appUpstreamSysctls);
+  assert.deepEqual(validateSaved(args), saved);
+  assert.match(report(saved), /HTTP-source app containers: outbound ports/);
+  Object.assign(saved.host, { platform: "linux", release: "synthetic", node: "v26.13.1", docker: "synthetic" });
+  const next = structuredClone(saved);
+  next.round = next.options.round = "r18";
+  assert.equal(compare(next, saved).compatible, true);
+  delete saved.measurement.appUpstreamSysctls;
+  assert.match(compare(next, saved).warnings.join(" "), /Incompatible measurement; no deltas/);
+  for (const [relative, edit] of [
+    ["summary.json", row => { delete row.measurement.appUpstreamSysctls; }],
+    ["api/corten/app-container.json", row => { delete row.appUpstreamSysctls; }],
+    ["api/corten/p1-neutral-json/cold-container.json", row => { row.appUpstreamSysctls["net.ipv4.tcp_tw_reuse"] = "2"; }],
+    ["api/corten/p1-neutral-json/sat64-receipt.json", row => { delete row.app.appUpstreamSysctls; }],
+    ["fixture/corten/app-container.json", row => {
+      const inspect = { Name: "/synthetic", Config: { Env: ["MARKETPLACE_SOURCE=fixture"] },
+        HostConfig: { Sysctls: appUpstreamSysctls }, Mounts: [] };
+      row.appUpstreamSysctls = containerReceipt(inspect).appUpstreamSysctls;
+    }],
+  ]) {
+    const path = join(folder, relative), original = readFileSync(path);
+    const row = JSON.parse(original); edit(row); writeFileSync(path, JSON.stringify(row));
+    assert.throws(() => validateSaved(args), /upstream socket settings differ/);
+    writeFileSync(path, original);
+  }
+});
+
+test("an older v6 producer replays without runtime evidence and the report remains unchanged", (t) => {
+  const { commit: measured, tree } = measuredSource(t, resultSchema, `export const resultSchema = "${resultSchema}";\n`);
+  const folder = temporary(t), args = { folder, round: "r17", commit: measured };
+  assert.deepEqual(producerEvidence(tree), { schema: resultSchema, runtimeObservations: false, upstreamSysctls: false });
+  const summary = writeSavedFixture(folder, measured, tree, { whole: true });
+  assert.deepEqual(validateSaved(args), summary);
+  assert.doesNotMatch(report(summary), /Runtime evidence:|HTTP-source app containers: outbound ports/);
+  for (const [name, app] of Object.entries(summary.apps)) app.runtimeObservation = { status: "unavailable",
+    reason: ["nextjs", "aspnet", "django"].includes(name) ? "probe-failed" : "no-runtime-probe" };
+  writeFileSync(join(folder, "summary.json"), JSON.stringify(summary));
+  assert.throws(() => validateSaved(args), /differ from the measured producer requirement/);
 });
 
 test("standalone v7 replays the selected commit, both offers and paired samples; no evidence is invented", async (t) => {
@@ -226,6 +293,17 @@ test("marketplace Docker projections retain omitted optional defaults as null wi
   for (const Cmd of ["node", ["node\0evil"], [1]]) {
     assert.deepEqual(imageReceipt({ Config: { Cmd } }).cmd, Cmd, "malformed values must not normalize to an empty default");
   }
+});
+
+test("Docker receipts observe only the two app socket settings, without filling in defaults", () => {
+  const container = { Name: "/synthetic", Config: { Env: ["MARKETPLACE_SOURCE=api"] }, HostConfig: {}, Mounts: [] };
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, {});
+  container.HostConfig.Sysctls = { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2", arbitrary: "not retained" };
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.Config.Env = ["MARKETPLACE_SOURCE=fixture"];
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.HostConfig.Sysctls = { arbitrary: "not retained" };
+  assert.equal(Object.hasOwn(containerReceipt(container), "appUpstreamSysctls"), false);
 });
 
 test("marketplace checker image Config must be an object before optional defaults reach replay", async (t) => {

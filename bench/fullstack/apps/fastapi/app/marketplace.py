@@ -12,7 +12,7 @@ from babel.numbers import format_currency, format_decimal, get_decimal_symbol, g
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from .upstream import LIMITS
+from .upstream import record_client
 
 
 LABELS = json.loads((Path(__file__).resolve().parent / "marketplace_labels.json").read_text(encoding="utf-8"))
@@ -106,7 +106,7 @@ class MarketplaceRecord(Record):
 class MarketplaceSource:
     def __init__(self):
         base = os.environ.get("API_BASE", "http://localhost:8080").rstrip("/")
-        self.client = httpx.AsyncClient(base_url=base, timeout=10, follow_redirects=False, limits=LIMITS)
+        self.client = record_client(base)
         self.fixture = None
         if os.environ.get("MARKETPLACE_SOURCE") == "fixture":
             with open(os.environ.get("MARKETPLACE_FIXTURE_PATH", "/fixtures/marketplace.json"), encoding="utf-8") as file:

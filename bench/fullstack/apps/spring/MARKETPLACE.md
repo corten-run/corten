@@ -16,9 +16,21 @@ and `/api/marketplace/`; other page/form errors retain native handling.
 Error classification uses Spring's parsed request path and native path patterns,
 so percent-encoded and matrix-parameter aliases retain the same JSON behavior as
 the canonical routes. The aliases remain enabled; non-JSON routes stay native.
-Catalog and Marketplace record JSON reads use the native ten-second deadline in
-every profile. Catalog HTML reads and default-profile Marketplace page and form
-reads have no explicit request/read deadline.
+Catalog and Marketplace record JSON reads use one ten-second deadline for headers
+and body in every profile. The deadline cannot interrupt a stalled DNS lookup of the
+upstream host; that answer waits for the lookup to return. They use one pooled Apache
+HttpClient per source, which discards a failed connection before the error reaches
+the handler, and wait for the deadline's cancel to return before answering.
+The pool evicts expired connections and connections idle for one second without waiting for another request.
+Catalog HTML reads and default-profile Marketplace page and form reads have no
+explicit request/read deadline. Matched Marketplace pages and writes keep the
+Spring factory's timer.
+On the JSON routes a non-200 status is classified only after the body read
+reaches its framed end. A complete 404 within budget is missing; a truncated or
+stalled 404 is an upstream I/O failure (500). A complete record or missing
+response cannot win the deadline just because the timer's abort is still queued.
+The bytes of non-200 responses are discarded, not parsed or returned. Successful
+reads still use the same typed Jackson parser.
 
 `MARKETPLACE_SOURCE=fixture` loads `MARKETPLACE_FIXTURE_PATH` once at startup
 (default `/fixtures/marketplace.json`). Otherwise each request reads one record
@@ -178,9 +190,9 @@ caller-cancellation gate; eventual timeout cleanup is not disconnect propagation
 
 ## Marketplace Upstream Deadline
 
-Marketplace JSON uses `JdkClientHttpRequestFactory.setReadTimeout` at ten seconds,
-the existing reference production budget documented in the full-stack README.
-GET pages and POST reads still use that deadline only under `PROFILE=matched`.
+Marketplace JSON uses a ten-second whole-read budget, the existing reference
+production budget documented in the full-stack README. GET pages and POST reads
+still use `JdkClientHttpRequestFactory.setReadTimeout` only under `PROFILE=matched`.
 Redirects remain disabled and fixture reads bypass HTTP. Native parsing, write
 validation and trace forwarding are unchanged.
 
@@ -195,11 +207,17 @@ retains its ProblemDetail response. Other HTTP, connection and parse errors are
 not reclassified. This is conventional app-level mixed adaptation, not a new
 global error mapper or admission to the legacy full-stack matched tier.
 
-The factory's native timer cancels a held-header exchange and also closes an
-unfinished response body. With this Spring version a stalled body instead surfaces
-as JacksonIOException wrapping IOException, so it remains an error, not a claimed
-504 deadline category. A body deadline can bound work without proving every native
-error shape satisfies the mixed deadline status predicate.
+For JSON, a held-header timeout or a complete 200 or 404 response that misses
+the budget produces 504 for Marketplace and 500 for Catalog. A stalled body
+aborted before the read completes is 500, even if the headers arrived with 404. The
+[local HTTP/1.1 control](transport-proof/README.md#mvc-json-response-completion)
+holds the exact socket close for a stalled or short 404 as well as for an
+upstream half-close before headers and other timeout cases, and checks that
+neither route has started its answer. Each API-mode source constructs a pooled
+classic HTTP/1.1 record client at startup, without retries, redirects or
+authentication. A failure waits for its own exchange or timeout cancellation,
+not other traffic on the client. This is not proof that a remote application
+stopped, or that a caller disconnect propagates through MVC.
 
 `MarketplaceDeadlineTest` uses real sockets and embedded Tomcat to check the
 unchanged default page reads beyond ten seconds, matched healthy/fixture reads, exact native

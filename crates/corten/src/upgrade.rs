@@ -5,6 +5,7 @@ use std::{
     future::Future,
     io,
     pin::{pin, Pin},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
 };
 
@@ -19,8 +20,11 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Version;
-use hyper::upgrade::{OnUpgrade, Upgraded};
-use hyper_util::rt::TokioIo;
+#[cfg(test)]
+#[path = "upgrade_oracle.rs"]
+pub(crate) mod oracle;
+#[cfg(test)]
+use oracle::{HyperCommit, HyperRequest, OnUpgrade, TokioIo, TunnelHyper, Upgraded};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{Abort, Error, Signal};
@@ -29,8 +33,10 @@ use crate::{Abort, Error, Signal};
 /// handler answers it with a [`Switch`], and its work then runs on the connection's [`Stream`].
 /// It is a route like any other, so it takes `Caller<T>` and is in a routes module, an area or an
 /// API, and a browser's switch from another site is refused (403) as a cross-site write is. A
-/// request that does not ask to switch is answered 400, and a route that does not take
-/// `Upgrade` never switches. A URL that is both a page (or a relayed answer) and a socket takes
+/// request that does not ask to switch is answered 400, as is one whose `Connection` named
+/// `upgrade` only once a layer added it, and a route that does not take `Upgrade` never
+/// switches. An offer with no protocol or an invalid protocol name or version
+/// also gets a 400. A URL that is both a page (or a relayed answer) and a socket takes
 /// `Option<Upgrade>`, which is `None` for a request that does not ask, and answers
 /// [`SwitchOr`].
 ///
@@ -66,10 +72,10 @@ use crate::{Abort, Error, Signal};
 /// # let _: Methods = get(echo);
 /// ```
 pub struct Upgrade {
-    on: OnUpgrade,
+    on: On,
     protocol: HeaderValue,
-    key: Option<HeaderValue>,
-    version: Option<HeaderValue>,
+    websocket: bool,
+    websocket_key: Result<HeaderValue, BadHandshake>,
 }
 
 /// Kept as the error's source so its response can carry the handshake's required headers,
@@ -107,16 +113,15 @@ pub(crate) fn asks(parts: &Parts) -> bool {
     parts.method == Method::GET
         && parts.version >= Version::HTTP_11
         && parts.headers.contains_key(header::UPGRADE)
-        && parts
-            .headers
-            .get_all(header::CONNECTION)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        && connection_upgrades(&parts.headers)
+}
+
+fn connection_upgrades(headers: &HeaderMap) -> bool {
+    headers.get_all(header::CONNECTION).iter().any(|value| crate::h1::head::has_token(value, "upgrade"))
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -134,6 +139,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Upgrade {
 /// `None` for a request that does not ask to switch; one that asks is held to what [`Upgrade`]
 /// is (a switch from another site's page is a 403).
 impl<S: Send + Sync> OptionalFromRequestParts<S> for Upgrade {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Response> {
@@ -162,56 +168,102 @@ impl Upgrade {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")
                 .with_status(StatusCode::FORBIDDEN));
         }
-        let Some(on) = parts.extensions.remove::<OnUpgrade>() else {
+        let on = parts.extensions.remove::<Native>().map(On::Native);
+        #[cfg(test)]
+        let on = on.or_else(|| {
+            let request = parts.extensions.remove::<HyperRequest>()?;
+            Some(On::Hyper(request, parts.extensions.remove::<OnUpgrade>()?))
+        });
+        let Some(on) = on else {
             return Err(Error::corten(
                 "this connection cannot switch protocols: an HTTP/1.1 connection served by corten::serve can (not HTTP/2, not a test's app.test())",
             )
             .with_status(StatusCode::BAD_REQUEST));
         };
-        let protocol = parts.headers.get(header::UPGRADE).cloned().unwrap_or_else(|| HeaderValue::from_static(""));
-        let key = parts.headers.get(header::SEC_WEBSOCKET_KEY).cloned();
-        let version = parts.headers.get(header::SEC_WEBSOCKET_VERSION).cloned();
-        Ok(Upgrade { on, protocol, key, version })
+        let mut first = None;
+        let mut websocket = false;
+        for value in parts.headers.get_all(header::UPGRADE) {
+            for item in protocols(value.to_str().map_err(|_| invalid_offer())?) {
+                let Some((name, version)) = protocol(item) else { return Err(invalid_offer()) };
+                first.get_or_insert((item, value));
+                websocket |= version.is_none() && name.eq_ignore_ascii_case("websocket");
+            }
+        }
+        let (item, value) = first.ok_or_else(invalid_offer)?;
+        let protocol = if item.as_bytes() == value.as_bytes() {
+            value.clone()
+        } else {
+            HeaderValue::from_str(item).expect("a validated protocol is a header value")
+        };
+        let websocket_key = websocket_key(&parts.headers, on.wire_key()).cloned();
+        Ok(Upgrade { on, protocol, websocket, websocket_key })
     }
 
-    /// The protocol asked for (the `Upgrade` header): `websocket`, or another a tunnel relays.
+    /// The client's first offered protocol, with its original case and optional version. Empty
+    /// items are ignored and all `Upgrade` lines are read in order. RFC 9110 7.8 puts the client's
+    /// preference first, so this is the single protocol [`Self::switch`] selects by default.
     pub fn protocol(&self) -> &str {
         self.protocol.to_str().unwrap_or("")
     }
 
     /// Accepts a WebSocket handshake (RFC 6455): a 101 with its `Sec-WebSocket-Accept`, and
-    /// `run` on the connection once it has switched. A handshake that is not a WebSocket's is a
-    /// 400; one not version 13, or with no version, is a 426 with `Sec-WebSocket-Version: 13`,
-    /// `Upgrade: websocket` and `Connection: upgrade`, including on the app's error page. Given
-    /// a 400 with [`Error::with_status`], it keeps only `Sec-WebSocket-Version: 13`; any other
-    /// status (a 404 that hides the socket) carries none of them.
+    /// `run` on the connection once it has switched. `websocket` can be anywhere in the offer,
+    /// matched without regard to case (RFC 6455 4.2.1). The 101 names only `websocket`, the
+    /// protocol selected, rather than echoing the client's list (RFC 9110 7.8).
+    ///
+    /// A handshake needs exactly one `Sec-WebSocket-Key`, the standard base64 of 16 bytes,
+    /// or it gets a 400. One without exactly one `Sec-WebSocket-Version: 13` gets a 426
+    /// with `Sec-WebSocket-Version: 13`, `Upgrade: websocket` and `Connection: upgrade`,
+    /// including on the app's error page. Given a 400 with [`Error::with_status`], it keeps only
+    /// `Sec-WebSocket-Version: 13`; any other status (a 404 that hides the socket) carries none of
+    /// them.
+    ///
+    /// A subprotocol the route selects ([`Switch::header`] with `Sec-WebSocket-Protocol`) must be
+    /// one of the values the client offered, alone on one line and in the client's case, with no
+    /// space around it (RFC 6455 4.2.2); a 101 with any other `Sec-WebSocket-Protocol` is
+    /// answered with an empty 500. So is a 101 whose subprotocol a layer replaced or removed, or
+    /// added where the route selected none: the work runs for the route's choice only.
     pub fn websocket<F, Fut>(self, run: F) -> crate::Result<Switch>
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        if !self.protocol().eq_ignore_ascii_case("websocket") {
+        if !self.websocket {
             return Err(Error::corten(format!("the request asks to switch to {:?}, not websocket", self.protocol()))
                 .with_status(StatusCode::BAD_REQUEST));
         }
-        if self.version.as_ref().is_none_or(|v| v.as_bytes() != b"13") {
-            return Err(Error::corten(WrongVersion).with_status(StatusCode::UPGRADE_REQUIRED));
-        }
-        // 16 random bytes, base64: 24 characters, the last two padding.
-        let key = match &self.key {
-            Some(key) if key.len() == 24 && key.as_bytes().ends_with(b"==") => key.as_bytes(),
-            _ => {
-                return Err(Error::corten("a WebSocket handshake needs a Sec-WebSocket-Key").with_status(StatusCode::BAD_REQUEST))
+        let key = match &self.websocket_key {
+            Ok(key) => key,
+            Err(BadHandshake::Version) => return Err(Error::corten(WrongVersion).with_status(StatusCode::UPGRADE_REQUIRED)),
+            Err(BadHandshake::Key) => {
+                return Err(Error::corten("a WebSocket handshake needs one Sec-WebSocket-Key, the base64 of 16 bytes")
+                    .with_status(StatusCode::BAD_REQUEST))
             }
         };
+        // A layer may have changed the request's key. The helper answers the key it was given;
+        // the connection always checks the one that came over the wire.
+        let accepted = match self.on.wire_key() {
+            Some(original) if original.key == *key => original.accept().clone(),
+            _ => accept_value(key),
+        };
         let mut headers = HeaderMap::with_capacity(3);
-        headers.insert(header::SEC_WEBSOCKET_ACCEPT, HeaderValue::try_from(accept(key)).expect("base64 is a header value"));
-        Ok(self.switch(headers, run))
+        headers.insert(header::SEC_WEBSOCKET_ACCEPT, accepted);
+        // In the order the 101 has always had its lines: accept, connection, upgrade.
+        headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        Ok(Self::register(self.on, headers, run, true))
     }
 
     /// Switches with `headers` (an upstream's 101, relayed) and runs `run` on the connection
     /// once it has: for a tunnel that passes bytes both ways, or a protocol of the app's own.
-    /// `Connection` and `Upgrade` are set from the request when `headers` has none.
+    /// If omitted from `headers`, `Connection` defaults to `upgrade` and `Upgrade` to the first
+    /// offered protocol (see [`Self::protocol`]). Supply `Upgrade` to select a different offer
+    /// or list the protocol layers the upstream actually switched to. A relayed WebSocket 101
+    /// (`Upgrade: websocket`) is held to what [`Self::websocket`]'s is: its
+    /// `Sec-WebSocket-Accept` and any `Sec-WebSocket-Protocol` are checked against the request as
+    /// it came over the wire, and the final 101 must carry the `Sec-WebSocket-Protocol` the
+    /// [`Switch`] has when it is converted to a response (or none, if it has none): the one in
+    /// `headers`, or one [`Switch::header`] set after it.
     pub fn switch<F, Fut>(self, mut headers: HeaderMap, run: F) -> Switch
     where
         F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -219,41 +271,574 @@ impl Upgrade {
     {
         headers.entry(header::CONNECTION).or_insert(HeaderValue::from_static("upgrade"));
         headers.entry(header::UPGRADE).or_insert(self.protocol);
-        let on = self.on;
-        tokio::spawn(async move {
-            // Not 101 after all (a middleware answered instead): nothing switched.
-            let Ok(upgraded) = on.await else { return };
-            let signal = Signal::default();
-            let mut work = pin!(run(Stream(TokioIo::new(upgraded)), signal.clone()));
-            let draining = pin!(crate::draining());
-            if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {
-                signal.abort(Abort::Shutdown);
-                work.await;
-            }
-        });
+        Self::register(self.on, headers, run, false)
+    }
+
+    /// Leaves `run` with this request's offer, where only the connection can start it: nothing
+    /// is spawned or waited on here or when the [`Switch`] is converted to a response.
+    fn register<F, Fut>(on: On, headers: HeaderMap, run: F, websocket: bool) -> Switch
+    where
+        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
         let mut res = StatusCode::SWITCHING_PROTOCOLS.into_response();
         *res.headers_mut() = headers;
-        Switch(res)
+        let registered = match on {
+            #[cfg(test)]
+            On::Hyper(request, on) => {
+                let start: oracle::StartHyper = Box::new(|on| {
+                    tokio::spawn(async move {
+                        let Ok(upgraded) = on.await else { return };
+                        work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
+                    });
+                });
+                request.0.register((on, start)).then_some(Registered::Hyper(request))
+            }
+            On::Native(native) => native
+                .0
+                .register(Box::new(|stream| {
+                    tokio::spawn(work(stream, run));
+                }))
+                .then_some(Registered::Native(native)),
+        };
+        Switch { res, registered, websocket }
     }
 }
 
+async fn work<F, Fut>(stream: Stream, run: F)
+where
+    F: FnOnce(Stream, Signal) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let signal = Signal::untied();
+    let mut work = pin!(run(stream, signal.clone()));
+    let draining = pin!(crate::draining());
+    if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {
+        signal.abort(Abort::Shutdown);
+        work.await;
+    }
+}
+
+enum On {
+    #[cfg(test)]
+    Hyper(HyperRequest, OnUpgrade),
+    Native(Native),
+}
+
+impl On {
+    fn wire_key(&self) -> Option<&WebSocketKey> {
+        match self {
+            #[cfg(test)]
+            Self::Hyper(request, _) => request.0.websocket_key.as_ref(),
+            Self::Native(native) => native.0.websocket_key.as_ref(),
+        }
+    }
+}
+
+/// Only the authority-form route gets this mark; a path route cannot open a tunnel.
+#[derive(Clone)]
+pub(crate) enum TunnelRoute {
+    Selected,
+    Admitted,
+}
+
+#[derive(Clone)]
+struct TunnelNative(Native);
+
+#[derive(Clone, Copy)]
+pub(crate) enum TunnelRefusal {
+    Content,
+    Continue,
+}
+
+impl TunnelRefusal {
+    pub(crate) fn status(self) -> StatusCode {
+        match self {
+            Self::Content => StatusCode::BAD_REQUEST,
+            Self::Continue => StatusCode::EXPECTATION_FAILED,
+        }
+    }
+
+    pub(crate) fn response(self) -> Response {
+        crate::cache::unshared(self.status().into_response())
+    }
+}
+
+/// A CONNECT has no content (RFC 9110 9.3.6). Any transfer coding or nonzero or invalid
+/// length is a 400 (RFC 9112 6.3, RFC 9110 15.5.1); the endpoint cannot honor a request for
+/// 100 Continue and answers 417 instead (RFC 9110 10.1.1 and 15.5.18).
+pub(crate) fn tunnel_framing(headers: &HeaderMap) -> Option<TunnelRefusal> {
+    if headers.contains_key(header::TRANSFER_ENCODING)
+        || headers.get_all(header::CONTENT_LENGTH).iter().any(|value| {
+            let digits = value.as_bytes();
+            digits.is_empty() || digits.iter().any(|&digit| digit != b'0')
+        })
+    {
+        Some(TunnelRefusal::Content)
+    } else if headers.get_all(header::EXPECT).iter().any(|value| crate::h1::head::has_token(value, "100-continue")) {
+        Some(TunnelRefusal::Continue)
+    } else {
+        None
+    }
+}
+
+/// Called at the tunnel endpoint, after policy and middleware, even when the handler does
+/// not take the socket. Check the wire framing as well as the headers a layer passed on;
+/// changing the headers cannot move the reader's HTTP boundary.
+pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), TunnelRefusal> {
+    let native = req.extensions().get::<TunnelNative>();
+    let refusal = native.and_then(|offer| offer.0 .0.tunnel_refusal);
+    #[cfg(test)]
+    let hyper = req.extensions().get::<TunnelHyper>();
+    #[cfg(test)]
+    let refusal = refusal.or_else(|| hyper.and_then(|offer| offer.0 .0.tunnel_refusal));
+    let refusal = refusal.or_else(|| tunnel_framing(req.headers()));
+    if let Some(status) = refusal {
+        return Err(status);
+    }
+    if let Some(offer) = native {
+        offer.0 .0.admit();
+    }
+    #[cfg(test)]
+    if let Some(offer) = hyper.filter(|_| native.is_none()) {
+        offer.0 .0.admit();
+    }
+    req.extensions_mut().insert(TunnelRoute::Admitted);
+    Ok(())
+}
+
+/// Takes the socket of an [`App::connect`](crate::App::connect) request. Take the future
+/// before returning the response, then await it in the tunnel task, not in the handler.
+/// A non-success response or a closed connection fails the future. The stream retains
+/// the connection permit and includes any bytes read ahead.
+/// Use [`crate::draining`] to end long-running work at shutdown.
+pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
+    let mut native = None;
+    #[cfg(test)]
+    let mut hyper = None;
+    if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Admitted)) {
+        if let Some(offer) = req.extensions_mut().remove::<TunnelNative>() {
+            let mut pending = offer.0 .0.pending.lock().expect("never poisoned");
+            if matches!(*pending, Pending::Admitted(())) {
+                let (send, take) = tokio::sync::oneshot::channel();
+                *pending = Pending::Work(Box::new(move |stream| {
+                    let _ = send.send(stream);
+                }));
+                native = Some(take);
+            }
+        }
+        #[cfg(test)]
+        if let Some(TunnelHyper(offer)) = req.extensions_mut().remove::<TunnelHyper>() {
+            let mut pending = offer.0.pending.lock().expect("never poisoned");
+            if let Pending::Admitted(handle) = &mut *pending {
+                if let Some(on) = handle.take() {
+                    let (send, take) = tokio::sync::oneshot::channel();
+                    *pending = Pending::Work((
+                        on,
+                        Box::new(|on| {
+                            let _ = send.send(on);
+                        }),
+                    ));
+                    hyper = Some(take);
+                }
+            }
+        }
+    }
+    async move {
+        if let Some(take) = native {
+            return take.await.map_err(io::Error::other);
+        }
+        #[cfg(test)]
+        if let Some(take) = hyper {
+            let on = take.await.map_err(io::Error::other)?;
+            return on.await.map(|io| Stream(StreamIo::Hyper(TokioIo::new(io)))).map_err(io::Error::other);
+        }
+        Err(io::Error::other("no CONNECT tunnel on this request"))
+    }
+}
+
+/// This request's offer on the own connection, which starts its work on the socket.
+#[derive(Clone)]
+pub(crate) struct Native(Arc<Offer<Start>>);
+
+/// The offer a [`Switch`] registered its work with.
+enum Registered {
+    Native(Native),
+    #[cfg(test)]
+    Hyper(HyperRequest),
+}
+
+/// The marker a [`Switch`] adds when it is converted to a response: which request's helper
+/// registered the work, and what it selected, and nothing more. A layer that builds a fresh 101
+/// with the same lines and moves the whole extension map onto it has kept the helper's answer,
+/// since every line the rule names is compared on the final answer against the selection and
+/// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
+/// them starts nothing. A 101 with a helper's marker (Corten's, or in tests that of hyper's
+/// reference connection) that does not commit its own request's switch starts nothing and is
+/// replaced with a refusal ([`has_commit`]). One that
+/// carries its own connection's valid marker and also a marker of the other connection's kind
+/// commits by its own; the foreign marker authorizes nothing and starts nothing.
+#[derive(Clone)]
+struct Commit(Native, Selection, Subprotocol);
+
+/// The `Sec-WebSocket-Protocol` a [`Switch`] carried when it became a response: a WebSocket's
+/// final 101 must carry the same, as it must name the same `Upgrade` ([`Selection`]).
+#[derive(Clone)]
+enum Subprotocol {
+    None,
+    One(HeaderValue),
+    /// More than one line, which no final 101 can carry (RFC 6455 4.2.2).
+    Several,
+}
+
+impl Subprotocol {
+    /// One look at a response with no subprotocol, and nothing allocated.
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let mut lines = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
+        match (lines.next(), lines.next()) {
+            (None, _) => Self::None,
+            (Some(one), None) => Self::One(one.clone()),
+            (Some(_), Some(_)) => Self::Several,
+        }
+    }
+}
+
+/// The `Upgrade` the helper selected, in order, before middleware: a 101 that names anything
+/// else does not start the work registered for it.
+#[derive(Clone)]
+enum Selection {
+    WebSocket,
+    Lines(Vec<HeaderValue>),
+}
+
+impl Selection {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let lines = headers.get_all(header::UPGRADE);
+        let mut values = lines.iter();
+        if values.next().is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) && values.next().is_none() {
+            Self::WebSocket
+        } else {
+            Self::Lines(lines.iter().cloned().collect())
+        }
+    }
+
+    fn lines(&self) -> &[HeaderValue] {
+        static WEBSOCKET: [HeaderValue; 1] = [HeaderValue::from_static("websocket")];
+        match self {
+            Self::WebSocket => &WEBSOCKET,
+            Self::Lines(values) => values,
+        }
+    }
+}
+
+struct Offer<W, H = ()> {
+    protocols: Selection,
+    websocket_key: Option<WebSocketKey>,
+    tunnel_refusal: Option<TunnelRefusal>,
+    pending: Mutex<Pending<W, H>>,
+}
+
+/// A WebSocket handshake's fields as the request came over the wire.
+struct WebSocketKey {
+    key: HeaderValue,
+    accepted: OnceLock<HeaderValue>,
+    /// The `Sec-WebSocket-Protocol` lines: empty, with nothing allocated, when it offers none.
+    subprotocols: Box<[HeaderValue]>,
+}
+
+impl WebSocketKey {
+    fn accept(&self) -> &HeaderValue {
+        self.accepted.get_or_init(|| accept_value(&self.key))
+    }
+
+    /// RFC 6455 4.2.2 and 4.1: the 101 selects no subprotocol, or one line holding exactly one of
+    /// the values the client offered, compared byte for byte; and it is what the `Switch` carried
+    /// when it became a response (`chosen`), so a layer can neither replace nor remove the
+    /// route's choice, nor add one where the route chose none. One look at a 101 that has none.
+    fn selects_subprotocol(&self, headers: &HeaderMap, chosen: &Subprotocol) -> bool {
+        let mut lines = headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter();
+        match (lines.next(), chosen) {
+            (None, Subprotocol::None) => true,
+            (Some(selected), Subprotocol::One(chosen)) => selected == chosen && lines.next().is_none() && self.offers(selected),
+            _ => false,
+        }
+    }
+
+    #[cold]
+    fn offers(&self, selected: &HeaderValue) -> bool {
+        let Ok(selected) = selected.to_str() else { return false };
+        token(selected)
+            && self
+                .subprotocols
+                .iter()
+                .filter_map(|line| line.to_str().ok())
+                .flat_map(protocols)
+                .any(|offered| offered == selected)
+    }
+}
+
+type Start = Box<dyn FnOnce(Stream) + Send>;
+enum Pending<W, H> {
+    Open(H),
+    Admitted(H),
+    Work(W),
+    Closed,
+}
+
+/// The connection's end of an offer, tied to the request even if middleware retains extensions.
+/// Drop cancels it, so a stale upgrade cannot register or start work later.
+pub(crate) struct Offered {
+    native: Native,
+    pub(crate) tunnel: bool,
+    /// The client is still waiting for the connection to send 100 Continue.
+    pub(crate) expects: bool,
+}
+
+impl Offered {
+    pub(crate) fn for_tunnel(extensions: &mut http::Extensions, refusal: Option<TunnelRefusal>) -> Self {
+        let native = Native(Arc::new(Offer::tunnel(refusal, ())));
+        extensions.insert(TunnelNative(native.clone()));
+        Self { native, expects: false, tunnel: true }
+    }
+
+    pub(crate) fn admitted(&self) -> bool {
+        matches!(*self.native.0.pending.lock().expect("never poisoned"), Pending::Admitted(_) | Pending::Work(_))
+    }
+
+    #[cold]
+    pub(crate) fn from_upgrade(headers: &HeaderMap, extensions: &mut http::Extensions, expects: bool) -> Option<Self> {
+        if !connection_upgrades(headers) {
+            return None;
+        }
+        let native = Native(Arc::new(Offer::new(headers)));
+        extensions.insert(native.clone());
+        Some(Self { native, expects, tunnel: false })
+    }
+
+    pub(crate) fn selects(&self, res: &http::Response<crate::watch::Answered>) -> bool {
+        res.extensions().get::<Commit>().is_some_and(|Commit(request, selected, subprotocol)| {
+            Arc::ptr_eq(&self.native.0, &request.0) && self.native.0.accepts(res, selected, subprotocol)
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn start<I>(self, io: I, prefix: bytes::Bytes)
+    where
+        I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        if let Pending::Work(start) = self.native.0.close() {
+            start(Stream(StreamIo::Native(Box::new(Switched { io, prefix }))));
+        }
+    }
+}
+
+impl Drop for Offered {
+    fn drop(&mut self) {
+        drop(self.native.0.close());
+    }
+}
+
+/// Whether a 101 carries a helper's marker (Corten's, or in tests that of hyper's reference
+/// connection): on HTTP/1.1 its access event waits for the connection, which sends it as this
+/// request's switch or replaces it ([`Commit`]).
+pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
+    #[cfg(test)]
+    if res.extensions().get::<HyperCommit>().is_some() {
+        return true;
+    }
+    res.extensions().get::<Commit>().is_some()
+}
+
+impl<W, H: Default> Offer<W, H> {
+    fn tunnel(tunnel_refusal: Option<TunnelRefusal>, handle: H) -> Self {
+        Self {
+            protocols: Selection::Lines(Vec::new()),
+            websocket_key: None,
+            tunnel_refusal,
+            pending: Mutex::new(Pending::Open(handle)),
+        }
+    }
+
+    fn admit(&self) {
+        if self.tunnel_refusal.is_none() {
+            let mut pending = self.pending.lock().expect("never poisoned");
+            if let Pending::Open(handle) = &mut *pending {
+                *pending = Pending::Admitted(std::mem::take(handle));
+            }
+        }
+    }
+
+    fn new(headers: &HeaderMap) -> Self {
+        Self {
+            protocols: Selection::from_headers(headers),
+            websocket_key: websocket_key(headers, None).ok().map(|key| WebSocketKey {
+                key: key.clone(),
+                accepted: OnceLock::new(),
+                subprotocols: headers.get_all(header::SEC_WEBSOCKET_PROTOCOL).iter().cloned().collect(),
+            }),
+            tunnel_refusal: None,
+            pending: Mutex::new(Pending::Open(H::default())),
+        }
+    }
+
+    fn register(&self, work: W) -> bool {
+        let mut pending = self.pending.lock().expect("never poisoned");
+        if matches!(*pending, Pending::Open(_)) {
+            *pending = Pending::Work(work);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn close(&self) -> Pending<W, H> {
+        std::mem::replace(&mut *self.pending.lock().expect("never poisoned"), Pending::Closed)
+    }
+
+    /// Whether a final 101 switches as the helper selected: `Connection: upgrade` and no `close`
+    /// option (RFC 9110 7.8, RFC 9112 9.6), and `Upgrade` naming the selected protocols in their
+    /// order, each of them offered; a WebSocket's with the subprotocol the `Switch` carried.
+    fn accepts(&self, res: &http::Response<impl Sized>, selected: &Selection, subprotocol: &Subprotocol) -> bool {
+        if !matches!(res.version(), Version::HTTP_11 | Version::HTTP_2) {
+            return false;
+        }
+        let headers = res.headers();
+        // These are comparisons of the final headers, not a mark that middleware can leave
+        // behind. Other spellings and lists still go through the general selection check.
+        if matches!((&self.protocols, selected), (Selection::WebSocket, Selection::WebSocket))
+            && single_header(headers, header::CONNECTION).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"upgrade"))
+            && single_header(headers, header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+        {
+            return self.accepts_websocket(headers, subprotocol);
+        }
+        if selected.lines().iter().any(|v| v.to_str().is_err())
+            || !connection_upgrades(headers)
+            || headers.get_all(header::CONNECTION).iter().any(|v| crate::h1::head::has_token(v, "close"))
+        {
+            return false;
+        }
+        let mut expected = selected.lines().iter().filter_map(|v| v.to_str().ok()).flat_map(protocols).map(protocol);
+        let (mut any, mut websocket) = (false, false);
+        for value in headers.get_all(header::UPGRADE) {
+            let Ok(value) = value.to_str() else { return false };
+            for item in protocols(value) {
+                let Some((name, version)) = protocol(item) else { return false };
+                let same = |(n, v): (&str, Option<&str>)| name.eq_ignore_ascii_case(n) && version == v;
+                if !expected.next().flatten().is_some_and(same)
+                    || !self
+                        .protocols
+                        .lines()
+                        .iter()
+                        .filter_map(|v| v.to_str().ok())
+                        .flat_map(protocols)
+                        .filter_map(protocol)
+                        .any(same)
+                {
+                    return false;
+                }
+                any = true;
+                websocket |= name.eq_ignore_ascii_case("websocket");
+            }
+        }
+        // Unlike a generic Upgrade list, a client checks the WebSocket answer against one token.
+        any && expected.next().is_none()
+            && (!websocket
+                || (single_header(headers, header::UPGRADE)
+                    .is_some_and(|value| value.as_bytes().trim_ascii().eq_ignore_ascii_case(b"websocket"))
+                    && self.accepts_websocket(headers, subprotocol)))
+    }
+
+    fn accepts_websocket(&self, headers: &HeaderMap, subprotocol: &Subprotocol) -> bool {
+        self.websocket_key.as_ref().is_some_and(|key| {
+            single_header(headers, header::SEC_WEBSOCKET_ACCEPT).is_some_and(|value| value == key.accept())
+                && key.selects_subprotocol(headers, subprotocol)
+        })
+    }
+}
+
+fn single_header(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+enum BadHandshake {
+    Key,
+    Version,
+}
+
+fn websocket_key<'a>(headers: &'a HeaderMap, validated: Option<&WebSocketKey>) -> Result<&'a HeaderValue, BadHandshake> {
+    if single_header(headers, header::SEC_WEBSOCKET_VERSION).is_none_or(|version| version.as_bytes() != b"13") {
+        return Err(BadHandshake::Version);
+    }
+    let key = single_header(headers, header::SEC_WEBSOCKET_KEY).ok_or(BadHandshake::Key)?;
+    // Multiplicity and version belong to the current request. Only the base64 alphabet and
+    // padding are already known when its key is byte-for-byte the validated wire value.
+    if validated.is_some_and(|wire| wire.key == *key) {
+        return Ok(key);
+    }
+    let [first @ .., last, b'=', b'='] = key.as_bytes() else { return Err(BadHandshake::Key) };
+    // The final sextet of the base64 of 16 bytes has two data bits and four zero pad bits.
+    if first.len() == 21
+        && first.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        && matches!(last, b'A' | b'Q' | b'g' | b'w')
+    {
+        Ok(key)
+    } else {
+        Err(BadHandshake::Key)
+    }
+}
+
+fn invalid_offer() -> Error {
+    Error::corten("Upgrade must offer at least one protocol, each with a valid name and optional version")
+        .with_status(StatusCode::BAD_REQUEST)
+}
+
+fn protocols(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(str::trim).filter(|name| !name.is_empty())
+}
+
+/// An HTTP token (RFC 9110 5.6.2).
+fn token(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// RFC 9110 7.8: a protocol name and optional version, each an HTTP token.
+fn protocol(value: &str) -> Option<(&str, Option<&str>)> {
+    let (name, version) = value.split_once('/').map_or((value, None), |(name, version)| (name, Some(version)));
+    (token(name) && version.is_none_or(token)).then_some((name, version))
+}
+
+fn accept_value(key: &HeaderValue) -> HeaderValue {
+    accept(key.as_bytes())
+}
+
 /// `Sec-WebSocket-Accept` for a key: SHA-1 of the key and the protocol's GUID, base64.
-fn accept(key: &[u8]) -> String {
-    let mut text = key.to_vec();
-    text.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    crate::security::base64(&sha1(&text))
+fn accept(key: &[u8]) -> HeaderValue {
+    // The validated wire key is the 24 base64 characters, not their 16 decoded bytes.
+    let mut text = [0; 60];
+    text[..24].copy_from_slice(key);
+    text[24..].copy_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    let mut encoded = [0; 28];
+    for (out, group) in encoded.as_chunks_mut::<4>().0.iter_mut().zip(crate::security::base64_groups(&sha1(&text))) {
+        *out = group;
+    }
+    // The wire offer and the response share these bytes. Owning the array directly avoids
+    // promoting a String's allocation to shared storage at its first clone.
+    HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(encoded)).expect("base64 is a header value")
 }
 
 /// SHA-1 (FIPS 180-4), which the WebSocket handshake names; not used for anything secret.
 fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    let mut message = data.to_vec();
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
-    }
-    message.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for block in message.as_chunks::<64>().0 {
+    let (blocks, rest) = data.as_chunks::<64>();
+    let mut tail = [0; 128];
+    tail[..rest.len()].copy_from_slice(rest);
+    tail[rest.len()] = 0x80;
+    let len = if rest.len() < 56 { 64 } else { 128 };
+    tail[len - 8..len].copy_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in blocks.iter().chain(tail[..len].as_chunks::<64>().0) {
         let mut w = [0u32; 80];
         for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
             *word = u32::from_be_bytes(*bytes);
@@ -261,18 +846,14 @@ fn sha1(data: &[u8]) -> [u8; 20] {
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, w) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..20 => ((b & c) | (!b & d), 0x5A827999),
-                20..40 => (b ^ c ^ d, 0x6ED9EBA1),
-                40..60 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
-                _ => (b ^ c ^ d, 0xCA62C1D6),
-            };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
-            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
-        }
-        for (state, add) in h.iter_mut().zip([a, b, c, d, e]) {
+        let groups = w.as_chunks::<20>().0;
+        let mut state = h;
+        let parity = |b, c, d| b ^ c ^ d;
+        rounds(&mut state, &groups[0], 0x5A827999, |b, c, d| (b & c) | (!b & d));
+        rounds(&mut state, &groups[1], 0x6ED9EBA1, parity);
+        rounds(&mut state, &groups[2], 0x8F1BBCDC, |b, c, d| (b & c) | (b & d) | (c & d));
+        rounds(&mut state, &groups[3], 0xCA62C1D6, parity);
+        for (state, add) in h.iter_mut().zip(state) {
             *state = state.wrapping_add(add);
         }
     }
@@ -283,14 +864,41 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     out
 }
 
+/// SHA-1 uses one mixing function and constant for each group of twenty rounds.
+#[inline]
+fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32, u32) -> u32) {
+    let [mut a, mut b, mut c, mut d, mut e] = *state;
+    for w in words {
+        let t = a.rotate_left(5).wrapping_add(mix(b, c, d)).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
+        (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
+    }
+    *state = [a, b, c, d, e];
+}
+
 /// The answer that switches the connection: a 101, from [`Upgrade::websocket`] or
-/// [`Upgrade::switch`]. Its work starts once the 101 is sent.
-pub struct Switch(Response);
+/// [`Upgrade::switch`]. Its work starts only once the request's final
+/// response, after middleware, is this 101 and still selects what the helper selected:
+/// `websocket` alone for [`Upgrade::websocket`], and for [`Upgrade::switch`] the `Upgrade` the
+/// answer has when it is converted to a response (one set with [`Switch::header`] included). A
+/// WebSocket's 101 also needs its accept, and the `Sec-WebSocket-Protocol` the answer had when
+/// it was converted: none, or the one value, which must be one the client offered. A 101 that
+/// selects anything else, or carries another request's
+/// `Switch`, is answered with an empty 500 and starts nothing. Dropping the answer, or
+/// replacing it with another response, starts nothing either. A rebuilt 101 that keeps every
+/// line and the extensions of this one is still this switch.
+///
+/// The connection starts the work only once the request's end is known and the 101 has been
+/// flushed through the transport (`docs/design.md#limit-protocol-switch`).
+pub struct Switch {
+    res: Response,
+    registered: Option<Registered>,
+    websocket: bool,
+}
 
 impl Switch {
     /// The answer with one more header, such as the `Sec-WebSocket-Protocol` the route chose.
     pub fn header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.0.headers_mut().insert(name, value);
+        self.res.headers_mut().insert(name, value);
         self
     }
 }
@@ -301,8 +909,25 @@ impl IntoResponse for Switch {
         crate::answer::sealed::MayShare::NO
     }
 
+    /// Marks the response with the selection, which needs no runtime: a conversion on a thread
+    /// of its own starts nothing. The selection is the `Upgrade` and the `Sec-WebSocket-Protocol`
+    /// the answer has now, after the route's [`Switch::header`] and before any layer.
     fn into_response(self) -> Response {
-        self.0
+        let Switch { mut res, registered, websocket } = self;
+        if let Some(registered) = registered {
+            let selected = if websocket { Selection::WebSocket } else { Selection::from_headers(res.headers()) };
+            let subprotocol = Subprotocol::from_headers(res.headers());
+            match registered {
+                Registered::Native(native) => {
+                    res.extensions_mut().insert(Commit(native, selected, subprotocol));
+                }
+                #[cfg(test)]
+                Registered::Hyper(request) => {
+                    res.extensions_mut().insert(HyperCommit(request, selected, subprotocol));
+                }
+            }
+        }
+        res
     }
 }
 
@@ -352,7 +977,7 @@ impl<A: IntoResponse> IntoResponse for SwitchOr<A> {
 
     fn into_response(self) -> Response {
         match self {
-            SwitchOr::Switch(switch) => switch.0,
+            SwitchOr::Switch(switch) => switch.into_response(),
             SwitchOr::Answer(answer) => answer.into_response(),
         }
     }
@@ -367,37 +992,115 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
     type Kind = crate::AnyAnswer;
 }
 
-/// The connection once switched: bytes both ways (`tokio::io::AsyncRead` and `AsyncWrite`).
-/// The work on it ends when the client closes it (a read gives 0) or the work returns, and its
-/// [`Signal`] aborts with [`Abort::Shutdown`] when the app begins to shut down; the work is
-/// not waited for then.
-pub struct Stream(TokioIo<Upgraded>);
+/// The connection after a protocol switch or a successful CONNECT: bytes both ways
+/// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
+/// connection permit is held until it is dropped. A [`Switch`] callback receives a [`Signal`]
+/// that aborts with [`Abort::Shutdown`] at process drain; a CONNECT task selects
+/// [`crate::draining`] itself. Neither task is waited for at shutdown.
+pub struct Stream(StreamIo);
+
+enum StreamIo {
+    #[cfg(test)]
+    Hyper(TokioIo<Upgraded>),
+    Native(Box<dyn Transport>),
+}
+
+trait Transport: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Transport for T {}
+
+impl Stream {
+    fn io(&mut self) -> Pin<&mut dyn Transport> {
+        Pin::new(match &mut self.0 {
+            #[cfg(test)]
+            StreamIo::Hyper(io) => io,
+            StreamIo::Native(io) => io.as_mut(),
+        })
+    }
+
+    /// Whether Corten's own HTTP/1.1 connection handed this stream off, not hyper's.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn is_own(&self) -> bool {
+        matches!(self.0, StreamIo::Native(_))
+    }
+}
 
 impl AsyncRead for Stream {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_read(cx, buf)
+        self.io().poll_read(cx, buf)
     }
 }
 
 impl AsyncWrite for Stream {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
+        self.io().poll_write(cx, buf)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        self.io().poll_flush(cx)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+        self.io().poll_shutdown(cx)
     }
 
     fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write_vectored(cx, bufs)
+        self.io().poll_write_vectored(cx, bufs)
     }
 
     fn is_write_vectored(&self) -> bool {
-        self.0.is_write_vectored()
+        match &self.0 {
+            #[cfg(test)]
+            StreamIo::Hyper(io) => io.is_write_vectored(),
+            StreamIo::Native(io) => io.is_write_vectored(),
+        }
+    }
+}
+
+/// The watched socket and only the bytes *after* the final HTTP request's frame.
+struct Switched<I> {
+    io: I,
+    prefix: bytes::Bytes,
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for Switched<I> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        use bytes::Buf as _;
+        let this = self.get_mut();
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if !this.prefix.is_empty() {
+            let count = this.prefix.len().min(buf.remaining());
+            buf.put_slice(&this.prefix[..count]);
+            this.prefix.advance(count);
+            if this.prefix.is_empty() {
+                this.prefix = bytes::Bytes::new();
+            }
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.io).poll_read(cx, buf)
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for Switched<I> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+
+    fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
     }
 }
 

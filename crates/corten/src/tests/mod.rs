@@ -128,10 +128,13 @@ macro_rules! paths {
 }
 
 /// A hand-built route's one path parameter, read as `Params` reads one: the tests' stand-in for a
-/// route struct of its own.
+/// route struct of its own. It reads the path alone, through what `Params` reads it with, so it
+/// is filled as Corten fills `Params` too (`handler::Filled`), which an app's own extractor cannot
+/// claim, and a route that takes it may be kept as one that takes `Params` is.
 struct Num<T>(T);
 
 impl<S: Send + Sync, T: serde::de::DeserializeOwned + Send> crate::extract::FromRequestParts<S> for Num<T> {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = crate::ParamsRejection;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
@@ -647,6 +650,7 @@ mod h1_body;
 mod h1_compare;
 mod h1_fuzz;
 mod h1_outcomes;
+mod h1_switch;
 #[cfg(feature = "json")]
 mod json_answers;
 mod layout;

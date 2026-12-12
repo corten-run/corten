@@ -10,8 +10,11 @@
 //! controls named after the members their paths read, a nav whose entry is current at an older
 //! address of its page, one whose entry names an older address holding a raw NUL, and navs whose
 //! entries lead off the site.
+use std::sync::OnceLock;
+
 use corten::{
-    Error, LiveResponse,
+    Error, LiveResponse, NavTo,
+    feed::{Cursor, Feed, FeedResponse, Since},
     prelude::*,
     script::{Ref, script},
 };
@@ -33,6 +36,13 @@ pub mod url {
     /// One event of 640 rows (it decodes to 52,395 bytes), then a quiet stream until the keepalive.
     #[route("/smoke/live/large", get = large)]
     pub struct LargeLive;
+
+    /// A subscription with no publisher, to observe browser disconnect while idle.
+    #[route("/smoke/feed/idle", get = idle_feed, rows = crate::market::Stock)]
+    pub struct IdleFeed;
+
+    #[route("/smoke/feed/idle/readers", get = idle_feed_readers)]
+    pub struct IdleFeedReaders;
 
     /// A handler given text and a JSON value that have an apostrophe, quotes, `&` and `<` in them,
     /// and elements with the text or a `bool` each gives its ref.
@@ -108,6 +118,11 @@ pub mod url {
     /// (`NavTo::also`, #2119), each of which this route serves as well.
     #[route("/smoke/nav/{name}", get = nav_page)]
     pub struct NavPage<'a> {
+        pub name: &'a str,
+    }
+
+    #[route("/smoke/nav-tie/{name}", get = nav_tie_page)]
+    pub struct NavTiePage<'a> {
         pub name: &'a str,
     }
 
@@ -210,6 +225,53 @@ fn team_nav(req: Req) -> HtmlResult {
     req.page(html! {
         <Layout req={&req} title="Nav team" viewer={None} head="">
             <nav>for (link, label) in nav.links() { <a {..link}>{*label}</a> }</nav>
+        </Layout>
+    })
+}
+
+#[derive(Id)]
+struct NavTieCopiesId;
+
+#[derive(Id)]
+struct NavTieSeparateId;
+
+async fn nav_tie_page(req: Req, Params(_): Params<url::NavTiePage<'_>>) -> HtmlResult {
+    let settings = url::NavTiePage { name: "settings" };
+    let old = url::NavTiePage { name: "before" };
+    let legacy = url::NavTiePage { name: "legacy" };
+    let first = corten::Local::parse("/smoke/nav-tie/legacy?view=first").expect("a local path");
+    let ranked = || {
+        req.nav_of([
+            (NavTo::page(&settings).also(&legacy).also(&old), "Alias"),
+            (NavTo::page(&first), "First own"),
+            (NavTo::page(&legacy).also(&old), "Second own"),
+        ])
+    };
+    let copies = [ranked(), ranked()];
+    let other = req.nav_of([(NavTo::page(&legacy), "Separate"), (NavTo::page(&first), "Separate later")]);
+    let mut other = other.links();
+    let (separate, label) = other.next().expect("the separate nav's first entry");
+    let (later, later_label) = other.next().expect("the other entry");
+    let desktop: Vec<_> = copies[0].links().collect();
+    let mobile: Vec<_> = copies[1].links().collect();
+    let independent = req.nav(&legacy);
+    req.page(html! {
+        <Layout req={&req} title="Nav tie" viewer={None} head="">
+            <div id={NavTieCopiesId}>
+                for (links, label) in [(desktop, "Desktop"), (mobile, "Mobile")] {
+                    // Render the first two entries after the third, in a different container.
+                    <section aria-label={label}>
+                        <aside>for (link, item) in &links[2..] { <a {..link}>{**item}</a> }</aside>
+                        <nav>for (link, item) in &links[..2] { <a {..link}>{**item}</a> }</nav>
+                    </section>
+                }
+            </div>
+            <nav>
+                <a {..later}>{*later_label}</a>
+                <span id={NavTieSeparateId}><a {..separate}>{*label}</a></span>
+            </nav>
+            <a {..independent}>"Independent"</a>
+            <a href={old}>"Earlier page"</a>
         </Layout>
     })
 }
@@ -718,6 +780,20 @@ async fn views_page(req: Req) -> HtmlResult {
             <input type="hidden" name="textContent" value="kept" form={TextFormId}>
         </Layout>
     })
+}
+
+fn quiet_feed() -> &'static Feed<crate::market::Stock> {
+    static FEED: OnceLock<Feed<crate::market::Stock>> = OnceLock::new();
+    FEED.get_or_init(|| Feed::new([]))
+}
+
+async fn idle_feed() -> FeedResponse<crate::market::Stock> {
+    let feed = quiet_feed();
+    feed.live(Since(Some(Cursor::new(feed.generation(), 0))))
+}
+
+async fn idle_feed_readers() -> Json<usize> {
+    Json(quiet_feed().subscribers())
 }
 
 /// One large event and then nothing: the browser must show it without more of the stream coming.

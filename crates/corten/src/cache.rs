@@ -390,7 +390,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // An answer marked as no handler's own ([`Unshared`]): never shared, whatever it says and
     // whatever status it goes out with. The usual answer has no extensions, so this is a null check.
     if res.extensions().get::<Unshared>().is_some() {
-        settle_unshared(res, drew_key);
+        settle_unshared(res, drew_key, seen.caller);
         return;
     }
     // An answer that drew a submit key ([`Unrepeatable`]) is the browser's alone, whatever its
@@ -415,7 +415,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // 5.2.2.3), `must-understand` with or without a value: the header is left as written unless the
     // answer is personal, and a `private` beside them is not trusted.
     let (mut no_store, mut is_private, mut must_understand) = (false, false, false);
-    let (mut lines, mut quoted, mut text) = (0, false, true);
+    let (mut lines, mut unquoted_text) = (0, true);
     // A kept answer given again carries its mark with what was kept, not as an extension.
     let typed = res.extensions().get::<Typed>().copied().or_else(|| crate::kept::Kept::typed(res.extensions()));
     // For a partial (below), whether any reader could find a `no-store` in its header
@@ -454,15 +454,19 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
                 is_private |= says.private;
                 must_understand |= says.must_understand;
                 lines += 1;
-                quoted |= line.as_bytes().contains(&b'"');
-                text &= line.to_str().is_ok();
                 if seen.partial {
                     mentioned |= mentions_no_store(line.as_bytes());
                 }
             }
+            // Only no-store or private needs the shape check. If either is present, check the
+            // whole header, including any lines before the directive.
+            if no_store || is_private {
+                let is_unquoted_text = |line: &HeaderValue| !line.as_bytes().contains(&b'"') && line.to_str().is_ok();
+                unquoted_text = if lines == 1 { is_unquoted_text(entry.get()) } else { entry.iter().all(is_unquoted_text) };
+            }
         }
     }
-    let plain = lines == 1 && !quoted && text;
+    let plain = lines == 1 && unquoted_text;
     let cookie = !seen.nonce && sets_cookie(res.headers());
     let bug = if seen.nonce {
         Some("its HTML has this request's CSP nonce (req.nonce() in the layout, or a handler that takes Nonce)")
@@ -508,7 +512,7 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
             // Already a plain `private` with its `no-store`: a lifetime beside them goes, as on
             // every answer that drew a form's new submit key ([`keyed_private`]).
             keyed_private(headers);
-        } else if quoted || !text {
+        } else if !unquoted_text {
             headers.insert(header::CACHE_CONTROL, NO_STORE);
         } else if lines > 1 {
             let mut joined = Vec::new();
@@ -608,15 +612,19 @@ pub(crate) fn drop_cdn_caching(headers: &mut HeaderMap) {
 }
 
 /// Removes from an answer that drew a form's new submit key what would let it be given again: the
-/// caching headers a CDN reads first ([`drop_cdn_caching`]) and a tag, whoever set it (the app, a
-/// middleware, an upstream it relays). Corten makes no tag for one ([`tag`]); one it was given
-/// names a body whose key a browser may already have sent, and a `304` to it would keep that body.
-/// One pass over the names finds both, as [`drop_cdn_caching`]'s does: the usual answer has none.
+/// caching headers a CDN reads first ([`drop_cdn_caching`]) and its validators, a tag or a date,
+/// whoever set them (the app, a middleware, an upstream it relays). Corten makes no tag for one
+/// ([`tag`]) and answers no `If-Modified-Since` itself; a validator it was given names a body whose
+/// key a browser may already have sent, and a `304` to the browser's `If-None-Match` or
+/// `If-Modified-Since` (one the app answers itself) would keep that body. One pass over the names
+/// finds them all, as [`drop_cdn_caching`]'s does: the usual answer has none.
 pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
-    let (mut cdn, mut tag) = (false, false);
+    let (mut cdn, mut tag, mut dated) = (false, false, false);
     for name in headers.keys() {
         if *name == header::ETAG {
             tag = true;
+        } else if *name == header::LAST_MODIFIED {
+            dated = true;
         } else if CDN_CACHING.contains(&name.as_str()) {
             cdn = true;
         }
@@ -628,6 +636,9 @@ pub(crate) fn drop_keyed_reuse(headers: &mut HeaderMap) {
     }
     if tag {
         headers.remove(header::ETAG);
+    }
+    if dated {
+        headers.remove(header::LAST_MODIFIED);
     }
 }
 
@@ -730,7 +741,11 @@ impl Marks {
 /// One that drew a submit key ([`Unrepeatable`], an error page with a form) loses a tag it was
 /// given too ([`drop_keyed_reuse`]).
 #[cold]
-fn settle_unshared(res: &mut Response, drew_key: bool) {
+fn settle_unshared(res: &mut Response, drew_key: bool, caller: bool) {
+    // Match `Applied::ready`: even an unshared answer carries a caller read.
+    if caller && res.extensions().get::<Personal>().is_none() {
+        res.extensions_mut().insert(Personal);
+    }
     let kept_out = Typed::is_no_store(res);
     let drew_key = drew_key || res.extensions().get::<Unrepeatable>().is_some();
     let headers = res.headers_mut();
@@ -747,23 +762,34 @@ fn settle_unshared(res: &mut Response, drew_key: bool) {
 /// an [`Unshared`] one: an app that relays it inline settles it the same way.
 pub(crate) fn settle_refused(res: &mut Response) {
     res.extensions_mut().insert(Unshared);
-    settle_unshared(res, false);
+    settle_unshared(res, false, false);
 }
 
 /// The empty answer sent in place of one whose exact-size body failed as it was read after the
-/// cache rules ran ([`settle`]): to be tagged ([`tag`]) or compressed. It is Corten's, not the
+/// cache rules ran ([`settle`]), to be tagged ([`tag`]). It is Corten's, not the
 /// handler's, and nothing it says is the answer's: marked [`Unshared`] and settled here, since no
 /// stage after this one settles it, `private, no-store` (an empty answer no cache may keep in place
 /// of the page), with none of the caching headers a CDN reads first, and without the answer's
-/// validators or length, which were about the body it does not have. Its status is the answer's.
+/// validators, length, transfer coding or `Trailer` header, which were about the body it does
+/// not have. Its status is the answer's.
 /// It is a [`crate::NoStore`] answer too ([`Marks`]), so an app that relays it inline and rewrites
 /// its `Cache-Control` still sends it `private, no-store`.
 #[cold]
-pub(crate) fn unread(mut parts: http::response::Parts) -> Response {
-    for name in [header::ETAG, header::LAST_MODIFIED, header::CONTENT_LENGTH, header::CONTENT_ENCODING, header::CONTENT_RANGE] {
+fn unread(mut parts: http::response::Parts) -> Response {
+    for name in [
+        header::ETAG,
+        header::LAST_MODIFIED,
+        header::CONTENT_LENGTH,
+        header::CONTENT_ENCODING,
+        header::CONTENT_RANGE,
+        header::TRANSFER_ENCODING,
+        header::TRAILER,
+    ] {
         parts.headers.remove(name);
     }
-    let mut res = Response::from_parts(parts, Body::empty());
+    // Received, not held: an empty held body would still be coded where its type is (an event
+    // stream), and this answer replaces a body that was never the app's to hand over whole.
+    let mut res = Response::from_parts(parts, Body::received(bytes::Bytes::new()));
     drop_cdn_caching(res.headers_mut());
     Marks { unshared: true, no_store: true }.put(&mut res);
     res
@@ -843,6 +869,15 @@ pub(crate) struct Unrepeatable;
 /// as it is (an image, a PDF, `no-transform`) is tagged too: its `304` saves no compression but the
 /// whole body, which costs the client far more to receive than the hash costs here.
 ///
+/// A body of exact size that Corten does not hold whole (an app's own `Body::new`, a received
+/// frame sent back) is read only for a request that names a tag (a line of `has` names one or is
+/// `*`, [`names_any`]). A `GET` that only accepts a coding, a `HEAD`, or an `If-None-Match` that
+/// names no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread,
+/// so its head is not held back for its last byte and its trailers are kept (#2560). A conditional request for it waits
+/// for the whole body, with no deadline of its own: a body that never ends holds the head back
+/// until the client leaves. What it read is sent as read, without its trailers, and is not held
+/// for compression, so it goes out uncoded as it does to the request without the condition.
+///
 /// `given` is what the answer's scope's lines say of themselves ([`BesideATag`]) when it was
 /// given them in one pass ([`crate::security::Applied::ready`]): it brought its `Content-Type` at
 /// most, and every other line it has is one of those. Where none of them leaves an answer
@@ -868,10 +903,13 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
     let (hashed, body, collected) = if let Some(bytes) = body.held() {
         (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
+    } else if !has.iter().any(|line| names_any(line.as_bytes())) {
+        return Response::from_parts(parts, body);
     } else {
         let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
             return unread(parts);
         };
+        parts.headers.remove(header::TRAILER);
         (hash(&parts.extensions, &bytes), Body::empty(), Some(bytes))
     };
     let tag = tagged(hashed, &parts.headers, ready);
@@ -892,7 +930,12 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         return Response::from_parts(parts, Body::new(Unsized));
     }
     parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
-    Response::from_parts(parts, collected.map_or(body, Body::from))
+    // Bytes read here were not the app's to hand over whole: they stay out of compression.
+    let body = match collected {
+        None => body,
+        Some(bytes) => Body::received(bytes),
+    };
+    Response::from_parts(parts, body)
 }
 
 /// A `304`'s empty body, of no stated size: a `304`'s `Content-Length` may only be the `200`'s
@@ -931,10 +974,12 @@ fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
 /// page's request (`bench/request-cost`, `page-browser`) counted more than with it in line.
 #[inline(always)]
 fn untagged(headers: &HeaderMap) -> bool {
-    headers.contains_key(header::ETAG)
-        || headers.contains_key(header::CONTENT_ENCODING)
-        || headers.contains_key(header::CONTENT_RANGE)
-        || headers.get_all(header::CACHE_CONTROL).iter().any(|line| {
+    // Keep this lookup separate from the many owned-name lookups in switch validation. Sharing
+    // their out-of-line get_all cost the compressed page even when it offered no switch.
+    static CACHE_CONTROL: header::HeaderName = header::CACHE_CONTROL;
+    static UNTAGGED: [header::HeaderName; 3] = [header::ETAG, header::CONTENT_ENCODING, header::CONTENT_RANGE];
+    UNTAGGED.iter().any(|name| headers.contains_key(name))
+        || headers.get_all(&CACHE_CONTROL).iter().any(|line| {
             // The default says neither, and most answers have it: it is compared, not searched.
             // An immutable answer is never asked about again.
             *line != PRIVATE
@@ -1003,28 +1048,53 @@ fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool
 /// Whether an `If-None-Match` line names `opaque` (a tag with its quotes, `W/` aside), compared
 /// weakly (RFC 9110 8.8.3.2), or is `*`. A line that does not parse names nothing.
 pub(crate) fn names(line: &[u8], opaque: &[u8]) -> bool {
-    if line.trim_ascii() == b"*" {
-        return true;
-    }
+    line.trim_ascii() == b"*" || names_list::<false>(line, |tag| tag == opaque).unwrap_or(false)
+}
+
+/// Whether an `If-None-Match` line could name any tag: it is `*`, or [`names`] would compare at
+/// least one tag in it. An empty line, commas alone or a list that does not parse where its
+/// first tag should be names none, so no body is read to make a tag for it.
+fn names_any(line: &[u8]) -> bool {
+    line.trim_ascii() == b"*" || names_list::<false>(line, |_| true).unwrap_or(false)
+}
+
+/// A list in `If-Match` names this representation only by a strong tag. A malformed list is
+/// distinct from a well-formed one naming another representation: another field line cannot
+/// rescue it. The caller handles `*`, which must be the whole field.
+pub(crate) fn names_strong(line: &[u8], etag: &[u8]) -> Option<bool> {
+    names_list::<true>(line, |tag| tag == etag)
+}
+
+fn names_list<const STRONG: bool>(line: &[u8], is: impl Fn(&[u8]) -> bool) -> Option<bool> {
     let mut rest = line;
+    let mut matched = false;
     loop {
         rest = rest.trim_ascii_start();
         while let [b',', tail @ ..] = rest {
             rest = tail.trim_ascii_start();
         }
         if rest.is_empty() {
-            return false;
+            return Some(matched);
         }
-        rest = rest.strip_prefix(b"W/").unwrap_or(rest);
-        let [b'"', inner @ ..] = rest else { return false };
-        let Some(end) = inner.iter().position(|&b| b == b'"') else { return false };
+        let weak = rest.starts_with(b"W/");
+        if weak {
+            rest = &rest[2..];
+        }
+        let [b'"', inner @ ..] = rest else { return None };
+        let end = inner.iter().position(|&b| b == b'"')?;
         let (tag, after) = (&rest[..end + 2], inner[end + 1..].trim_ascii_start());
         // A tag ends at a comma or the end of the line.
         if !(after.is_empty() || after[0] == b',') {
-            return false;
+            return None;
         }
-        if tag == opaque {
-            return true;
+        if STRONG && inner[..end].iter().any(|b| *b == b' ' || b.is_ascii_control()) {
+            return None;
+        }
+        if is(tag) {
+            if !STRONG {
+                return Some(true);
+            }
+            matched |= !weak;
         }
         rest = after;
     }

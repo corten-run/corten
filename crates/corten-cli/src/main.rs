@@ -22,6 +22,8 @@ mod profile;
 mod scripts;
 mod ui;
 
+mod handler_types;
+
 use std::io::Write;
 use std::process::{Command, ExitCode};
 
@@ -50,6 +52,9 @@ Usage:
                    --profile-from ..); a PORT in the environment is not read. Needs
                    the toolchain's llvm-profdata (rustup component add llvm-tools) and a
                    Unix system. A failed step leaves target/release as it was.
+  corten stub <source.rs> <Component>::<handler> [--write]
+                   Preview an exported JavaScript handler and its JSDoc from direct calls in
+                   a component. --write creates or appends to its script. Needs Node on PATH.
   corten fmt [--check] [path ..]
                    cargo fmt, then lay out the markup inside html! (rustfmt leaves macro
                    bodies alone), so it fixes what corten check reports. With paths, only
@@ -143,6 +148,7 @@ fn main() -> ExitCode {
             }),
         }),
         Some("fmt") => fmt::run(&args[1..]),
+        Some("stub") => fmt::stub::run(&args[1..]),
         Some("ui") => ui::run(&args[1..]),
         Some("check") => check_flags(&args[1..]).and_then(check),
         Some(other) => Err(format!("unknown command {other:?}; run corten help")),
@@ -163,7 +169,7 @@ fn command_help(args: &[String]) -> Option<String> {
         return None;
     }
     let name = match command.as_str() {
-        "new" | "dev" | "build" | "fmt" | "check" | "help" => command.clone(),
+        "new" | "dev" | "build" | "fmt" | "stub" | "check" | "help" => command.clone(),
         "version" | "--version" | "-V" => "--version".into(),
         "ui" => match args.get(1).map(String::as_str) {
             Some(sub @ ("init" | "add" | "list" | "diff")) => format!("ui {sub}"),

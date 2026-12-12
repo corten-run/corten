@@ -5,11 +5,25 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition, selectedApps } from "../workloads/registry.mjs";
-import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, timingPlan, verifyNativeReceipt } from "./contract.mjs";
+import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, summarizeResourceWindow, timedSchema, timingPlan, verifyRuntime } from "./contract.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { executeMatrix } from "./matrix.mjs";
+import { producerProvenance, verifyProducer } from "./production.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+test("Docker resource statistics need usable samples at both edges, not a cadence", () => {
+  const early = { t: 1000, cpu: 20, mem: 8 }, late = { t: 29000, cpu: 40, mem: 10 };
+  const padding = [{ t: -1, cpu: 100, mem: 100 }, { t: 30001, cpu: 200, mem: 200 }, { t: 100, cpu: 0, mem: 0 }];
+  const rows = [late, ...padding, early, { ...early }];
+  assert.deepEqual(summarizeResourceWindow(rows, 0, 30000), {
+    samples: 3, cpuAvgPct: 80 / 3, cpuMaxPct: 40, memAvgMiB: 26 / 3, memMaxMiB: 10,
+  });
+  assert.equal(rows[0], late, "the recorded rows are not changed");
+  for (const insufficient of [[], padding, [early], [late]])
+    assert.throws(() => summarizeResourceWindow(insufficient, 0, 30000), /do not cover timed window/);
+  assert.throws(() => summarizeResourceWindow([early, { ...late, cpu: -1 }], 0, 30000), /invalid CPU\/memory sample/);
+});
+
 test("explicit registry JSON selection includes ten native apps, four cases and both distinct ASP.NET rows", () => {
   const group = descriptor(), options = parseArgs(["j1", "--group", "json-api"]);
   assert.deepEqual(options.apps, ["corten", "aspnet", "fastapi", "express", "spring", "axum-maud", "drogon", "gin", "aspnet-aot", "ntex"]);
@@ -18,13 +32,13 @@ test("explicit registry JSON selection includes ten native apps, four cases and 
   for (const args of [["j1"], ["c1", "--group", "json-api"], ["j01", "--group", "json-api"],
     ["j1", "--group", "catalog-page"], ["j1", "--group", "json-api", "--apps", "corten"],
     ["j1", "--group", "json-api", "--group", "json-api"], ["j1", "--group", "json-api", "--passes", "2"],
-    ["j1", "--group", "json-api", "--duration", "301"], ["j1", "--group", "json-api", "--receipts"]]) assert.throws(() => parseArgs(args));
+    ["j1", "--group", "json-api", "--duration", "301"]]) assert.throws(() => parseArgs(args));
   const child = spawnSync(process.execPath, [join(here, "run.mjs"), "j1"], { encoding: "utf8", windowsHide: true, timeout: 10000,
     env: { ...process.env, BENCH_APPS: "corten", BENCH_TIER: "matched" } });
   assert.equal(child.status, 1); assert.match(child.stderr, /explicit --group/);
 });
 
-test("observed runtime and audited native snapshots bind source, payload, image and CPU independently of functional checks", () => {
+test("observed runtime binds source, payload, image and CPU independently of functional checks", () => {
   const evidence = result(), profile = descriptor().cases[0], checked = evidence.summary.apps.corten.checks[profile.key], expected = checked.identity;
   const context = runtimeContext(evidence.summary, profile), info = runtimeInfo(expected, context);
   assert.equal(runtimeReceipt(info, expected, context).quota, 1);
@@ -32,13 +46,86 @@ test("observed runtime and audited native snapshots bind source, payload, image 
     (i) => { i.Config.Env[0] = "CATALOG_SOURCE=api"; }, (i) => { i.Image = "another image"; },
     (i) => { i.HostConfig.NanoCpus = 2e9; }, (i) => { i.HostConfig.Memory = 2 ** 31; },
   ]) { const bad = structuredClone(info); mutate(bad); assert.throws(() => runtimeReceipt(bad, expected, context)); }
-  const native = evidence.load(checked.native); assert.equal(verifyNativeReceipt(native.receipt, expected, native.files), true);
-  for (const mutate of [
-    (n) => { n.receipt.verified.noJsonPassthrough = false; }, (n) => { n.receipt.findings = ["not audited"]; },
-    (n) => { n.receipt.sourceFiles.push(n.receipt.sourceFiles[0]); },
-    (n) => { n.receipt.auditor = ""; }, (n) => { n.receipt.identity.app = "aspnet-aot"; },
-    (n) => { n.receipt.sourceFiles[0].path = "bench/../secret"; },
-  ]) { const bad = structuredClone(native); mutate(bad); assert.throws(() => verifyNativeReceipt(bad.receipt, expected, bad.files)); }
+});
+
+const upstreamSysctls = { "net.ipv4.ip_local_port_range": "1024 65535", "net.ipv4.tcp_tw_reuse": "1" };
+const socketPolicy = "wide-ports-tcp-tw-reuse-v1";
+
+test("only HTTP-upstream app creation sets the same two socket overrides for every adapter and payload", () => {
+  const options = parseArgs(["j1", "--group", "json-api"]);
+  for (const { profile } of timingPlan(options)) {
+    const input = { name: "test", profile, imageId: "immutable", network: "owned", upstream: "http://owned-api:8080", fixtures: "/test", cpus: cpuSettings({}) };
+    const prefix = profile.payload === "catalog-v1" ? "catalog" : "marketplace";
+    const stock = ["--network", "owned", ...input.cpus.app.args, "--memory", "1g", "-p", "127.0.0.1::8080",
+      "-v", "/test:/fixtures:ro", "-e", `${prefix.toUpperCase()}_SOURCE=${profile.source}`, "-e", `${prefix.toUpperCase()}_FIXTURE_PATH=/fixtures/${prefix}.json`,
+      "-e", "API_BASE=http://owned-api:8080", "-e", "PROFILE=", "-e", "PORT=8080", "-e", "HOSTS=test,localhost,127.0.0.1", "immutable"];
+    const expected = profile.source === "api" ? [...stock.slice(0, -1),
+      "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", stock.at(-1)] : stock;
+    assert.deepEqual(appArgs(input), expected);
+  }
+});
+
+test("scheduled app inspect and replay require exactly the marked socket policy", () => {
+  const legacy = result().summary;
+  const summary = { ...legacy, schema: timedSchema, producer: { ...producerProvenance(scheduledProducerSchema), appUpstreamSockets: socketPolicy } };
+  for (const profile of descriptor().cases) {
+    const expected = summary.apps.corten.checks[profile.key].identity;
+    const context = runtimeContext(summary, profile);
+    const info = runtimeInfo(expected, context);
+    const api = profile.source === "api";
+    const sysctls = api ? upstreamSysctls : {};
+    info.HostConfig.Sysctls = api ? sysctls : null;
+    const receipt = runtimeReceipt(info, expected, context);
+    assert.deepEqual(receipt.configuration.sysctls, sysctls);
+    verifyRuntime(JSON.parse(JSON.stringify(receipt)), expected, context);
+    const wrong = { ...upstreamSysctls, "net.ipv4.tcp_tw_reuse": "0" };
+    const bad = api ? [undefined, {}, null, [], { "net.ipv4.tcp_tw_reuse": "1" }, wrong,
+      { ...upstreamSysctls, "net.ipv4.ip_local_port_range": "32768 60999" },
+      { ...upstreamSysctls, "net.ipv4.tcp_fin_timeout": "10" }] : [[], upstreamSysctls];
+    for (const value of bad) {
+      assert.throws(() => runtimeReceipt({ ...info, HostConfig: { ...info.HostConfig, Sysctls: value } }, expected, context), /runtime.*sysctls/);
+      assert.throws(() => verifyRuntime({ ...receipt, configuration: { ...receipt.configuration, sysctls: value } }, expected, context), /runtime.*sysctls/);
+    }
+    const oldContext = runtimeContext(legacy, profile);
+    const oldReceipt = runtimeReceipt(runtimeInfo(expected, oldContext), expected, oldContext);
+    assert.ok(!Object.hasOwn(oldReceipt.configuration, "sysctls"));
+    verifyRuntime(oldReceipt, expected, oldContext);
+  }
+});
+
+test("producer provenance cannot omit or change the app socket policy at the same scheduled source", () => {
+  const producer = producerProvenance(scheduledProducerSchema);
+  assert.equal(producer.appUpstreamSockets, socketPolicy);
+  assert.match(producer.sources["contract.mjs"], /^[0-9a-f]{64}$/);
+  verifyProducer(producer);
+  const { appUpstreamSockets, ...unmarked } = producer;
+  assert.throws(() => verifyProducer(unmarked), /timed producer/);
+  assert.throws(() => verifyProducer({ ...producer, appUpstreamSockets: "different" }), /timed producer/);
+  const legacy = producerProvenance();
+  assert.ok(!Object.hasOwn(legacy, "appUpstreamSockets") && !Object.hasOwn(legacy.sources, "contract.mjs"));
+  verifyProducer(legacy);
+});
+
+test("the previously readable unmarked scheduled runner keeps its stock receipt shape", () => {
+  const producer = producerProvenance(scheduledProducerSchema);
+  delete producer.appUpstreamSockets;
+  delete producer.sources["contract.mjs"];
+  const previous = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
+  producer.sources["run.mjs"] = previous;
+  producer.sources["phase.mjs"] = "3cb7f04e8aede863040db6940c5f94df98149aaa673d2a1b113fc0644cd9ef78";
+  producer.sources["load-resource-capture.mjs"] = "fd8a50fc8665b0d234c43d86607d0c403cd0fe156c007aaeb05c90c4f7dd0f30";
+  producer.sources["load-resource-proof.mjs"] = "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70";
+  verifyProducer(producer);
+  assert.throws(() => verifyProducer({ ...producer, sources: { ...producer.sources, "load-resource-capture.mjs": "a".repeat(64) } }), /timed producer/);
+  assert.throws(() => verifyProducer({ ...producer, sources: { ...producer.sources, "run.mjs": "a".repeat(64) } }), /timed producer/);
+  assert.throws(() => verifyProducer({ ...producer, appUpstreamSockets: socketPolicy }), /timed producer/);
+  const legacy = result().summary, profile = descriptor().cases.find((p) => p.source === "api");
+  const expected = legacy.apps.corten.checks[profile.key].identity;
+  const context = runtimeContext({ ...legacy, schema: timedSchema, producer }, profile);
+  const info = runtimeInfo(expected, context);
+  const receipt = runtimeReceipt(info, expected, context);
+  assert.ok(!Object.hasOwn(receipt.configuration, "sysctls"));
+  verifyRuntime(receipt, expected, context);
 });
 
 test("timing plan covers every native app, payload and source without any HTML timing", () => {
@@ -109,13 +196,13 @@ test("app order rotates deterministically across passes while every explicit pro
   assert.match(runner, /\}, summary\.timingPlan\)/, "runner consumes the plan recorded in its summary");
 });
 
-test("fake native operations execute the full matrix, and any missing implementation/audit blocks all timing", async () => {
+test("fake native operations execute the full matrix, and missing builds or failed functional checks block all timing", async () => {
   const options = parseArgs(["j1", "--group", "json-api", "--passes", "1"]);
-  for (const fault of [null, "missing-aot", "build-failed", "missing-audit", "check-only"]) {
+  for (const fault of [null, "missing-aot", "build-failed", "functional-failed", "check-only"]) {
     const seen = [], failures = [];
     const io = {
       prepare: async (app, payload) => { seen.push(["prepare", app, payload]); if ((fault === "missing-aot" && app === "aspnet-aot") || (fault === "build-failed" && app === "spring")) throw Error("implementation absent"); },
-      check: async (app, profile) => { seen.push(["check", app, profile.key]); if (fault === "missing-audit" && app === "gin") return false;
+      check: async (app, profile) => { seen.push(["check", app, profile.key]); if (fault === "functional-failed" && app === "gin") return false;
         if (fault === "missing-aot" && app === "aspnet-aot") throw Error("endpoint absent"); return true; },
       gate: async (qualified) => seen.push(["gate", qualified]), measure: async (item) => seen.push(["measure", item]),
       failure: async (...args) => failures.push(args),
@@ -127,4 +214,12 @@ test("fake native operations execute the full matrix, and any missing implementa
     if (fault === null) assert.ok(seen.findIndex(([op]) => op === "measure") > seen.findIndex(([op]) => op === "gate"));
     if (fault === "missing-aot") assert.equal(failures.length, 6);
   }
+});
+
+test("JSON API accepts a timed build and rejects the retired audit option", () => {
+  const args = ["j1", "--group", "json-api", "--build"];
+  const options = parseArgs(args);
+  assert.equal(options.build, true);
+  assert.equal(options.checkOnly, false);
+  assert.throws(() => parseArgs([...args, "--receipts", "old.json"]), /unknown option/i);
 });

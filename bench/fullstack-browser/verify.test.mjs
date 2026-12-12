@@ -7,13 +7,15 @@ import { createServer } from "node:http";
 import { performance } from "node:perf_hooks";
 import { randomUUID } from "node:crypto";
 import { chromium } from "@playwright/test";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeAttemptCells, replayCell, validateSaved } from "./verify.mjs";
-import { cellReader, recordSchema, retainCell } from "./cell-records.mjs";
-import { EvidenceStore, openEvidence } from "./native-evidence.mjs";
+import { cellReader, cellRecordName, recordSchema, retainCell } from "./cell-records.mjs";
+import { encoded, EvidenceStore, openEvidence } from "./native-evidence.mjs";
+import { collectBrowserDOM } from "./native-browser-dom.mjs";
+import { retainBrowserDOMProjection } from "./native-responses.mjs";
 import { replayPeerApplicability, replayWorkerAbsence } from "./native-lifetimes.mjs";
 import { candidates, emptyCells, retainedFamilies, schema, settings, sha256 } from "./contract.mjs";
 import { records as fixtureRecords } from "../marketplace/fixtures.mjs";
@@ -23,12 +25,13 @@ import { createBrowserPlan } from "../workloads/browser.mjs";
 import { exportBrowserCaptures, projectCase, oracleSettings } from "./capture.mjs";
 import { createUpstream, UpstreamAudit, reconcileUpstream } from "./upstream.mjs";
 import { reconcileNativeNetwork, reconcileRequests } from "./ledger.mjs";
+import { lateHomeFailure, replayCanceledHomeClose, replayLateHomeTail } from "./late-home.mjs";
 import { classifyNoJSRequests, validatePlatformRetirement } from "./lifecycle.mjs";
 import { PlatformLifecycle } from "./lifecycle.mjs";
 import { installResourceObserver, ResourceAudit } from "./resources.mjs";
-import { beginBindingWindow, finishBindingWindow } from "./binding-window.mjs";
+import { beginBindingWindow, finishBindingWindow, nuxtActionWriteEndpoint } from "./binding-window.mjs";
 import { runJourney } from "./journey.mjs";
-import { replayJSReplacement } from "./document-navigation.mjs";
+import { oldHomeCancellation, replayCortenActionResources, replayDocumentNavigation, replayJSReplacement, usesReplacementDocumentResources } from "./document-navigation.mjs";
 import { nuxtSubmitMissing } from "./navigation.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../.."), script = join(repo, "bench/fullstack-browser/verify.mjs");
@@ -88,8 +91,8 @@ test("native v2 malformed namespace is awaitable invalid evidence, never an obse
   assert.deepEqual(treeHashes(f.folder), before);
 });
 
-test("production saved replay keeps two sealed cell roots bound to the validated summary", { timeout: 180000 }, async (t) => {
-  const { captureSources } = await import("../workloads/isolated/contract.mjs");
+async function sealedDOMFixture(t, { contradictArticleCount = false } = {}) {
+  const { captureSources } = await import("./source-binding.mjs");
   const { captureSource, captureTools } = await import("./native-source.mjs");
   const { captureLiveInputs } = await import("./run.mjs");
   const { ExecutionLedger } = await import("./native-execution.mjs");
@@ -98,8 +101,9 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   const source = captureSources(measured), summary = unavailable();
   summary.code.commit = measured;
   const f = fixture(t, summary), app = "nuxt";
-  const cases = plan.cases.filter((p) => p.device === "desktop" && !p.js && p.locale === "en-US");
+  const cases = plan.cases.filter((p) => p.device === "desktop" && p.source === "api" && p.locale === "en-US");
   assert.equal(cases.length, 2);
+  assert.deepEqual(cases.map((p) => p.js).sort(), [false, true]);
   summary.options.cases = cases.map((p) => p.key);
   const store = new EvidenceStore(f.folder), cells = summary.cells[app];
   const targets = { [app]: { image: `cb-marketplace-${app}`, readback: { path: "/api/alerts" } } };
@@ -114,18 +118,56 @@ test("production saved replay keeps two sealed cell roots bound to the validated
     toolsBefore: store.record("tools-before", tools), toolsAfter: store.record("tools-after", tools),
     execution: ledger.finish({ endedAt: Date.parse(summary.finishedAt) }), targets: store.record("targets", targets),
     contexts: [], browserTerminal: null, manifest: null };
-  for (const profile of cases) {
-    const { e } = failedRaw(summary, profile, app);
-    e.failures.push(`Synthetic ${profile.source} receipt`);
-  }
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const profile of cases) {
+      const action = profile.steps[0], nativeURL = `http://127.0.0.1${action.path}`;
+      const body = referenceHtml(records[action.itemId], profile.locale), { e } = failedRaw(summary, profile, app);
+      const context = await browser.newContext({ javaScriptEnabled: profile.js, serviceWorkers: "block" });
+      try {
+        await context.route("**/*", (route) => route.request().url() === nativeURL && route.request().isNavigationRequest()
+          ? route.fulfill({ contentType: "text/html", body }) : route.abort());
+        const page = await context.newPage();
+        await page.goto(nativeURL);
+        await page.evaluate(installResourceObserver);
+        const identity = { context: randomUUID(), case: profile.key, action: action.id,
+          scope: await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope),
+          originatingResponse: { requestId: randomUUID(), sha256: sha256(body) } };
+        const observation = await collectBrowserDOM(page, identity);
+        assert.equal(observation.failure, null);
+        assert.equal(observation.result.articleCount, 1);
+        const expected = { observer: observation.observer, ...identity, readInterval: observation.readInterval, url: observation.url };
+        const size = store.files.size, responseEvidence = retainBrowserDOMProjection(store, observation, expected);
+        assert.ok(store.files.size > size + 1, "a raw root read must leave real typed child pages unread");
+        e.steps.push({ action, at: 0, requests: [], failures: ["No native linkage"], lifecycleFailures: [], errors: [],
+          domPassed: false, document: null, dom: { ...expected, responseEvidence, page: observation.result.page, error: null,
+            articleCount: contradictArticleCount && !profile.js ? 2 : 1, extractionComplete: true, native: { markers: {} } } });
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
   f.save(); // The strict projection sees the same observations before they are sealed.
 
   const indices = cases.map((profile) => cells.findIndex((c) => c.case === profile.key));
+  const originalCell = cells[indices[0]];
   for (const index of indices) cells[index] = retainCell(store, app, index, cells[index]);
   assert.notEqual(cells[indices[0]].evidence.sha256, cells[indices[1]].evidence.sha256);
   summary.native.manifest = store.seal();
   summary.schema = recordSchema;
   f.save(false);
+  return { f, summary, app, cases, indices, cells, originalCell };
+}
+
+test("production saved reader refuses a row that contradicts its unbound DOM transcript", { timeout: 240000 }, async (t) => {
+  const { f } = await sealedDOMFixture(t, { contradictArticleCount: true });
+  const result = await f.check();
+  assert.equal(result.status, "invalid");
+  assert.deepEqual(result.invalid, ["Native DOM model differs from typed public transcript"]);
+  assert.equal(result.intrinsic.valid, false);
+  assert.equal(result.qualificationPassed, false);
+});
+
+test("production saved replay closes sealed cell roots and unbound DOM transcripts", { timeout: 480000 }, async (t) => {
+  const { f, summary, app, cases, indices, cells, originalCell } = await sealedDOMFixture(t);
 
   const summaryPath = join(f.folder, "summary.json"), before = readFileSync(summaryPath);
   const intact = await f.check();
@@ -133,6 +175,7 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.deepEqual(intact.invalid, []);
   assert.equal(intact.intrinsic.valid, true, "strict inventory closure must follow the second pass");
   assert.equal(intact.status, "blocked", "missing native evidence still prevents qualification");
+  assert.ok(intact.blocked.includes("public-dom-native-binding-missing"));
   assert.equal(intact.qualificationPassed, false);
   assert.equal(intact.cells.length, candidates.length * plan.cases.length);
   assert.deepEqual(intact.cells.filter((c) => c.selected).map((c) => [c.app, c.case, c.outcome]), cases.map((c) => [app, c.key, "failed"]));
@@ -145,6 +188,53 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.equal(swapped.status, "invalid");
   assert.deepEqual(swapped.invalid, ["Cell evidence root binding differs"]);
   assert.ok(readFileSync(summaryPath).equals(swappedBytes));
+  [first.evidence, second.evidence] = [second.evidence, first.evidence];
+
+  const manifest = summary.native.manifest, manifestPath = join(f.folder, "native-evidence", "manifest.json");
+  // Re-seal the exact test namespace with each hostile addition. Each retained
+  // blob is named by its real bytes and the producer and on-disk manifests agree.
+  const extraFixture = (t, add) => {
+    const scratch = mkdtempSync(join(tmpdir(), "browser-verify-dom-"));
+    t.after(() => rmSync(scratch, { recursive: true }));
+    const additions = new EvidenceStore(scratch), ref = add(additions), delta = additions.seal();
+    const known = new Set(manifest.files.map((file) => file.sha256));
+    const added = delta.files.filter((file) => !known.has(file.sha256));
+    for (const { path } of added) writeFileSync(join(f.folder, path), readFileSync(join(scratch, path)), { flag: "wx" });
+    const files = [...manifest.files, ...added].sort((a, b) => a.path.localeCompare(b.path, "en"));
+    summary.native.manifest = { ...manifest, records: { ...manifest.records, ...delta.records },
+      structured: [...new Set([...manifest.structured, ...delta.structured])].sort(), files, sha256: sha256(encoded(files)) };
+    writeFileSync(manifestPath, encoded(summary.native.manifest));
+    if (ref) first.evidence = ref;
+    f.save(false);
+    t.after(() => {
+      for (const { path } of added) unlinkSync(join(f.folder, path));
+      summary.native.manifest = manifest; first.evidence = manifest.records[cellRecordName(app, indices[0])];
+      writeFileSync(manifestPath, encoded(manifest));
+    });
+  };
+  for (const [name, mutation, refusal] of [
+    ["wrong receipt kind", (receipt) => { receipt.type = "public-dom-read-projection"; }, "Native DOM requires installed browser projection"],
+    ["malformed structured child", (receipt, store) => {
+      const child = store.blob(encoded(["unknown-page-kind", []]));
+      receipt.body = store.blob(encoded(["o", [["events", child]]]));
+      for (const ref of [child, receipt.body]) store.structured.add(ref.sha256);
+    }, "Unknown JSON record node"],
+  ]) await t.test(name, async (t) => {
+    extraFixture(t, (store) => {
+      const evidence = structuredClone(originalCell.evidence);
+      mutation(evidence.steps[0].dom.responseEvidence, store);
+      return store.record(cellRecordName(app, indices[0]), evidence);
+    });
+    const result = await f.check();
+    assert.equal(result.status, "invalid");
+    assert.deepEqual(result.invalid, [refusal]);
+  });
+  await t.test("unrelated otherwise valid page still refuses", async (t) => {
+    extraFixture(t, (store) => { store.json({ note: "unrelated valid raw structured page" }); });
+    const result = await f.check();
+    assert.equal(result.status, "invalid");
+    assert.deepEqual(result.invalid, ["unconsumed evidence blob"]);
+  });
 
   before[before.length - 1] = 0x20; // Semantically equivalent JSON, but not the producer encoding.
   writeFileSync(summaryPath, before);
@@ -153,22 +243,59 @@ test("production saved replay keeps two sealed cell roots bound to the validated
   assert.deepEqual(noncanonical.invalid, ["Noncanonical/malformed saved JSON summary.json"]);
 });
 
-async function documentFixture(profile, check, { app = "react-router", busyLanding = false, lateLanding = false, lateDetached = false } = {}) {
+async function documentFixture(profile, check, {
+  app = "corten", busyLanding = false, lateLanding = false, lateDetached = false, afterCutoff = false, closeRequest = false,
+  owner, observation, runtimeLanding = null, runtimeActions = false, leptosFault = null,
+} = {}) {
   const upstream = createUpstream({}), sessions = new Map(), locale = labels[profile.locale];
-  const assets = '<link rel="stylesheet" href="/fixture.css">'
+  const cleanupHref = usesReplacementDocumentResources(app) ? "/?marketplace-cleanup=1" : "/";
+  const exactDocument = profile.js && cleanupHref !== "/";
+  const runtime = runtimeLanding && readFileSync(join(repo, "crates/corten/js/dist/corten.js"));
+  const runtimeTags = '<meta name="corten-scripts" content="/assets/"><meta name="corten-shell" content="fixture"><script type="module" src="/runtime.js"></script>';
+  const styles = '<link rel="stylesheet" href="/fixture.css">';
+  const assets = styles
     + (app === "nuxt" ? '<script type="application/json" id="__NUXT_DATA__">[]</script>'
-      : app === "corten" ? '<script type="application/json">{"corten":{}}</script>' : '<script>window.__reactRouter = {};</script>')
-    + (profile.js ? '<script defer src="/fixture.js"></script>' : '<link rel="modulepreload" href="/disabled.mjs">');
-  let base, landingServed = false, lateSent = false;
+      : app === "corten" ? '<script type="application/json">{"corten":{}}</script>'
+      : app === "react-router" ? '<script>window.__reactRouter = {};</script>'
+      : app === "tanstack-start" ? '<script>window.__TSR = {};</script>' : "")
+    + (profile.js ? `<script defer src="/${leptosFault ? "fixture-leptos" : "fixture"}.js"></script>` : '<link rel="modulepreload" href="/disabled.mjs">');
+  let base, landingServed = false, lateSent = false, tailSent = false, tailPageErrors = 0;
+  let finishCrossing, crossingArrived;
+  const crossingRequest = new Promise((resolve) => { crossingArrived = resolve; });
   // Loopback conformance apparatus, not a contender or an authenticated image.
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, base), itemId = url.pathname.split("/").at(-1), record = records[itemId];
     const send = (status, type, body) => { res.writeHead(status, { "content-type": type }); res.end(body); };
     if (url.pathname === "/") landingServed = true;
-    if (url.pathname === "/late-cleanup") return send(200, "text/plain", "Late work finished");
+    if (runtime && url.pathname === "/runtime.js") return send(200, "text/javascript",
+      runtimeLanding === "wrong-body" ? Buffer.concat([runtime, Buffer.from("\n// different body\n")]) : runtime);
+    if (runtimeLanding === "abort" && url.pathname === "/" && req.headers["sec-fetch-dest"] === "empty") {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.write("<!doctype html>");
+      return;
+    }
+    if (url.pathname === "/late-cleanup") {
+      if (afterCutoff === "crossing") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.write("Late work");
+        finishCrossing = () => res.end(" finished");
+        crossingArrived();
+        return;
+      }
+      return send(200, "text/plain", "Late work finished");
+    }
+    if (url.pathname === "/tail-cleanup") return send(200, "text/plain", "Tail work finished");
+    if (url.pathname === "/close-cleanup") return send(200, "text/plain", "Closing work finished");
     if (url.pathname === "/probe-post" && ["GET", "POST"].includes(req.method)) return send(200, "text/plain", "Cleanup work finished");
     if (url.pathname === "/fixture.css") return send(200, "text/css", "body{color:black}");
-    if (url.pathname === "/fixture.js") return send(200, "text/javascript", `
+    if (busyLanding && url.pathname === "/busy-landing.js") return send(200, "text/javascript", "setInterval(() => {}, 1000);");
+    if (url.pathname === "/fixture.js" || leptosFault && url.pathname === "/fixture-leptos.js") return send(200, "text/javascript", `
+      if (${exactDocument}) {
+        window.__hydratedAt = performance.now();
+        window.addEventListener('fixture-window', () => {});
+        document.addEventListener('fixture-document', () => {});
+        if (${app === "react-router"}) document.querySelector('header')?.addEventListener('fixture-shell', () => {});
+      }
       if (${profile.fixtureMeasuredFinalCleanup === true}) {
         window.leaveWithListener = async () => {
           const method = ${JSON.stringify(profile.fixtureLandingMethod ?? null)};
@@ -183,7 +310,6 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
         };
         document.querySelector("header a")?.setAttribute("onclick", "window.leaveWithListener();return false");
       }
-      if (location.pathname === "/" && ${busyLanding}) setInterval(() => {}, 1000);
       window.filter = async (form) => {
         const url = new URL(form.action), params = new URLSearchParams(new FormData(form));
         url.search = params;
@@ -196,7 +322,13 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const cookie = /(?:^|; )session=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
     let session = sessions.get(cookie);
     if (url.pathname === "/api/alerts") return send(200, "application/json", JSON.stringify(session?.alerts ?? []));
-    if (!record) return send(url.pathname === "/" ? 200 : 404, "text/html", `<!doctype html><head>${assets}</head><body><h1>${url.pathname === "/" ? "Landing" : "Not found"}</h1></body>`);
+    if (!record) {
+      const pageRuntime = runtime && (url.pathname === "/" || runtimeActions) ? runtimeTags : "";
+      const home = url.pathname === "/";
+      const markedHome = home && cleanupHref !== "/" && url.pathname + url.search === cleanupHref;
+      const busyScript = markedHome && busyLanding ? '<script defer src="/busy-landing.js"></script>' : "";
+      return send(home ? 200 : 404, "text/html", `<!doctype html><head>${markedHome ? styles : assets}${pageRuntime}${busyScript}</head><body><h1>${home ? "Landing" : "Not found"}</h1></body>`);
+    }
     if (!session) {
       const id = randomUUID();
       sessions.set(id, session = { alerts: [], flash: "" });
@@ -221,8 +353,11 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
     const query = url.searchParams;
     let html = referenceHtml(record, profile.locale, { seller: query.get("seller") ?? "", sort: query.get("sort") ?? "asc",
       all: query.get("offers") === "all", message });
-    if (profile.js && req.method === "GET" && !query.has("seller") && !message)
+    if (runtimeActions && query.has("seller") && query.get("sort") !== "desc")
+      html = html.replace('<article class="marketplace">', '<article class="marketplace" data-filter-result>');
+    if (profile.js && !exactDocument && req.method === "GET" && !query.has("seller") && !message)
       html = html.replace('method="get"', 'method="get" onsubmit="window.filter(this);return false"');
+    if (leptosFault) html = html.replace('method="post"', 'method="post" data-leptos-alert-action="/api/marketplace-alert"');
     const initial = profile.fixtureDocumentResources && !session.documentResources && req.method === "GET" && url.pathname === profile.steps[0].path && !url.search;
     if (initial) session.documentResources = true;
     const setup = initial ? `<script>
@@ -232,24 +367,155 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
       window.controlObserver.observe(document.documentElement, { childList: true });
       ${profile.fixtureRetiredListener ? "document.querySelector('article input').addEventListener('invalid', () => {});" : ""}
     </script>` : "";
-    send(status, "text/html", html.replace(/<base [^>]+>/, assets).replace("<body>", '<body><header><a href="/">Away</a></header>')
-      .replace("</body>", `${setup}</body>`));
+    const aborted = runtimeLanding === "abort" ? `<script>
+      document.querySelector('header a').onclick = async (event) => {
+        event.preventDefault();
+        const stop = new AbortController();
+        await fetch("/", { signal: stop.signal });
+        stop.abort();
+        location.assign("/");
+      };
+    </script>` : "";
+    send(status, "text/html", html.replace(/<base [^>]+>/, assets + (runtimeActions ? runtimeTags : ""))
+      .replace("<html ", runtimeActions ? '<html onpointerover="if(event.isTrusted)event.stopPropagation()" ' : "<html ")
+      .replace("<body>", `<body${runtimeActions ? " data-reload data-no-prefetch" : ""}><header><a href="${cleanupHref}">Away</a></header>`)
+      .replace("</body>", `${setup}${aborted}</body>`));
   });
   const listen = async (server) => { server.listen(0, "127.0.0.1"); await once(server, "listening"); return `http://127.0.0.1:${server.address().port}`; };
   let browser;
+  const landedPage = () => {
+    const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + cleanupHref);
+    assert.ok(page, "Native landing page unavailable in loopback fixture");
+    return page;
+  };
   try {
     base = await listen(server);
     const source = await listen(upstream);
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ headless: true, args: ["--enable-automation"] });
+    let faultCount = 0;
+    if (leptosFault) {
+      const create = browser.newContext.bind(browser);
+      owner.mock.method(browser, "newContext", async (...args) => {
+        const context = await create(...args), attach = context.newCDPSession.bind(context);
+        owner.mock.method(context, "newCDPSession", async (...args) => {
+          const session = await attach(...args), send = session.send.bind(session);
+          let submit = false;
+          owner.mock.method(session, "send", async (method, params) => {
+            if (method === "Page.createIsolatedWorld" && params.worldName === "corten-leptos-submit") submit = true;
+            if (submit && leptosFault === "finish" && method === "Runtime.callFunctionOn" && params.functionDeclaration.includes(".finish(")) {
+              faultCount++; throw new Error("Injected lost Leptos finish command");
+            }
+            const reply = await send(method, params);
+            if (submit && leptosFault === "arm" && method === "Runtime.evaluate") {
+              faultCount++; throw new Error("Injected lost Leptos arm reply");
+            }
+            return reply;
+          });
+          return session;
+        });
+        return context;
+      });
+    }
+    const requestDuringClose = (page) => {
+      const context = page.context(), close = context.close.bind(context);
+      context.close = async (...args) => {
+        try { assert.equal(await page.evaluate(async () => (await fetch("/close-cleanup")).text()), "Closing work finished"); }
+        finally { await close(...args); }
+      };
+    };
+    if (closeRequest) {
+      const { finish } = UpstreamAudit.prototype;
+      owner.mock.method(UpstreamAudit.prototype, "finish", function () {
+        requestDuringClose(landedPage());
+        return finish.call(this);
+      });
+    }
+    if (afterCutoff) {
+      const { finish } = UpstreamAudit.prototype;
+      const { snapshot } = PlatformLifecycle.prototype;
+      let lifecycle;
+      owner.mock.method(PlatformLifecycle.prototype, "snapshot", function () {
+        const result = snapshot.call(this);
+        if (result.boundaries.endedAt !== undefined && result.documents.some((r) => r.path === "/")) lifecycle ??= this;
+        return result;
+      });
+      if (afterCutoff === "crossing") {
+        const { finishObservation } = PlatformLifecycle.prototype;
+        const { checkpoint } = ResourceAudit.prototype;
+        let released = false;
+        owner.mock.method(PlatformLifecycle.prototype, "finishObservation", async function (...args) {
+          const original = await finishObservation.apply(this, args);
+          lifecycle ??= this;
+          return original;
+        });
+        owner.mock.method(ResourceAudit.prototype, "checkpoint", async function (...args) {
+          const result = await checkpoint.apply(this, args);
+          if (!lifecycle || released) return result;
+          released = true;
+          finishCrossing();
+          const dispatch = lifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.path === "/late-cleanup");
+          assert.ok(dispatch);
+          const arrived = () => lifecycle.events.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
+          const deadline = performance.now() + 3000;
+          while (!arrived() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+          assert.ok(arrived(), "The native terminal arrives before the final checkpoint returns");
+          return result;
+        });
+      }
+      owner.mock.method(UpstreamAudit.prototype, "finish", async function () {
+        assert.ok(lateSent && !tailSent);
+        tailSent = true;
+        const method = afterCutoff === "POST" ? "POST" : "GET";
+        const page = landedPage();
+        const [finished, body] = await Promise.all([
+          page.waitForEvent("requestfinished", { predicate: (r) => r.url() === base + "/tail-cleanup", timeout: 5000 }),
+          page.evaluate(async (method) => (await fetch("/tail-cleanup", { method })).text(), method),
+        ]);
+        assert.equal(finished.method(), method);
+        assert.equal(body, "Tail work finished");
+        assert.ok(lifecycle, "The original native snapshot precedes the fixture's final request");
+        const sent = () => {
+          const d = lifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.path === "/tail-cleanup");
+          return d && lifecycle.events.some((r) => r.event === "Network.loadingFinished" && r.request === d.request);
+        };
+        const deadline = performance.now() + 1000;
+        while (!sent() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(sent(), "The native request terminal precedes the fixture's upstream sample");
+        if (afterCutoff === "closing") requestDuringClose(page);
+        if (afterCutoff === "pageerror") {
+          const { captureLateHomeAnchor } = PlatformLifecycle.prototype;
+          owner.mock.method(PlatformLifecycle.prototype, "captureLateHomeAnchor", async function (...args) {
+            const message = "Uncaught loopback error before late Home anchor";
+            const [error] = await Promise.all([
+              page.waitForEvent("pageerror", { predicate: (e) => e.message === message, timeout: 5000 }),
+              page.evaluate((text) => { queueMicrotask(() => { throw new Error(text); }); }, message),
+            ]);
+            assert.equal(error.message, message);
+            tailPageErrors++;
+            return captureLateHomeAnchor.apply(this, args);
+          });
+        }
+        return finish.call(this);
+      });
+    }
     const { fixtureDocumentResources, fixtureRetiredListener, ...journeyProfile } = profile;
+    if (observation) observation.caseStartedAt = Date.now();
     const cell = await runJourney({ browser, app, base, profile: journeyProfile, records, readback: { path: "/api/alerts" },
+      observation,
       counters: async () => {
         // The first counters sample after the cleanup link is the post-cleanup sample,
         // after the producer has settled the landing and taken its request slice.
         if (lateLanding && landingServed && !lateSent) {
           lateSent = true;
-          const page = browser.contexts().flatMap((c) => c.pages()).find((p) => p.url() === base + "/");
-          assert.equal(await page.evaluate(async () => (await fetch("/late-cleanup")).text()), "Late work finished");
+          const page = landedPage();
+          if (afterCutoff === "crossing") {
+            assert.equal(await page.evaluate(async () => {
+              const response = await fetch("/late-cleanup");
+              void response.text();
+              return response.status;
+            }), 200);
+            await crossingRequest;
+          } else assert.equal(await page.evaluate(async () => (await fetch("/late-cleanup")).text()), "Late work finished");
         }
         if (lateDetached && !lateSent) {
           for (const page of browser.contexts().flatMap((c) => c.pages())) {
@@ -261,14 +527,44 @@ async function documentFixture(profile, check, { app = "react-router", busyLandi
         }
         return (await fetch(source + "/__browser/counters")).json();
       } });
+    if (observation) observation.caseEndedAt = Date.now();
+    if (afterCutoff === "pageerror") assert.equal(tailPageErrors, 1);
+    if (leptosFault) { assert.equal(faultCount, 1); assert.equal(browser.contexts().length, 0); }
     await check(cell, app);
   } finally {
-    if (browser) await browser.close();
+    if (browser) {
+      if (observation) {
+        const terminal = observation.browserTerminal = { closeStartedAt: Date.now(), contextsBefore: browser.contexts().map((c) => observation.byContext.get(c)?.id ?? null),
+          disconnectedAt: null, closeCompletedAt: null, connectedAfter: null };
+        browser.once("disconnected", () => { terminal.disconnectedAt = Date.now(); });
+        await browser.close();
+        terminal.closeCompletedAt = Date.now(); terminal.connectedAfter = browser.isConnected();
+      } else await browser.close();
+    }
     await Promise.all([server, upstream].filter((s) => s.listening).map((s) => {
       s.closeAllConnections(); return new Promise((r) => s.close(r));
     }));
   }
 }
+
+test("lost Leptos submit acknowledgements replay as interrupted writes, not contradictory results", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((c) => c.key === "fixture-en-US-desktop-js");
+  for (const fault of ["arm", "finish"]) await t.test(fault, async (t) => {
+    await documentFixture(profile, (cell, app) => {
+      const { evidence } = cell, last = evidence.steps.at(-1);
+      assert.equal(cell.outcome, "failed");
+      assert.equal(cell.qualificationPassed, false);
+      assert.equal(evidence.cleanup.contextClosed, true);
+      assert.equal(last.action.kind, "accepted-write");
+      assert.equal(last.dom, null);
+      assert.equal(last.readback, null);
+      const blocked = [];
+      replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, (reason) => blocked.push(reason), new Map());
+      assert.ok(blocked.includes("Functional checks interrupted before aggregate observation"));
+      assert.deepEqual(last.failures, ["Leptos submit observer teardown unconfirmed"]);
+    }, { app: "leptos", owner: t, leptosFault: fault });
+  });
+});
 
 function savedDocumentFixture(t, cell, app, profile) {
   const summary = unavailable();
@@ -284,12 +580,32 @@ function savedDocumentFixture(t, cell, app, profile) {
   return { f, projected, report };
 }
 
-test("Nuxt document writes cannot pass live or saved JS checks, with or without a naked endpoint claim",
-  { timeout: 60000 }, async (t) => {
+test("Nuxt refuses unbound JS writes before dispatch and replays that refusal",
+  { timeout: 120000 }, async () => {
     const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
     assert.ok(profile);
     await documentFixture(profile, async (cell, app) => {
       const writes = cell.evidence.steps.filter((row, i) => profile.steps[i].input);
+      assert.equal(writes.length, 3);
+      for (const row of writes) {
+        assert.equal(row.requests.some(({ method }) => method === "POST"), false);
+        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+      }
+      assert.equal(cell.evidence.functionalChecksPassed, false);
+      assert.equal(cell.qualificationPassed, false);
+      const replay = () => replayCell(cell, profile, app, { options: { targets: null }, images: {} }, records, () => {}, new Map());
+      assert.doesNotThrow(replay);
+      cell.evidence.functionalChecksPassed = true;
+      assert.throws(replay, /Failed independent readback hidden by functional outcome/);
+    }, { app: "nuxt" });
+  });
+
+test("Nuxt proves the native no-JS document fallback without treating it as a hydrated write",
+  { timeout: 60000 }, async (t) => {
+    const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
+    await documentFixture(profile, async (cell, app) => {
+      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
+      const writes = cell.evidence.steps.filter((row) => row.action.input);
       assert.equal(writes.length, 3);
       for (const row of writes) {
         const posts = row.requests.filter(({ method }) => method === "POST");
@@ -297,23 +613,11 @@ test("Nuxt document writes cannot pass live or saved JS checks, with or without 
         assert.equal(posts[0].transport, "document");
         assert.equal(posts[0].completed, true);
         assert.equal(row.readback.outcome, "read");
-        assert.ok(row.failures.includes(nuxtSubmitMissing), row.failures.join("; "));
+        assert.equal(nuxtActionWriteEndpoint(row, posts[0], cell.evidence, profile.key), null);
+        const naked = { ...row, formBefore: { ...row.formBefore, enhancement: { path: row.formBefore.action, transport: "document" } } };
+        assert.equal(nuxtActionWriteEndpoint(naked, posts[0], cell.evidence, profile.key), null);
       }
-      assert.equal(cell.evidence.functionalChecksPassed, false);
       const { f } = savedDocumentFixture(t, cell, app, profile);
-      for (const naked of [false, true]) {
-        cell.evidence.functionalChecksPassed = true;
-        if (naked) for (const row of writes) row.formBefore.enhancement = { path: row.formBefore.action, transport: "document" };
-        f.save();
-        const checked = await f.check();
-        assert.equal(checked.outcome, "invalid");
-        assert.ok(checked.invalid.some((line) => line.includes(nuxtSubmitMissing)), checked.invalid.join("; "));
-      }
-    }, { app: "nuxt" });
-    const noJS = plan.cases.find((p) => p.key === "fixture-en-US-desktop-no-js");
-    await documentFixture(noJS, async (cell, app) => {
-      assert.equal(cell.evidence.functionalChecksPassed, true, cell.evidence.failures.join("; "));
-      const { f } = savedDocumentFixture(t, cell, app, noJS);
       const checked = await f.check();
       assert.deepEqual(checked.invalid, []);
     }, { app: "nuxt" });
@@ -326,6 +630,14 @@ test("complete native no-JS document journey survives strict export and independ
     assert.equal(cell.outcome, "captured", [...e.failures, ...e.gaps].join("; "));
     assert.equal(cell.qualificationPassed, true);
     assert.equal(e.documentNavigationProof.outcome, "proved");
+    const cleanup = e.nativeCleanup;
+    assert.equal(cleanup.outcome, "unsupported", "The obsolete realm cannot supply the DOM probe");
+    assert.equal(cleanup.retired.owned, null);
+    assert.equal(cleanup.retired.probeAvailable, false);
+    assert.equal(cleanup.probe, null);
+    assert.equal(e.platformCleanupProof.outcome, "proved");
+    assert.equal(e.platformCleanupProof.terminalProbe.outcome, "context-not-found");
+    assert.equal(e.lateHomeTail, undefined);
     const { f, projected, report } = savedDocumentFixture(t, cell, app, profile);
     assert.deepEqual(report.diagnostics, []);
     assert.deepEqual(report.validation.cases.find((r) => r.case === profile.key), { case: profile.key, outcome: "captured",
@@ -345,12 +657,417 @@ test("complete native no-JS document journey survives strict export and independ
     assert.deepEqual(replayed.derived, { requestOutcome: "reconciled", upstreamOutcome: "reconciled",
       retirement: profile.steps.slice(1).map((step) => ({ action: step.id, outcome: "proved" })), noJS: "classified" });
     assert.deepEqual(treeHashes(f.folder), before);
+    for (const [name, remove, reason] of [
+      ["old unique-context receipt", (raw) => {
+        raw.platformLifecycle.events = raw.platformLifecycle.events.filter((row) =>
+          row.event !== "unique-context-read-probe" || row.realm !== cleanup.before.realm);
+      }, /Bounded terminal unique-context-not-found receipt absent/],
+      ["landing document inventory", (raw) => {
+        raw.platformLifecycle.documents = raw.platformLifecycle.documents.filter((row) => row.realm !== cleanup.after.realm);
+      }, /lacks.*parser|parser observation not bound/],
+    ]) {
+      const raw = structuredClone(e);
+      remove(raw);
+      const proof = replayDocumentNavigation(raw, profile, settings);
+      assert.equal(proof.outcome, "unknown", name);
+      assert.match(proof.reason, reason, name);
+    }
     delete e.nativeCleanup.landingSettledAt;
     f.save(false); // Leave the successful projection; the raw clock receipt no longer supports it.
     const tampered = await f.check();
     assert.equal(tampered.outcome, "invalid");
     assert.match(tampered.invalid.join("; "), /document navigation proof differs/i);
   });
+});
+
+test("Corten landing attributes only native registrations of the measured runtime", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js"), app = "corten";
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence, c = e.nativeCleanup;
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(e.domChecksPassed, true);
+    assert.ok(c.landingResources.unattributed.listeners > 0 && c.landingResources.unattributed.subscriptions > 0);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "proved", e.jsDocumentNavigationProof.reason);
+    assert.equal(c.cortenRuntimeLanding.scriptSha256, sha256(readFileSync(join(repo, "crates/corten/js/dist/corten.js"))));
+    assert.equal(cell.qualificationPassed, true, e.gaps.join("; "));
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    assert.deepEqual((await f.check()).invalid, []);
+    const folder = mkdtempSync(join(tmpdir(), "browser-corten-landing-"));
+    t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
+    const store = new EvidenceStore(folder), index = plan.cases.indexOf(profile);
+    const summary = { ...f.summary, schema: recordSchema, cells: structuredClone(f.summary.cells) };
+    const saved = summary.cells[app][index] = retainCell(store, app, index, cell);
+    const manifest = store.seal(), reader = openEvidence(folder);
+    const unpacked = cellReader(summary, reader)(saved, app).evidence;
+    assert.deepEqual(reader.finish(), manifest);
+    assert.deepEqual(unpacked.nativeCleanup.cortenRuntimeLanding, c.cortenRuntimeLanding);
+    assert.deepEqual(replayJSReplacement(unpacked, profile, settings), e.jsDocumentNavigationProof);
+
+    for (const [name, mutate, reason] of [
+      ["old evidence", (c) => { delete c.cortenRuntimeLanding; }, /retains resources/],
+      ...["frame", "loader", "observer", "uniqueId", "scope"].map((key) => [key, (c) => { c.cortenRuntimeLanding[key] += "-different"; }, /live native document binding/]),
+      ["stale registration observation", (c) => { c.cortenRuntimeLanding.observedAt = c.landingResources.at - 1; }, /live native document binding/],
+      ["wrong executed body", (c) => { c.cortenRuntimeLanding.scriptSha256 = "a".repeat(64); }, /measured runtime body/],
+      ["wrong fetched script", (c) => { c.cortenRuntimeLanding.urlSha256 = "b".repeat(64); }, /measured runtime body/],
+      ["same count, different site", (c) => { c.cortenRuntimeLanding.registrations[0][5]++; }, /sites changed/],
+      ["different live registration", (c) => { c.terminalResources.unattributedDetails[0].documentTarget[0] += 64; }, /registrations changed/],
+      ["unknown native target", (c) => { delete c.landingResources.unattributedDetails[0].documentTarget; }, /unknown targets/],
+      ["extra registration", (c) => {
+        const detail = structuredClone(c.terminalResources.unattributedDetails[0]);
+        detail.documentTarget[0] += 64;
+        c.terminalResources.unattributedDetails.push(detail);
+        c.terminalResources.unattributed[detail.kind]++;
+      }, /registrations changed/],
+      ["owned Marketplace work", (c) => { c.terminalResources.scopes[0].owned.listeners++; }, /retains resources/],
+      ["unattributed pending work", (c) => { c.landingResources.unattributed.pendingTasks++; }, /retains resources/],
+    ]) {
+      const changed = structuredClone(unpacked);
+      mutate(changed.nativeCleanup);
+      const proof = replayJSReplacement(changed, profile, settings);
+      assert.equal(proof.outcome, "unknown", name);
+      assert.match(proof.reason, reason, name);
+    }
+  }, { app, runtimeLanding: "stock" });
+});
+
+test("Corten landing refuses different executing bytes at the same runtime sites", { timeout: 60000 }, async () => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async ({ evidence: e, qualificationPassed }) => {
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(e.domChecksPassed, true);
+    assert.ok(e.nativeCleanup.cortenRuntimeLanding?.registrations.length);
+    assert.equal(qualificationPassed, false);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "unknown");
+    assert.match(e.jsDocumentNavigationProof.reason, /measured runtime body/);
+  }, { app: "corten", runtimeLanding: "wrong-body" });
+});
+
+test("Corten action replay accounts for exact live history and a released hover timeout, not detached work", () => {
+  const path = "/marketplace/en-US/item_1", script = readFileSync(join(repo, "crates/corten/js/dist/corten.js"), "utf8");
+  const runtime = sha256(script);
+  // The first dispose hook is remember's registration on the live history entry.
+  const rememberDispose = script.split("\n")[1]?.indexOf('.addEventListener("dispose",') ?? -1;
+  assert.ok(rememberDispose >= 0, "Shipped runtime no longer has the live history registration on line 1");
+  const urlSha256 = sha256("http://127.0.0.1/runtime.js");
+  const binding = { realm: "realm", context: 1, uniqueId: "native-context", frame: "frame", loader: "loader" };
+  const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendingTasks: 0 };
+  const fixed = Object.entries({ window: [40991, 46587, 46617], navigation: [35625, 39377],
+    document: [2162, 2796, 27384, 33657, 33755, 33816, 39542, 39542], "document-element": [13887] })
+    .flatMap(([type, columns], target) => columns.map((column) => [type === "document-element" ? "subscriptions" : "listeners", 0, target + 1, type, 1, column]))
+    .map(([kind, , ...fields], index) => [kind, index + 1, ...fields]);
+  const history = ["listeners", 15, 5, "history-entry", 1, rememberDispose + 1], hover = ["timers", 16, 6, "one-shot-clock", 1, 33712];
+  const make = (id, scope, at, dynamic) => {
+    const registrations = [...fixed, ...dynamic];
+    const snapshot = { realm: binding.realm, observer: id, scope, at, document: { path }, scriptExecutionEnabled: true, unsupported: [],
+      scopes: [{ scope, connected: true, owned: { ...zero } }],
+      unattributed: { ...zero, subscriptions: 1, listeners: 13 + Number(dynamic.includes(history)), timers: Number(dynamic.includes(hover)) },
+      unattributedDetails: registrations.map(([kind, ...target]) => ({ kind, documentTarget: target.slice(0, 3) })) };
+    return [snapshot, { ...binding, observer: id, scope, observedAt: at + 2, scriptSha256: runtime, urlSha256, registrations }];
+  };
+  const row = (id, scope, at, domExtra, settledExtra) => {
+    const [resourcesAtDOM, cortenRuntimeAtDOM] = make(`${id}-dom`, scope, at + 2, domExtra);
+    const [resources, cortenRuntimeResources] = make(`${id}-settled`, scope, at + 8, settledExtra);
+    return { action: { id, path }, dispatchStartedAt: at, dom: { observer: `${id}-document` }, resourcesAtDOM, resources,
+      cortenRuntimeAtDOM, cortenRuntimeResources };
+  };
+  const rows = [row("initial", "realm:1", 10, [], []), row("filter", "realm:2", 30, [history, hover], [history])];
+  const after = rows.at(-1).resources;
+  rows[1].resourcesAtDOM.scopes.push({ scope: "realm:1", connected: false, owned: { ...zero } });
+  after.scopes.push({ scope: "realm:1", connected: false, owned: { ...zero } });
+  const journal = { realms: [{ ...binding, observedAt: 11 }], boundaries: { terminalStartedAt: 70 },
+    documents: rows.map((r) => ({ ...binding, path, scope: r.resources.scope, observer: r.dom.observer, observedAt: r.resources.at + 1,
+      identityObservation: { uniqueId: binding.uniqueId, startedAt: r.resources.at + 2, finishedAt: r.resources.at + 3 } })) };
+  const before = { ...structuredClone(after), observer: "before", at: 55 };
+  const cleanup = { before, navigation: { at: 60 } };
+  const network = [{ dispatch: { type: "Script", ...binding, urlSha256, sameDocumentOrigin: true },
+    response: { status: 200 }, body: { bodySha256: runtime, receivedAt: 9 }, terminal: { event: "Network.loadingFinished" } }];
+  const read = (x, deadline = 8) => replayCortenActionResources(x.journal, x.cleanup, x.rows, x.network, [], deadline);
+  const fixture = { journal, cleanup, rows, network };
+  assert.deepEqual(read(fixture), ["initial", "filter"]);
+  assert.equal(read(fixture, 7), undefined, "ordered samples arrived after the action deadline");
+  for (const [name, alter] of [
+    ["HTTP 404 runtime", (x) => { x.network[0].response.status = 404; }],
+    ["missing runtime response", (x) => { delete x.network[0].response; }],
+    ["prior scope missing at DOM", (x) => { x.rows[1].resourcesAtDOM.scopes.pop(); }],
+    ["prior scope missing when settled", (x) => { x.rows[1].resources.scopes.pop(); }],
+    ["prior scope missing before cleanup", (x) => { x.cleanup.before.scopes.pop(); }],
+    ["duplicate retired scope", (x) => { x.rows[1].resourcesAtDOM.scopes.push(x.rows[1].resourcesAtDOM.scopes[1]); }],
+  ]) {
+    const copy = structuredClone(fixture); alter(copy); assert.equal(read(copy), undefined, name);
+  }
+  for (const [name, alter] of [
+    ["different script response", (x) => { x.network[0].body.bodySha256 = "a".repeat(64); }],
+    ["different context", (x) => { x.rows[1].cortenRuntimeAtDOM.uniqueId = "wrong"; }],
+    ["stale receipt", (x) => { x.rows[1].cortenRuntimeResources.observedAt = 33; }],
+    ["other clock registration site", (x) => { x.rows[1].cortenRuntimeAtDOM.registrations.at(-1)[5]++; }],
+    ["other history registration column", (x) => { x.rows[1].cortenRuntimeResources.registrations.at(-1)[5]++; }],
+    ["retained clock", (x) => { const r = x.rows[1]; r.resources.unattributed.timers++; r.resources.unattributedDetails.push(r.resourcesAtDOM.unattributedDetails.at(-1));
+      r.cortenRuntimeResources.registrations.push(r.cortenRuntimeAtDOM.registrations.at(-1)); }],
+    ["detached work", (x) => { x.rows[1].resources.scopes[1].owned.listeners++; }],
+    ["later work", (x) => { x.cleanup.before.unattributed.listeners++; }],
+    ["absent receipt", (x) => { delete x.rows[1].cortenRuntimeAtDOM; }],
+  ]) {
+    const copy = structuredClone(fixture); alter(copy); assert.equal(read(copy), undefined, name);
+  }
+});
+
+test("Corten journey observes the stock hover clock release before saving the settled action", { timeout: 90000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const filter = profile.steps.find((r) => r.kind === "filter");
+  const { checkpoint } = ResourceAudit.prototype;
+  let triggered = false;
+  t.mock.method(ResourceAudit.prototype, "checkpoint", async function (...args) {
+    if (!triggered && new URL(this.page.url()).pathname === filter.path) {
+      // Fire the known clock in the same renderer task as the first checkpoint.
+      // The rest of the checkpoint, capture and replay use the production path.
+      const page = this.page, evaluate = page.evaluate;
+      page.evaluate = async (_, allow) => {
+        page.evaluate = evaluate;
+        const { sample, fired } = await evaluate.call(page, (allow) => {
+          const fired = Boolean(document.querySelector("article[data-filter-result]"));
+          if (fired) document.documentElement.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+          return { fired, sample: globalThis.__fullstackBrowserAudit?.checkpoint(allow) ?? null };
+        }, allow);
+        triggered = fired;
+        return sample;
+      };
+      try { return await checkpoint.apply(this, args); }
+      finally { page.evaluate = evaluate; }
+    }
+    return checkpoint.apply(this, args);
+  });
+  await documentFixture(profile, (cell) => {
+    const e = cell.evidence, row = e.steps.find((r) => r.action.id === filter.id);
+    assert.equal(triggered, true);
+    assert.equal(e.functionalChecksPassed, true, e.failures.join("; "));
+    assert.equal(row.resourcesAtDOM.unattributed.timers, 1);
+    assert.ok(row.cortenRuntimeAtDOM?.registrations.some((r) => r[3] === "one-shot-clock"));
+    assert.equal(row.resources.unattributed.timers, 0);
+    const proof = replayJSReplacement(e, profile, settings);
+    assert.equal(proof.outcome, "proved", proof.reason);
+    assert.deepEqual(proof.cortenDocumentResources, profile.steps.map((r) => r.id));
+    assert.equal(cell.qualificationPassed, true);
+  }, { app: "corten", runtimeLanding: "stock", runtimeActions: true });
+});
+
+test("late Home failure uses exact Corten action resource proof without hiding earlier work", { timeout: 90000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, (cell, app) => {
+    const e = cell.evidence, { f } = savedDocumentFixture(t, cell, app, profile);
+    const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tail.network, tail.reason);
+    const proof = replayJSReplacement(e, profile, settings, { lateHome: tail });
+    assert.equal(proof.outcome, "proved", proof.reason);
+    assert.deepEqual(proof.cortenDocumentResources, profile.steps.map((r) => r.id));
+    const replay = (raw) => {
+      const blocked = [], key = `${app}/${profile.key}`;
+      const derived = replayCell(raw, profile, app, f.summary, records, (r) => blocked.push(r), new Map(), {
+        readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lateHomes: new Set([key]),
+        lifetimes: new Map([[key, { workers: tail.workers, peer: tail.peer }]]),
+      });
+      return { blocked, derived };
+    };
+    const good = replay(cell);
+    assert.deepEqual(good.blocked, [], good.blocked.join("; "));
+    assert.deepEqual(good.derived.semanticFailures, [lateHomeFailure]);
+    assert.equal(cell.qualificationPassed, false);
+    const detached = structuredClone(cell), before = detached.evidence.nativeCleanup.before;
+    before.scopes.push({ scope: `${before.realm}:7777`, connected: false, owned: { ...before.scopes[0].owned, listeners: 1 } });
+    detached.evidence.cleanup.nativePageScope = structuredClone(detached.evidence.nativeCleanup);
+    assert.ok(replay(detached).blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
+    for (const [corrupt, reason] of [
+      [(sample) => sample.unsupported.push("Unknown independent resource"), /unknown ownership/],
+      [(sample) => { sample.unattributed.listeners++; }, /unknown ownership|registrations changed/],
+      [(sample) => {
+        for (const key of Object.keys(sample.unattributed)) sample.unattributed[key] = 0;
+        sample.unattributedDetails.push({ kind: "timers", documentTarget: [9001, 9002, "one-shot-clock"] });
+      }, /contradictory registration details/],
+      [(sample, cleanup) => { sample.observer = cleanup.before.observer; }, /distinct first live resource checkpoint/],
+      [(sample, _cleanup, evidence) => { sample.observer = evidence.steps.at(-1).resources.observer; }, /distinct first live resource checkpoint/],
+    ]) {
+      const changed = structuredClone(cell);
+      corrupt(changed.evidence.nativeCleanup.after, changed.evidence.nativeCleanup, changed.evidence);
+      changed.evidence.cleanup.nativePageScope = structuredClone(changed.evidence.nativeCleanup);
+      assert.match(replayJSReplacement(changed.evidence, profile, settings, { lateHome: tail }).reason, reason);
+      const refused = replay(changed);
+      assert.deepEqual(refused.derived.semanticFailures, []);
+      assert.ok(refused.blocked.length);
+    }
+  }, { app: "corten", runtimeLanding: "stock", runtimeActions: true, lateLanding: true, afterCutoff: "crossing", owner: t });
+});
+
+test("late Home failure does not excuse generic initial document resources", { timeout: 90000 }, async (t) => {
+  const profile = { ...plan.cases.find((p) => p.key === "fixture-en-US-desktop-js"), fixtureDocumentResources: true };
+  await documentFixture(profile, (cell, app) => {
+    const { evidence: e } = cell, { f } = savedDocumentFixture(t, cell, app, profile);
+    const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tail.network, tail.reason);
+    const proof = replayJSReplacement(e, profile, settings, { lateHome: tail });
+    assert.equal(proof.outcome, "proved", proof.reason);
+    assert.deepEqual(proof.initialDocumentResources, [profile.steps[0].id]);
+    assert.equal(proof.cortenDocumentResources, undefined);
+    const blocked = [], key = `${app}/${profile.key}`;
+    replayCell(cell, profile, app, f.summary, records, (r) => blocked.push(r), new Map(), {
+      readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lateHomes: new Set([key]),
+      lifetimes: new Map([[key, { workers: tail.workers, peer: tail.peer }]]),
+    });
+    assert.ok(blocked.includes("Observed landing failure cannot cover an earlier native resource failure"));
+  }, { lateLanding: true, afterCutoff: "crossing", owner: t });
+});
+
+test("an exact aborted old-loader Home Fetch remains a measured Corten failure", { timeout: 90000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell, app) => {
+    const { evidence: e, qualificationPassed } = cell;
+    const receipt = e.nativeCleanup.cortenRuntimeLanding, network = reconcileNativeNetwork(e, false);
+    assert.equal(network.outcome, "reconciled", network.reasons.join("; "));
+    assert.ok(receipt?.registrations.length, "The landing still has the measured runtime's registrations");
+    const old = network.requests.filter(({ dispatch, terminal }) => dispatch.type === "Fetch" && dispatch.path === "/"
+      && terminal.event === "Network.loadingFailed" && terminal.canceled);
+    assert.equal(old.length, 1);
+    assert.equal(old[0].dispatch.frame, receipt.frame);
+    assert.notEqual(old[0].dispatch.loader, receipt.loader);
+    assert.equal(old[0].response?.status, 200);
+    assert.equal(qualificationPassed, false);
+    assert.equal(e.jsDocumentNavigationProof.outcome, "unknown");
+    assert.match(e.jsDocumentNavigationProof.reason, /unrelated ownership/);
+    const replay = replayJSReplacement(e, profile, settings, { observedLandingCancellation: true });
+    assert.equal(replay.outcome, "proved", replay.reason);
+    assert.equal(replay.landingCancellation, e.nativeCleanup.requests.find((r) => r.failure === "net::ERR_ABORTED").id);
+    assert.equal(replay.cleanup, true);
+    const changed = structuredClone(e);
+    changed.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.request === old[0].dispatch.request)
+      .sameDocumentOrigin = false;
+    assert.equal(replayJSReplacement(changed, profile, settings, { observedLandingCancellation: true }).outcome, "unknown");
+    const outside = structuredClone(e);
+    outside.nativeCleanup.requests = outside.nativeCleanup.requests.filter((r) => r.id !== replay.landingCancellation);
+    assert.equal(replayJSReplacement(outside, profile, settings, { observedLandingCancellation: true }).outcome, "unknown");
+    const otherURL = structuredClone(e), different = sha256("different-query");
+    for (const r of otherURL.platformLifecycle.events)
+      if (r.request === old[0].dispatch.request && Object.hasOwn(r, "urlSha256")) r.urlSha256 = different;
+    for (const rows of [otherURL.requestLedger, otherURL.nativeCleanup.requests])
+      rows.find((r) => r.id === replay.landingCancellation).urlSha256 = different;
+    assert.equal(reconcileNativeNetwork(otherURL, false).outcome, "reconciled");
+    assert.match(replayJSReplacement(otherURL, profile, settings, { observedLandingCancellation: true }).reason, /one exact retired Corten Home/i);
+    const delayed = structuredClone(e);
+    const clocks = delayed.platformLifecycle.events.filter((r) => r.event === "native-clock-sample"
+      && ["initial-native-clock", "terminal-native-clock"].includes(r.phase));
+    const beforeClick = delayed.nativeCleanup.navigation.at / 1000
+      + Math.max(...clocks.map((r) => r.at - r.receivedAt / 1000)) - 0.0001;
+    delayed.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent" && r.request === old[0].dispatch.request).at = beforeClick;
+    assert.equal(reconcileNativeNetwork(delayed, false).outcome, "reconciled");
+    assert.match(replayJSReplacement(delayed, profile, settings, { observedLandingCancellation: true }).reason, /one exact retired Corten Home/i);
+    const lateTime = structuredClone(e);
+    const startClock = lateTime.platformLifecycle.events.find((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
+    const endClock = lateTime.platformLifecycle.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    const terminal = lateTime.platformLifecycle.events.find((r) => r.event === "Network.loadingFailed"
+      && r.request === old[0].dispatch.request);
+    // Widen only the initial request's host bracket so the independent
+    // network proof still accepts a terminal beyond the common envelope.
+    const high = endClock.at - endClock.startedAt / 1000;
+    terminal.at = Math.max(terminal.at, terminal.receivedAt / 1000 + high + 0.000001);
+    startClock.startedAt = Math.min(startClock.startedAt, (startClock.at - terminal.at) * 1000 + terminal.receivedAt - 1);
+    assert.equal(reconcileNativeNetwork(lateTime, false).outcome, "reconciled");
+    assert.match(replayJSReplacement(lateTime, profile, settings, { observedLandingCancellation: true }).reason, /one exact retired Corten Home/i);
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    const folder = mkdtempSync(join(tmpdir(), "browser-old-home-control-"));
+    t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
+    const store = new EvidenceStore(folder);
+    const summary = { ...f.summary, schema: recordSchema, cells: structuredClone(f.summary.cells) };
+    const saved = summary.cells[app][plan.cases.indexOf(profile)] = retainCell(store, app, plan.cases.indexOf(profile), cell);
+    const manifest = store.seal(), reader = openEvidence(folder), unpacked = cellReader(summary, reader)(saved, app);
+    assert.deepEqual(reader.finish(), manifest);
+    const journal = unpacked.evidence.platformLifecycle, workers = replayWorkerAbsence(journal);
+    const peer = replayPeerApplicability(journal, workers, reconcileNativeNetwork(unpacked.evidence, false));
+    const proof = { readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(),
+      lifetimes: new Map([[`${app}/${profile.key}`, { workers, peer }]]) };
+    const dispose = (raw, native) => {
+      const blocked = [], derived = replayCell(raw, profile, app, summary, records, (reason) => blocked.push(reason), new Map(), native);
+      const [result] = nativeAttemptCells([{ app, case: profile.key, outcome: raw.outcome, blocked, derived }], summary);
+      assert.equal(result.qualificationPassed, false);
+      return { result, derived };
+    };
+    const { result, derived } = dispose(unpacked, proof);
+    assert.ok(result.blocked.includes(oldHomeCancellation));
+    assert.equal(result.disposition, "proof-missing");
+    assert.equal(result.attemptComplete, false);
+    assert.deepEqual(derived.semanticFailures, []);
+    assert.equal(dispose(unpacked, { ...proof, allowObservedCleanupFailure: false }).result.disposition, "proof-missing");
+    const unrelated = structuredClone(unpacked);
+    unrelated.evidence.gaps.push("Unrelated resource evidence missing");
+    assert.equal(dispose(unrelated, proof).result.disposition, "proof-missing");
+    const detached = structuredClone(unpacked), before = detached.evidence.nativeCleanup.before;
+    before.scopes.push({ scope: `${before.realm}:7777`, connected: false,
+      owned: { ...before.scopes[0].owned, listeners: 1 } });
+    detached.evidence.cleanup.nativePageScope = structuredClone(detached.evidence.nativeCleanup);
+    assert.equal(dispose(detached, proof).result.disposition, "proof-missing");
+    const unsupported = structuredClone(unpacked);
+    unsupported.evidence.nativeCleanup.after.unsupported.push("Unknown independent resource");
+    unsupported.evidence.cleanup.nativePageScope = structuredClone(unsupported.evidence.nativeCleanup);
+    assert.equal(dispose(unsupported, proof).result.disposition, "proof-missing");
+  }, { app: "corten", runtimeLanding: "abort" });
+});
+
+test("a retired Corten Home cancellation cannot hide a real GET in the closure ledgers", { timeout: 90000 }, async (t) => {
+  const app = "corten", profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const folder = mkdtempSync(join(tmpdir(), "browser-cancellation-closure-"));
+  t.after(() => { assert.equal(dirname(resolve(folder)), resolve(tmpdir())); rmSync(folder, { recursive: true, force: true }); });
+  const savedFolder = join(folder, "saved");
+  mkdirSync(savedFolder);
+  const store = new EvidenceStore(savedFolder), index = plan.cases.indexOf(profile);
+  const capture = (name) => {
+    const observedFolder = join(folder, name);
+    mkdirSync(observedFolder);
+    return { store: new EvidenceStore(observedFolder), contexts: [], byContext: new Map(), byRequest: new Map(),
+      app, case: profile.key, round: "w1", source: profile.source };
+  };
+  const contextFor = (observation, e) => observation.contexts.find((r) => r.role === "application" && r.id === e.context);
+  const windowFor = (observation) => ({ startedAt: observation.caseStartedAt, endedAt: observation.caseEndedAt });
+  const cleanObservation = capture("clean");
+  await documentFixture(profile, (cell) => {
+    const e = cell.evidence, context = contextFor(cleanObservation, e), window = windowFor(cleanObservation);
+    assert.ok(context);
+    assert.equal(replayCanceledHomeClose(e, context, window), true);
+    const events = e.harnessClosedLifecycle.events, target = e.platformLifecycle.target;
+    assert.ok(events.slice(e.platformLifecycle.events.length).some((r) => r.event === "Target.targetDestroyed" && r.target === target.target));
+    events.push({ event: "Target.targetInfoChanged", receivedAt: events.at(-1).receivedAt, target: target.target, context: target.context, type: "page" });
+    assert.equal(replayCanceledHomeClose(e, context, window), false);
+  }, { app, runtimeLanding: "abort", owner: t, observation: cleanObservation });
+  const observation = capture("extra");
+  await documentFixture(profile, (cell) => {
+    const e = cell.evidence, j = e.platformLifecycle;
+    const original = reconcileNativeNetwork(e, false);
+    assert.equal(original.outcome, "reconciled", original.reasons.join("; "));
+    assert.equal(replayJSReplacement(e, profile, settings, { observedLandingCancellation: true }).outcome, "proved");
+    assert.equal(e.requestLedger.some((r) => r.path === "/close-cleanup"), false);
+    const closed = e.harnessClosedRequestLedger.find((r) => r.path === "/close-cleanup");
+    assert.deepEqual([closed.method, closed.status, closed.completed], ["GET", 200, true]);
+    const suffix = e.harnessClosedLifecycle.events.slice(j.events.length);
+    const dispatch = suffix.find((r) => r.event === "Network.requestWillBeSent" && r.urlSha256 === closed.urlSha256);
+    assert.ok(dispatch && dispatch.receivedAt > e.requestLedgerEndedAt);
+    assert.ok(suffix.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request));
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    const summary = { ...f.summary, schema: recordSchema, cells: structuredClone(f.summary.cells) };
+    const saved = summary.cells[app][index] = retainCell(store, app, index, cell);
+    const manifest = store.seal(), reader = openEvidence(savedFolder), raw = cellReader(summary, reader)(saved, app);
+    assert.deepEqual(reader.finish(), manifest);
+    const context = contextFor(observation, raw.evidence), window = windowFor(observation);
+    assert.ok(context);
+    const closedCancellations = new Set();
+    const key = `${app}/${profile.key}`;
+    if (replayCanceledHomeClose(raw.evidence, context, window)) closedCancellations.add(key);
+    assert.equal(closedCancellations.size, 0);
+    const workers = replayWorkerAbsence(j), peer = replayPeerApplicability(j, workers, original);
+    const blocked = [], derived = replayCell(raw, profile, app, summary, records, (reason) => blocked.push(reason), new Map(), {
+      readbacks: true, allowObservedCleanupFailure: true, domObservers: new Set(), lifetimes: new Map([[key, { workers, peer }]]), closedCancellations,
+    });
+    const [result] = nativeAttemptCells([{ app, case: profile.key, outcome: raw.outcome, blocked, derived }], summary);
+    assert.equal(result.disposition, "proof-missing");
+    assert.equal(result.attemptComplete, false);
+    assert.equal(result.qualificationPassed, false);
+    assert.ok(blocked.includes(oldHomeCancellation));
+    assert.deepEqual(derived.semanticFailures, []);
+  }, { app, runtimeLanding: "abort", closeRequest: true, owner: t, observation });
 });
 
 test("JS document replacement qualifies independently of same-document retirement", { timeout: 60000 }, async (t) => {
@@ -366,6 +1083,10 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(cell.outcome, "captured", e.gaps.join("; "));
     assert.equal(cell.qualificationPassed, true);
     assert.equal(e.documentNavigationProof, undefined, "No-JS path must not run");
+    assert.equal(e.lateHomeTail, undefined);
+    assert.equal(e.platformCleanupProof.outcome, "proved");
+    assert.equal(e.nativeCleanup.retired.owned, null);
+    assert.equal(e.nativeCleanup.probe, null);
     const actions = profile.steps.slice(1).filter((s) => s.kind !== "filter").map((s) => s.id);
     assert.deepEqual(e.jsDocumentNavigationProof, { outcome: "proved", reason: null, actions, cleanup: true });
     const { f, projected, report } = savedDocumentFixture(t, cell, app, profile);
@@ -391,7 +1112,16 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.ok(!replayed.blocked.some((r) => /DOM\/probe cleanup proof unavailable|replacement unproved/.test(r)));
     assert.deepEqual(treeHashes(f.folder), before);
     for (const [name, remove] of [
+      ["missing startup cache policy", (r) => { r.platformLifecycle.events = r.platformLifecycle.events.filter((v) => v.event !== "browser-bfcache-policy"); }],
+      ["cache not disabled", (r) => { r.platformLifecycle.events.find((v) => v.event === "browser-bfcache-policy").disabled = false; }],
       ["old context terminal probe", (r) => { r.platformLifecycle.events = r.platformLifecycle.events.filter((v) => v.event !== "unique-context-read-probe"); }],
+      ["landing parser observation", (r) => { r.platformLifecycle.documents = r.platformLifecycle.documents.filter((v) => v.realm !== r.nativeCleanup.after.realm); }],
+      ["landing native network completion", (r) => {
+        const rows = r.platformLifecycle.events, loader = r.platformCleanupProof.replacement.commit.loader;
+        const document = rows.find((v) => v.event === "Network.requestWillBeSent" && v.type === "Document" && v.loader === loader);
+        assert.ok(document);
+        r.platformLifecycle.events = rows.filter((v) => v.request !== document.request || v.event !== "Network.loadingFinished");
+      }],
       ["landing settlement", (r) => { delete r.nativeCleanup.landingSettledAt; }],
       ["clean terminal landing", (r) => { delete r.nativeCleanup.terminalResources; }],
       ["request membership", (r) => { r.nativeCleanup.requests.pop(); }],
@@ -411,6 +1141,70 @@ test("JS document replacement qualifies independently of same-document retiremen
     assert.equal(tampered.outcome, "invalid");
     assert.match(tampered.invalid.join("; "), /stored JS document replacement proof differs/i);
   });
+});
+
+for (const js of [true, false]) test(`Nuxt marked Home must stay in its native document through the seal (JS ${js})`, { timeout: 60000 }, async (t) => {
+  // Use the real marked loopback fixture and native journal, not the Nuxt
+  // application/write fixtures. Enable the Nuxt URL and transition capture.
+  const { enable } = PlatformLifecycle.prototype;
+  t.mock.method(PlatformLifecycle.prototype, "enable", async function (...args) {
+    this.contextConfiguration.nuxtDocumentResources = true;
+    return await enable.apply(this, args);
+  });
+  const profile = plan.cases.find((p) => p.key === `fixture-en-US-desktop-${js ? "js" : "no-js"}`);
+  const replay = (e) => (js ? replayJSReplacement : replayDocumentNavigation)(e, profile, settings);
+  await documentFixture(profile, ({ evidence }) => {
+    const good = { ...evidence, architecture: "nuxt" };
+    const positive = replay(good);
+    assert.equal(positive.outcome, "proved", positive.reason);
+    const terminal = (e) => e.platformLifecycle.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+    const { target: frame } = good.platformLifecycle.target;
+    const target = (e) => terminal(e).targets.find((r) => r.target === frame);
+    const document = good.platformLifecycle.documents.find((r) => r.observer === good.nativeCleanup.landingResources.observer);
+    assert.equal(target(good).urlSha256, document.identityObservation.documentSha256);
+    const port = good.platformLifecycle.events.find((r) => r.event === "Network.requestWillBeSent"
+      && r.path === profile.steps.at(-1).path && r.marketplaceLoopbackPort)?.marketplaceLoopbackPort;
+    assert.ok(port);
+
+    const unmarked = structuredClone(good);
+    target(unmarked).urlSha256 = sha256(`http://127.0.0.1:${port}/`);
+    assert.notEqual(target(unmarked).urlSha256, target(good).urlSha256);
+
+    const replaced = structuredClone(good), journal = replaced.platformLifecycle, inventoryRow = terminal(replaced);
+    const contexts = inventoryRow.observedContexts.filter((r) => r.frame === frame);
+    assert.ok(contexts.some((r) => r.default && r.uniqueId === document.identityObservation.uniqueId));
+    const context = { frame, context: Math.max(...journal.events.map((r) => r.context).filter(Number.isInteger)) + 1,
+      uniqueId: "blank-default", default: true };
+    const receivedAt = inventoryRow.startedAt;
+    const blank = [
+      ...contexts.map(({ context, uniqueId }) => ({ event: "Runtime.executionContextDestroyed", context, uniqueId, receivedAt })),
+      { event: "Page.frameNavigated", frame, loader: "blank-loader", parent: null, navigationType: "Navigation", scheme: "about:", path: null, receivedAt },
+      { event: "Runtime.executionContextCreated", ...context, receivedAt },
+    ];
+    journal.events.splice(journal.events.indexOf(inventoryRow), 0, ...blank);
+    inventoryRow.observedContexts = [...inventoryRow.observedContexts.filter((r) => r.frame !== frame), context];
+    Object.assign(target(replaced), { scheme: "about:", path: null, urlSha256: sha256("about:blank") });
+
+    const afterInventory = structuredClone(good), tail = afterInventory.platformLifecycle;
+    assert.ok(terminal(afterInventory).receivedAt < tail.boundaries.endedAt);
+    tail.events.splice(tail.events.indexOf(terminal(afterInventory)) + 1, 0,
+      ...blank.map((r) => ({ ...r, receivedAt: tail.boundaries.endedAt })));
+    const history = structuredClone(good), historyJournal = history.platformLifecycle, historyInventory = terminal(history);
+    historyJournal.events.splice(historyJournal.events.indexOf(historyInventory) + 1, 0, {
+      event: "Page.navigatedWithinDocument", frame, loader: document.loader, navigationType: "historyApi",
+      scheme: "http:", path: "/", urlSha256: target(unmarked).urlSha256, receivedAt: historyJournal.boundaries.endedAt,
+    });
+    const results = [unmarked, replaced, afterInventory, history].map((view) => {
+      const { outcome, reason } = replay(view);
+      return [outcome, reason];
+    });
+    assert.deepEqual(results, [
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+      ["unknown", "Nuxt marked Home did not remain the live document through the seal"],
+    ], "unmarked URL at inventory or the same document later; about:blank before or after inventory");
+  }, { app: "tanstack-start" });
 });
 
 test("JS initial document resources qualify only with native destruction and exact target receipts", { timeout: 60000 }, async (t) => {
@@ -494,7 +1288,7 @@ test("JS journey with real live landing work survives saved replay only as unsup
     const replayed = result.cells.find((c) => c.app === app && c.case === profile.key);
     assert.equal(replayed.outcome, "unsupported");
     assert.ok(replayed.blocked.some((r) => /Native JS document replacement unproved: Live JS landing retains resources/.test(r)));
-  }, { busyLanding: true });
+  }, { app: "react-router", busyLanding: true });
 });
 
 test("saved JS cleanup cannot hide a real post-settlement GET in a same-document action", { timeout: 60000 }, async (t) => {
@@ -540,6 +1334,536 @@ test("saved JS cleanup cannot hide a real post-settlement GET in a same-document
       cell: reassigned.cells.find((r) => r.app === app && r.case === profile.key) }));
     assert.match(reassigned.invalid.join("; "), /stored JS document replacement proof differs/i);
   }, { lateLanding: true });
+});
+
+test("a normal Home fetch after the native cutoff is retained only as tail evidence", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell, app) => {
+    const e = cell.evidence, c = e.nativeCleanup;
+    const original = e.platformLifecycle, closed = e.harnessClosedLifecycle;
+    const end = original.boundaries.endedAt, seal = e.requestLedgerEndedAt;
+    assert.equal(e.functionalChecksPassed, true);
+    assert.equal(e.domChecksPassed, true);
+    assert.equal(e.cleanup.contextClosed, true);
+    assert.ok(c.landingSettledAt < end && end < seal);
+    assert.deepEqual(closed.events.slice(0, original.events.length), original.events);
+    const homes = original.documents.filter((d) => d.observer === c.landingResources.observer && d.path === "/");
+    assert.equal(homes.length, 1);
+    const [home] = homes;
+    assert.equal(home.realm, c.terminalResources.realm);
+    assert.equal(home.scope, c.terminalResources.scope);
+    assert.deepEqual(closed.target, original.target);
+    const tail = e.lateHomeTail;
+    assert.ok(tail, "Final drain did not capture a separate native anchor");
+    const { eventCount, startedAt, sealedAt, deadline, clock: tailClock, census: tailTargets } = tail;
+    assert.deepEqual([tailClock, tailTargets].map((r) => [r.event, r.phase]), [["native-clock-sample", "tail-native-clock"], ["Target.getTargets", "tail"]]);
+    const journal = { ...closed, events: closed.events.slice(0, eventCount),
+      observationFailures: closed.observationFailures.filter((r) => r.at <= sealedAt) };
+    const ordered = (...times) => times.every((at, i) => Number.isFinite(at) && (!i || times[i - 1] <= at));
+    assert.ok(ordered(end, deadline - settings.maxCleanupMs, e.upstreamLedger.terminal.startedAt,
+      e.upstreamLedger.terminal.finishedAt, seal, startedAt, tailClock.startedAt, tailClock.receivedAt,
+      tailTargets.startedAt, tailTargets.receivedAt, sealedAt, deadline));
+    assert.deepEqual(journal.boundaries, original.boundaries, "Tail does not replace the original cutoff");
+    assert.deepEqual(journal.target, original.target);
+    assert.deepEqual(journal.observationFailures, original.observationFailures);
+    assert.deepEqual(journal.events.slice(0, original.events.length), original.events);
+    assert.deepEqual(closed.events.slice(0, journal.events.length), journal.events);
+    assert.ok(journal.events.every((r) => r.receivedAt <= sealedAt));
+    // A request racing the two samplers, or appearing after the seal, cannot
+    // be counted as a completed member of this bounded tail.
+    const networkEvent = (r) => r.event.startsWith("Network.") || /^(native-response-body|native-document-body)$/.test(r.event);
+    assert.ok(!closed.events.slice(tail.eventCount).some(networkEvent));
+    assert.ok(closed.observationFailures.some((r) => r.phase === "page-session-closed" && r.at > sealedAt));
+    assert.ok(journal.observationFailures.every((r) => r.at <= sealedAt));
+    const [binding, ...otherBindings] = original.realms.filter((r) => r.realm === home.realm);
+    assert.deepEqual(otherBindings, []);
+    assert.deepEqual([binding.frame, binding.loader, binding.uniqueId], [home.frame, home.loader, home.identityObservation.uniqueId]);
+    assert.equal(tailTargets.targets.filter((r) => r.target === journal.target.target && r.context === journal.target.context && r.type === "page").length, 1);
+    assert.deepEqual(tailTargets.observedContexts.filter((r) => r.default && r.frame === home.frame),
+      [{ context: binding.context, uniqueId: binding.uniqueId, frame: binding.frame, default: true }]);
+    assert.equal(journal.events.findLast((r) => r.event === "Page.frameNavigated" && r.frame === home.frame).loader, home.loader);
+
+    const checkFetch = (journal, path, expectedBody) => {
+      const [d, ...others] = journal.events.filter((r) => r.event === "Network.requestWillBeSent" && r.path === path);
+      assert.ok(d);
+      assert.deepEqual(others, []);
+      assert.deepEqual([d.frame, d.loader, d.document.urlSha256], [home.frame, home.loader, home.identityObservation.documentSha256]);
+      assert.deepEqual([d.method, d.type, d.sameDocumentOrigin, d.initiator.type], ["GET", "Fetch", true, "script"]);
+      const byId = (type) => {
+        const matches = journal.events.filter((r) => r.event === type && r.request === d.request);
+        assert.equal(matches.length, 1);
+        return matches[0];
+      };
+      const stack = byId("Network.requestWillBeSentExtraInfo");
+      const response = byId("Network.responseReceived"), terminal = byId("Network.loadingFinished"), body = byId("native-response-body");
+      assert.equal(stack.at, response.timing.requestTime);
+      assert.deepEqual([response.frame, response.loader, response.type, response.status], [d.frame, d.loader, d.type, 200]);
+      assert.ok(!journal.events.some((r) => r.event === "Network.loadingFailed" && r.request === d.request));
+      assert.deepEqual([body.dispatchAt, body.frame, body.loader, body.urlSha256, body.method, body.status],
+        [d.at, d.frame, d.loader, d.urlSha256, d.method, response.status]);
+      assert.ok(d.receivedAt <= response.receivedAt && terminal.at >= d.at
+        && terminal.receivedAt <= body.queuedAt && body.queuedAt <= body.startedAt && body.startedAt <= body.receivedAt
+        && body.receivedAt - body.queuedAt <= 1000);
+      const play = e.requestLedger.filter((r) => r.urlSha256 === d.urlSha256 && r.method === d.method && r.resource === "fetch");
+      assert.equal(play.length, 1);
+      assert.deepEqual([play[0].status, play[0].completed, play[0].failure, play[0].captureError], [200, true, null, undefined]);
+      assert.deepEqual([play[0].bodySha256, play[0].bytes.decodedBody], [body.bodySha256, body.bytes]);
+      assert.deepEqual([body.bodySha256, body.bytes], [sha256(expectedBody), Buffer.byteLength(expectedBody)]);
+      assert.deepEqual(e.harnessClosedRequestLedger.filter((r) => r.id === play[0].id), play);
+      return { dispatch: d, terminal, body };
+    };
+    const inside = checkFetch(original, "/late-cleanup", "Late work finished");
+    const outside = checkFetch(journal, "/tail-cleanup", "Tail work finished");
+    assert.ok(c.landingSettledAt < inside.dispatch.receivedAt && inside.body.receivedAt <= end);
+    assert.ok(end < outside.dispatch.receivedAt && outside.body.receivedAt <= startedAt);
+    assert.ok(!original.events.some((r) => r.request === outside.dispatch.request));
+    const originalClock = original.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    assert.ok(inside.terminal.at <= originalClock.at && originalClock.at < outside.dispatch.at);
+    assert.ok(ordered(outside.dispatch.at, outside.terminal.at, tailClock.at));
+    assert.ok(!closed.events.some((r) => r.receivedAt > end && (r.event === "native-clock-sample" || r.event === "Target.getTargets")));
+    assert.deepEqual(e.networkFailures, []);
+    assert.deepEqual(e.runtimeErrors, []);
+    assert.equal(e.upstreamReconciliation.outcome, "reconciled");
+
+    assert.equal(e.platformCleanupProof.outcome, "proved", "Original cutoff proves the old realm was destroyed");
+    const originalWorkers = replayWorkerAbsence(original);
+    assert.equal(originalWorkers.status, "verified", originalWorkers.blocked.join("; "));
+    assert.equal(replayPeerApplicability(original, originalWorkers).status, "verified");
+    const network = reconcileNativeNetwork(e, false);
+    assert.equal(network.outcome, "unknown");
+    assert.ok(network.reasons.includes("Native/semantic request methods/paths/status/bodies/failures differ"));
+    assert.equal(replayPeerApplicability(closed, replayWorkerAbsence(closed)).status, "blocked");
+    // Diagnose just the pre-close extension with the original native bounds.
+    const throughSeal = { ...closed, events: closed.events.filter((r) => r.receivedAt <= seal),
+      observationFailures: closed.observationFailures.filter((r) => r.at <= seal) };
+    const peers = replayPeerApplicability(throughSeal, replayWorkerAbsence(throughSeal));
+    assert.ok(peers.blocked.includes("native-network-event-outside-clock"), peers.blocked.join("; "));
+    const { f } = savedDocumentFixture(t, cell, app, profile);
+    const hashes = treeHashes(f.folder);
+    const saved = await f.check();
+    assert.deepEqual(treeHashes(f.folder), hashes);
+    assert.deepEqual(saved.invalid, []);
+    const replayed = saved.cells.find((r) => r.app === app && r.case === profile.key);
+    assert.equal(replayed.outcome, "unsupported");
+    assert.ok(replayed.blocked.includes("Native JS document replacement unproved: Native/semantic request methods/paths/status/bodies/failures differ"));
+    assert.equal(saved.outcome, "blocked");
+    assert.equal(cell.qualificationPassed, false);
+    delete e.lateHomeTail;
+    f.save();
+    const unmarked = treeHashes(f.folder);
+    assert.deepEqual(await f.check(), saved, "Without the optional receipt the same strict result replays");
+    assert.deepEqual(treeHashes(f.folder), unmarked);
+    e.lateHomeTail = tail;
+
+    // Test the reusable transport/census seam, not a saved or qualified view.
+    // Move neither the producer's cutoff nor its original resource checkpoint.
+    const throughAnchor = {
+      ...journal, boundaries: { ...journal.boundaries, endedAt: sealedAt },
+      events: [...journal.events.filter((r) => !(
+        r.event === "native-clock-sample" && r.phase === "terminal-native-clock"
+        || r.event === "Target.getTargets" && r.phase === "terminal")),
+      { ...tailClock, phase: "terminal-native-clock" }, { ...tailTargets, phase: "terminal" }].sort((a, b) => a.receivedAt - b.receivedAt),
+    };
+    const view = { ...e, platformLifecycle: throughAnchor };
+    const matched = reconcileNativeNetwork(view, false);
+    assert.equal(matched.outcome, "reconciled", matched.reasons.join("; "));
+    assert.equal(matched.requests.length, e.requestLedger.length);
+    const tailWorkers = replayWorkerAbsence(throughAnchor);
+    assert.equal(tailWorkers.status, "verified", tailWorkers.blocked.join("; "));
+    const tailPeer = replayPeerApplicability(throughAnchor, tailWorkers, matched);
+    assert.equal(tailPeer.status, "verified", tailPeer.blocked.join("; "));
+    assert.equal(tailPeer.applicability, "empty-set");
+    assert.ok(c.terminalResources.at < sealedAt, "The actual terminal checkpoint was not taken at the tail seal");
+    const strict = replayJSReplacement(view, profile, settings);
+    assert.equal(strict.outcome, "unknown");
+    assert.equal(strict.reason, "JS replacement native observation is unbounded");
+    assert.equal(replayJSReplacement({ ...view, requestLedgerEndedAt: sealedAt }, profile, settings).reason,
+      "JS cleanup landing/terminal observation is unbounded");
+
+    const withEvents = (filter) => ({ ...throughAnchor, events: throughAnchor.events.filter(filter) });
+    const without = (filter) => ({ ...view, platformLifecycle: withEvents((r) => !filter(r)) });
+    const tailBody = (r) => r.event === "native-response-body" && r.request === outside.dispatch.request;
+    assert.equal(reconcileNativeNetwork(without(tailBody), false).outcome, "unknown");
+    assert.equal(reconcileNativeNetwork(without((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock"), false).outcome, "unknown");
+    assert.equal(replayWorkerAbsence(withEvents((r) => r.event !== "Target.getTargets" || r.phase !== "terminal")).status, "blocked");
+    assert.equal(reconcileNativeNetwork({ ...view, requestLedger: e.requestLedger.filter((r) => r.urlSha256 !== outside.dispatch.urlSha256) }, false).outcome, "unknown");
+    const staleCensus = structuredClone(throughAnchor);
+    const census = staleCensus.events.find((r) => r.event === "Target.getTargets" && r.phase === "terminal");
+    census.targets.find((r) => r.target === original.target.target).context = "other-loopback-context";
+    assert.equal(replayWorkerAbsence(staleCensus).status, "blocked");
+    const pastAnchor = structuredClone(view);
+    const pastTerminal = pastAnchor.platformLifecycle.events.find((r) => r.event === "Network.loadingFinished" && r.request === outside.dispatch.request);
+    pastTerminal.receivedAt = sealedAt + 1;
+    pastAnchor.platformLifecycle.events.sort((a, b) => a.receivedAt - b.receivedAt);
+    assert.equal(reconcileNativeNetwork(pastAnchor, false).outcome, "unknown");
+
+    // Conservation is not authorization: even a coherently paired write is
+    // outside a future GET-only disposition. This mutates no real requests.
+    const write = structuredClone(view);
+    for (const r of write.platformLifecycle.events)
+      if (tailBody(r) || r.event === "Network.requestWillBeSent" && r.request === outside.dispatch.request) r.method = "POST";
+    write.requestLedger.find((r) => r.urlSha256 === outside.dispatch.urlSha256).method = "POST";
+    assert.equal(reconcileNativeNetwork(write, false).outcome, "reconciled");
+    assert.equal(replayJSReplacement(write, profile, settings).outcome, "unknown");
+
+    // The separately observed phases are not accepted as part of a historical
+    // journal, even if they arrive in order and precede context closure.
+    e.harnessClosedLifecycle = { ...closed,
+      events: [...closed.events, tailClock, tailTargets].sort((a, b) => a.receivedAt - b.receivedAt) };
+    f.save();
+    const appended = await f.check();
+    assert.equal(appended.outcome, "invalid");
+    assert.ok(appended.invalid.some((reason) => reason.includes("Unknown lifecycle inventory/clock phase")));
+    e.harnessClosedLifecycle = closed;
+    const sealedFolder = join(f.folder, "sealed-cell");
+    mkdirSync(sealedFolder);
+    const store = new EvidenceStore(sealedFolder), index = plan.cases.indexOf(profile);
+    const raw = retainCell(store, app, index, cell);
+    const manifest = store.seal(), reader = openEvidence(sealedFolder);
+    const cells = [...f.summary.cells[app]]; cells[index] = raw;
+    const decoded = cellReader({ schema: recordSchema, cells: { [app]: cells } }, reader)(raw, app);
+    assert.deepEqual(decoded.evidence.lateHomeTail, tail);
+    assert.deepEqual(decoded.evidence.nativeCleanup.terminalResources, c.terminalResources);
+    assert.deepEqual(reader.finish(), manifest);
+    const tailProof = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tailProof.network, tailProof.reason);
+    const removed = structuredClone(e);
+    lateHomeTeardownDetach(removed, "remove");
+    const removedProof = replayLateHomeTail(removed, settings.maxCleanupMs);
+    assert.ok(removedProof.network, removedProof.reason);
+    const replacement = replayJSReplacement(e, profile, settings, { lateHome: tailProof });
+    assert.equal(replacement.outcome, "proved", replacement.reason);
+  }, { lateLanding: true, afterCutoff: true, owner: t });
+});
+
+test("an exact late Home GET can finish across the original native cutoff", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence, original = e.platformLifecycle, closed = e.harnessClosedLifecycle;
+    const dispatch = original.events.find((r) => r.event === "Network.requestWillBeSent" && r.path === "/late-cleanup");
+    assert.ok(dispatch && dispatch.receivedAt > e.nativeCleanup.landingSettledAt);
+    assert.equal(e.platformCleanupProof.outcome, "unknown", "The original receipt must not claim complete coverage");
+    assert.ok(!original.events.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request));
+    assert.ok(closed.events.some((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request
+      && r.receivedAt > original.boundaries.endedAt));
+    assert.equal(cell.qualificationPassed, false);
+    const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+    assert.ok(tail.network, tail.reason);
+    const replacement = replayJSReplacement(e, profile, settings, { lateHome: tail });
+    assert.equal(replacement.outcome, "proved", replacement.reason);
+    const cutoffReason = "Late Home network receipts contradict the original cutoff";
+    const beforeCutoff = structuredClone(e);
+    const lastOriginal = original.events.at(-1).receivedAt, ended = original.boundaries.endedAt;
+    assert.ok(lastOriginal < ended);
+    beforeCutoff.harnessClosedLifecycle.events[original.events.length].receivedAt = (lastOriginal + ended) / 2;
+    assert.equal(replayLateHomeTail(beforeCutoff, settings.maxCleanupMs).reason, cutoffReason);
+    const afterClock = structuredClone(e);
+    const clock = original.events.find((r) => r.event === "native-clock-sample" && r.phase === "terminal-native-clock");
+    const responseIndex = original.events.findIndex((r) => r.event === "Network.responseReceived" && r.request === dispatch.request);
+    assert.ok(responseIndex >= 0 && original.events[responseIndex].receivedAt <= clock.startedAt);
+    for (const journal of [afterClock.platformLifecycle, afterClock.harnessClosedLifecycle])
+      journal.events[responseIndex].at = (clock.at + e.lateHomeTail.clock.at) / 2;
+    assert.equal(replayLateHomeTail(afterClock, settings.maxCleanupMs).reason, cutoffReason);
+    const clockGap = structuredClone(e);
+    const initialIndex = original.events.findIndex((r) => r.event === "native-clock-sample" && r.phase === "initial-native-clock");
+    const initial = original.events[initialIndex];
+    const inconsistentAt = clock.at + (initial.receivedAt - clock.startedAt) / 1000 + 0.000001;
+    assert.ok(inconsistentAt < clock.at);
+    for (const journal of [clockGap.platformLifecycle, clockGap.harnessClosedLifecycle])
+      journal.events[initialIndex].at = inconsistentAt;
+    assert.equal(replayLateHomeTail(clockGap, settings.maxCleanupMs).reason, "Late Home native clock samples have no common offset");
+    const latestAtDelivery = (row) => Math.min(...[clock, e.lateHomeTail.clock]
+      .map((sample) => sample.at + (row.receivedAt - sample.startedAt) / 1000));
+    const impossibleResponse = structuredClone(e);
+    const response = original.events[responseIndex], badResponseAt = latestAtDelivery(response) + 0.000001;
+    for (const journal of [impossibleResponse.platformLifecycle, impossibleResponse.harnessClosedLifecycle])
+      journal.events[responseIndex].at = badResponseAt;
+    assert.equal(replayLateHomeTail(impossibleResponse, settings.maxCleanupMs).reason, cutoffReason);
+    const impossibleTerminal = structuredClone(e);
+    const terminal = impossibleTerminal.harnessClosedLifecycle.events.find((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
+    terminal.at = latestAtDelivery(terminal) + 0.000001;
+    assert.equal(replayLateHomeTail(impossibleTerminal, settings.maxCleanupMs).reason, cutoffReason);
+    const missing = structuredClone(e);
+    const at = missing.harnessClosedLifecycle.events.findIndex((r) => r.event === "Network.loadingFinished" && r.request === dispatch.request);
+    missing.harnessClosedLifecycle.events.splice(at, 1);
+    missing.lateHomeTail.eventCount--;
+    assert.equal(replayLateHomeTail(missing, settings.maxCleanupMs).network, undefined);
+  }, { lateLanding: true, afterCutoff: "crossing", owner: t });
+});
+
+test("the optional Home tail does not anchor a real late write", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence;
+    const write = e.requestLedger.find((r) => r.path === "/tail-cleanup");
+    assert.deepEqual([write.method, write.status, write.completed], ["POST", 200, true]);
+    assert.ok(e.harnessClosedLifecycle.events.some((r) => r.event === "native-response-body" && r.method === "POST"
+      && r.urlSha256 === write.urlSha256 && r.receivedAt > e.platformLifecycle.boundaries.endedAt));
+    assert.equal(e.lateHomeTail, undefined);
+    assert.equal(cell.qualificationPassed, false);
+  }, { lateLanding: true, afterCutoff: "POST", owner: t });
+});
+
+test("a real Home GET after the optional anchor leaves no saved tail", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const { captureLateHomeAnchor } = PlatformLifecycle.prototype;
+  let sampled;
+  t.mock.method(PlatformLifecycle.prototype, "captureLateHomeAnchor", async function (...args) {
+    return (sampled = await captureLateHomeAnchor.apply(this, args));
+  });
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence;
+    assert.ok(sampled, "The production anchor was taken before the fixture initiated another request");
+    assert.equal(e.requestLedger.some((r) => r.path === "/close-cleanup"), false);
+    const afterSeal = e.harnessClosedRequestLedger.find((r) => r.path === "/close-cleanup");
+    assert.deepEqual([afterSeal.method, afterSeal.status, afterSeal.completed], ["GET", 200, true]);
+    assert.ok(e.harnessClosedLifecycle.events.slice(sampled.eventCount).some((r) => r.event === "Network.requestWillBeSent"
+      && r.urlSha256 === afterSeal.urlSha256 && r.receivedAt > sampled.sealedAt));
+    assert.equal(e.cleanup.contextClosed, true);
+    assert.equal(e.lateHomeTail, undefined);
+    assert.equal(cell.qualificationPassed, false);
+  }, { lateLanding: true, afterCutoff: "closing", owner: t });
+});
+
+test("a real pageerror after the request ledger snapshot leaves no saved Home tail", { timeout: 60000 }, async (t) => {
+  const profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  await documentFixture(profile, async (cell) => {
+    const e = cell.evidence;
+    assert.deepEqual(e.runtimeErrors, [], "The original request ledger predates the uncaught error");
+    assert.equal(e.cleanup.contextClosed, true);
+    assert.equal(Object.hasOwn(e, "lateHomeTail"), false, "The uncaught error did not withhold the tail");
+    assert.equal(cell.qualificationPassed, false);
+  }, { lateLanding: true, afterCutoff: "pageerror", owner: t });
+});
+
+function lateHomeTeardownDetach(e, reason) {
+  const { events, observationFailures, target } = e.harnessClosedLifecycle;
+  const existing = events.slice(e.lateHomeTail.eventCount).find((r) => r.event === "Page.frameDetached" && r.frame === target.target);
+  if (existing) {
+    assert.equal(existing.reason, "remove");
+    existing.reason = reason;
+  } else {
+    // CDP can close the whole page without a root detach event. Place the
+    // independent remove/swap control at the retained page-session close time.
+    const receivedAt = observationFailures.find((r) => r.phase === "page-session-closed").at;
+    const index = events.findIndex((r) => r.receivedAt > receivedAt);
+    events.splice(index < 0 ? events.length : index, 0, { event: "Page.frameDetached", receivedAt, frame: target.target, reason });
+  }
+}
+
+async function sealedDocumentFixture(t, { app, scenario = {}, retirement }) {
+  // Real loopback/CDP, readback and typed DOM receipts. Docker wrapper events
+  // are explicit synthetic controls, not evidence of a contender or host run.
+  const { captureSources } = await import("./source-binding.mjs");
+  const { captureBuildContext, captureSource, captureTools } = await import("./native-source.mjs");
+  const { captureLiveInputs } = await import("./run.mjs");
+  const { ExecutionLedger, participantSnapshot } = await import("./native-execution.mjs");
+  const base = mkdtempSync(join(tmpdir(), "browser-landing-control-"));
+  t.after(() => { assert.equal(dirname(resolve(base)), resolve(tmpdir())); rmSync(base, { recursive: true, force: true }); });
+  const store = new EvidenceStore(base), profile = plan.cases.find((p) => p.key === "fixture-en-US-desktop-js");
+  const measured = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+  const startedAt = Date.now(), summary = unavailable(), task = summary.task, binding = captureSources(measured);
+  Object.assign(summary, { startedAt: new Date(startedAt).toISOString(), complete: true, failures: [] });
+  summary.code.commit = measured;
+  Object.assign(summary.options, { apps: [app], cases: [profile.key], build: true });
+  const input = captureLiveInputs(store, binding), tool = captureTools(store, { browserExecutable: chromium.executablePath() });
+  const targets = { [app]: { image: `${task}-${app}`, readback: { path: "/api/alerts" } } };
+  summary.targetsSha256 = sha256(JSON.stringify(targets));
+  summary.browser = { engine: "chromium", version: "loopback-control", playwright: tool.packages.find((p) => p.name === "playwright").version,
+    executable: chromium.executablePath(), executableSha256: tool.browser.sha256, launch: { headless: true } };
+  const context = captureBuildContext(store, measured, app), imageId = `sha256:${"b".repeat(64)}`, cid = "d".repeat(64);
+  const buildPath = app === "corten" ? repo : join(repo, "bench", "fullstack", "apps", app), stamp = summary.startedAt;
+  summary.builds[app] = { image: targets[app].image, context: buildPath, dockerfile: join(buildPath, context.dockerfile), commit: measured, dirty: false,
+    sourceSnapshot: sha256(JSON.stringify({ diff: "", untracked: [] })), originalImageId: imageId, passed: true, nativeContext: store.record(`build-${app}`, context) };
+  summary.images[app] = { id: imageId, repoDigests: [], created: stamp, architecture: "amd64", os: "linux",
+    builtCommit: measured, builtDirty: "false", imageSourceVerified: true, sourceTreeSha256: "c".repeat(64), buildContextSha256: context.body.sha256 };
+  const native = summary.native = { schema: "native-browser-run/v2", source: store.record("source", captureSource(store, measured)),
+    sourceBinding: store.record("source-binding", binding), inputsBefore: store.record("inputs-before", input), inputsAfter: store.record("inputs-after", input),
+    toolsBefore: store.record("tools-before", tool), toolsAfter: store.record("tools-after", tool),
+    execution: null, targets: store.record("targets", targets), contexts: [], browserTerminal: null, manifest: null };
+  const observation = { store, contexts: native.contexts, byContext: new Map(), byRequest: new Map(), app, case: profile.key, round: "w1", source: profile.source };
+  let cell;
+  await documentFixture(profile, (raw) => { cell = raw; }, { app, observation, owner: t, ...scenario });
+  assert.equal(cell.evidence.platformCleanupProof.outcome, retirement);
+  native.browserTerminal = observation.browserTerminal;
+  cell.evidence.provenance = { containerId: cid, imageId, startedAt: stamp, source: profile.source, stillSameProcess: true,
+    configuration: { cpus: 1, memoryBytes: 2 ** 30, marketplaceSource: profile.source, fixtureSha256: summary.fixtureSha256 } };
+  const image = { Id: imageId, Config: { Entrypoint: ["node"], Cmd: ["loopback-fixture"] } };
+  const docker = { Id: cid, Name: "/test-loopback", Image: imageId, Config: { ...image.Config, Env: [`MARKETPLACE_SOURCE=${profile.source}`],
+    Labels: { "agent.owner": "codex", "agent.task": task } }, RestartCount: 0, Mounts: [],
+    HostConfig: { NanoCpus: 1000000000, CpuQuota: 0, CpuPeriod: 0, CpusetCpus: "", Memory: 2 ** 30, MemorySwap: 2 ** 31,
+      ShmSize: 64 * 2 ** 20, PidsLimit: null, NetworkMode: "bridge" },
+    State: { Status: "created", Running: false, Paused: false, Restarting: false, OOMKilled: false, Dead: false, Pid: 0, ExitCode: 0, StartedAt: "", FinishedAt: "" } };
+  const exec = new ExecutionLedger(store, { task, commit: measured, startedAt });
+  const participant = { event: "participant", role: "application", app, case: profile.key };
+  exec.append({ event: "command", operation: "build", role: "artifact", app, case: null, code: 0, id: imageId, at: startedAt });
+  exec.append({ event: "created", kind: "image", id: imageId, owned: true, at: startedAt });
+  exec.append({ ...participant, phase: "created", at: startedAt, snapshot: participantSnapshot(docker, image) });
+  exec.append({ event: "command", operation: "start", role: "application", app, case: profile.key, code: 0, id: cid, at: startedAt });
+  Object.assign(docker.State, { Status: "running", Running: true, Pid: 123, StartedAt: stamp });
+  const running = participantSnapshot(docker, image), end = Date.now();
+  exec.append({ ...participant, phase: "running", at: startedAt, snapshot: running });
+  exec.append({ event: "browser-window", app, case: profile.key, startedAt: observation.caseStartedAt, endedAt: observation.caseEndedAt, at: observation.caseEndedAt });
+  exec.append({ ...participant, phase: "terminal", at: end, snapshot: running });
+  for (const [kind, id] of [["container", cid], ["image", imageId]]) exec.append({ event: "remove", kind, id, code: 0, at: end });
+  for (const kind of ["container", "network", "image", "volume"]) for (const scope of ["all", "owned"])
+    exec.append({ event: "inventory", kind, scope, code: 0, ids: [], at: end });
+  native.execution = exec.finish({ endedAt: end });
+  summary.finishedAt = new Date(end).toISOString();
+  const index = plan.cases.indexOf(profile);
+  const check = async (change) => {
+    const raw = structuredClone(cell), saved = structuredClone(summary);
+    change?.(raw.evidence);
+    saved.cells[app][index] = raw;
+    const exported = exportBrowserCaptures(saved, records);
+    const folder = mkdtempSync(join(base, "variant-"));
+    try {
+      const variant = new EvidenceStore(folder);
+      for (const ref of store.files.values()) copyFileSync(join(base, ref.path), join(folder, ref.path));
+      Object.assign(variant, { records: { ...store.records }, files: new Map(store.files), structured: new Set(store.structured), total: store.total });
+      saved.cells[app][index] = retainCell(variant, app, index, raw);
+      saved.schema = recordSchema;
+      saved.native.manifest = variant.seal();
+      mkdirSync(join(folder, "captures"));
+      for (const [candidate, capture] of Object.entries(exported.captures)) pretty(join(folder, "captures", `${candidate}.json`), capture);
+      pretty(join(folder, "captures", "manifest.json"), exported.manifest);
+      saved.strictCaptureExport = { manifest: "captures/manifest.json",
+        functionalPassed: Object.values(exported.manifest.reports).every((r) => r.validation.functionalPassed), readyForLoad: false };
+      pretty(join(folder, "summary.json"), saved); writeFileSync(join(folder, "marketplace.json"), JSON.stringify(records));
+      writeFileSync(join(folder, `build-${app}.log`), "Synthetic execution receipt; no image was built by this test.\n");
+      return await validateSaved({ folder, round: "w1", commit: measured });
+    } finally { assert.equal(dirname(resolve(folder)), resolve(base)); rmSync(folder, { recursive: true, force: true }); }
+  };
+  return { check, selected: (r) => r.cells.find((c) => c.app === app && c.case === profile.key), cell, profile };
+}
+
+async function sealedLandingFailure(t, { failure, complete = true, ...fixtureOptions }) {
+  const { check, selected, profile } = await sealedDocumentFixture(t, fixtureOptions);
+  const result = await check();
+  const actual = selected(result);
+  assert.equal(actual?.disposition, complete ? "observed-target-failure" : "proof-missing",
+    JSON.stringify({ invalid: result.invalid, blocked: result.blocked, cell: actual }));
+  assert.equal(actual.qualificationPassed, false);
+  assert.deepEqual(actual.derived.semanticFailures, complete ? [failure] : []);
+  if (!complete) assert.ok(actual.blocked.includes(failure));
+  assert.equal(result.selectedComplete, complete);
+  assert.equal(result.qualificationPassed, false);
+  return { check, selected, profile };
+}
+
+test("sealed Chromium TanStack capture requires the exact document registration proof", { timeout: 600000 }, async (t) => {
+  const { check, selected, cell, profile } = await sealedDocumentFixture(t, { app: "tanstack-start", retirement: "proved" });
+  const e = cell.evidence;
+  assert.equal(cell.outcome, "captured", [...e.failures, ...e.gaps].join("; "));
+  assert.equal(e.architecture, "tanstack-start");
+  assert.deepEqual(e.jsDocumentNavigationProof.replacementDocumentResources, profile.steps.map((step) => step.id));
+  assert.deepEqual(e.steps[0].resources.unattributedDetails.map((d) => d.documentTarget[2]).sort(), ["document", "window"]);
+  assert.equal(e.platformLifecycle.events.filter((event) => event.event === "Network.requestWillBeSent"
+    && event.type === "Document" && event.path === "/" && event.replacementHome === true).length, 1);
+  assert.ok(e.nativeCleanup.requests.every((r) => r.resource !== "script"), "Home must be script-free");
+  const wrongOrigin = structuredClone(e);
+  const originReads = wrongOrigin.platformLifecycle.events.filter((event) => event.marketplaceLoopbackPort);
+  assert.ok(originReads.length > 0);
+  for (const event of originReads) event.marketplaceLoopbackPort = event.marketplaceLoopbackPort === 1 ? 2 : 1;
+  assert.equal(replayJSReplacement(wrongOrigin, profile, settings).reason, "Exact Marketplace cleanup landing not observed");
+  const result = await check();
+  assert.deepEqual(result.invalid, []);
+  assert.equal(result.selectedComplete, true, JSON.stringify({ blocked: result.blocked, cell: selected(result) }));
+  assert.equal(selected(result).disposition, "qualified");
+  assert.equal(result.qualificationPassed, false, "A single sealed cell cannot qualify the matrix");
+  const changed = await check((raw) => { raw.steps[0].resources.unattributedDetails[0].documentTarget[0] += 1000; });
+  assert.match(changed.invalid.join("; "), /stored JS document replacement proof differs/i);
+  assert.equal(changed.selectedComplete, false);
+  assert.equal(changed.qualificationPassed, false);
+});
+
+test("sealed Chromium retired Corten Home cancellation completes only through exact context close", { timeout: 600000 }, async (t) => {
+  const { check, selected } = await sealedLandingFailure(t, {
+    app: "corten", scenario: { runtimeLanding: "abort" }, retirement: "proved", failure: oldHomeCancellation,
+  });
+  for (const change of [
+    (e) => { delete e.harnessClosedErrors; },
+    (e) => { e.harnessClosedErrors.runtime = 1; },
+    (e) => {
+      const events = e.harnessClosedLifecycle.events, target = e.platformLifecycle.target;
+      assert.ok(events.slice(e.platformLifecycle.events.length).some((r) => r.event === "Target.targetDestroyed" && r.target === target.target));
+      events.push({ event: "Target.targetInfoChanged", receivedAt: events.at(-1).receivedAt, target: target.target, context: target.context, type: "page" });
+    },
+    (e) => {
+      e.nativeCleanup.after.unsupported.push("Unknown independent resource");
+      e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+    },
+  ]) {
+    const refused = await check(change);
+    assert.equal(refused.selectedComplete, false);
+    assert.equal(selected(refused)?.disposition, "proof-missing");
+    assert.equal(selected(refused)?.qualificationPassed, false);
+  }
+});
+
+test("sealed Chromium late Home cannot reuse an independent readback observer", { timeout: 600000 }, async (t) => {
+  const { check, selected } = await sealedLandingFailure(t, {
+    app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
+  });
+  const refused = await check((e) => {
+    assert.ok(e.storeBefore.observer && e.storeBefore.observer !== e.nativeCleanup.after.observer);
+    e.nativeCleanup.after.observer = e.storeBefore.observer;
+    e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+  });
+  assert.equal(refused.selectedComplete, false);
+  assert.equal(selected(refused)?.disposition, "proof-missing");
+  assert.equal(selected(refused)?.qualificationPassed, false);
+});
+
+test("sealed Chromium late Home is a complete selected failure only with the exact tail", { timeout: 1200000 }, async (t) => {
+  const { check, selected, profile } = await sealedLandingFailure(t, {
+    app: "react-router", scenario: { lateLanding: true, afterCutoff: "crossing" }, retirement: "unknown", failure: lateHomeFailure,
+  });
+  for (const [name, change, invalid = []] of [
+    ["unobserved child execution context", (e) => {
+      const contexts = e.lateHomeTail.census.observedContexts;
+      const context = 1 + Math.max(...contexts.map((r) => r.context));
+      contexts.push({ context, uniqueId: "unobserved-child-context", frame: "unobserved-child-frame", default: true });
+    }],
+    ["post-seal frame swap", (e) => { lateHomeTeardownDetach(e, "swap"); }],
+    ["unmarked", (e) => { delete e.lateHomeTail; }],
+    ["wrong target census", (e) => { e.lateHomeTail.census.targets.find((r) => r.target === e.platformLifecycle.target.target).context = "unrelated"; }],
+    ["missing census", (e) => { delete e.lateHomeTail.census; }],
+    ["drifting native clock", (e) => { e.lateHomeTail.clock.at += 1; }],
+    ["missing native body", (e) => {
+      const body = e.harnessClosedLifecycle.events.findIndex((r, i) => i >= e.platformLifecycle.events.length && r.event === "native-response-body");
+      assert.ok(body >= 0);
+      e.harnessClosedLifecycle.events.splice(body, 1); e.lateHomeTail.eventCount--;
+    }],
+    ["first live landing ownership unknown", (e) => {
+      e.nativeCleanup.after.unsupported.push("Unknown independent resource");
+      e.cleanup.nativePageScope = structuredClone(e.nativeCleanup);
+    }],
+    ["original terminal ownership unknown", (e) => { e.nativeCleanup.terminalResources.unattributed.listeners++; }],
+    ["changed earlier registration", (e) => { e.steps[0].resources.unattributedDetails[0].documentTarget[0] += 1000; }],
+    ["missing native Home dispatch marker", (e) => {
+      const marked = (event) => event.event === "Network.requestWillBeSent" && event.type === "Document"
+        && event.path === "/" && event.replacementHome === true;
+      const dispatch = e.platformLifecycle.events.find(marked);
+      const closed = e.harnessClosedLifecycle.events.find(marked);
+      assert.ok(dispatch && closed && dispatch.request === closed.request);
+      delete dispatch.replacementHome;
+      delete closed.replacementHome;
+      const tail = replayLateHomeTail(e, settings.maxCleanupMs);
+      assert.ok(tail.network, tail.reason);
+      assert.equal(replayJSReplacement(e, profile, settings, { lateHome: tail }).reason, "Exact Marketplace cleanup landing not observed");
+    }, ["Stored retirement proofs differ from native receipts"]],
+  ]) await t.test(name, async () => {
+    const refused = await check(change);
+    assert.deepEqual(refused.invalid, invalid, refused.invalid.join("; "));
+    assert.equal(refused.selectedComplete, false);
+    assert.equal(refused.qualificationPassed, false);
+    if (invalid.length) assert.equal(refused.status, "invalid");
+    else {
+      assert.equal(selected(refused)?.disposition, "proof-missing");
+      assert.equal(selected(refused)?.qualificationPassed, false);
+    }
+  });
 });
 
 function failedRaw(summary, profile = plan.cases.find((p) => p.source === "api"), app = "nuxt") {
@@ -907,6 +2231,27 @@ test("path traversal, network/device/ADS paths and linked evidence cannot be rea
   symlinkSync(join(f.folder, "captures"), alias, process.platform === "win32" ? "junction" : "dir");
   assert.equal(f.check().outcome, "invalid", "junction/reparse subtree forbidden");
   assert.equal(validateSaved({ folder: alias, round: "w1", commit }).outcome, "invalid", "linked root forbidden"); unlinkSync(alias);
+  const nested = join(f.folder, "captures", "nested-link");
+  symlinkSync(dirname(f.folder), nested, process.platform === "win32" ? "junction" : "dir");
+  try {
+    const result = f.check();
+    assert.equal(result.outcome, "invalid", "linked descendant cannot be enumerated");
+    if (process.platform === "win32") assert.deepEqual(result.invalid, ["Reparse evidence path forbidden"]);
+  }
+  finally { unlinkSync(nested); }
+  if (process.platform === "win32") await t.test("Windows attribute scan refuses a file reparse point", (t) => {
+    const fileLink = join(f.folder, "captures", "linked-file.json");
+    try { symlinkSync(target, fileLink, "file"); }
+    catch (error) {
+      if (["EPERM", "EACCES"].includes(error.code)) return t.skip("Windows file symlinks need Developer Mode or elevated permission");
+      throw error;
+    }
+    try {
+      const result = f.check();
+      assert.equal(result.outcome, "invalid");
+      assert.deepEqual(result.invalid, ["Reparse evidence path forbidden"]);
+    } finally { unlinkSync(fileLink); }
+  });
   const rootLink = f.folder + "-link";
   symlinkSync(dirname(f.folder), rootLink, process.platform === "win32" ? "junction" : "dir");
   try { assert.equal(validateSaved({ folder: join(rootLink, basename(f.folder)), round: "w1", commit }).outcome, "invalid", "linked ancestor of an otherwise valid full inventory forbidden"); }

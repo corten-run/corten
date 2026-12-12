@@ -1,0 +1,1 @@
+- Editing only the isolated host durability test no longer queues Catalog or JSON parity. Benchmark Evidence and the native Linux kernel check still run it ([#2804 Keep the isolated host durability test out of Catalog and JSON parity](https://github.com/corten-run/corten/issues/2804)).

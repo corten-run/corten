@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { physical, durable } from "../workloads/isolated/evidence.mjs";
+import { physical, durable } from "../workloads/evidence-files.mjs";
 import { writeJSON, readJSON, encodeMetadata, maxPackedPageBytes } from "./json-records.mjs";
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");

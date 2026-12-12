@@ -1,6 +1,10 @@
 //! The request signal against a real server: a client that leaves, a handler past its deadline,
 //! and a request that is answered.
-use std::{io::Write, time::Duration};
+use std::{
+    io::Write,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use corten::{
     extract::State,
@@ -8,10 +12,14 @@ use corten::{
     Abort, App, Router, Signal,
 };
 use http_body_util::BodyExt;
-use tokio::sync::mpsc;
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{mpsc, Notify},
+};
 use tower::ServiceExt;
 
 type Tx = mpsc::UnboundedSender<Abort>;
+type TestState = (Tx, Arc<Notify>);
 
 /// Reports how the request's signal ended, from a task that outlives the handler.
 fn report(signal: Signal, tx: Tx) {
@@ -22,10 +30,10 @@ fn report(signal: Signal, tx: Tx) {
 
 fn app(deadline: Duration) -> (Router, mpsc::UnboundedReceiver<Abort>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    (App::new(url::router(tx)).deadline(deadline).router(), rx)
+    (App::new(url::router((tx, Arc::default()))).deadline(deadline).router(), rx)
 }
 
-#[corten::routes(state = Tx)]
+#[corten::routes(state = TestState)]
 mod url {
     #[route("/slow", get = slow)]
     pub struct Slow;
@@ -37,18 +45,19 @@ mod url {
     pub struct Unstaged;
 }
 
-async fn slow(signal: Signal, State(tx): State<Tx>) -> &'static str {
+async fn slow(signal: Signal, State((tx, started)): State<TestState>) -> &'static str {
     report(signal, tx);
+    started.notify_one();
     std::future::pending::<&str>().await
 }
 
-async fn quick(req: corten::Req, State(tx): State<Tx>) -> &'static str {
+async fn quick(req: corten::Req, State((tx, _)): State<TestState>) -> &'static str {
     report(req.signal().clone(), tx);
     "done"
 }
 
 /// An unstaged route takes the module's state too.
-async fn unstaged(State(tx): State<Tx>) -> &'static str {
+async fn unstaged(State((tx, _)): State<TestState>) -> &'static str {
     if tx.is_closed() {
         "closed"
     } else {
@@ -68,22 +77,49 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Abort>) -> Abort {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("the signal never aborted").unwrap()
 }
 
+/// hyper aborts on a clean FIN. Corten's own connection treats a FIN as a possible half-close,
+/// and a reset aborts promptly. On Linux over TCP it tells a closed socket from a half-close by
+/// the reset its interim `100` draws, so a clean close aborts promptly too; elsewhere a quiet
+/// handler is aborted only after the send timeout (`docs/design.md#own-http1-fin-probe`).
 #[tokio::test]
 async fn a_client_that_closes_the_connection_aborts_the_request() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(corten::serve_on(vec![listener], App::new(url::router(tx)).deadline(Duration::from_secs(60))));
-    let started = std::time::Instant::now();
-    tokio::task::spawn_blocking(move || {
-        let mut socket = std::net::TcpStream::connect(addr).unwrap();
-        socket.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-    })
-    .await
-    .unwrap();
-    assert_eq!(next(&mut rx).await, Abort::Disconnected);
-    println!("HTTP/1.1 disconnect seen {:?} after connecting (100 ms of that before closing)", started.elapsed());
+    const SEND_TIMEOUT: Duration = Duration::from_millis(250);
+    const ABORT_LIMIT: Duration = Duration::from_secs(2);
+    for reset in [false, true] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let started = Arc::new(Notify::new());
+        let app = App::new(url::router((tx, started.clone()))).deadline(Duration::from_secs(60));
+        let app = if !reset { app.send_timeout(SEND_TIMEOUT) } else { app };
+        let server = tokio::spawn(corten::serve_on(vec![listener], app));
+        {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket.write_all(b"GET /slow HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), started.notified()).await.expect("the handler never started");
+            let close = if reset {
+                socket2::SockRef::from(&socket).set_linger(Some(Duration::ZERO)).unwrap();
+                "reset"
+            } else {
+                "clean close"
+            };
+            let closed = Instant::now();
+            drop(socket);
+            assert_eq!(next(&mut rx).await, Abort::Disconnected, "{close}");
+            let elapsed = closed.elapsed();
+            println!("HTTP/1.1 disconnect seen {elapsed:?} after {close}");
+            if !reset && cfg!(target_os = "linux") {
+                assert!(
+                    elapsed < SEND_TIMEOUT,
+                    "clean close aborted in {elapsed:?}, not before the {SEND_TIMEOUT:?} send timeout"
+                );
+            } else if !reset {
+                assert!(elapsed >= SEND_TIMEOUT, "clean close aborted in {elapsed:?}, before {SEND_TIMEOUT:?}");
+            }
+            assert!(elapsed < ABORT_LIMIT, "{close} took {elapsed:?} to abort, expected under {ABORT_LIMIT:?}");
+        }
+        server.abort();
+    }
 }
 
 /// The same, with the router served another way: hyper's own connection loop around
