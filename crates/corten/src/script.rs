@@ -2535,6 +2535,9 @@ pub fn refs<T: __private::Refs>() -> T {
 /// take one as a prop with the type [`Handler`].
 pub trait Bind {
     #[doc(hidden)]
+    fn __roots() -> impl crate::view::__private::Roots where Self: Sized {}
+
+    #[doc(hidden)]
     fn write_bind(&self, out: &mut String);
     /// False for a handler that is not there (`None`): its `on:` is left out, and a component
     /// can leave out what only the handler reads.
@@ -2547,7 +2550,13 @@ pub trait Bind {
 /// set by the parent with `<Confirm on:confirm={js::submit(form)} />`.
 pub type Handler<'a> = &'a dyn Bind;
 
-impl<T: Bind + ?Sized> Bind for &T {
+impl<T: Bind> Bind for &T {
+    fn __roots() -> impl crate::view::__private::Roots { T::__roots() }
+    fn write_bind(&self, out: &mut String) { (**self).write_bind(out) }
+    fn present(&self) -> bool { (**self).present() }
+}
+
+impl Bind for Handler<'_> {
     fn write_bind(&self, out: &mut String) {
         (**self).write_bind(out)
     }
@@ -2557,6 +2566,7 @@ impl<T: Bind + ?Sized> Bind for &T {
 }
 
 impl<T: Bind> Bind for Option<T> {
+    fn __roots() -> impl crate::view::__private::Roots { T::__roots() }
     fn write_bind(&self, out: &mut String) {
         if let Some(bind) = self {
             bind.write_bind(out)
@@ -2576,6 +2586,9 @@ impl<T: Bind> Bind for Option<T> {
     note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type"
 )]
 pub trait Arg<P> {
+    #[doc(hidden)]
+    fn __scope() -> impl crate::view::__private::Roots where Self: Sized {}
+
     #[doc(hidden)]
     fn write_arg(&self, ctx: &__private::Ctx, out: &mut String);
 }
@@ -3289,6 +3302,13 @@ pub(crate) fn collect<T>(render: impl FnOnce() -> T) -> (T, Vec<&'static str>) {
 #[doc(hidden)]
 pub mod __private {
     use super::*;
+    use crate::view::__private as roots;
+
+    #[inline(always)]
+    pub fn binding<B: Bind>(value: &B) -> impl roots::Roots {
+        let _ = value;
+        roots::of(B::__roots)
+    }
 
     /// A form on the page has an `on:corten:progress` handler, so the page loads the upload module.
     #[inline]
@@ -3309,6 +3329,7 @@ pub mod __private {
 
     /// An argument, written with the parameter type it was checked against.
     pub trait WriteArg {
+        fn scope() -> impl roots::Roots;
         fn write_arg(&self, ctx: &Ctx, out: &mut String);
     }
 
@@ -3323,6 +3344,7 @@ pub mod __private {
     }
 
     impl<A: Arg<P>, P> WriteArg for Typed<A, P> {
+        fn scope() -> impl roots::Roots { A::__scope() }
         #[inline]
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             self.0.write_arg(ctx, out)
@@ -3341,6 +3363,8 @@ pub mod __private {
     /// depth (which the compiler's recursion limit bounds) grows with the logarithm of the count,
     /// and a call of twelve or fewer is the tuple it always was. A half is never empty.
     pub trait Args {
+        fn scope() -> impl roots::Roots;
+
         /// The arguments, comma-separated.
         fn write_args(&self, ctx: &Ctx, out: &mut String);
 
@@ -3356,6 +3380,7 @@ pub mod __private {
     pub struct Both<L, R>(pub L, pub R);
 
     impl<L: Args, R: Args> Args for Both<L, R> {
+        fn scope() -> impl roots::Roots { (L::scope(), R::scope()) }
         #[inline]
         fn write_args(&self, ctx: &Ctx, out: &mut String) {
             self.0.write_args(ctx, out);
@@ -3364,8 +3389,11 @@ pub mod __private {
     }
 
     macro_rules! args {
+        (@scope) => { () };
+        (@scope $head:ident $($tail:ident)*) => { ($head::scope(), args!(@scope $($tail)*)) };
         ($(($($name:ident),*)),*) => {$(
             impl<$($name: WriteArg),*> Args for ($($name,)*) {
+                fn scope() -> impl roots::Roots { args!(@scope $($name)*) }
                 #[allow(non_snake_case, unused_variables, unused_assignments, unused_mut)]
                 fn write_args(&self, ctx: &Ctx, out: &mut String) {
                     let ($($name,)*) = self;
@@ -3410,7 +3438,8 @@ pub mod __private {
     }
 
     /// A call of one handler: `module.name(args)`.
-    pub struct Call<A> {
+    pub struct Call<A, H> {
+        proof: roots::Fact<H>,
         module: &'static str,
         name: &'static str,
         home: Option<&'static str>,
@@ -3424,7 +3453,7 @@ pub mod __private {
         args: A,
     }
 
-    impl<A> Call<A> {
+    impl<A, H> Call<A, H> {
         #[inline]
         pub fn new(
             module: &'static str,
@@ -3435,7 +3464,7 @@ pub mod __private {
             owner: Option<&'static Component>,
             args: A,
         ) -> Self {
-            Call { module, name, home, declared_home, keeps, owner, args }
+            Call { proof: PhantomData, module, name, home, declared_home, keeps, owner, args }
         }
     }
 
@@ -3446,7 +3475,9 @@ pub mod __private {
         SCOPE.with(Cell::get)
     }
 
-    impl<A: Args> Bind for Call<A> {
+    impl<A: Args, H: roots::Roots> Bind for Call<A, H> {
+        fn __roots() -> impl roots::Roots { roots::call::<_, H>(A::scope) }
+
         fn write_bind(&self, out: &mut String) {
             uses(self.module);
             #[cfg(debug_assertions)]
@@ -3808,6 +3839,7 @@ pub mod __private {
         }
     }
     impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
+        fn __scope() -> impl roots::Roots { roots::Local }
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
