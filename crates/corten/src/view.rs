@@ -2942,24 +2942,23 @@ pub mod __private {
     pub struct Wrap<'a, T: ?Sized>(pub &'a T);
 
     pub trait ViaRender {
-        fn __render(&self, out: &mut String) -> impl Roots;
+        fn __render(&self, out: &mut String);
     }
 
-    impl<T: Render> ViaRender for Wrap<'_, T> {
+    impl<T: Render + ?Sized> ViaRender for Wrap<'_, T> {
         #[inline]
-        fn __render(&self, out: &mut String) -> impl Roots {
+        fn __render(&self, out: &mut String) {
             self.0.__render_into(out, None);
-            of(T::__roots)
         }
     }
 
     pub trait ViaDisplay {
-        fn __render(&self, out: &mut String) -> impl Roots;
+        fn __render(&self, out: &mut String);
     }
 
     impl<T: Display + ?Sized> ViaDisplay for &Wrap<'_, T> {
         #[inline]
-        fn __render(&self, out: &mut String) -> impl Roots {
+        fn __render(&self, out: &mut String) {
             escape_display(self.0, out)
         }
     }

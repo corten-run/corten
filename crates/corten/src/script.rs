@@ -3305,8 +3305,7 @@ pub mod __private {
     use crate::view::__private as roots;
 
     #[inline(always)]
-    pub fn binding<B: Bind>(value: &B) -> impl roots::Roots {
-        let _ = value;
+    pub fn binding<B: Bind>(_: &B) -> impl roots::Roots + use<B> {
         roots::of(B::__roots)
     }
 

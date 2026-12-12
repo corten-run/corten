@@ -64,11 +64,15 @@ pub fn call<A: Roots, H: Roots>(_: fn() -> A) -> impl Roots {
 
 pub fn note<T: Roots>(_: &Fact<T>, _: T) {}
 
-#[inline]
-pub fn child<V: Render>(value: &V, out: &mut String) -> impl Roots {
-    value.__render_into(out, None);
-    of(V::__roots)
+pub struct Type<T: ?Sized>(PhantomData<fn(&T)>);
+pub fn ty<T: ?Sized>(_: &T) -> Type<T> { Type(PhantomData) }
+
+pub trait ChildDemand { fn __demand(self) -> impl Roots; }
+impl<T: Render> ChildDemand for Type<T> {
+    fn __demand(self) -> impl Roots { T::__roots() }
 }
+pub trait TextDemand { fn __demand(&self); }
+impl<T: ?Sized> TextDemand for Type<T> { fn __demand(&self) {} }
 
 pub struct Shape<P, D, const ONE: bool>(pub P, pub D);
 impl<P: PatchShape, D, const ONE: bool> PatchShape for Shape<P, D, ONE> {
@@ -106,7 +110,7 @@ impl<R: Roots> Roots for PartOf<R> {
     const OWNER: Option<&'static str> = R::OWNER;
 }
 
-pub fn part_of<'a, T: 'a, V: Render>(_: fn(&'a T) -> V) -> impl Roots {
+pub fn part_of<'a, T: 'a, V: Render>(_: fn(&'a T) -> V) -> impl Roots + use<T, V> {
     fn part<R: Roots>(_: fn() -> R) -> impl Roots {
         PartOf::<R>(PhantomData)
     }

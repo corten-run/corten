@@ -246,7 +246,7 @@ fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenS
         &format!(
             "{{
             #[allow(unused_imports)]
-            use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
+            use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _, ChildDemand as _, TextDemand as _{traits}}};
             __A0
         }}"
         ),
@@ -2788,9 +2788,10 @@ impl Gen {
                         "let __A1 = {
                             let __corten_part = &(__A0);
                             __A2
+                            (&::corten::view::__private::Wrap(__corten_part)).__render(__OUT);
                             (&::corten::view::__private::Proof(__corten_part)).__shape()
                         };",
-                        &[expr.clone(), name.clone(), self.record(q("(&::corten::view::__private::Wrap(__corten_part)).__render(__OUT)", &[]))],
+                        &[expr.clone(), name.clone(), self.record(q("::corten::view::__private::ty(__corten_part).__demand()", &[]))],
                     ));
                     shapes.push(name);
                 }
@@ -2801,9 +2802,10 @@ impl Gen {
                         "let __A1 = {
                             let __corten_part = __A0;
                             __A2
+                            ::corten::view::Render::__render_into(&__corten_part, __OUT, ::core::option::Option::None);
                             (&::corten::view::__private::Proof(&__corten_part)).__shape()
                         };",
-                        &[built, name.clone(), self.record(q("::corten::view::__private::child(&__corten_part, __OUT)", &[]))],
+                        &[built, name.clone(), self.record(q("::corten::view::__private::ty(&__corten_part).__demand()", &[]))],
                     ));
                     shapes.push(name);
                 }
@@ -3120,7 +3122,8 @@ impl Gen {
             Node::Text(text) => self.text.push_str(&escape(text)),
             Node::Markup(markup) => self.text.push_str(markup),
             Node::Expr(expr) => {
-                self.code(self.record(q("(&::corten::view::__private::Wrap(&(__A0))).__render(__OUT)", std::slice::from_ref(expr))))
+                let record = self.record(q("::corten::view::__private::ty(__value).__demand()", &[]));
+                self.code(q("{ let __value = &(__A0); __A1 (&::corten::view::__private::Wrap(__value)).__render(__OUT); }", &[expr.clone(), record]))
             }
             Node::Let(tokens) => self.code(tokens.clone()),
             Node::Element { name, attrs, children } => {
@@ -3172,7 +3175,8 @@ impl Gen {
             }
             Node::Component { path, props, children } => {
                 let built = self.component(path, props, children, false);
-                self.code(self.record(q("::corten::view::__private::child(&__A0, __OUT)", &[built])));
+                let record = self.record(q("::corten::view::__private::ty(&__value).__demand()", &[]));
+                self.code(q("{ let __value = __A0; __A1 ::corten::view::Render::__render_into(&__value, __OUT, ::core::option::Option::None); }", &[built, record]));
             }
             Node::Block { head, bodies, arms } => {
                 if *arms {
