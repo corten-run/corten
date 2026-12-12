@@ -733,6 +733,9 @@ files read earlier runs' kept files under the tags `evidence/placement-sizing-19
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
 `git fetch` that brings them ([`tags.mjs`](tags.mjs)).
 
+`trend.test.mjs` keeps a full-size mock schedule for the end-to-end run. The malformed-report
+and single-record refusal cases use smaller valid schedules, with the same saved-evidence readers.
+
 `answers.test.mjs` runs `answers.mjs` on servers of its own. Its declarative batch tests
 hold all replies until a single connection has sent all requests. The Linux comparisons check
 that a reversed pair or changed final reply fails, including status, body and mask range.
