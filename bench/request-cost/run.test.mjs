@@ -522,6 +522,35 @@ test("manual counters continue after turnover failures and report them after the
   }
 });
 
+test("separate byte windows read the probe's counter file; their failure leaves gated output and status alone", { skip }, async t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  const base = stand.probe, head = join(stand.directory, "head");
+  writeFileSync(head, readFileSync(base, "utf8") + "# distinct build\n", { mode: 0o755 });
+  for (const probe of [base, head]) writeFileSync(`${probe}.own-http1`, "with\n");
+  const port = String(await free());
+  const report = (/** @type {Record<string, string>} */ env) => spawnSync(process.execPath,
+    [join(kit, "bytes.mjs"), base, head, "3", port], { env: { ...stand.env, ...env }, encoding: "utf8" });
+  const positive = report({});
+  assert.equal(positive.status, 0, positive.stderr);
+  for (const name of ["get", "post"]) assert.ok(positive.stdout.includes(`| \`${name}\` | 96 | 96 | 0 |`), positive.stdout);
+  const fault = { STAND_IN_REFUSE_BYTE_PROBE: "1", PROBE_REQUESTED_BYTES: "must-not-be-inherited" };
+  const failed = report(fault);
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.equal(failed.stdout.match(/no comparable figures/g)?.length, 2);
+  // A stand-in that refuses whenever the hook is requested must still produce the exact
+  // ordinary JSON, or the original gated refusal when its allocation profile is bad.
+  for (const bad of [false, true]) {
+    const options = ["--allocations", "--json", "--cases", "get"];
+    const env = bad ? { STAND_IN_FEWER_MALLOCS: "1" } : {};
+    const plain = await running("count.mjs", options, env);
+    const checked = await running("count.mjs", options, { ...env, ...fault });
+    assert.equal(plain.status, bad ? 1 : 0, plain.stderr);
+    assert.deepEqual([checked.status, checked.stdout, checked.stderr], [plain.status, plain.stdout, plain.stderr]);
+    if (!bad) assert.ok(!Object.hasOwn(JSON.parse(checked.stdout), "requestedBytes"));
+  }
+});
+
 test("turnover figures include the other threads' instructions, allocations and frees", { skip }, async () => {
   const asked = { STAND_IN_THIRD: "50000" };
   const run = await running("count.mjs", ["--cases", "close", "--json", "--reps", "1"], asked);
@@ -535,7 +564,6 @@ test("turnover figures include the other threads' instructions, allocations and 
   assert.equal(calls.status, 0, calls.stderr);
   assert.deepEqual(JSON.parse(calls.stdout), {
     kind: "allocations", case: "close", depth: 1, requests: 1000, connection: "historical", allocations: 17_000, frees: 1000,
-    requestedBytes: [null, null, null, null],
     calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 1000, frees: 1000 },
     watchFrees: { warm: 240, counted: 1000 },
     watchProfiles: {

@@ -59,7 +59,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { allocatorTotals, isAllocatorCalls, nonRequestCalls, requestedPerRequest, watchSweep } from "./allocations.mjs";
+import { allocatorTotals, isAllocatorCalls, nonRequestCalls, watchSweep } from "./allocations.mjs";
 import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, idleRise, median, sent } from "./figures.mjs";
 import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
@@ -692,15 +692,6 @@ export function compare(base, head, { description = "", names = { base: "base", 
     return { name, state: none.length > 0 ? "none" : found.base.bytes.equals(found.head.bytes) ? "same" : "differ" };
   });
   const differ = answers.filter(({ state }) => state === "differ").map(({ name }) => code(name));
-  const byteRows = answers.map(({ name, state }) => {
-    const all = Boolean(cases[name]?.turnover || name.startsWith("static-"));
-    const values = observed.map(side => builds[side]?.answers.get(name)?.why === null
-      ? requestedPerRequest(builds[side]?.figures.get(`allocations-${name}.json`)?.figure, all) : "no verified answer");
-    const [b, h] = values;
-    const delta = typeof b !== "number" || typeof h !== "number" ? "no comparable figures"
-      : state !== "same" ? "answers differ" : signed(h - b);
-    return [labelFor(name), ...values.map(v => typeof v === "number" ? whole(v) : `refused: ${v}`), ...(single ? [] : [delta])];
-  });
   const unread = answers.filter(({ state }) => state === "none").map(({ name }) => code(name));
   const compared = answers.filter(({ state }) => state !== "uncompared");
   const units = native ? `${compared.length} slots (${new Set(compared.map(({ name }) => cases[name])).size} distinct configurations)` : `${compared.length} cases`;
@@ -788,8 +779,6 @@ export function compare(base, head, { description = "", names = { base: "base", 
     "Each run, with what decides it (as `idle.mjs` prints a run on a host, and in its place in a description):",
     ["```text", ...records, "```"].join("\n"),
     ...(refusals.length > 0 ? ["### Runs that gave no figure", refusals.join("\n")] : []),
-    "### Requested bytes per request or connection (report only)",
-    table(single ? ["Case", "Observed bytes"] : ["Case", "Base bytes", "Head bytes", "Difference"], byteRows),
   ].join("\n\n");
   return { markdown: `${markdown}\n`, status, holds };
 }

@@ -1,4 +1,4 @@
-//! Requested sizes, not jemalloc's rounded sizes. Only allocation windows install the observer.
+//! Requested sizes, not jemalloc's rounded sizes. Only the separate byte diagnostic installs the observer.
 use std::cell::Cell;
 use std::ffi::{CStr, OsString, c_int, c_void};
 use std::fs::OpenOptions;

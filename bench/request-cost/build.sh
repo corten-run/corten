@@ -12,6 +12,7 @@
 # writes links it (pkg-config and libzstd-dev). A build that fails leaves no bin/<commit>.
 set -eu
 export LC_ALL=C
+unset PROBE_REQUESTED_BYTES
 
 usage() { echo "usage: sh build.sh <commit> <directory> [--strict-pipelining]" >&2; exit 2; }
 features=own-http1

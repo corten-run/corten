@@ -85,6 +85,8 @@ function serve() {
   const trace = process.env.STAND_IN_MISSING_RESET && options.find((arg) => arg.startsWith("--log-file="))?.slice("--log-file=".length);
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
+  const byteFile = process.env.PROBE_REQUESTED_BYTES;
+  if (byteFile && process.env.STAND_IN_REFUSE_BYTE_PROBE) process.exit(1);
   const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
@@ -229,6 +231,7 @@ function serve() {
         if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
+        if (byteFile) writeFileSync(byteFile, Buffer.from(BigUint64Array.of(BigInt(16 * requests), BigInt(96 * requests), 0n, 0n, 0n).buffer));
         lastAnswer = answered;
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");

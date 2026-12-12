@@ -787,20 +787,26 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
 
-**Requested bytes (report only).** The allocation run also counts the sizes passed to
-jemalloc, before size-class rounding. A calloc contributes count times size; a realloc,
+**Requested bytes (report only).** A separate job after the verdict counts the sizes passed
+to jemalloc for the depth-one kept `get` and `post` cases. A calloc contributes count times size; a realloc,
 including one that stays in place, contributes the full new size. Frees subtract nothing.
-This is neither retained memory nor RSS. The denominator is the allocation row's requests
-(connections for the multi-request cases). The thread scope and turnover pacing are unchanged.
+This is neither rounded allocation size, retained memory nor RSS. The denominator is 1,000
+requests after 240 warm-up requests on the same connection; only the serving thread is counted.
 
-Only allocation runs install the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
-The client reads cumulative call and byte counters on either side of each of the two existing
+Only this diagnostic installs the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
+The client reads cumulative call and byte counters on either side of each of its two
 Callgrind dumps. A figure requires stable counters across each dump, agreement with the
-profile's allocation call total in each included thread group, and whole calls and bytes per
-request. There is no depth-16 byte estimate from a depth-one window. A different hook ABI,
-missing or inconsistent counters, or an unverified answer gives
-a refusal, not zero. Differences compare only matching answers; identical-probe collection
-shows one observation. Neither a byte change nor a refusal changes the verdict.
+same window's allocation call total, and whole calls and bytes per request. A different hook ABI,
+missing or inconsistent counters, or a failed wire check gives no byte figure, not zero.
+Differences require matching masked answers from the counted windows. Identical probe bytes
+with matching capabilities give one observation, not a comparison.
+
+Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU` on Linux with the kit's usual dependencies and
+GNU timeout. The job summary has its own table. Each distinct build adds just two windows,
+with one attempt per case, 15 seconds each plus one second to kill its process group. That is
+at most 64 seconds of window deadlines for a pair, in a separate four-minute job including
+setup. No gated collector installs the hook, reads this table, waits for it, or spends any of
+its retry or time budget on it.
 
 The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
 not all native kernel entries in each counted window. Do not turn an absent trace into
