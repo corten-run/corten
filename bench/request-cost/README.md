@@ -17,8 +17,8 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
    or before any byte. The same run also reports resident growth; it does not decide the gate.
 
 Nothing here is part of the workspace or of `corten`. The scripts use Node's standard library
-and a POSIX shell. The report-only native syscall diagnostic runs only on Linux and also
-requires Python 3 and strace.
+and a POSIX shell. The Linux allocator byte and native syscall diagnostics both require
+Python 3. The syscall diagnostic also requires strace.
 
 ## Which tool for which number
 
@@ -102,6 +102,13 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
+| `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
+| `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
+| `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
+| `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
+| `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
+| `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
+| `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
@@ -226,6 +233,13 @@ existing cases. It counts `Json<i64>` serialization and both the buffered and si
 constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
+
+The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
+route and never takes the plan. Each of the nine heads adds a capture, a depth-one instruction
+reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
+compression-offer rows are staged controls: the one-byte JSON body is below the compression
+threshold. The offer still reaches negotiation, but none of these rows measures encoding a
+compressed body.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
@@ -802,26 +816,41 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
 
-**Requested bytes (report only).** A separate job after the verdict counts the sizes passed
-to jemalloc for the depth-one kept `get` and `post` cases. A calloc contributes count times size; a realloc,
-including one that stays in place, contributes the full new size. Frees subtract nothing.
-This is neither rounded allocation size, retained memory nor RSS. The denominator is 1,000
-requests after 240 warm-up requests on the same connection; only the serving thread is counted.
+**Allocator bytes (report only).** A separate job after the verdict pairs requested sizes
+with the usable bytes jemalloc actually supplies (its size classes). A calloc requests count
+times size. A realloc contributes the full new requested and usable sizes, even in place.
+Frees subtract nothing. Neither column measures retained memory or RSS.
+
+These eight depth-one cases keep a single connection so the figure excludes connection setup
+and the job needs no turnover pauses. Alongside `get` and `post`, `get-browser` adds browser
+headers, `post-absolute` changes target and origin handling, `get-10-own` explicitly exercises
+Corten's HTTP/1.0 persistence and `json` serializes an answer. These count the serving thread.
+The static file pair, `static-range` (206) and `static-stale-range` (412 refusal), counts all
+threads as in the static allocation rows, checking serving and other calls separately.
 
 Only this diagnostic installs the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
-The client reads cumulative call and byte counters on either side of each of its two
-Callgrind dumps. A figure requires stable counters across each dump, agreement with the
+The hook reads `sallocx(ptr, 0)` on a successful allocation or move and the expansion hook's
+new usable size for an in-place resize. The client reads cumulative calls and both byte sums
+before and after each Callgrind dump. It subtracts the counters at 240 warm-up replies from
+those at 1,240 replies and divides by 1,000. A figure requires stable counters across each dump, agreement with the
 same window's allocation call total, and whole calls and bytes per request. A different hook ABI,
 missing or inconsistent counters, or a failed wire check gives no byte figure, not zero.
-Differences require matching masked answers from the counted windows. Identical probe bytes
+The report accepts only the driver's single JSON line with whole decimal byte counts;
+duplicate fields and numbers that round to integers are invalid. Differences require
+matching masked answers from the counted windows. Identical probe bytes
 with matching capabilities give one observation, not a comparison.
 
-Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU` on Linux with the kit's probe dependencies.
-The job summary has its own table. Each distinct build adds just two windows, with one attempt
-per case. The Node runner starts each window in its own process group and sends that group
-SIGKILL at 15 seconds or on interruption, then waits for the window process to exit. The
-deadline does not use `timeout`. That is at most 60 seconds of window deadlines for a pair,
-in a separate four-minute job including setup. No gated collector installs the hook, reads
+Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU [PORT]` on Linux with Python 3 and the kit's
+probe dependencies. The job summary has its own table. Each distinct build adds eight windows,
+one attempt per case. Node starts each window in its own process group with a Python
+subreaper to stop and reap the driver and orphaned helpers. Before each exec, Linux's
+parent-death signal binds the driver to the supervisor and the probe and dump command to
+the driver. Each checks its parent again after arming the signal. At 15 seconds or on
+interruption Node cancels the window and resumes a stopped supervisor. If it has not
+exited within another 250 ms, Node kills that child. Even an unexpected supervisor exit
+kills the driver and its direct helpers without signaling a former process group.
+That is at most 244 seconds of deadlines for a pair,
+in a separate six-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 
 **Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`
@@ -1448,7 +1477,8 @@ checks that cancellation works while the tracer is stopped.
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |
 
 `run.test.mjs` (but its refusals of an option), `build.test.mjs` and `job.test.mjs` need Linux
-with `sh` or `bash` and `git`. The markup position check runs on any platform. The
+with `sh` or `bash` and `git`. The byte-window tests also require Python 3 as `python3`.
+The markup position check runs on any platform. The
 unreadable-checksum test needs unprivileged Linux.
 The hosted check runs on Linux. What no test covers is checked by running the kit: the probe
 itself, callgrind's own dumps, and a real build. Of the hosted job, the workflow's own steps
