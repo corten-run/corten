@@ -4221,6 +4221,134 @@ async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
     assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
     own.stop().await;
 }
+
+/// The room a long head's next read is offered lasts while the heads stay long: through a
+/// pipeline of them and a body that grew the buffer. At the first wait after a head that fits a
+/// first read the allocation is given up, and the next read is a first read again, as for a
+/// connection that never sent a long head.
+#[tokio::test]
+async fn a_read_buffer_raised_for_long_heads_is_given_up_after_a_short_one() {
+    use crate::h1::{Inbox, FIRST, KEPT_READ};
+    /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
+    async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
+        let mut reads = Vec::new();
+        while inbox.len() < length {
+            reads.push(std::future::poll_fn(|cx| inbox.poll_fill(sent, cx, usize::MAX)).await.unwrap());
+        }
+        reads
+    }
+    /// Takes heads of these lengths, each dropped as a request's are when it is answered, and
+    /// waits for the next request.
+    fn answer(inbox: &mut Inbox, heads: &[usize]) {
+        for &length in heads {
+            drop(inbox.take_head(length));
+        }
+        inbox.settle();
+    }
+    /// Takes the body `sent` behind a head, in the pieces it is read in.
+    async fn body(inbox: &mut Inbox, mut sent: &[u8]) {
+        while !sent.is_empty() {
+            fill(inbox, &mut sent, 1).await;
+            drop(inbox.take(inbox.len()));
+        }
+    }
+    let (long, short) = (6_500, 300);
+    let (bytes, payload) = (vec![b'h'; 4 * long], vec![b'b'; 100_000]);
+    // A connection's first long head grows the buffer past what a waiting connection keeps, which
+    // is given up when it waits.
+    let mut inbox = Inbox::new();
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [FIRST, 3_328, 612]);
+    answer(&mut inbox, &[long]);
+    assert_eq!(inbox.room(), 0, "given up");
+    // The next long head is read whole, into an allocation kept for the one after it.
+    for _ in 0..3 {
+        assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [long]);
+        answer(&mut inbox, &[long]);
+        assert!(inbox.larger_than(FIRST) && !inbox.larger_than(KEPT_READ), "{}", inbox.room());
+    }
+    // A short head, and the wait after it gives the allocation up: the next read is a first read's.
+    assert_eq!(fill(&mut inbox, &mut &bytes[..short], short).await, [short]);
+    answer(&mut inbox, &[short]);
+    assert_eq!(inbox.room(), 0, "given up after a short head");
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await[0], FIRST);
+    answer(&mut inbox, &[long]);
+    // A pipeline of long heads keeps the room while it ends with one, and gives it up when it ends
+    // with a short one.
+    for (heads, raised) in [(&[long, long][..], true), (&[long, long, short][..], false), (&[long, short, long][..], true)] {
+        // From the room a long head leaves.
+        fill(&mut inbox, &mut &bytes[..long], long).await;
+        answer(&mut inbox, &[long]);
+        let total = heads.iter().sum();
+        fill(&mut inbox, &mut &bytes[..total], total).await;
+        answer(&mut inbox, heads);
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "{heads:?}");
+        answer(&mut inbox, &[long]);
+    }
+    // A body that grows the buffer behind a head: the room follows the head it came behind.
+    for (head, raised) in [(long, true), (short, false)] {
+        fill(&mut inbox, &mut &bytes[..head], head).await;
+        drop(inbox.take_head(head));
+        body(&mut inbox, &payload).await;
+        inbox.settle();
+        assert_eq!(inbox.room(), 0, "a grown buffer is given up behind a {head}-byte head");
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "behind a {head}-byte head");
+        answer(&mut inbox, &[long]);
+    }
+}
+
+/// A connection whose heads are longer than a first read answers as hyper's does whatever comes
+/// after them: pipelines of long heads and short ones, a body that grows the read buffer behind a
+/// long head and behind a short one, short heads again, and last a long head with a byte no value
+/// may have past a first read's room and inside hyper's first read, which both refuse alike and
+/// close on. Each write waits for the answers to the one before it.
+#[tokio::test]
+async fn a_connection_after_long_heads_answers_as_hypers() {
+    use crate::h1::{FIRST, KEPT_READ};
+    let cookie = format!("cookie: {}\r\n", "a=1; ".repeat(1_300));
+    let long = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{cookie}\r\n");
+    let short = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}\r\n");
+    let post = |extra: &str| format!("POST /read HTTP/1.1\r\n{HOST}{extra}content-length: 100000\r\n\r\n{}", "b".repeat(100_000));
+    let steps = [
+        (long("/"), 1),
+        (long("/json") + &long("/") + &short("/json"), 3),
+        (long("/"), 1),
+        (long("/") + &long("/json"), 2),
+        (short("/") + &long("/json"), 2),
+        (post(&cookie), 1),
+        (long("/"), 1),
+        (post(""), 1),
+        (long("/"), 1),
+        (short("/json"), 1),
+        (long("/"), 1),
+    ];
+    let mut refused = long("/").into_bytes();
+    let at = 4_000;
+    assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
+    assert!(FIRST < at && at < KEPT_READ);
+    refused[at] = 0;
+    let mut answers = Vec::new();
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let mut got = Vec::new();
+        for (step, count) in &steps {
+            client.write_all(step.as_bytes()).await.unwrap();
+            let answer = several(&mut client, *count).await;
+            assert_eq!(statuses(&answer), vec![200; *count], "own: {own}: {step:.40}");
+            got.push(dateless(&answer));
+        }
+        client.write_all(&refused).await.unwrap();
+        let (answer, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answer) == [400], "own: {own}: {answer}");
+        got.push(dateless(&answer));
+        answers.push(got);
+        served.stop().await;
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
 /// A read buffer that grew is freed when its connection waits for a request, however little of
 /// its room is left behind what was taken of it: a waiting connection keeps none whose
 /// allocation is larger than the bound. Input of every length up to 1.3 MB, read as fast as the
