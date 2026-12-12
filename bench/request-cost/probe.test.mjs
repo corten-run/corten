@@ -5,7 +5,7 @@ import { once } from "node:events";
 import net from "node:net";
 import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
-import { mkdtempSync, appendFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, appendFileSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Connection, checkFileRepresentation, connect, send, sendEach } from "./probe.mjs";
@@ -120,7 +120,7 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   const finish = [ok(48, "shutdown", "4, 1", "Failure(0x6b)"), ok(233, "epoll_ctl", "5, EPOLL_CTL_MOD, 4, 0x0"), close, clock, poll];
   const complete = [...prefix, ...asyncReset, ...finish];
   const countedTrace = (lines, bounds = plan) => checkBodyResets([...lines, resetDumpStart], bounds);
-  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v4" });
+  const receipt = (bounds) => ({ ...bounds, sequence: "parked-upload-reset/v5" });
   const two = { ...plan, connections: 2 };
   const counted = { ...plan, connections: WARM + 1 };
   const warm = Array.from({ length: WARM }, (_, i) => i ? [...next, ...complete] : complete).flat();
@@ -167,6 +167,17 @@ test("an incomplete body reset is proved by a same-socket read error after the i
   await t.test("refuses every other serving-thread call between connections", async () => {
     for (const [nr, name] of [[7, "poll"], [270, "pselect6"], [426, "io_uring_enter"], [777, "unknown_call"]]) {
       await assert.rejects(countedTrace([...complete, ...next, ok(nr, name, "0"), ...complete], two), /body reset trace/);
+    }
+  });
+  await t.test("refuses the observed private futex wait and the clock thread's page purge", async () => {
+    // One real Valgrind 3.26 accept through the following EAGAIN, PID and addresses rebased.
+    const rows = readFileSync(new URL("./fixtures/body-reset-contended.trace", import.meta.url), "utf8").trimEnd().split(/\r?\n/);
+    await assert.rejects(countedTrace(rows),
+      /unsupported syscall at warmup entry 4: sys_futex \(202\).*expected accept4 then result -11/);
+    // Even if the serving thread didn't have to wait, the window counted this other work.
+    for (const name of ["madvise", "futex"]) {
+      const row = rows.find(line => line.startsWith("SYSCALL[7,2]") && line.includes("sys_" + name)) ?? assert.fail(name);
+      await assert.rejects(countedTrace(complete.toSpliced(setup.length - 1, 0, row)), { message: `body reset trace has an off-thread ${name} during warmup` });
     }
   });
   await t.test("identifies the unknown syscall or wrong number without publishing arguments", async () => {
