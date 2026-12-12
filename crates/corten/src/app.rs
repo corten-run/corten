@@ -4660,8 +4660,25 @@ mod tests {
         let fields_size = size_of::<ReadFields>();
         let body_size = size_of::<crate::body::Whole<false, ReadFields>>();
         eprintln!("planned read: stage {stage_size}, handler {handler_size}, plan {plan_size}, compiled {compiled_size}, fields {fields_size}, body {body_size} bytes");
+        // The body box and the plan hold their coding in room they already had: one pointer to
+        // the compiled fields, and a bit of the plan's flag byte.
         assert_eq!(fields_size, 8);
         assert_eq!(body_size, 40);
+        assert_eq!(plan_size, 56);
+        // Measured on x86_64-unknown-linux-gnu with rustc 1.100.1, all features: 1,736 bytes for
+        // the stage future and 128 for the handler's, in debug and release builds. As in
+        // `router::tests::staged_page_future_sizes`, each is held within the size of one request
+        // of that: a future that grew by a request or more holds something that size again, and
+        // one that shrank that far, or another rustc that moved the layout, needs both profiles
+        // measured again and the figures moved with them.
+        const REQUEST: usize = size_of::<crate::http::Request<crate::http::Body>>();
+        for (name, size, measured) in [("stage", stage_size, 1736), ("handler", handler_size, 128)] {
+            assert!(
+                size < measured + REQUEST && size + REQUEST > measured,
+                "planned read {name} future: {size} bytes, a request ({REQUEST} bytes) or more from the {measured} \
+                 measured. See this test's comment before moving a measurement"
+            );
+        }
     }
 
     /// A connection's bound at shutdown: the longer of the grace and its request's deadline; the

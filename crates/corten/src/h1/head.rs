@@ -672,7 +672,8 @@ impl Output<'_> {
         let out = self.out;
         #[cfg(test)]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
-        out.reserve(fields.bytes().len() + 100);
+        // The room the fixed lines took before, and 24 for the longest `content-encoding` line.
+        out.reserve(fields.bytes().len() + 124);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
         if let Some(coding) = coding {

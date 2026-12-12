@@ -60,7 +60,8 @@ const get = (path, more = [], version = "1.1") => (port) => Buffer.from([`GET ${
 
 // Captured on localhost from Firefox 159, with only the authority replaced. The identity
 // variant changes the encoding offer to model a proxy forwarding the read without compression.
-const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
+// `more` follows the captured lines.
+const firefoxRead = (accept, encoding, priority, more = []) => (port) => get("/read/7", [
   "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
   `Accept: ${accept}`,
   "Accept-Language: en-US",
@@ -71,6 +72,7 @@ const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
   "Sec-Fetch-Mode: cors",
   "Sec-Fetch-Site: same-origin",
   `Priority: ${priority}`,
+  ...more,
 ])(port);
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
@@ -241,6 +243,9 @@ const off = {
   "json-read-browser": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0") },
   "json-read-corten": { ...jsonRead, request: firefoxRead("application/json", browserEncoding, "u=4") },
   "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
+  // The browser head with its coding offer, then a credential the plan declines: every admitted
+  // name is read before the last one sends the read to the ordinary stages.
+  "json-read-browser-cookie": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0", ["Cookie: probe=1"]) },
   // curl's fields, then one outside the admitted list: the plan reads them all and declines last.
   "json-read-api-key": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"]) },
   // The wire test's wide head: fifteen admitted names after `Host`, more than a staged answer's

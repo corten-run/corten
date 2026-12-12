@@ -107,6 +107,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
 | `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
 | `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
+| `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan declines, read last, after the compression offer and every admitted name | Same |
 | `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
 | `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed Brotli, `Vary: accept-encoding`, exactly 50 decoded JSON rows |
@@ -236,11 +237,12 @@ window per build to the hosted job. Its depth-16 cases and idle workloads are un
 `--depth 16` run without `--cases` includes all three.
 
 The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
-route and never takes the plan. Each of the nine heads adds a capture, a depth-one instruction
+route and never takes the plan. Each of the ten heads adds a capture, a depth-one instruction
 reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
-compression-offer rows are staged controls: the one-byte JSON body is below the compression
-threshold. The offer still reaches negotiation, but none of these rows measures encoding a
-compressed body.
+one-byte JSON body is below the compression threshold, so the compression-offer rows negotiate
+the offer but none of them measures encoding a compressed body (`json-compressed-own` does).
+`json-read-browser-cookie` is the browser head with `Cookie` after its offer: the plan reads every
+admitted name before it declines, and the ordinary stages take the read.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.

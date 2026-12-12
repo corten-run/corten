@@ -3507,7 +3507,8 @@ rules something out.
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
     Corten's own failure), another reader enters the fixed response path, its scope's
-    lines change, an admitted field starts to affect a stage, or a different answer class wins a
+    lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
+    planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of

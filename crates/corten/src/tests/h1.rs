@@ -600,12 +600,21 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
             "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nConnection: keep-alive\r\nSec-Fetch-Mode: cors\r\nPriority: u=4\r\n\r\n",
             "zstd",
         ),
+        // The writer adds the coding and the close beside the compiled fields, at the threshold.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
+        ("HEAD /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
     ] {
         let before = PLANNED_WRITES.get();
         let got = half_close_bytes(&native, request).await;
         assert_eq!(PLANNED_WRITES.get() - before, 1, "{request:?}");
         let want = half_close_bytes(&eager, request).await;
         assert!(find(&got, format!("\r\ncontent-encoding: {coding}\r\n").as_bytes()).is_some(), "{request:?}");
+        if request.contains("Connection: close") {
+            assert!(find(&got, b"\r\nconnection: close\r\n").is_some(), "{request:?}");
+        }
+        if request.starts_with("HEAD ") {
+            assert!(got.ends_with(b"\r\n\r\n"), "{request:?}");
+        }
         assert_eq!(undated(&got), undated(&want), "{request:?}");
     }
     let pipeline = concat!(
