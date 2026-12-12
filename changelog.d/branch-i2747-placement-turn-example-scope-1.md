@@ -1,1 +1,0 @@
-- The example browser suites no longer run on pull requests that only edit the listed placement turn tools and tests. The placement and Listings Feed resource checks still run. [#2747 Placement-only benchmark PRs wait for three unrelated example browser suites](https://github.com/corten-run/corten/issues/2747)

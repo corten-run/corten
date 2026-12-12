@@ -1,1 +1,0 @@
-- Fullstack Browser can verify Corten's same-document HTML fetches without treating them as new documents or excusing resource cleanup. [Related: Fullstack Browser r163 cannot attribute initial Corten and Next.js runtime resources](https://github.com/corten-run/corten/issues/2526)

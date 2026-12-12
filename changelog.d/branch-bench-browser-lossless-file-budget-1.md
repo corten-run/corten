@@ -1,1 +1,0 @@
-- Fullstack Browser can bundle a completed cell's compressed evidence pages without changing raw page bytes or measurement criteria. Older evidence still replays. [#2349 Fullstack Browser r122 exhausts the 50,000-file native evidence budget](https://github.com/corten-run/corten/issues/2349).

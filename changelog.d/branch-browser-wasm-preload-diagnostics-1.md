@@ -1,1 +1,0 @@
-- Hosted Browser Evidence now reports which no-JavaScript Wasm preload receipts are missing or mismatched in its Chromium control, without printing the browser journal or changing qualification. [#2901 Hosted Browser Evidence intermittently cannot bind its no-JS Wasm preload](https://github.com/corten-run/corten/issues/2901)

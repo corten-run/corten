@@ -1,1 +1,0 @@
-- The hosted browser tools can recover from a transient Ubuntu index size mismatch with one bounded, signed APT retry. Invalid signatures and persistent mismatches still stop before install. [#2990 Recover CI image preflights from a transient Ubuntu package index mismatch without relaxing verification](https://github.com/corten-run/corten/issues/2990)

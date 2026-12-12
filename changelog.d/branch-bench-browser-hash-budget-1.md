@@ -1,1 +1,0 @@
-- Fullstack Browser benchmark runs allow five minutes each for the cleanup checkpoint and final executable hash. Cancellation releases the runner's wait for cleanup, and revocation during the final hash prevents proof publication. [#2347 Fullstack Browser r122 refuses at the final executable hash because ctime changed](https://github.com/corten-run/corten/issues/2347).

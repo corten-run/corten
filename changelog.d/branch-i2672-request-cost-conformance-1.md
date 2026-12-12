@@ -1,1 +1,0 @@
-- The request-cost kit now checks and counts `OPTIONS *`, a well-formed refused `CONNECT`, and chunked request bodies with extensions on both HTTP/1.1 connections. [#2672 Count OPTIONS *, CONNECT, empty lines, chunk extensions and long methods in the request-cost kit](https://github.com/corten-run/corten/issues/2672)

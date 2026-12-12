@@ -1,1 +1,0 @@
-- The request-cost kit now checks portless CONNECT, leading empty lines, a method that fills the head limit, and too many request fields on both HTTP/1.1 connections. [#2672 Count OPTIONS *, CONNECT, empty lines, chunk extensions and long methods in the request-cost kit](https://github.com/corten-run/corten/issues/2672)

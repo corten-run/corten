@@ -1,1 +1,0 @@
-- The example site's machine workflow uses OpenTofu 1.13.11 for configuration checks and deploys, with the same provider lock. See [#2900 The corten-site machine workflow pins OpenTofu 1.13.9, two security patch releases behind 1.13.11](https://github.com/corten-run/corten/issues/2900).

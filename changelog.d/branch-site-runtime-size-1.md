@@ -1,1 +1,0 @@
-- Rebuilding the browser runtime now updates the example site's size claim alongside the README. [#2493 Building the browser runtime updates its README size but leaves two stale copies in the example site](https://github.com/corten-run/corten/issues/2493).

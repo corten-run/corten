@@ -1,2 +1,0 @@
-- When Corten's own HTTP/1.1 connection drains unread input before closing, an unsent answer body is dropped before the wait, so its drop guard runs up to 50 ms sooner, and a request body read elsewhere ends with the closed-body error as the drain begins. The [guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection) describes the drain.
-  ([#2777 Bound the own connection's closing drain without a boxed timer](https://github.com/corten-run/corten/pull/2777))

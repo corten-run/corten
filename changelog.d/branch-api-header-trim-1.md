@@ -1,1 +1,0 @@
-- Staged [API answers](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#json-only-routes) omit the default `Referrer-Policy` and rely on CSP to deny framing. A stricter referrer policy still applies, and a report-only CSP keeps `X-Frame-Options: DENY`.

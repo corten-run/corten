@@ -1,1 +1,0 @@
-- The paired Catalog counter now refuses a host with unreadable counters before starting the schedule. [#2319 The paired catalog count schedules every invocation on a host whose perf cannot give the L1i row: refuse the run before its first invocation, and say what to do](https://github.com/corten-run/corten/issues/2319).

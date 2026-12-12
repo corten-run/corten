@@ -1,1 +1,0 @@
-- Direct text and byte answers from unstaged routes keep less header memory on idle connections when the request fits in the smaller map. Wider requests and staged answers keep the usual reservation. [#2132 An idle connection holds 742 bytes (9.6%) more after one request on 0.3.0's candidate than on 0.2.0](https://github.com/corten-run/corten/issues/2132)

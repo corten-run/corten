@@ -1,1 +1,0 @@
-- Benchmark operators can continue after reviewed external cleanup of a stopped JSON API audit wait without changing its saved custody or qualifying the attempt. [#2459 JSON API r135's first recovery SSH read leaves a failed host blocking other groups](https://github.com/corten-run/corten/issues/2459).

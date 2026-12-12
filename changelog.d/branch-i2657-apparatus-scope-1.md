@@ -1,1 +1,0 @@
-- Browser CI skips the benchmark apparatus for a verified pull request changing only listed test drivers and their allowed companions. Example-browser tests still run. [#2657 Required browser CI spends 14m41s on the native benchmark apparatus for an unrelated smoke-only change](https://github.com/corten-run/corten/issues/2657)

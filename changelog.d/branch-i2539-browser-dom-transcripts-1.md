@@ -1,1 +1,0 @@
-- Fullstack Browser saved replay reads all pages of a retained typed DOM transcript even if native identity is missing. Missing identity still blocks qualification. [#2539 Fullstack Browser replay leaves typed DOM transcript pages unread when native identity is unavailable](https://github.com/corten-run/corten/issues/2539).

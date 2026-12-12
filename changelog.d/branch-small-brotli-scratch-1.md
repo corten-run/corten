@@ -1,1 +1,0 @@
-- Small dynamic Brotli answers reuse their encoder's scratch memory on each worker thread instead of allocating it for every answer; the compressed bytes are unchanged ([#3005 Reuse bounded scratch for small Brotli responses](https://github.com/corten-run/corten/pull/3005)).

@@ -1,1 +1,0 @@
-- A benchmark launch checks settled exit-one retirement records without reading the previous failed result. [#2968 Fullstack Browser launch rereads retired failures before it can start a new run](https://github.com/corten-run/corten/issues/2968).
