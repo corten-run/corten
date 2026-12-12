@@ -51,6 +51,8 @@ pub(crate) const MIN_SIZE: u64 = 1024;
 const ZSTD_LEVEL: i32 = 1;
 const BROTLI_LEVEL: u32 = 1;
 const GZIP_LEVEL: u32 = 1;
+mod deflate;
+
 /// A stream's gzip level: deflate (miniz_oxide) at 1 finds few of an earlier event's matches, so a
 /// 2.7 KB redraw of one changed row costs 129 to 453 bytes a time; at 3 it costs 60 to 69
 /// (`what_a_redraw_sends`). An event made and sent through `apply` then takes about 286,650
@@ -208,6 +210,188 @@ mod small_brotli {
         encode::{BrotliEncoderDestroyInstance, BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct},
         Allocator, BrotliAlloc, CombiningAllocator, SliceWrapper, SliceWrapperMut, StandardAlloc,
     };
+
+/// gzip for a body compressed per request: Corten's own deflate at one fast level ([`deflate`],
+/// libdeflate's level 1 in safe Rust, the same bytes), one coder per thread that gzips, kept for
+/// the thread's life. Its match table keeps nothing a later answer can reach ([`deflate`]).
+mod fast_gzip {
+    use super::*;
+
+    /// Output space up to this is kept by the thread; a larger answer's is dropped after it.
+    const KEEP: usize = 64 << 10;
+
+    thread_local! { static CODER: RefCell<Option<Box<deflate::Gzip>>> = const { RefCell::new(None) }; }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Coders this thread has made, for the tests.
+        static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `None` if the thread's coder is already in use or the body is past [`deflate::MAX_INPUT`];
+    /// the caller then uses flate2.
+    pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
+        CODER.with(|coder| {
+            let mut coder = coder.try_borrow_mut().ok()?;
+            let coder = coder.get_or_insert_with(|| {
+                #[cfg(test)]
+                MADE.with(|made| made.set(made.get() + 1));
+                deflate::Gzip::new()
+            });
+            let out = coder.encode(data)?.to_vec();
+            coder.trim(KEEP);
+            Some(out)
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::io::Read;
+
+        fn gunzip(bytes: &[u8]) -> Vec<u8> {
+            let mut out = Vec::new();
+            flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
+            out
+        }
+
+        /// A seeded generator, so a failure names a body that can be made again.
+        fn noise(seed: u64) -> impl FnMut() -> u64 {
+            let mut state = seed;
+            move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            }
+        }
+
+        /// Every length from 0 to 4,096 of noise, repeating text, runs of one byte and JSON decodes
+        /// to itself, one after another on the same coder.
+        #[test]
+        fn every_length_up_to_4096_decodes_to_itself() {
+            let mut next = noise(0x9E37_79B9_7F4A_7C15);
+            let random: Vec<u8> = (0..4096).map(|_| next() as u8).collect();
+            let repeating: Vec<u8> = (0..4096).map(|i| b"abcabcabd"[i % 9]).collect();
+            let json: Vec<u8> =
+                (0..400u32).flat_map(|i| format!("{{\"id\":{i},\"name\":\"item {}\"}},", i % 97).into_bytes()).collect();
+            for len in 0..=4096 {
+                for source in [&random, &repeating, &json, &vec![0; 4096]] {
+                    let body = &source[..len];
+                    assert_eq!(gunzip(&super::encode(body).unwrap()), body, "{len} bytes");
+                }
+            }
+        }
+
+        /// Bodies of over a megabyte, past the 64 KiB a thread keeps, past the 65,535 bytes of one
+        /// block and past the 32 KiB window: noise, a run, repeating text and data that turns from
+        /// one to another; then a short one after them.
+        #[test]
+        fn large_bodies_decode_to_themselves() {
+            let mut next = noise(7);
+            let random: Vec<u8> = (0..(3 << 20)).map(|_| next() as u8).collect();
+            let text: Vec<u8> =
+                (0..120_000u32).flat_map(|i| format!("<li id=\"r{i}\">row {}</li>", i % 1013).into_bytes()).collect();
+            let mixed: Vec<u8> = random[..200_000]
+                .iter()
+                .chain(&text[..300_000])
+                .chain(&vec![9; 100_000])
+                .chain(&random[..70_000])
+                .copied()
+                .collect();
+            for body in [
+                &random[..],
+                &random[..(1 << 20) + 1],
+                &vec![b'x'; 2 << 20][..],
+                &text[..],
+                &mixed[..],
+                &text[..70_535],
+                &text[..70_536],
+                b"short",
+            ] {
+                assert_eq!(gunzip(&super::encode(body).unwrap()), body, "{} bytes", body.len());
+            }
+            super::CODER.with_borrow(|coder| assert!(coder.as_ref().unwrap().output_len() <= super::KEEP));
+        }
+
+        /// Bodies built from random pieces (noise, text, runs and copies of earlier bytes at every
+        /// distance up to 40,000), from a fixed seed, each decoding to itself: deflate that does not
+        /// decode, or decodes to other bytes, would be a fault in what a client is sent.
+        #[test]
+        fn seeded_random_bodies_decode_to_themselves() {
+            let mut next = noise(0x5EED);
+            let text = br#"{"id":12,"name":"Card Name 12","price":{"amount":"4.50","currency":"EUR"},"tags":["a","b"]}<div class="row">"#;
+            for case in 0..600 {
+                let target = (next() % if case % 40 == 0 { 300_000 } else { 20_000 }) as usize;
+                let mut body = Vec::with_capacity(target);
+                while body.len() < target {
+                    let piece = (next() % 400) as usize + 1;
+                    match next() % 5 {
+                        0 => body.extend((0..piece).map(|_| next() as u8)),
+                        1 => body.extend(text.iter().cycle().skip((next() % 97) as usize).take(piece)),
+                        2 => body.extend(std::iter::repeat_n(next() as u8, piece)),
+                        3 if !body.is_empty() => {
+                            let back = (next() as usize) % body.len().min(40_000) + 1;
+                            let from = body.len() - back;
+                            for k in 0..piece {
+                                body.push(body[from + k % back]);
+                            }
+                        }
+                        _ => body.extend((0..piece).map(|_| b"{}\":,0123456789abcdef"[(next() % 21) as usize])),
+                    }
+                }
+                body.truncate(target);
+                assert_eq!(gunzip(&super::encode(&body).unwrap()), body, "case {case}, {target} bytes");
+            }
+        }
+
+        /// One body's bytes never reach another's answer: the same body gives the same bytes
+        /// whatever came before it, a body like an earlier one included.
+        #[test]
+        fn an_answer_is_the_same_whatever_came_before() {
+            let body = br#"{"items":[{"id":1,"name":"alpha"},{"id":2,"name":"beta"}],"count":2}"#.repeat(40);
+            let alone = std::thread::spawn({
+                let body = body.clone();
+                move || super::encode(&body).unwrap()
+            })
+            .join()
+            .unwrap();
+            let mut similar = body.clone();
+            similar[100..200].fill(b'q');
+            for before in [&similar[..], &body[..], &vec![0xAB; 300_000][..], b""] {
+                super::encode(before).unwrap();
+                assert_eq!(super::encode(&body).unwrap(), alone);
+            }
+        }
+
+        /// A thread makes one coder, at its first answer, and every later answer of any size
+        /// reuses it.
+        #[test]
+        fn a_thread_makes_one_coder_and_reuses_it() {
+            std::thread::spawn(|| {
+                assert_eq!(super::MADE.get(), 0);
+                let body = b"{\"items\":[1,2,3],\"count\":3}".repeat(200);
+                for len in [body.len(), 1024, 1, body.len()] {
+                    assert_eq!(gunzip(&super::encode(&body[..len]).unwrap()), &body[..len]);
+                }
+                let long = vec![b'x'; 200_000];
+                assert_eq!(gunzip(&super::encode(&long).unwrap()), long);
+                assert_eq!(super::MADE.get(), 1);
+            })
+            .join()
+            .unwrap();
+        }
+
+        #[test]
+        fn a_busy_coder_leaves_the_answer_to_flate2() {
+            super::CODER.with(|coder| {
+                let _held = coder.borrow_mut();
+                assert!(super::encode(b"body").is_none());
+                let encoded = super::super::encode(super::super::Coding::Gzip, b"body", super::super::Level::Fast);
+                assert_eq!(gunzip(&encoded), b"body");
+            });
+        }
+    }
+}
 
     pub(super) const LIMIT: usize = 16 << 10;
     #[derive(Default)]
@@ -514,6 +698,11 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 }
 
 /// What a request accepts, read before it moves on: each coding's q-value (in thousandths, `0`:
+            if level == Level::Fast {
+                if let Some(out) = fast_gzip::encode(data) {
+                    return out;
+                }
+            }
 /// not accepted), in the server's order of preference, zstd, brotli, gzip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Accepts([u16; 3]);
