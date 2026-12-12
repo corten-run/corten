@@ -739,12 +739,16 @@ JSON API's, whose cycles were 13% lower.
 ## Response compression
 
 The starter enables `compress`: zstd, then gzip, then Brotli for responses compressed per request
-(a client that offers gzip and Brotli at the same weight gets gzip at level 1, which is smaller
-and cheaper than Brotli at quality 1; one that ranks Brotli higher gets it);
+(a client that offers gzip and Brotli at the same weight gets libdeflate's gzip at level 1, which
+on pages and JSON up to about 10 KB is smaller and cheaper than Brotli at quality 1; one that ranks
+Brotli higher gets it; [Choice 82](../design.md#choice-request-gzip-first));
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
 the whole body in one call. The scratch does not cache a response or share a compression dictionary.
+Behind CloudFront with gzip and Brotli both on in its cache policy (the [Caching](#caching) table),
+the app is sent `Accept-Encoding: br,gzip` whatever the browser asked, so every page compressed per
+request leaves the app as gzip.
 
 Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
 a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
@@ -794,7 +798,9 @@ By default `zstd-sys` builds its bundled C sources, which needs a C compiler, ev
 system zstd is installed. The starter's Dockerfile instead sets `ZSTD_SYS_USE_PKG_CONFIG=1` to use the build image's libzstd, which needs
 `libzstd.so.1` in the runtime image. To keep compression in an image without that shared
 library, remove the setting so the build compiles zstd and links it into the app. To avoid
-zstd altogether, turn off the `compress` feature in the app's `Cargo.toml`.
+zstd altogether, turn off the `compress` feature in the app's `Cargo.toml`. `libdeflate-sys`,
+which makes the gzip for a response compressed per request, always compiles its C into the app,
+so a build with `compress` needs a C compiler either way.
 
 Whichever compresses, the proxy passes the browser's `Accept-Encoding` on to the app (row 13
 above). With the feature or without, a page `GET` is hashed for an `ETag` only when the request

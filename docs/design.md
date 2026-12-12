@@ -1454,6 +1454,16 @@ rules something out.
    495,521-byte pages on which the larger cache saved cycles above still take the original path.
    The short-body measurement does not establish the image's RSS after a mixed workload.
 
+   Revisited for gzip before Brotli ([Choice 82](#choice-request-gzip-first)): a client that offers
+   gzip and Brotli at one weight and not zstd, which got Brotli 1 when this limit was set, now gets
+   libdeflate's gzip 1. Its compressor, about 200 KiB, is made once a thread and kept, so the
+   thread cache does not decide whether it is mapped again, and the thread keeps its output space
+   up to 64 KiB; a body whose gzip bound is larger gets a buffer of that size each answer, which
+   this limit keeps up to 512 KiB, as it kept Brotli's. Brotli 1's buffers now serve only a client
+   that ranks Brotli above gzip or does not take gzip, as the runs above asked (`br`), so their
+   numbers stand for that client. Keep the setting; gzip's page faults with each limit were not
+   measured.
+
    Stands on: measured (memory after eight floods, three runs each, seven allocator settings; page
    faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; instructions a
    request under callgrind, five runs each; for the limit, page faults a request by page length and
@@ -1471,7 +1481,9 @@ rules something out.
    may keep); bet (an app's image is Debian with that package; a page compressed per request is
    seldom past 200 KB, where this limit stops holding every buffer; an app's container has room for
    what its threads' caches keep, 3 to 5 MiB a CPU here; enough of an app's long pages go to a
-   client without zstd, which gets brotli, to be worth that memory; the first declared run's
+   client without zstd, which gets Brotli 1 when it ranks Brotli above gzip and otherwise gzip
+   with a buffer of its own past 64 KiB ([Choice 82](#choice-request-gzip-first)), to be worth
+   that memory; the first declared run's
    miss on the uncompressed page was its protocol's spread and not a cost of this limit, which
    is this Choice's bet on the two later runs; the maintainer's judgment was on the gate alone,
    and no rule clears the miss); reasoned (an image package
@@ -1504,7 +1516,9 @@ rules something out.
    the second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two
    with a Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and
    the third on the two with an 8280, the same image; 2026-12-09, the small-body scratch bound
-   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5.
+   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5;
+   2026-12-12, which clients get Brotli 1 and what gzip's path allocates, read in `compress.rs` at
+   `4c49f8c3a7`, not measured.
 
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
@@ -13387,6 +13401,122 @@ rules something out.
 
     Last checked: 2026-12-10, the framing and referrer rules, the browser compatibility sources
     above, and the API answer before the change at `628589f586`.
+
+82. <a id="choice-request-gzip-first"></a>**A body compressed as it is sent is zstd, then gzip, then
+    Brotli where the client's weights tie, and its gzip is libdeflate's level 1 with one compressor
+    a thread; stored forms stay Brotli first.** A page, a patch or JSON made for one request goes
+    out in the coding the client ranks highest (its q-values), and among codings it ranks the same,
+    in the server's order zstd 1, gzip 1, Brotli 1. That gzip is made by libdeflate at its level 1
+    (`libdeflater`, under the `compress` feature): each thread that gzips makes one compressor at
+    its first such answer and keeps it for its life, libdeflate resets its match finder at every
+    call, so nothing carries from one answer to the next, and the thread keeps up to 64 KiB of
+    output space; a body whose bound is larger gets a buffer of its own, and an answer made while
+    the thread's compressor is in use (none is, today) falls back to flate2's gzip 1. Stored forms
+    are unchanged: the runtime and assets are Brotli 11 and gzip 9, held JSON Brotli 9 and gzip 9,
+    both by flate2 for gzip, and Brotli first for a client that takes both. A stream stays zstd or
+    flate2's gzip 3 ([Choice 32](#choice-stream-coding)), since libdeflate compresses only a whole
+    body in one buffer.
+
+    Before this Choice the order was zstd, Brotli, gzip, with flate2's gzip. What changes is the
+    answer to a client that offers gzip and Brotli at one weight and zstd at none or a lower one:
+    Safari before 26.3 and Playwright's WebKit over HTTPS (`gzip, deflate, br`, or
+    `deflate, gzip, br` on Windows), an HTTP client that sends both, and every request that comes
+    through CloudFront with gzip and Brotli both on in its cache policy, which sends the app
+    `Accept-Encoding: br,gzip` whatever the viewer sent
+    ([cache policies, Compression support](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-key-understand-cache-policy.html#cache-policy-compressed-objects)),
+    so behind it every browser's page now leaves the app as gzip where it was Brotli 1. A client
+    that sends gzip without Brotli gets libdeflate's gzip in place of flate2's. Chrome, Edge,
+    Firefox and Safari from 26.3 send zstd and still get zstd from an app they reach directly;
+    a client that takes only Brotli, or ranks it above gzip, still gets Brotli 1.
+
+    Measured codec by codec on one Linux x86-64 host (a probe built with fat LTO calling each
+    codec as `compress.rs` does, one thread's CPU time over 3,000 calls a round, the codecs'
+    order turned each round, the median of the rounds; nine rounds on HttpArena's three JSON
+    answers of 4,190, 6,707 and 8,397 bytes, five on card-market's item page of 9,793 bytes; bytes
+    the mean of the three answers; miniz_oxide's as raw deflate, which gzip's header and trailer
+    make 18 bytes longer):
+
+    | Codec | JSON answers: bytes, µs | Item page: bytes, µs |
+    |---|---|---|
+    | Brotli 1 (`brotli` 9.1.3) | 1,505, 12.95 | 2,373, 19.51 |
+    | flate2's deflate 1 (miniz_oxide) | 1,627, 9.05 | 2,499, 12.02 |
+    | flate2's gzip 1 on zlib-rs | 1,769, 6.41 | 2,808, 10.03 |
+    | flate2's gzip 2 on zlib-rs | 1,436, 13.48 | 2,281, 19.89 |
+    | libdeflate's gzip 1 (`libdeflater` 1.27.1) | 1,380, 8.54 | 2,220, 11.34 |
+
+    Measured under load: HttpArena's `json-comp` requests (`GET /json/{25,40,50}`, offering gzip
+    and Brotli, not zstd), its Corten entry built with features `json` and `compress` from main
+    `5b09a75a21` (base) and from this change at `4c49f8c3a7` (head), each server in a container
+    on four logical CPUs (two cores), `gcannon` 0.13.2 on sixteen others of the same host with 512
+    connections of 25 requests each, 3 s of warm-up and 10 s counted, the server's CPU read from
+    its cgroup; five rounds, the builds' order turned each round, with a third server in the
+    rotation that is not reported here. Per round, head against base:
+
+    | Reading | Base, five rounds | Head, five rounds | Change: median, range |
+    |---|---|---|---|
+    | Responses in 10 s | 1,105,854 to 1,245,770 | 1,578,461 to 1,723,508 | +33.6%, +28.1% to +42.7% |
+    | Server CPU a response | 32.2 to 36.4 µs | 23.4 to 25.5 µs | -25.2%, -21.9% to -29.8% |
+    | Bytes a response, headers included | 1,751 | 1,635 | -6.7% in every round |
+
+    Every request was answered 200. The three answers decoded to the same bytes on both builds,
+    and their headers differed only in the coding, the length and `Date` (1,084, 1,554 and 1,876
+    bytes of Brotli before, 1,012, 1,421 and 1,708 of gzip after). Sampled by `perf` once a build,
+    compression was 66.1% of the base server's busy CPU and 59.2% of the head's. These are one
+    host's rates and CPU time, not cycles under a declared plan, and latency was not read beyond
+    what a closed loop's rate implies.
+
+    Bodies longer than the item page were not measured for this Choice. An earlier proposal of
+    the same codec,
+    [#1971 Compress a request's small body with gzip by libdeflate for a client without zstd](https://github.com/corten-run/corten/pull/1971),
+    closed unmerged because its declared runs did not carry two workloads it touched without
+    meaning to ([Choice 72](#choice-placement-runs) records what it found about placing C code);
+    its sweep of twelve bodies cut from 1 KB up, kept under the tag `evidence/request-gzip-1971`,
+    had libdeflate's gzip 1 smaller than Brotli 1 on every body up to 6 KB and on ten of eleven up
+    to 16 KiB, and larger on four of nine bodies of 20 to 32 KB by 3.5% to 30.5% (a body that
+    repeats, as a list does, gains most from Brotli's longer window), so it sent gzip only up to
+    16 KiB. This Choice sends gzip at every length, so a long page that repeats can be up to that
+    much larger for the clients above, in exchange for 58% to 66% of Brotli 1's CPU time on the
+    bodies measured; the bet below is that pages compressed per request are mostly short.
+
+    What it costs: two crates, `libdeflater` and `libdeflate-sys` (Apache-2.0; libdeflate's C is
+    MIT), with `unsafe` behind the binding and libdeflate's C compiled into every build with the
+    feature by `cc` (eleven C files; the crate's option to link a system libdeflate is not used),
+    so a build with `compress` needs a C compiler even where zstd is linked to the system's
+    library, as the starter's image links it. Each thread that gzips holds one compressor, 202,768
+    to 204,800 bytes as glibc counts it (`mallinfo2` around `Compressor::new` at level 1, three
+    calls, `libdeflater` 1.27.1), and up to 64 KiB of output space. #1971 measured the build
+    under the same tag: card-market's clean release build as its image makes it took 70.9 to
+    71.4 s with the crates and 70.6 to 71.3 s without (five rounds each, taking turns), and its
+    binary grew by 91,528 bytes (`libdeflater` 1.26.1). Not chosen: flate2 on its
+    pure-Rust zlib-rs backend, which at level 1 is the cheapest above but 17.5% larger than
+    Brotli 1 on the JSON answers, and at level 2 is smaller but costs more than Brotli 1, so no
+    level of it is both smaller and cheaper, which is what lets gzip take a tie; flate2's default
+    backend, larger than Brotli 1 at level 1; a size line, as #1971 drew, which keeps Brotli's
+    bytes on long repeating bodies at Brotli 1's CPU (1.5 to 1.7 times libdeflate's on the bodies
+    above) and was not measured here; and a C Brotli encoder, which keeps Brotli's bytes and was
+    not measured against libdeflate here.
+
+    Stands on: measured (codec bytes and one thread's CPU time on four bodies, nine or five
+    rounds, one host; rate, CPU a response and bytes under load, five interleaved rounds on that
+    host; the compressor's memory, three calls; #1971's sweep of twelve bodies, one pass, bytes
+    fixed by the encoders, and its build times, five rounds); platform (Chrome, Edge, Firefox and Safari from 26.3 send zstd, and
+    Playwright's WebKit sends gzip and Brotli without it; CloudFront sends the app `br,gzip` with
+    both compressions on; libdeflate resets its match finder at each call); bet (pages, patches and
+    JSON compressed per request are mostly under 16 KiB, where libdeflate's gzip 1 is the smaller;
+    an app's build host has a C compiler, as the `rust` images do); value (bytes and CPU at the
+    user's end before a pure-Rust build, Values 1 over 6, with the dependency's cost above).
+
+    Revisit when: a pure-Rust deflate (zlib-rs or another) is as small as libdeflate's gzip 1 at
+    no more CPU on these bodies; zstd reaches every client that matters, so the gzip path is no
+    longer taken (Safari before 26.3 and Playwright's WebKit gone, CloudFront or its peers pass
+    zstd on); a Brotli 1 encoder matches libdeflate's CPU at its bytes; pages compressed per
+    request past 16 KiB are shown common enough, or a long one measured larger as gzip by enough,
+    that its bytes show at the user's end; `libdeflate-sys` changes how it builds its C; or
+    CloudFront stops rewriting the field.
+
+    Last checked: 2026-12-12, the codecs and the load on base `5b09a75a21` and head `4c49f8c3a7`
+    with `libdeflater` 1.27.1 and `brotli` 9.1.3, the compressor's memory with `libdeflater`
+    1.27.1, and CloudFront's cache-policy documentation as it read that day.
 
 ## Rules
 
