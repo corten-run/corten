@@ -3,18 +3,19 @@
 //! Pages, patches and JSON are generated per request, so they are compressed per request at the
 //! fastest level that still pays: zstd 1 for clients that accept it (current Chrome, Edge and
 //! Firefox, and Safari over HTTPS from 26.3 as caniuse lists it; Playwright's WebKit does not
-//! send it), otherwise gzip 1 (libdeflate), otherwise brotli 1. On
+//! send it), otherwise gzip 1 for a body up to 16 KiB and brotli 1 past it where the client
+//! takes both at one weight. On
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
-//! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes, and libdeflate's gzip 1 is both
-//! smaller and cheaper than brotli 1 (2,220 bytes in 11.3 µs against 2,373 in 19.5 on a 9,793-byte
-//! item page, one thread's CPU time), so a client that offers both at the same weight gets gzip
-//! (`docs/design.md#choice-request-gzip-first`).
-//! brotli's other fast levels cost
-//! more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds
-//! 745,000 for 2,492. The runtime and [`crate::assets`] files never change, so they are compressed
-//! once, at brotli 11 and gzip 9, the first time a client asks for them (in a background thread, so
-//! startup is not delayed; until then they go out as dynamic responses).
+//! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. Corten's own gzip 1
+//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) is both smaller and cheaper than
+//! brotli 1 up to 16 KiB (2,310 bytes in 12.5 µs against 2,473 in 20.2 on a 9,804-byte item page,
+//! one thread's CPU time), and brotli's longer window wins on longer bodies that repeat
+//! (`docs/design.md#choice-request-gzip-first`). brotli's other fast levels cost more: 2 adds
+//! 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds 745,000 for 2,492.
+//! The runtime and [`crate::assets`] files never change, so they are compressed once, at brotli 11
+//! and gzip 9, the first time a client asks for them (in a background thread, so startup is not
+//! delayed; until then they go out as dynamic responses).
 //! JSON the app holds as bytes and sends again ([`crate::json::Raw`]) is compressed once too, the
 //! second time it is sent, at brotli 9 and gzip 9, by one background thread that takes them in
 //! turn from a bounded queue: on a 79 KB JSON document that takes 17 ms once, where compressing
