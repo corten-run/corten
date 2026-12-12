@@ -1691,6 +1691,12 @@ mod tests {
         for v in [312_985.0 + 0.125, 16_777_216_f32.next_down(), 16_777_216.0, 16_777_216_f32.next_up()] {
             check(v);
         }
+        // Short binary fractions are the possible ties between two shortest decimal spellings.
+        for shift in 1..=16 {
+            for odd in (1..256).step_by(2) {
+                check((odd * 65_537) as f32 / (1 << shift) as f32);
+            }
+        }
         for biased in 0..=255 {
             for fraction in [0, 1, 0x345678, 0x7fffff] {
                 check(f32::from_bits((biased << 23) | fraction));

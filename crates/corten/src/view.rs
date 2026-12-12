@@ -2199,7 +2199,8 @@ impl Render for f32 {
 /// integers are exact and any tie between shortest decimals must be fractional.
 /// Widen only for the tie check: format the original binary32, not its f64 value.
 pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
-    if value.abs() < 16_777_216.0 && !may_tie(f64::from(value)) {
+    // Binary32 needs at most nine shortest digits; their exact midpoint has at most ten.
+    if value.abs() < 16_777_216.0 && !may_tie(f64::from(value), 10u128.pow(10)) {
         push_float(value, out);
     } else {
         value.render(out);
@@ -2209,7 +2210,7 @@ pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
 impl Render for f64 {
     #[inline]
     fn render(&self, out: &mut String) {
-        if may_tie(*self) {
+        if may_tie(*self, 10u128.pow(19)) {
             let _ = fmt::Write::write_fmt(out, format_args!("{self}"));
         } else {
             push_float(*self, out)
@@ -2223,7 +2224,7 @@ impl Render for f64 {
 /// 18 significant digits ending in 5 at least two places after the point: a short binary
 /// fraction (`x.25`, `n / 2048`). Prices and other decimals are never exact in binary, so they
 /// stay on the fast path.
-fn may_tie(value: f64) -> bool {
+fn may_tie(value: f64, coefficient_limit: u128) -> bool {
     if !value.is_finite() || value == 0.0 {
         return false;
     }
@@ -2240,7 +2241,7 @@ fn may_tie(value: f64) -> bool {
     if exponent > -2 {
         return false;
     }
-    exponent >= -27 && u128::from(odd) * 5u128.pow(exponent.unsigned_abs()) < 10u128.pow(19)
+    exponent >= -27 && u128::from(odd) * 5u128.pow(exponent.unsigned_abs()) < coefficient_limit
 }
 
 /// Writes `value` as its `Display` does (unless `may_tie`): the shortest digits that read back
