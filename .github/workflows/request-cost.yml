@@ -137,7 +137,7 @@ jobs:
           READ_RESULT: ${{ needs.read.result }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "$DRAFT" = true ]; then
+          if [ "${DRAFT:-}" = true ]; then
             echo "::error::Draft pull request: Request Cost runs when it is marked ready for review."
             exit 1
           fi

@@ -216,7 +216,7 @@ jobs:
           echo "rust-checks: $CHECKS, rust-release: $RELEASE"
           # A skipped job passes a required check, so a draft's verdict fails instead of passing on
           # the jobs a draft skips; marking the pull request ready runs them and this verdict again.
-          if [ "$EVENT:$DRAFT" = pull_request:true ]; then
+          if [ "$EVENT:${DRAFT:-}" = pull_request:true ]; then
             echo "::error::Draft pull request: rust-release runs when it is marked ready for review."
             exit 1
           fi
@@ -423,7 +423,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "$EVENT:$DRAFT" = pull_request:true ]; then
+          if [ "$EVENT:${DRAFT:-}" = pull_request:true ]; then
             echo "::error::Draft pull request: the smoke groups run when it is marked ready for review."
             exit 1
           fi
