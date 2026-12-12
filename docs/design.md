@@ -12922,6 +12922,41 @@ rules something out.
     supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
     probe and found the supervisor's socket usable after both shutdown and cancellation.
 
+80. <a id="choice-feed-reconnect"></a>**A live feed gets one prompt retry; failed attempts back off.**
+    `subscribe()` uses `EventSource` to parse SSE, but closes the failed source and reopens at
+    its last applied cursor. The native retry waits for the server's `retry: 1000` even on an
+    isolated drop. The server still sends that hint for consumers that use native reconnect.
+    A stream that opened gets a prompt retry once. A new patch or at least one second open
+    restores it, so a run of short empty streams cannot keep retrying promptly. An attempt
+    that never opens, and subsequent failures, use the existing 1, 1, 1, 2, 2, 4, 4 s schedule
+    capped at 30 s. A failed snapshot still uses that schedule. A snapshot that loads resets the
+    count before the prompt retry, but does not rearm the prompt retry or reset the backoff after
+    it: an empty stream that drops and reconnects to `sync` cannot start a fast snapshot loop.
+    The subscription's signal owns both the source and the timer.
+
+    The prompt timer is uniform over 20 to 80 ms: its modeled median is 50 ms, not a promise
+    of 50 ms to recovery. A single small spread avoids asking all clients disconnected by a
+    restart to reconnect on the same timer tick. It is not a server load bound: browser timers
+    may be coalesced, and the later waits are still fixed, though they start from the spread
+    first attempts. Not chosen: a zero-delay retry (no spreading), jittering every wait
+    (less predictable outage recovery), or an app option before there is evidence that the
+    default needs tuning.
+
+    Stands on: measured (the Recoverable Live run in
+    [#3096 Corten's live feed waits about 1 s before its first reconnect, where every other Recoverable Live adapter recovers in 11 to 82 ms](https://github.com/corten-run/corten/issues/3096)
+    reported 1,004.7 ms median recovery at `7a048b8688`. From the stream error to the
+    replayed patch, the local Chromium watchlist smoke took 1,007 ms before and 71 ms
+    after (one drop each, same fixture; not a grouped benchmark). The checked-in smoke verifies
+    that the prompt timer resumes the last applied cursor, and that HTTP failures and a
+    short empty stream keep the longer schedule); reasoned
+    (independent draws spread the first attempts instead of intentionally aligning them).
+
+    Revisit when: measured first-retry bursts still overwhelm recovery, or real quiet streams
+    repeatedly hit the slow retry despite the server being available for replay.
+
+    Last checked: 2026-12-11, the Chromium watchlist recovery smoke on `de9d1e5108` before
+    and `27b604297` after, with Playwright 1.65.1.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new
