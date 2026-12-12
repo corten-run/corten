@@ -3176,21 +3176,26 @@ rules something out.
     handler and 240 for the request on both revisions in the paired local check. The
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
     confirmed those sizes on the test merge);
-    measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind, release,
-    `9564eb69cf` against `9775f49abe`, three windows of 1,000 requests per build and head,
-    one kept native HTTP/1.1 connection at depth one, medians below. The probe serves `/read/7`,
-    `Params` in and `Json<u32>` out. The six replies matched after masking `Date` and `ETag`.
-    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,233 instead of 16,077
-    instructions. The Firefox `read()` head with its encoding offer replaced by `identity`
-    took 17,639 instead of 22,183. Both took 7 allocations instead of 12. The `Host`-only
-    control, planned in both builds, took 9,686 instead of 9,684 and 7 allocations in both.
-    Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent coding
-    offers and stayed staged, taking 19,147 instead of 19,103, 22,069 instead of 22,025, and
-    22,064 instead of 22,021, respectively, with 12 allocations in both builds. A separate
-    field scan before ordinary negotiation previously added 135 instructions on the Node
-    head in the paired repeat at `39d537ae72`, over the +0.5% budget. Giving the staged path
-    the already read offer brought that to 44 instructions (+0.23%). The probe's ordinary
-    stage box and the one given that offer each allocate 2,472 bytes, the same as base.
+    measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind 3.24.0, rustc
+    1.100.1, release, `1452332f4e` against `0c7febe72e` after the planned text read merged, three
+    windows of 1,000 requests per build and case, one kept native HTTP/1.1 connection at depth
+    one, medians below. The probe serves `/read/7`, `Params` in and `Json<u32>` out. All 13
+    captured replies matched after masking `Date` and `ETag`. Curl 8.23.0 with `Host`,
+    `User-Agent` and `Accept: */*` took 11,133 instead of 15,198 instructions (-26.7%), the same
+    read through the deploy guide's nginx recipe 12,211 instead of 16,236, and the Firefox
+    `read()` head with its encoding offer replaced by `identity` 17,540 instead of 21,310: 7, 8
+    and 7 allocations instead of 12, 13 and 12. The `Host`-only control, planned in both builds,
+    took 9,589 instead of 9,582, and `text-planned` 9,959 instead of 9,950. Node 24.22.1 `fetch`,
+    Firefox 159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed
+    staged, taking 47 or 48 instructions more (+0.26%, +0.23%, +0.23%). The planned text route's
+    Cookie fallback took 15,164 instead of 14,992 (+172, +1.15%, over the +0.5% budget): about
+    96 of those are the field scan that stops at `Cookie`. `get`, `unstaged`, `pipeline` and
+    `page-browser` moved by at most one instruction, and no other allocation count changed. Two
+    instances of the planned scope's stage future, one negotiating and one given the offer, had
+    cost declined reads about 100 instructions more, because the secure stage no longer inlined
+    into either; one instance given an optional offer removed that. The release
+    `staged_page_future_sizes` reads 2,168 bytes for the stage, 760 for the handler and 240 for
+    the request on both revisions. The probe grew from 6,475,944 to 6,481,616 bytes (+0.09%).
     These are instruction counts on those heads, not a latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
@@ -3536,7 +3541,10 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
+    Last checked: 2026-12-12, the client-head Request Cost rows and the planned text controls at
+    `1452332f4e` against `0c7febe72e`, after the planned text read merged, and the native wire
+    tests for admitted heads on both planned answer kinds (only `Date` masked);
+    2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
     compares the responses with the ordinary stages and masks only `Date`;
     2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
