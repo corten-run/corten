@@ -524,7 +524,10 @@ mod compound_scope {
     #[test]
     fn a_single_root_in_each_branch() {
         assert_eq!(Branch { active: false }.to_html(), "<span></span>");
-        assert_eq!(Branch { active: true }.to_html(), r#"<button data-scope="branch" data-on='sl-change:shared.run($c)'></button>"#);
+        assert_eq!(
+            Branch { active: true }.to_html(),
+            r#"<button data-scope="branch" data-on='sl-change:shared.run($c)'></button>"#
+        );
     }
 
     #[component]
@@ -578,10 +581,17 @@ mod compound_scope {
                 let part = scoped("other", || CompoundPart {}.to_html());
                 Box::new(markup! { <OpaqueScopeChild>{crate::raw(part)}</OpaqueScopeChild> })
             }
-        } else {
+        } else if inline {
             Box::new(
                 markup! { <main on:document:keydown={js::activate(scope)}><OpaqueScopeChild><CompoundPart /></OpaqueScopeChild></main> },
             )
+        } else {
+            Box::new(markup! {
+                <main on:document:keydown={js::activate(scope)}>
+                    let part = scoped("other", || CompoundPart {}.to_html());
+                    <OpaqueScopeChild>{crate::raw(part)}</OpaqueScopeChild>
+                </main>
+            })
         };
         view
     }
@@ -627,10 +637,14 @@ mod compound_scope {
     }
 
     #[test]
-    fn borrowed_script_in_a_separate_render_still_names_its_owner() {
+    fn borrowed_script_in_a_separate_render_names_only_a_confirmed_owner() {
+        assert_eq!(
+            CompoundOwner { delegates_root: false, inline: false }.to_html(),
+            CompoundOwner { delegates_root: false, inline: true }.to_html(),
+        );
         assert_eq!(
             scoped("other", || CompoundPart {}.to_html()),
-            r#"<button data-on='sl-change:compound_owner.activate($c/compound-owner)'></button>"#
+            r#"<button data-on='sl-change:compound_owner.activate($c)'></button>"#
         );
     }
 
@@ -789,7 +803,8 @@ mod compound_scope {
         for (path, title) in [("/ascii", "Keys"), ("/unicode", "\u{1f310}\u{1f310}\u{1f310}")] {
             let answer = key_pages().get(&Local::parse(path).unwrap()).await;
             assert_eq!(answer.status(), http::StatusCode::OK);
-            let expected = format!(r#"<!DOCTYPE html><html data-scope="keys"><head><title>{title}</title><meta name="corten-scripts""#);
+            let expected =
+                format!(r#"<!DOCTYPE html><html data-scope="keys"><head><title>{title}</title><meta name="corten-scripts""#);
             assert!(answer.text().starts_with(&expected), "{}", answer.text());
         }
     }
@@ -840,7 +855,9 @@ mod compound_scope {
         let patch = app.get(&path).mode(Mode::Action).await;
         let button = r#"<button id="feedback" data-on='document.keydown:cart_line.remove($c)'></button>"#;
         assert_eq!(patch.text(), button);
-        assert!(full.text().contains(&format!(r#"<section data-scope="opaque-scope-child" data-ref="child">{button}</section>"#)));
+        assert!(full
+            .text()
+            .contains(&format!(r#"<section data-scope="opaque-scope-child" data-ref="child">{button}</section>"#)));
         assert!(!full.text().contains(r#"data-scope="cart-line""#));
     }
 
@@ -863,7 +880,33 @@ mod compound_scope {
     }
 
     #[component]
-    fn ConditionalScope(active: bool) -> impl Render {
+    fn ConditionalScope(active: bool, item: impl Render) -> impl Render {
+        html! {
+            <section>
+                <OpaqueScopeChild>{item}</OpaqueScopeChild>
+                if active { <div on:sl-change={shared::run(scope)}></div> }
+            </section>
+        }
+    }
+
+    #[test]
+    fn conditional_owner() {
+        let item = || opaque_markup(markup! { <button on:document:keydown={shared::run(scope)}></button> });
+        let inherited = r#"<section data-scope="opaque-scope-child" data-ref="child"><button data-on='document.keydown:shared.run($c/enclosing)'></button></section>"#;
+        assert_eq!(
+            scoped("enclosing", || ConditionalScope { active: false, item: item() }.to_html()),
+            format!("<section>{inherited}</section>")
+        );
+        assert_eq!(
+            scoped("enclosing", || ConditionalScope { active: true, item: item() }.to_html()),
+            format!(
+                r#"<section data-scope="conditional-scope">{inherited}<div data-on='sl-change:shared.run($c)'></div></section>"#
+            )
+        );
+    }
+
+    #[component]
+    fn InnerLet(active: bool) -> impl Render {
         html! {
             <section>
                 let item = opaque_markup(markup! { <button on:document:keydown={shared::run(scope)}></button> });
@@ -874,18 +917,13 @@ mod compound_scope {
     }
 
     #[test]
-    fn conditional_owner() {
-        let inherited = r#"<section data-scope="opaque-scope-child" data-ref="child"><button data-on='document.keydown:shared.run($c/enclosing)'></button></section>"#;
-        assert_eq!(
-            scoped("enclosing", || ConditionalScope { active: false }.to_html()),
-            format!("<section>{inherited}</section>")
-        );
-        assert_eq!(
-            scoped("enclosing", || ConditionalScope { active: true }.to_html()),
-            format!(
-                r#"<section data-scope="conditional-scope">{inherited}<div data-on='sl-change:shared.run($c)'></div></section>"#
-            )
-        );
+    fn the_inner_let_is_local_even_when_the_second_call_is_disabled() {
+        for active in [false, true] {
+            let html = scoped("enclosing", || InnerLet { active }.to_html());
+            assert!(html.starts_with(r#"<section data-scope="inner-let">"#), "{html}");
+            assert!(html.contains("document.keydown:shared.run($c/inner-let)"), "{html}");
+            assert_eq!(html.contains("sl-change:shared.run($c)"), active);
+        }
     }
 }
 

@@ -526,36 +526,37 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         out.extend(items);
         return Ok(out);
     }
-    let doc_body = body.clone();
-    // A document's part is drawn as the whole is: with its script's handlers (`js`) and its
-    // stylesheet's classes in scope, under its root when it has one.
+    // A document's part is drawn as the whole is, under the same root.
     let doc_scope = scope.clone();
     let doc_used = used.clone();
-    let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
-    let draw = if scoped {
-        q(
-            &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
-            &[TokenTree::Group(body).into(), literal(&scope_name)],
-        )
-    } else if conditional {
-        q(
-            &format!(
-                "{{
-                let __root = ::corten::script::__private::PendingRoot::enter(__A1, __A2, __corten_component_out);
-                {render_fn}(__root.drawing(&__A0), __corten_component_out);
-                __root.finish(__corten_component_out);
-            }}"
-            ),
-            &[TokenTree::Group(body).into(), literal(&scope_name), literal(&format!(" data-scope=\"{scope_name}\""))],
-        )
-    } else {
-        q(&format!("{render_fn}(&__A0, __corten_component_out);"), &[TokenTree::Group(body).into()])
+    let draw = |call: &str| {
+        let body = TokenTree::Group(body.clone()).into();
+        if scoped {
+            q(
+                &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {call});"),
+                &[body, literal(&scope_name)],
+            )
+        } else if conditional {
+            q(
+                &format!(
+                    "{{
+                        let __root = ::corten::script::__private::PendingRoot::enter(__A1, __A2, __corten_component_out);
+                        {call};
+                        __root.finish(__corten_component_out);
+                    }}"
+                ),
+                &[body, literal(&scope_name), literal(&format!(" data-scope=\"{scope_name}\""))],
+            )
+        } else {
+            q(&format!("{call};"), &[body])
+        }
     };
+    let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
     // The stylesheet's classes are in scope only around the markup: a class named like the
     // component (`.card` in `Card`'s stylesheet) is what `{Card}` means there, while the
     // component's own `Component` constant stays reachable outside, for `rendered`.
     let mut markup = scope;
-    markup.extend(draw);
+    markup.extend(draw(&format!("{render_fn}(&__A0, __corten_component_out)")));
     let markup = TokenTree::Group(Group::new(Delimiter::Brace, markup));
     if returns_patch {
         for path in ["::corten::view::__private::PatchSealed", "::corten::view::Patch"] {
@@ -571,28 +572,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         }
     }
     if returns_doc {
-        let draw = "::corten::view::Document::render_part(&__A0, __corten_component_out, __corten_part)";
-        let draw = if scoped {
-            q(
-                &format!(
-                    "::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {draw});"
-                ),
-                &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
-            )
-        } else if conditional {
-            q(
-                "{
-                    let __root = ::corten::script::__private::PendingRoot::enter(__A1, __A2, __corten_component_out);
-                    ::corten::view::Document::render_part(__root.drawing(&__A0), __corten_component_out, __corten_part);
-                    __root.finish(__corten_component_out);
-                }",
-                &[TokenTree::Group(doc_body).into(), literal(&scope_name), literal(&format!(" data-scope=\"{scope_name}\""))],
-            )
-        } else {
-            q(&format!("{draw};"), &[TokenTree::Group(doc_body).into()])
-        };
         let mut part = doc_scope;
-        part.extend(draw);
+        part.extend(draw("::corten::view::Document::render_part(&__A0, __corten_component_out, __corten_part)"));
         let render_part = q(
             "fn render_part(&self, __corten_component_out: &mut ::std::string::String, __corten_part: ::corten::view::Part) {
                 #[allow(unused_imports)]

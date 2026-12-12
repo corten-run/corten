@@ -811,13 +811,14 @@ fn opaque_markup(view: impl Render) -> impl Render {
     view
 }
 
-// The part is rendered to a string under a different scope in both cases.
-// One owner supplies its own article, the other delegates to the section.
+// The first owner has written its own handler when the part renders to a
+// string. The second delegates to the section, without marking a root.
 #[component(js)]
-fn KeyOwner<'a>(part: Option<&'a str>) -> impl Render {
-    let view: Box<dyn Render + '_> = if let Some(part) = part {
+fn KeyOwner(own: bool) -> impl Render {
+    let view: Box<dyn Render> = if own {
         Box::new(html! {
             <article on:document:keydown={js::press(scope)}>
+                let part = KeyPart {}.to_html();
                 <KeyBoundary>{corten::raw(part)}</KeyBoundary>
             </article>
         })
@@ -859,9 +860,8 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
                 </PartBoundary>
             } else {
                 <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
-                let key = KeyPart {}.to_html();
-                <KeyOwner part={Some(key.as_str())} />
-                <KeyOwner part={None} />
+                <KeyOwner own={true} />
+                <KeyOwner own={false} />
             }
         </section>
     }

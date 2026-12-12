@@ -220,13 +220,16 @@ fn root_sites(nodes: &mut Vec<Node>) {
     match (items.next(), items.next()) {
         (Some(Node::Element { name, .. }), None) => {
             let tag = literal(&format!("<{name}"));
-            nodes.insert(0, Node::Let(q(
-                "{
+            nodes.insert(
+                0,
+                Node::Let(q(
+                    "{
                     #[allow(unused_imports)] use ::corten::script::__private::NoRoot as _;
                     (&::corten::script::__private::RootSite).__corten_tag(__OUT, __A0);
                 }",
-                &[tag],
-            )));
+                    &[tag],
+                )),
+            );
         }
         (Some(Node::Block { head, bodies, arms }), None)
             if *arms || is_ident(head[0].clone().into_iter().next().as_ref(), "if") =>

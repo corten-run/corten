@@ -3497,11 +3497,17 @@ pub mod __private {
             // between this call or ref and its owner. Save the writer's
             // offset, not a substring to search for in arbitrary HTML.
             ROOTS.with_borrow_mut(|roots| {
-                let mut pending = roots.iter_mut().rev().filter(|r| (r.tag.is_some() || r.document) && r.into == buffer(out) && r.enclosing == current);
+                let mut pending = roots
+                    .iter_mut()
+                    .rev()
+                    .filter(|r| (r.tag.is_some() || r.document) && r.into == buffer(out) && r.enclosing == current);
                 let Some(root) = pending.next() else { return };
                 if root.used || pending.next().is_some() {
                     self.qualify(out, owner);
                 } else {
+                    if root.inherited.capacity() == 0 {
+                        root.inherited = SPARE.take();
+                    }
                     root.inherited.push((out.len(), self));
                 }
             });
@@ -3713,7 +3719,6 @@ pub mod __private {
         enclosing: Option<&'static str>,
         into: usize,
         start: usize,
-        drawing: bool,
         tag: Option<&'static str>,
         document: bool,
         used: bool,
@@ -3726,21 +3731,21 @@ pub mod __private {
     pub struct RootSite;
     pub trait NoRoot {
         #[inline(always)]
-        fn __corten_tag(&self, _: &String, _: &'static str) {}
+        fn __corten_tag(&self, _: &mut String, _: &'static str) {}
         #[inline(always)]
         fn __corten_document(&self, _: &mut String, _: crate::view::Part) {}
     }
     impl NoRoot for &RootSite {}
 
     pub trait TrackRoot {
-        fn __corten_tag(&self, out: &String, tag: &'static str);
+        fn __corten_tag(&self, out: &mut String, tag: &'static str);
         fn __corten_document(&self, out: &mut String, part: crate::view::Part);
     }
     impl TrackRoot for RootSite {
-        fn __corten_tag(&self, out: &String, tag: &'static str) {
+        fn __corten_tag(&self, out: &mut String, tag: &'static str) {
             ROOTS.with_borrow_mut(|roots| {
                 if let Some(root) = roots.last_mut() {
-                    if root.drawing && root.into == buffer(out) && root.start == out.len() {
+                    if root.into == buffer(out) && root.start == out.len() {
                         root.tag = Some(tag);
                     }
                 }
@@ -3750,7 +3755,7 @@ pub mod __private {
         fn __corten_document(&self, out: &mut String, part: crate::view::Part) {
             ROOTS.with_borrow_mut(|roots| {
                 if let Some(root) = roots.last_mut() {
-                    if root.drawing && root.into == buffer(out) {
+                    if root.into == buffer(out) {
                         // A navigation keeps <html>. Mark it even if this page omits
                         // the handler, before <Corten /> records the head offset.
                         root.document = true;
@@ -3770,7 +3775,7 @@ pub mod __private {
         // A patch or Req::rendered can draw a part in isolation. An owner
         // that may delegate its only element is not a guaranteed ancestor.
         pub fn home(name: &'static str) -> Option<&'static str> {
-            (current_scope().is_some() || ROOTS.with_borrow(|roots| roots.iter().any(|r| r.name == name))).then_some(name)
+            ROOTS.with_borrow(|roots| roots.iter().any(|r| r.name == name)).then_some(name)
         }
 
         pub fn enter(name: &'static str, marker: &'static str, out: &String) -> Self {
@@ -3781,20 +3786,13 @@ pub mod __private {
                     enclosing: current_scope(),
                     into: buffer(out),
                     start: out.len(),
-                    drawing: false,
                     tag: None,
                     document: false,
                     used: false,
-                    inherited: SPARE.take(),
+                    inherited: Vec::new(),
                 })
             });
             Self(())
-        }
-
-        #[inline]
-        pub fn drawing<'a, V: ?Sized>(&self, view: &'a V) -> &'a V {
-            ROOTS.with_borrow_mut(|roots| roots.last_mut().unwrap().drawing = true);
-            view
         }
 
         pub fn finish(self, out: &mut String) {
@@ -3830,6 +3828,9 @@ pub mod __private {
     impl Drop for PendingRoot {
         fn drop(&mut self) {
             if let Some(mut root) = ROOTS.with_borrow_mut(Vec::pop) {
+                if root.inherited.capacity() == 0 {
+                    return;
+                }
                 root.inherited.clear();
                 let spare = SPARE.take();
                 SPARE.set(if spare.capacity() > root.inherited.capacity() { spare } else { root.inherited });
@@ -3838,7 +3839,6 @@ pub mod __private {
     }
 
     impl ScopeKw {
-        #[inline]
         pub fn capture() -> Self {
             let enclosing = current_scope();
             let builder = ROOTS.with_borrow(|roots| roots.last().filter(|r| r.enclosing == enclosing).map(|r| r.name));
@@ -3851,9 +3851,12 @@ pub mod __private {
                 let Some(i) = roots.iter().rposition(|r| r.name == name) else { return Some(name) };
                 let (owners, nested) = roots.split_at_mut(i + 1);
                 let root = &mut owners[i];
-                if root.into != buffer(out) || !root.drawing || (root.tag.is_none() && !root.document) {
-                    // A delegated root, sibling list or independent render has
-                    // no local element to name. Keep the ordinary nearest root.
+                if root.into != buffer(out) {
+                    // A part rendered separately can only name a confirmed owner.
+                    return root.used.then_some(name);
+                }
+                if root.tag.is_none() && !root.document {
+                    // A delegated root or sibling list has no local element to name.
                     return None;
                 }
                 root.used = true;
