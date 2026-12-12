@@ -222,14 +222,21 @@ mod fast_gzip {
     }
     thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
 
+    /// Compressors this thread has made, for the tests.
+    #[cfg(test)]
+    thread_local! { static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+
     /// `None` if the thread's compressor is already in use or libdeflate refused; the caller then
     /// uses flate2.
     pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.try_borrow_mut().ok()?;
             let Scratch { compressor, output } = &mut *scratch;
-            let compressor = compressor
-                .get_or_insert_with(|| libdeflater::Compressor::new(libdeflater::CompressionLvl::new(1).expect("level 1")));
+            let compressor = compressor.get_or_insert_with(|| {
+                #[cfg(test)]
+                MADE.with(|made| made.set(made.get() + 1));
+                libdeflater::Compressor::new(libdeflater::CompressionLvl::new(1).expect("level 1"))
+            });
             let bound = compressor.gzip_compress_bound(data.len());
             if bound > KEEP {
                 let mut out = vec![0; bound];
@@ -265,6 +272,58 @@ mod fast_gzip {
                 let encoded = super::encode(body).expect("libdeflate gzips in memory");
                 assert_eq!(gunzip(&encoded), body);
             }
+        }
+
+        /// Bodies of every size class decode to themselves, whichever came before: past the
+        /// largest body whose bound fits the kept output (a fresh buffer for that answer alone)
+        /// and up to it, both bodies that compress and bodies that do not.
+        #[test]
+        fn every_size_decodes_byte_for_byte_on_either_side_of_the_kept_output() {
+            let mut sizer = libdeflater::Compressor::new(libdeflater::CompressionLvl::new(1).unwrap());
+            let mut bound = |len| sizer.gzip_compress_bound(len);
+            let edge = (0..=super::KEEP).rev().find(|&len| bound(len) <= super::KEEP).unwrap();
+            assert!(bound(edge + 1) > super::KEEP);
+            let mut seed = 7_u32;
+            let noise: Vec<u8> = (0..1 << 20)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed >> 24) as u8
+                })
+                .collect();
+            let json: Vec<u8> =
+                (0..30_000u32).flat_map(|i| format!("{{\"id\":{i},\"name\":\"item {}\"}},", i % 97).into_bytes()).collect();
+            let sizes = [1, 1023, 1024, 4096, 16_384, edge - 1, edge, edge + 1, 100_000, 1 << 20];
+            for source in [&noise, &json] {
+                // Long before short and short before long, so a shorter answer follows a longer one
+                // in the same output space.
+                for &len in sizes.iter().chain(sizes.iter().rev()) {
+                    let body = &source[..len.min(source.len())];
+                    let encoded = super::encode(body).expect("libdeflate gzips in memory");
+                    assert_eq!(gunzip(&encoded), body, "{len} bytes");
+                }
+            }
+            super::SCRATCH.with_borrow(|s| assert!(s.output.len() <= super::KEEP));
+        }
+
+        /// A thread makes one compressor, at its first answer, and every later answer of any
+        /// size reuses it; answers that fit the kept output reuse that space too.
+        #[test]
+        fn a_thread_makes_one_compressor_and_reuses_it() {
+            std::thread::spawn(|| {
+                assert_eq!(super::MADE.get(), 0);
+                let body = b"{\"items\":[1,2,3],\"count\":3}".repeat(200);
+                super::encode(&body).unwrap();
+                let kept = super::SCRATCH.with_borrow(|s| s.output.as_ptr());
+                for len in [body.len(), 1024, 1, body.len()] {
+                    assert_eq!(gunzip(&super::encode(&body[..len]).unwrap()), &body[..len]);
+                }
+                assert_eq!(super::SCRATCH.with_borrow(|s| s.output.as_ptr()), kept);
+                let long = vec![b'x'; 200_000];
+                assert_eq!(gunzip(&super::encode(&long).unwrap()), long);
+                assert_eq!(super::MADE.get(), 1);
+            })
+            .join()
+            .unwrap();
         }
 
         #[test]
@@ -1857,10 +1916,18 @@ mod tests {
             (a.now(), a.stored())
         };
         assert_eq!(at("gzip, deflate, br, zstd"), (Some(Coding::Zstd), Some(Coding::Brotli)));
-        // Per request gzip 1 is smaller and cheaper than brotli 1; a stored form is brotli 11.
+        // Per request gzip 1 is smaller and cheaper than brotli 1, so it takes a tie, wherever
+        // the client lists it; a stored form is brotli 11 or 9 (Choice 82).
         assert_eq!(at("gzip, deflate, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
         assert_eq!(at("gzip, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("br,gzip"), (Some(Coding::Gzip), Some(Coding::Brotli)), "as CloudFront sends it");
+        assert_eq!(at("br;q=0.5, gzip;q=0.5"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("gzip, br, zstd;q=0.5"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        // The client's ranking comes first, and a client that takes one of the two gets that one.
         assert_eq!(at("br, gzip;q=0.9"), (Some(Coding::Brotli), Some(Coding::Brotli)));
+        assert_eq!(at("gzip, br, zstd;q=1"), (Some(Coding::Zstd), Some(Coding::Brotli)));
+        assert_eq!(at("br"), (Some(Coding::Brotli), Some(Coding::Brotli)));
+        assert_eq!(at("gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));
         assert_eq!(at("zstd"), (Some(Coding::Zstd), None));
         assert_eq!(at("zstd, gzip"), (Some(Coding::Zstd), Some(Coding::Gzip)));
         assert_eq!(at("br;q=0.5, gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));

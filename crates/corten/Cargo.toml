@@ -77,7 +77,8 @@ typeid = { version = "1", optional = true }
 corten-feed = { workspace = true, optional = true }
 brotli = { version = "9", optional = true }
 flate2 = { version = "1", optional = true }
-# gzip for a body compressed per request: smaller and cheaper than flate2's deflate at level 1.
+# gzip for a body compressed per request: smaller and cheaper than flate2's deflate and brotli
+# at level 1 (docs/design.md, Choice 82). Its -sys crate compiles libdeflate's C.
 libdeflater = { version = "1", optional = true }
 zstd = { version = "0.14", default-features = false, optional = true }
 # The tz database, bundled so an image without /usr/share/zoneinfo has it too.
@@ -97,7 +98,7 @@ json = ["serde/derive", "dep:serde_json", "dep:serde_path_to_error"]
 # reading of the types that #[derive(ToJson)] and #[derive(FromJson)] write and read them by.
 # serde_json's `raw_value` (no dependency): a `Box<RawValue>` field is described as any JSON.
 types = ["json", "serde_json/raw_value", "dep:typeid"]
-# corten::compress: pages compressed per request (zstd, brotli, gzip), the runtime and assets
+# corten::compress: pages compressed per request (zstd, gzip, brotli), the runtime and assets
 # compressed once at the highest brotli and gzip levels.
 compress = ["dep:brotli", "dep:flate2", "dep:libdeflater", "dep:zstd"]
 # corten::feed: live data for scripts (snapshot + ordered patches over server-sent events).
