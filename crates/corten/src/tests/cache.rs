@@ -5352,7 +5352,7 @@ async fn a_public_page_is_kept_and_given_again_in_its_handler_s_place() {
             assert_eq!(runs.count(), ran, "{method} {asked:?}");
             assert!(!headers.contains_key(header::AGE), "{method} {asked:?}");
             if matches!(asked.0, "cookie" | "authorization") {
-                assert_eq!(headers[header::CACHE_CONTROL], "private, max-age=60");
+                assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
             }
         }
     }

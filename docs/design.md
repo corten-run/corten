@@ -8948,8 +8948,8 @@ rules something out.
     An eligible `HEAD` dispatched to the route's `GET` handler can read that same entry
     ([#1797 A `HEAD` for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797)).
     The matched route records the selection before middleware; an explicit `HEAD` or a method
-    rewritten to or from `HEAD` after the route was picked does not use the entry. A hit goes through the ordinary
-    validator and coding stages before the router drops the content, so the length is that of
+    rewritten to or from `HEAD` after the route was picked does not use the entry. A hit goes
+    through the ordinary validator and coding stages before the router drops the content, so the length is that of
     the negotiated `GET` representation (RFC 9110 section 9.3.2). A kept hit sends an otherwise
     eligible validator on both methods, even without a coding offer, rather than dropping the
     `HEAD` validator and risking freshening a stale same-length copy (RFC 9111 section 4.3.5).
@@ -9791,7 +9791,9 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-11 for the route custody: the counts above, and
+    Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
+    `a_kept_page_head_has_its_get_headers_and_no_content` and the cache tests for dispatch,
+    invalidation, refusal and miss bookkeeping; 2026-12-11 for the route custody: the counts above, and
     `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
     `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
     by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,

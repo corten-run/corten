@@ -1203,9 +1203,9 @@ impl Answers {
     }
 }
 
-/// A request a kept answer can stand for: a `GET` (or a `HEAD` using its handler) that shows nothing about who is asking, for
-/// the whole document where the route answers a page, read as the handler would see it (after
-/// the app's middleware).
+/// A request a kept answer can stand for: a `GET` (or a `HEAD` using its handler) that shows
+/// nothing about who is asking, for the whole document where the route answers a page, read
+/// as the handler would see it after the app's middleware.
 pub(crate) struct Asked<'a> {
     answers: &'a Answers,
     signal: &'a crate::Signal,
