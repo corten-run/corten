@@ -63,7 +63,7 @@ impl<T: Send + Sync + 'static> ConnectionInfo<T> {
             None => match parts.extensions.get::<Signal>() {
                 Some(signal) => signal.mark_personal(),
                 // An extractor of the app's own took it away: still private (#2205).
-                None => crate::signal::saw_personal(),
+                None => crate::signal::saw_personal(&parts.extensions),
             },
         }
         Some(info)
@@ -182,7 +182,7 @@ impl ClientIp {
                     signal.mark_caller(hasher.finish());
                 }
                 // An extractor of the app's own took the signal away: still private (#2205).
-                (None, None) => crate::signal::saw_personal(),
+                (None, None) => crate::signal::saw_personal(extensions),
             }
         }
         (found, true)
@@ -329,7 +329,7 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientZone {
         match signal {
             Some(signal) => signal.mark_personal(),
             // An extractor of the app's own took it away: still private (#2205).
-            None => crate::signal::saw_personal(),
+            None => crate::signal::saw_personal(&parts.extensions),
         }
         Ok(zone.map(ClientZone))
     }
