@@ -714,8 +714,8 @@ test("the byte deadline kills a TERM-resistant helper when its window stalls", {
 
 // Only the first supervisor watches the cue. It runs the real window on its
 // main thread and signals itself, never a PID looked up by the test.
-/** @param {ReturnType<typeof stalledByteWindow>} stand @param {string} action */
-async function controlledByteWindow(stand, action) {
+/** @param {ReturnType<typeof standIns>} stand @param {string} action @param {string} [report] */
+async function controlledWindow(stand, action, report = "bytes.mjs") {
   const fixture = join(stand.directory, "supervisor.py");
   writeFileSync(fixture, `
 import os, runpy, signal, sys, threading, time
@@ -732,7 +732,7 @@ threading.Thread(target=on_cue, daemon=True).start()
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name="__main__")
 `);
-  // Observe the actual exit in bytes.mjs, the supervisor's parent. A refused
+  // Observe the actual exit in the supervisor's parent. A refused
   // window alone cannot distinguish the requested death from a timeout.
   const observer = join(stand.directory, "observe.mjs");
   writeFileSync(observer, `
@@ -741,10 +741,12 @@ import { renameSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const start = performance.now();
 const spawn = commands.spawn;
-commands.spawn = (command, [isolated, ...args], options) => {
+commands.spawn = (command, args, options) => {
   commands.spawn = spawn;
   syncBuiltinESMExports();
-  const child = spawn(command, [isolated, ${JSON.stringify(fixture)}, ...args], options);
+  // The syscall report starts Python through taskset.
+  args.splice(args.indexOf("-I") + 1, 0, ${JSON.stringify(fixture)});
+  const child = spawn(command, args, options);
   child.once("exit", (code, signal) => {
     const elapsed = performance.now() - start;
     // Renamed into place, so the test never reads a partly written record.
@@ -755,7 +757,7 @@ commands.spawn = (command, [isolated, ...args], options) => {
 };
 syncBuiltinESMExports();
 `);
-  return spawn(process.execPath, ["--import", pathToFileURL(observer).href, join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+  return spawn(process.execPath, ["--import", pathToFileURL(observer).href, join(kit, report), stand.probe, stand.probe, "3", String(await free())], {
     env: { ...stand.env, SUPERVISOR_ACTION: action }, stdio: ["ignore", "pipe", "inherit"],
   });
 }
@@ -790,10 +792,63 @@ async function assertTerminatedWithin(pids, died, grace) {
   }
 }
 
+/** @param {string} pid */
+const parentPid = pid => readFileSync(`/proc/${pid}/status`, "utf8").match(/^PPid:\s+(\d+)$/m)?.[1] ?? "";
+
+/** @param {ReturnType<typeof standIns>} stand @param {string} owner @param {string} death @param {string[]} children */
+async function checkSupervisorDeath(stand, owner, death, children) {
+  writeFileSync(join(stand.directory, "cue"), "");
+  const exit = join(stand.directory, "exit.json");
+  const observed = performance.now() + 10_000;
+  while (!existsSync(exit) && performance.now() < observed) await sleep(10);
+  const { pid, code, signal, elapsed, at } = stand.notes("exit.json");
+  assert.equal(pid, Number(owner));
+  assert.deepEqual([code, signal], death === "exit" ? [0, null] : [null, death]);
+  assert.ok(elapsed < 10_000, `supervisor exited after ${elapsed} ms, too close to the window deadline`);
+  await assertTerminatedWithin(children, at, 5000);
+}
+
+const skipTrace = skip || spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0;
 for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
+  test(`syscall supervisor ${death} leaves neither tracer nor probe alive and refuses the window`, { skip: skipTrace }, async t => {
+    const stand = standIns();
+    t.after(stand.remove);
+    writeFileSync(`${stand.probe}.own-http1`, "with\n");
+    // Hold only the first real trace, well beyond the observation grace.
+    writeFileSync(stand.probe, `#!/usr/bin/python3
+import json, os, signal
+signal.alarm(30)
+if not os.path.exists(__file__ + ".ids"):
+    tracer = next(line.split()[1] for line in open("/proc/self/status") if line.startswith("TracerPid:"))
+    with open(__file__ + ".tmp", "w") as out:
+        json.dump([str(os.getpid()), tracer], out)
+    os.rename(__file__ + ".tmp", __file__ + ".ids")
+    signal.pause()
+`);
+    const run = await controlledWindow(stand, death, "syscalls.mjs");
+    const ended = once(run, "close");
+    let stdout = "";
+    run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+    try {
+      const limit = performance.now() + 5000;
+      while (!existsSync(stand.probe + ".ids") && performance.now() < limit) await sleep(10);
+      const [probe, tracer] = stand.notes("probe.ids");
+      assert.ok(Number(tracer) > 1);
+      const owner = parentPid(tracer);
+      assert.equal(parentPid(owner), String(run.pid));
+      await checkSupervisorDeath(stand, owner, death, [tracer, probe]);
+      assert.deepEqual(await ended, [0, null]);
+      assert.match(stdout, /\| observed \| `get` \| unavailable /);
+      assert.match(stdout, /\| observed \| `post` \|/);
+    } finally {
+      if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+      await ended;
+    }
+  });
+
   test(`byte supervisor ${death} leaves neither driver nor probe alive and refuses the window`, { skip }, async t => {
     const stand = stalledByteWindow(t);
-    const run = await controlledByteWindow(stand, death);
+    const run = await controlledWindow(stand, death);
     const ended = once(run, "close");
     let stdout = "";
     run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
@@ -801,19 +856,10 @@ for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
       const limit = performance.now() + 5000;
       while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
       const probe = readFileSync(stand.helperPid, "utf8");
-      const parent = (/** @type {string} */ pid) => readFileSync(`/proc/${pid}/status`, "utf8").match(/^PPid:\s+(\d+)$/m)?.[1] ?? "";
-      const driver = parent(probe);
-      const owner = parent(driver);
-      assert.equal(parent(owner), String(run.pid));
-      writeFileSync(join(stand.directory, "cue"), "");
-      const exit = join(stand.directory, "exit.json");
-      const observed = performance.now() + 10_000;
-      while (!existsSync(exit) && performance.now() < observed) await sleep(10);
-      const { pid, code, signal, elapsed, at } = stand.notes("exit.json");
-      assert.equal(pid, Number(owner));
-      assert.deepEqual([code, signal], death === "exit" ? [0, null] : [null, death]);
-      assert.ok(elapsed < 10_000, `supervisor exited after ${elapsed} ms, too close to the 15 s deadline`);
-      await assertTerminatedWithin([driver, probe], at, 5000);
+      const driver = parentPid(probe);
+      const owner = parentPid(driver);
+      assert.equal(parentPid(owner), String(run.pid));
+      await checkSupervisorDeath(stand, owner, death, [driver, probe]);
       assert.deepEqual(await ended, [0, null]);
       assert.match(stdout, /\| `get` \| unavailable: [a-z ]+ \| unavailable: [a-z ]+ \|/);
       assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
@@ -826,7 +872,7 @@ for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
 
 test("the byte deadline also bounds a stopped Python supervisor and reaps the window before continuing", { skip }, async t => {
   const stand = stalledByteWindow(t);
-  const run = await controlledByteWindow(stand, "SIGSTOP");
+  const run = await controlledWindow(stand, "SIGSTOP");
   const ended = once(run, "close");
   let stdout = "";
   run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
