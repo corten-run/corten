@@ -1432,7 +1432,7 @@ where
 }
 
 /// The app's error page for `failure`, sent with its status.
-pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) -> Response {
+pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
     let waits = failure.request_at_fault();
     let mut parts = asked.parts();
@@ -1478,6 +1478,18 @@ pub(crate) struct Credentials {
     pub authorization: Option<HeaderValue>,
 }
 
+/// Saved before dispatch for the panic/deadline log, error page and dev cache warning.
+pub(crate) struct RequestTarget {
+    method: http::Method,
+    pub uri: Uri,
+}
+
+impl RequestTarget {
+    pub(crate) fn of(req: &Request) -> Self {
+        Self { method: req.method().clone(), uri: req.uri().clone() }
+    }
+}
+
 /// What the stages know about the page before dispatch. A handler or its extractors see the
 /// actual, possibly changed request, not this snapshot.
 pub(crate) struct RequestPage {
@@ -1487,21 +1499,25 @@ pub(crate) struct RequestPage {
     pub mode: (Mode, bool),
     pub accepts_html: bool,
     pub credentials: Credentials,
+    pub target: RequestTarget,
+    pub nonce: Option<NonceSlot>,
     #[cfg(debug_assertions)]
     pub form_check: Option<crate::security::FormCheck>,
 }
 
 impl RequestPage {
-    /// `is_page`: the request is under no API. Under one, the stages ask nothing of the mode
+    /// A page has a nonce slot; under an API the stages ask nothing of the mode
     /// (every failure there is JSON, no answer a document the runtime swaps in, and a handler's
     /// `Req` reads the request itself), so neither header is looked up and the mode is set to a
     /// data client's (except on CONNECT), whatever the headers said.
-    pub(crate) fn read(req: &Request, is_page: bool) -> Self {
-        let (mode, accepts_html) = Mode::for_request(req.method(), req.extensions(), is_page.then_some(req.headers()), true);
+    pub(crate) fn read(req: &Request, nonce: Option<NonceSlot>) -> Self {
+        let (mode, accepts_html) = Mode::for_request(req.method(), req.extensions(), nonce.as_ref().map(|_| req.headers()), true);
         RequestPage {
             mode,
             accepts_html,
             credentials: Credentials::default(),
+            target: RequestTarget::of(req),
+            nonce,
             #[cfg(debug_assertions)]
             form_check: None,
         }
@@ -1516,68 +1532,57 @@ impl RequestPage {
 
 /// What the error page's extractors see of a request, kept before the handler took it: what
 /// [`Req`] reads and the credentials a caller is found by.
-pub(crate) struct Asked {
-    uri: Uri,
+pub(crate) struct Asked<'a> {
+    target: &'a RequestTarget,
     mode: Mode,
     /// The runtime sent it ([`Mode::asked`]), which the error page's request says again.
     fetched: bool,
     accept_language: Option<HeaderValue>,
-    nonce: Option<NonceSlot>,
-    signal: crate::Signal,
+    nonce: Option<&'a NonceSlot>,
+    signal: &'a crate::Signal,
     credentials: Credentials,
-    /// A `HEAD` request, which leaves a redirect's notice for the `GET`.
-    head: bool,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
 
-impl Asked {
+impl<'a> Asked<'a> {
     /// What the error page's request needs, and no more: the error page's own `Req` reads the
     /// notice and the rest, so a request that answers without one builds no `Req` here.
-    pub(crate) fn new(
-        req: &Request,
-        shared: &Shared,
-        page: &mut RequestPage,
-        nonce: Option<&NonceSlot>,
-        signal: &crate::Signal,
-    ) -> Self {
+    pub(crate) fn new(req: &Request, shared: &Shared, page: &'a mut RequestPage, signal: &'a crate::Signal) -> Self {
         let (mode, fetched) = page.mode;
-        let head = req.method() == http::Method::HEAD;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
         Asked {
-            uri: req.uri().clone(),
+            target: &page.target,
             mode,
             fetched,
             accept_language: req.headers().get(header::ACCEPT_LANGUAGE).cloned(),
-            nonce: nonce.cloned(),
-            signal: signal.clone(),
+            nonce: page.nonce.as_ref(),
+            signal,
             credentials: std::mem::take(&mut page.credentials),
-            head,
             here,
         }
     }
 
     fn path(&self) -> &str {
-        self.uri.path()
+        self.target.uri.path()
     }
 
     /// The request again, for the error page's extractors.
     pub(crate) fn parts(self) -> Parts {
         let Asked {
-            uri,
+            target,
             mode,
             fetched,
             accept_language,
             nonce,
             signal,
             credentials: Credentials { cookie, authorization },
-            head,
             here,
         } = self;
         let (mut parts, ()) = Request::new(()).into_parts();
-        parts.uri = uri;
-        if head {
+        parts.uri = target.uri.clone();
+        if target.method == http::Method::HEAD {
             parts.method = http::Method::HEAD;
         }
         let mode = match mode {
@@ -1599,12 +1604,12 @@ impl Asked {
             }
         }
         if let Some(nonce) = nonce {
-            parts.extensions.insert(nonce);
+            parts.extensions.insert(nonce.clone());
         }
         // An optional caller that cannot be looked up is none there, so the page is drawn signed
         // out rather than not at all.
         signal.mark_error_page();
-        parts.extensions.insert(signal);
+        parts.extensions.insert(signal.clone());
         if let Some(here) = here {
             parts.extensions.insert(here);
         }
@@ -4212,8 +4217,13 @@ async fn errors_rendered<S: crate::app::Steps>(
     }
     let dispatch = |pending| within_deadline(pending, next, deadline);
     if json {
-        let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, Some(signal)).await, shared.dev, shape);
+        let res = run(pending, dispatch, deadline, Some(signal), &page.target).await;
+        let status = res.status();
+        return if status.is_client_error() || status.is_server_error() {
+            crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
+        } else {
+            res
+        };
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4261,14 +4271,14 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // A browser: the runtime (whose whole-page fetch asks for `*/*`), or a document request that
     // asks for HTML (a health probe or a webhook sender does not).
     let browser = page.mode.1 || page.accepts_html;
-    let asked = Asked::new(req, shared, page, req.extensions().get::<NonceSlot>(), signal);
     #[cfg(debug_assertions)]
     let check = page.form_check.take();
     // A browser's plain request (a link, a reload, a form without JavaScript), which shows what
     // answers it as the whole document at the address it asked; its method, for what it is told.
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
-    let res = run(pending, dispatch, deadline, Some(signal)).await;
+    let asked = Asked::new(req, shared, page, signal);
+    let res = run(pending, dispatch, deadline, Some(signal), asked.target).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
     #[cfg(debug_assertions)]
@@ -4299,7 +4309,7 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // A JSON route answers every failure as JSON, a path that did not parse included.
     if res.extensions().get::<crate::answer::Answered>().is_some() {
         drop(asked);
-        return crate::api::json_failure(res, shared.dev, None);
+        return crate::api::render_json_failure(res, shared.dev, None);
     }
     // A `NoStore` answer: the page that replaces it is one too; and one that is no handler's own (a
     // refusal, the router's own failure, a panic, the deadline), which the page in its place is too.
@@ -4514,15 +4524,14 @@ fn sign_in_loops(path: &str, to: &HeaderValue) -> Option<String> {
 /// The handler's response, its deadline failure or, if it panics, a 500 whose message only
 /// `corten dev` shows.
 pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
-    mut pending: Inbound<'r>,
+    pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
     signal: Option<&crate::Signal>,
+    target: &RequestTarget,
 ) -> Response {
     use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
-    // For the log only: a method and a URI clone without allocating.
-    let req = pending.get();
-    let (method, uri) = (req.method().clone(), req.uri().clone());
+    let RequestTarget { method, uri } = target;
     // Both dispatchers only construct a future here. Polling it, including taking the request
     // and answering a timeout, stays inside the panic catch.
     let mut fut = pin!(dispatch(pending));
@@ -4530,7 +4539,7 @@ pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
         match std::panic::catch_unwind(AssertUnwindSafe(|| {
             fut.as_mut()
                 .poll(cx)
-                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, signal, (&method, &uri))))
+                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, signal, (method, uri))))
         })) {
             Ok(Poll::Ready(res)) => Poll::Ready(Ok(res)),
             Ok(Poll::Pending) => Poll::Pending,

@@ -1,12 +1,32 @@
 use super::*;
 
+#[test]
+fn error_page_uses_the_original_target_and_nonce_after_dispatch() {
+    use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
+    use crate::security::NonceSlot;
+    let shared = std::sync::Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
+    let nonce = NonceSlot::default();
+    let mut req = Request::head("/original?part=two").body(Body::empty()).unwrap();
+    let mut page = RequestPage::read(&req, Some(nonce.clone()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
+    *req.uri_mut() = "/changed".parse().unwrap();
+    *req.method_mut() = http::Method::GET;
+    req.extensions_mut().insert(NonceSlot::default());
+    drop(req);
+    let parts = asked.parts();
+    assert_eq!(parts.uri, "/original?part=two");
+    assert_eq!(parts.method, http::Method::HEAD);
+    assert!(std::ptr::eq(parts.extensions.get::<NonceSlot>().unwrap().get(), nonce.get()));
+}
+
 async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Failure) -> crate::response::Response {
     use crate::page::{Asked, RequestPage, Shared};
     let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));
     let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
     let req = Request::new(Body::empty());
-    let mut page = RequestPage::read(&req, true);
-    let asked = Asked::new(&req, &shared, &mut page, None, &signal);
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
     crate::page::error_page(&shared, asked, failure).await
 }
 
