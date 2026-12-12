@@ -9,7 +9,7 @@ import { commands } from "../json-api/process.mjs";
 import { slowMs } from "../fullstack/mixed.mjs";
 import { maxConnections } from "../fullstack/conformance.mjs";
 import { records as fixtureRecords, writeFixture } from "../marketplace/fixtures.mjs";
-import { buildInputPaths, sourceSnapshot, nativeDeployment, validateDeploymentOption, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
+import { buildInputPaths, sourceSnapshot, nativeDeployment, selectDefaultDeployments, validateDeploymentOption, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
 import { extractNativeSource, nativeBuildContext } from "./build-context.mjs";
 import { createAttachedParticipant, createExecutionEvidence, executionContext, participantSetupCause } from "./execution-evidence.mjs";
 import { withImmutableGit } from "./immutable-git.mjs";
@@ -41,6 +41,9 @@ export function parseArgs(args) {
   assert.ok(!options.build || !options.images, "--build cannot use arbitrary image overrides");
   assert.ok(!options.buildRef || options.build && /^[a-f0-9]{7,40}$/i.test(options.buildRef), "--build-ref requires --build and a local commit hash");
   assert.ok(["defaults", "matched"].includes(options.profile), "unknown native configuration variant");
+  assert.ok(options.profile === "matched" || !seen.has("--django-deployment") && !seen.has("--spring-deployment"),
+    "Explicit native deployment options require the matched profile");
+  selectDefaultDeployments(options);
   validateDeploymentOption(options);
   for (const [key, min, max] of [["passes", 1, 5], ["duration", 1, 300], ["warmup", 1, 120], ["calibration", 1, 120], ["tailSeconds", 1, 120], ["maxCycles", 1, 128]]) {
     assert.ok(Number.isSafeInteger(options[key]) && options[key] >= min && options[key] <= max, "bounded load settings required");

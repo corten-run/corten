@@ -92,10 +92,10 @@ fn router() -> Router {
         builder
             .route(live)
             .layer(LayerFn::new(None::<&str>, marketplace_view::matched_responses))
-            .layer(profile_layer())
+            .layer(profile_layer(true))
             .layer(hosts::AllowedHosts::from_env())
     } else {
-        builder
+        builder.layer(profile_layer(false))
     };
     builder.build()
 }
@@ -111,8 +111,8 @@ async fn live(cx: &Cx) -> Result<&'static str> {
     Ok("ok\n")
 }
 
-/// The matched tier's security and cache headers and deadline, run by Topcoat's `TowerLayer` around
-/// every request. The security headers, `Cache-Control: private, no-cache` on an answer that sets
+/// Topcoat's `TowerLayer` runs the request deadline in both profiles and adds the matched tier's
+/// security headers and `Cache-Control: private, no-cache` on an answer that sets
 /// none (the assets keep Topcoat's `public, max-age=31536000, immutable`), and a 503 past a 10
 /// second deadline (card-market's). An answer still returned as an `Error` (such as a 413) goes
 /// without these headers: `TowerLayer` passes the error through and the router makes its answer
@@ -121,10 +121,10 @@ async fn live(cx: &Cx) -> Result<&'static str> {
 /// (403, its origin policy), compress, and close a request head left unfinished at 30 s. Its
 /// runtime compiles expressions from page markup with `new Function`. Keep that allowance in the
 /// fallback policy; the native Marketplace page uses only ordinary links and forms.
-fn profile_layer() -> impl Layer {
+fn profile_layer(matched: bool) -> impl Layer {
     let header =
         |name: HeaderName, value: &'static str| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
-    TowerLayer::new(
+    let matched_headers = matched.then(|| {
         ServiceBuilder::new()
             .layer(header(header::CONTENT_SECURITY_POLICY, MATCHED_RUNTIME_CSP))
             .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
@@ -136,6 +136,11 @@ fn profile_layer() -> impl Layer {
                 "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
             ))
             .layer(header(header::CACHE_CONTROL, "private, no-cache"))
+            .into_inner()
+    });
+    TowerLayer::new(
+        ServiceBuilder::new()
+            .option_layer(matched_headers)
             .layer_fn(|mut inner: TowerNext| {
                 service_fn(move |request| {
                     let deadline = tokio::time::sleep(Duration::from_secs(10));
