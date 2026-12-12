@@ -1128,6 +1128,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refuse_switch_replaces_the_entire_response_head() {
+        let mut res = http::Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .version(Version::HTTP_10)
+            .header(header::SET_COOKIE, "a=1")
+            .header(header::SET_COOKIE, "b=2")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header(header::CONTENT_LENGTH, "7")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::CACHE_CONTROL, "public")
+            .body(())
+            .unwrap();
+        let native = Native(Arc::new(Offer::new(res.headers())));
+        res.extensions_mut().insert(Commit(native, Selection::WebSocket, Subprotocol::None));
+        res.extensions_mut().insert(crate::cache::Typed::for_test());
+
+        refuse_switch(&mut res, StatusCode::NOT_IMPLEMENTED);
+
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(res.version(), Version::HTTP_11);
+        assert_eq!(res.headers().len(), 1);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(res.extensions().get::<Commit>().is_none());
+        assert!(res.extensions().get::<crate::cache::Typed>().is_none());
+        assert_eq!(res.extensions().len(), 1);
+    }
+
+    #[test]
     fn the_accept_key_is_the_rfcs() {
         // RFC 6455, section 1.3.
         assert_eq!(accept(b"dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
