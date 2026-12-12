@@ -264,6 +264,77 @@
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
 //! ```
 //!
+//! Parentheses and a block around the call still leave the owner as the only root.
+//! The part can draw two elements:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     let line = refs();
+//!     html! { <li ref={line}><Actions /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Actions() -> impl Render {
+//!     html! {
+//!         <button on:click={(js::remove(scope))}>"Remove"</button>
+//!         <button on:document:keydown={({ js::remove(scope) })}>"Shortcut"</button>
+//!     }
+//! }
+//!
+//! assert_eq!(CartLine {}.to_html(), concat!(
+//!     r#"<li data-scope="cart-line" data-ref="line">"#,
+//!     r#"<button data-on='click:cart_line.remove($c)'>Remove</button>"#,
+//!     r#"<button data-on='document.keydown:cart_line.remove($c)'>Shortcut</button></li>"#,
+//! ));
+//! ```
+//!
+//! Without that root, even a parenthesized call on a single button is refused:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button on:click={(js::remove(scope))}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button on:document:keydown={(js::remove(scope))}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button on:click={{ js::remove(scope) }}>"Remove"</button> }
+//! }
+//! ```
+//!
 //! ```compile_fail,E0080
 //! use corten::prelude::*;
 //!

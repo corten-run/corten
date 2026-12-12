@@ -485,6 +485,37 @@ mod handler_roots {
     }
 
     #[test]
+    fn a_view_component_owns_its_document_handler() {
+        #[component]
+        fn Outer() -> impl Render {
+            #[corten::view::component]
+            fn Child() -> impl Render {
+                html! { <div on:document:keydown={js::run(scope)}></div> }
+            }
+            html! { <section><Child /></section> }
+        }
+
+        assert_eq!(
+            Outer {}.to_html(),
+            r#"<section><div data-scope="child" data-on='document.keydown:shared.run($c)'></div></section>"#
+        );
+    }
+
+    #[test]
+    fn a_prelude_component_owns_its_dashed_handler() {
+        #[component]
+        fn Outer() -> impl Render {
+            #[::corten::prelude::component]
+            fn Child() -> impl Render {
+                html! { <div on:x-y={js::run(scope)}></div> }
+            }
+            html! { <section><Child /></section> }
+        }
+
+        assert_eq!(Outer {}.to_html(), r#"<section><div data-scope="child" data-on='x-y:shared.run($c)'></div></section>"#);
+    }
+
+    #[test]
     fn quoted_handlers_count_toward_the_root_like_a_quoted_click() {
         #[component]
         fn Click() -> impl Render {
