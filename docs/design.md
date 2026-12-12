@@ -2607,7 +2607,8 @@ rules something out.
     `User-Agent`, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`,
     `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`, `Sec-CH-UA`,
     `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Accept` of `*/*` or
-    `application/json`, `Connection` of `keep-alive` or a single `Connection: close`, or
+    `application/json` (for a text read too, since the staged API path does not read `Accept`),
+    `Connection` of `keep-alive` or a single `Connection: close`, or
     `Accept-Encoding` of `identity`. Every occurrence must pass. The API does not choose a page
     mode, language, or kept answer, it has no allowed origins, the same-origin check is for writes,
     and nothing reads the request's cache directives or client hints here. Only `ClientIp` reads
@@ -2627,15 +2628,22 @@ rules something out.
 
     With compression enabled, a multi-field candidate reads the ordinary encoding offer before
     checking the other admission rules. A supported coding goes straight to the ordinary stages
-    with the result of that read, not through a second lookup. An offer with no supported coding
+    with the result of that read, not through a second lookup; only the planned stages hold
+    that result, so the ordinary stages' future keeps its size. An offer with no supported coding
     is still held to the exact `identity` rule. The field names are read next, once each in
     order, before the method and version, and the read stops at the first name outside the list.
-    Only `Accept-Encoding`, `Accept` and `Connection` have their values read, every line of each.
-    Credentials, `Origin`, validators and ranges are refused on the standard name's tag without
-    reading its spelling. The body carries the scope's compiled type,
+    Only after every name passes are the values of `Accept-Encoding`, `Accept` and `Connection`
+    read, every line of each, so a name outside the list declines before any value lookup.
+    `Cookie`, `Authorization`, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are
+    refused on the standard name's tag without reading its spelling; `If-Match`,
+    `If-Unmodified-Since`, `If-Range` and other standard names off the list are refused as names
+    outside it. The body carries the scope's compiled type,
     security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
     the request's emptied header storage instead of allocating a response map or cloning the
-    compiled fields into one. HEAD uses that storage for its length. An explicit HEAD handler is
+    compiled fields into one, while that storage has no more room than a staged answer's map
+    starts with (`APP_HEADERS`, twelve slots). The connection decodes its next request in it, so
+    a larger decoded map goes with the request, as after a staged answer, instead of staying with
+    an idle connection. HEAD uses that storage for its length. An explicit HEAD handler is
     classified separately. No second path match or author option. Forms of the answer that can
     bring their own headers, status or stream stay staged, as do routes outside an API, where HEAD
     can get a page tag and failures can use an error page. The public service, an outer layer, an
@@ -3181,28 +3189,33 @@ rules something out.
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
     confirmed those sizes on the test merge);
     measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind 3.24.0, rustc
-    1.100.1, release, `fbf3b7d0c3` against `0c7febe72e` after the planned text read merged, three
+    1.100.1, release, `b48f5aaab3` against `0c7febe72e` after the planned text read merged, three
     windows of 1,000 requests per build and case, one kept native HTTP/1.1 connection at depth
-    one, medians below. The probe serves `/read/7`, `Params` in and `Json<u32>` out. All 13
+    one, medians below. The probe serves `/read/7`, `Params` in and `Json<u32>` out. All 14
     captured replies were byte-identical between the builds after masking `Date` and `ETag`.
-    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,232 instead of 15,197
-    instructions (-26.1%), the same read through the deploy guide's nginx recipe 12,335 instead
-    of 16,236, and the Firefox `read()` head with its encoding offer replaced by `identity` 17,995
-    instead of 21,311: 7, 8 and 7 allocations instead of 12, 13 and 12. The `Host`-only control,
-    planned in both builds, took 9,583 instead of 9,581, and `text-planned` 9,952 instead of
-    9,951. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent
-    coding offers and stayed staged, taking 15 instructions more each (+0.08%, +0.07%, +0.07%).
-    The planned text route's Cookie fallback took 15,060 instead of 14,992 (+68, +0.45%). An
-    earlier head of this change took 15,164 (+1.15%): its scan walked names and values
-    together and spelled `Cookie` before refusing it, and a helper that built the stage future
-    copied the request once more. `get`, `unstaged`, `pipeline` and `page-browser` moved by at
-    most one instruction, and no other allocation count changed. Two instances of the planned
-    scope's stage future, one negotiating and one given the offer, had cost declined reads about
-    100 instructions more, because the secure stage no longer inlined into either; one instance
-    given an optional offer removed that. The release `staged_page_future_sizes` reads 2,176
-    bytes for the stage instead of 2,168, for the optional offer every stage future now holds,
-    and 760 for the handler and 240 for the request on both revisions. The probe grew from
-    6,483,304 to 6,488,424 bytes (+0.08%).
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,299 instead of 15,223
+    instructions (-25.8%), a head constructed from the deploy guide's nginx recipe 12,375 instead
+    of 16,245, and the Firefox `read()` head with its encoding offer replaced by `identity` 18,003
+    instead of 21,335: 7, 8 and 7 allocations instead of 12, 13 and 12. The `Host`-only control,
+    planned in both builds, took 9,625 instead of 9,602, and `text-planned` 9,999 instead of
+    9,976 (+23 each, +0.24%), for the inlined field scan's wider planned method and the check of
+    the decoded map's room. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in
+    that browser sent coding offers and stayed staged, taking 15 instructions more each (+0.08%,
+    +0.07%, +0.07%). The planned text route's Cookie fallback took 15,052 instead of 15,003
+    (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which the scan declines on its last
+    name, 16,189 instead of 16,111 (+78, +0.48%), with 13 allocations in both. At the previous
+    head `d1aa0da232`, counted the same way, the scan looked up `Accept`'s value before reaching
+    the declining name: that head took 16,379 (+1.66%) and the Cookie fallback 15,070 (+0.45%).
+    Reading every name before any value took the late decline to 16,232, and inlining the scan
+    into the planned method, which saved a call's registers, to the figure above. An earlier head
+    took the Cookie fallback to 15,164 (+1.15%) in another build directory. `get`, `unstaged`,
+    `pipeline` and `page-browser` moved by at most one instruction, and no other allocation count
+    changed. The release `staged_page_future_sizes` reads 2,168 bytes for the stage on both
+    revisions, and 2,832 in a debug build: the planned stages' coding offer is a zero-sized type
+    for the ordinary stages (the previous head recorded 2,176, for an optional offer every stage
+    future held). The
+    handler's future is 760 bytes and the request 240 on both. The probe grew from 6,475,864 to
+    6,491,560 bytes (+0.24%).
     These are instruction counts on those heads, not a latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
@@ -3548,7 +3561,11 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the client-head Request Cost rows and the planned text controls at
+    Last checked: 2026-12-12, the client-head Request Cost rows, the late-decline row and the
+    planned text controls at `b48f5aaab3` against `0c7febe72e`, both builds counted the same way,
+    the release and debug `staged_page_future_sizes` on both, and the native wire tests for a head
+    wider than a staged answer's header map (only `Date` masked);
+    2026-12-12, the client-head Request Cost rows and the planned text controls at
     `fbf3b7d0c3` against `0c7febe72e`, after the planned text read merged, and the native wire
     tests for admitted heads on both planned answer kinds (only `Date` masked);
     2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
@@ -13098,7 +13115,13 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-12, `8b83b996a` (fixed text): the native loopback comparison
+    Last checked: 2026-12-12, `b48f5aaab3` (planned reads for client heads):
+    `planned_json_wire_heads_match_the_layered_service` compared every admitted and refused client
+    head, and a GET and a HEAD with more admitted names than a staged answer's header map holds,
+    each followed by another request on the connection, against the ordinary stages with only
+    `Date` masked; `planned_text_matches_staged_wire_answers` passed with all features and
+    without default features;
+    2026-12-12, `8b83b996a` (fixed text): the native loopback comparison
     `planned_text_matches_staged_wire_answers` passed with all features and without default
     features. It compares GET, implicit and explicit HEAD, fallbacks and failures against the
     ordinary stages, including field order and masking only `Date`;
