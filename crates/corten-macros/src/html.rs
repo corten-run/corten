@@ -1386,6 +1386,18 @@ fn foreign_breakout(parsing: Parsing, name: &str, attrs: &[Attr]) -> Option<Stri
     }
 }
 
+/// End of an attribute name starting at an identifier: `data-ref`, `on:document:keydown`, `xlink:href`.
+pub(super) fn attr_name_end(tokens: &[TokenTree], start: usize) -> usize {
+    let mut end = start + 1;
+    while let [TokenTree::Punct(p), TokenTree::Ident(_) | TokenTree::Literal(_), ..] = &tokens[end..] {
+        if !matches!(p.as_char(), '-' | ':') {
+            break;
+        }
+        end += 2;
+    }
+    end
+}
+
 struct Cursor {
     tokens: Vec<TokenTree>,
     i: usize,
@@ -1739,7 +1751,9 @@ impl Cursor {
                     props.push(Prop { field: TokenTree::Ident(field).into(), value, takes_scope: false });
                 }
                 Some(TokenTree::Ident(_)) => {
-                    let name = self.attr_name()?;
+                    let start = self.i;
+                    self.i = attr_name_end(&self.tokens, start);
+                    let name: String = self.tokens[start..self.i].iter().map(TokenTree::to_string).collect();
                     let lower = name.to_ascii_lowercase();
                     if lower == "data-key" {
                         return err(span, "data-key is printed by Corten: write key={item.id} to give a keyed ref its key");
@@ -1979,20 +1993,6 @@ impl Cursor {
         }
         self.next();
         Ok(())
-    }
-
-    /// `data-ref`, `aria-label`, `xlink:href`.
-    fn attr_name(&mut self) -> Result<String, Error> {
-        let mut name = self.next().map(|t| t.to_string()).unwrap_or_default();
-        while let (Some(TokenTree::Punct(p)), Some(TokenTree::Ident(_) | TokenTree::Literal(_))) = (self.peek(), self.peek2()) {
-            if p.as_char() != '-' && p.as_char() != ':' {
-                break;
-            }
-            name.push(p.as_char());
-            self.next();
-            name.push_str(&self.next().unwrap().to_string());
-        }
-        Ok(name)
     }
 
     /// An attribute or prop value: `"text"`, a literal, `{expression}` or a single identifier.

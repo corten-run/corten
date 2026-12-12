@@ -473,7 +473,10 @@ mod handler_roots {
 
     #[test]
     fn document_key() {
-        assert_eq!(DocumentKey {}.to_html(), r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div>"#);
+        assert_eq!(
+            DocumentKey {}.to_html(),
+            r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div>"#
+        );
     }
 
     #[component]
@@ -551,6 +554,17 @@ mod handler_roots {
     #[test]
     fn a_target_alone_needs_no_root() {
         assert_eq!(Plain {}.to_html(), r#"<div data-on='click:shared.run($t)'></div>"#);
+    }
+
+    #[component]
+    fn Attribute() -> impl Render {
+        let scope = "value";
+        html! { <div data-on:x-y={scope}></div> }
+    }
+
+    #[test]
+    fn an_attribute_suffix_is_not_a_handler() {
+        assert_eq!(Attribute {}.to_html(), r#"<div data-on:x-y="value"></div>"#);
     }
 }
 

@@ -788,11 +788,13 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
 fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
     tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(on) if on.to_string() == "on" => {
-            is_punct(tokens.get(i + 1), ':')
-                && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
-                && is_punct(tokens.get(i + 3), '=')
-                && matches!(tokens.get(i + 4), Some(TokenTree::Group(value))
+        TokenTree::Ident(on) if on.to_string() == "on" && is_punct(tokens.get(i + 1), ':') => {
+            let end = crate::html::attr_name_end(&tokens, i);
+            // Keep the single-name check as it was. Don't pick up a new suffix of an attribute like data-on:x-y.
+            let suffix = i > 0 && matches!(&tokens[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | ':'));
+            (end == i + 3 || !suffix)
+                && is_punct(tokens.get(end), '=')
+                && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
                     if crate::html::passes_keyword(value.stream(), "scope")
                         && js.is_none_or(|js| js == through_js(&value.stream())))
         }
