@@ -12999,10 +12999,13 @@ rules something out.
     a fresh buffer, a 3,000-byte head grows the allocation to 5,888 bytes, leaving 2,888 for
     the next. Another 3,000-byte head still takes two reads and a move.
 
-    An empty wait after a 6,500-byte head holds no read buffer. If just `G` arrives next and
-    the client pauses, the buffer stays allocated: 8,192 bytes of capacity instead of 2,560
-    on the old path, 5,632 more per connection until more input or close (including a head
-    timeout, if enabled). This is buffer capacity, not an allocator or peak-memory reading.
+    An empty wait after a 6,500-byte head that grew the allocation past `KEPT_READ` holds no
+    read buffer. A head of that size can arrive in pieces that never do: as 2,000, 1,600 and
+    2,900 bytes the capacity goes 2,560, 4,280, then 6,680 bytes, no reset happens, and both
+    the empty wait and a following lone `G` keep those 6,680 bytes. After a reset, if just `G`
+    arrives next and the client pauses, the buffer stays allocated: 8,192 bytes of capacity
+    instead of 2,560 on the old path, 5,632 more per connection until more input or close
+    (including a head timeout, if enabled). This is buffer capacity, not an allocator or peak-memory reading.
     The idle readings below are for completed requests, not that pause.
 
     The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,
