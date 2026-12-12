@@ -8050,6 +8050,9 @@ rules something out.
     The cap only clamps, so it is floored to that scale and its own digits never
     refine it: `0 .. 1.0000000000000001e21` by `1e21` is the same two-point grid.
     A long fixed cap that an engine truncates still lies above the same last point.
+    A whole grid (scale at least units) may instead reach 2^53: its points are exact
+    binary64 integers, and a span plus a page with a stride below `10^16` still fit
+    18 digits.
     At a zero origin use at most 23 shared trailing zeroes so the typed check can
     still reconstruct the point in units in signed `i128`. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
     uses decimal arithmetic too. This guarantees room for exact grid points, not identical
@@ -8059,8 +8062,8 @@ rules something out.
     Chromium and WebKit can even step backward on Arrow Up. For a noncanonical
     entry the widget compares the native step from the draft and from the same exact
     decimal with one digit before the point, on a detached input. A binary64 reading is
-    not the reference: an integer field reads `9007199254740990.5` exactly, and its
-    native Arrow Down to `9007199254740990` is correct. It repairs the step only if the readings
+    not the reference: an integer field reads 9007199254740990.5 exactly, and its
+    native Arrow Down to 9007199254740990 is correct. It repairs the step only if the readings
     differ; ordinary arrow keys keep native spelling and trusted events. It does not
     search for a spelling that passes validation or change manual submissions.
 

@@ -618,8 +618,14 @@ fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
         return false;
     }
     let (Some(lo), Some(hi), Some(gap)) = (min.at(e), max.floor_at(e), step.at(e)) else { return false };
-    let extent = lo.unsigned_abs().max(hi.unsigned_abs()).saturating_add(1);
-    extent.saturating_mul(2).saturating_add(gap.unsigned_abs().saturating_mul(10)) < 1_000_000_000_000_000
+    let reach = lo.unsigned_abs().max(hi.unsigned_abs());
+    if reach.saturating_add(1).saturating_mul(2).saturating_add(gap.unsigned_abs().saturating_mul(10)) < 1_000_000_000_000_000 {
+        return true;
+    }
+    // Whole points up to 2^53 are exact binary64 integers, and a span plus a page
+    // still fit the engines' 18-digit decimal arithmetic.
+    let Some(unit) = u32::try_from(e).ok().and_then(|e| 10_u128.checked_pow(e)) else { return false };
+    reach.saturating_mul(unit) <= 1 << 53 && gap.unsigned_abs().saturating_mul(unit) < 10_000_000_000_000_000
 }
 
 #[cold]
@@ -1326,6 +1332,9 @@ mod tests {
             assert!(native_f64_grid(min, max, step), "{max:e}");
         }
         assert!(native_f64_grid(0.0, 1.9999999999999997e21, 1e21) && native_f64_grid(0.0, 1.5e-19, 1.0));
+        // Exact whole points to 2^53, but not a fractional grid of the same width.
+        assert!(native_f64_grid(-9_007_199_254_740_991.0, 9_007_199_254_740_992.0, 7.0));
+        assert!(!native_f64_grid(0.0, 9_007_199_254_740_994.0, 1.0) && !native_f64_grid(0.0, 900_719_925_474.099, 0.001));
     }
 
     #[test]

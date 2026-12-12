@@ -256,7 +256,7 @@ function normal(text) {
   const fraction = m[3] ?? "", all = (m[2] + fraction).replace(/^0+/, ""), digits = all.replace(/0+$/, "");
   if (!digits) return "0";
   const power = Number(m[4] ?? 0) - fraction.length + all.length - 1;
-  return m[1] + digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "") + "e" + power;
+  return `${m[1]}${digits.replace(/^.(?=.)/, "$&.")}e${power}`;
 }
 
 /** The integer floor and whether a decimal lies strictly above it, in grid-scale units.
