@@ -1,2 +1,2 @@
-- Document, Corten and dashed handlers taking `scope` now need one root like `on:click`, on the owner for `js = Owner`. Handlers quoted in other macros count as for `on:click`; nested components check their own handlers.
+- Document, Corten and dashed handlers taking `scope` now need one root like `on:click`. Nested components check their own handlers. In a part, wrapping a `js::` call in parentheses or braces still requires the owner's root for `scope`.
   [#2826 A component whose only scope handler is on:document:, on:corten: or a dashed event gets no root, so scope resolves to another component's root or throws](https://github.com/corten-run/corten/issues/2826)

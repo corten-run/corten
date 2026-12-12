@@ -699,6 +699,16 @@ fn Tallies() -> impl Render {
     }
 }
 
+#[test]
+fn a_block_returning_a_shared_handler_does_not_borrow_the_first_calls_scope() {
+    #[component(js = Framed)]
+    fn Part() -> impl Render {
+        html! { <button on:click={{ js::ready(signal); shared::run(scope) }}></button> }
+    }
+
+    assert_eq!(Part {}.to_html(), r#"<button data-scope="part" data-on='click:shared.run($c)'></button>"#);
+}
+
 /// A layout with a script of its own: its handlers are in scope in each part a page draws of it,
 /// not only in the whole document (#906).
 #[component(js)]

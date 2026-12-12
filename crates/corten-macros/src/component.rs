@@ -783,6 +783,8 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
 }
 
 /// A nested component checks its own handlers, including which script a part borrows.
+/// We can't resolve imports here: recognize any attribute path ending in `component`,
+/// including re-exports and paths starting with `::`, but not a renamed attribute.
 /// Only skip a function with the component attribute, not helpers or macro arguments.
 fn nested_component_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
     let TokenTree::Group(attr) = tokens.get(start + 1)? else { return None };
@@ -793,11 +795,12 @@ fn nested_component_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
     if matches!(path.last(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) {
         path.pop();
     }
-    if !is_ident(path.pop().as_ref(), "component") {
+    let TokenTree::Ident(name) = path.pop()? else { return None };
+    if !matches!(name.to_string().as_str(), "component" | "r#component") {
         return None;
     }
     let prefix = if is_punct(path.first(), ':') && is_punct(path.get(1), ':') { &path[2..] } else { &path[..] };
-    if !(path.is_empty() || (prefix.len() == 3 && is_ident(prefix.first(), "corten") && owner_path(prefix))) {
+    if !owner_path(prefix) {
         return None;
     }
     let mut i = start + 2;
@@ -859,7 +862,7 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
                 && is_punct(tokens.get(end), '=')
                 && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
                     if crate::html::passes_keyword(value.stream(), "scope")
-                        && js.is_none_or(|js| js == through_js(&value.stream())))
+                        && js.is_none_or(|js| js == through_js(value.stream())))
             {
                 return true;
             }
@@ -875,8 +878,17 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
 }
 
 /// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.
-fn through_js(value: &TokenStream) -> bool {
-    let tokens: Vec<TokenTree> = value.clone().into_iter().take(3).collect();
+fn through_js(value: TokenStream) -> bool {
+    let tokens: Vec<_> = value.into_iter().take(3).collect();
+    // Peel only a wrapper around the whole expression. In a block with statements the
+    // first call need not be the handler the block returns.
+    if let [TokenTree::Group(g)] = tokens.as_slice() {
+        return match g.delimiter() {
+            Delimiter::Parenthesis | Delimiter::None => through_js(g.stream()),
+            Delimiter::Brace if !g.stream().into_iter().any(|t| is_punct(Some(&t), ';')) => through_js(g.stream()),
+            _ => false,
+        };
+    }
     is_ident(tokens.first(), "js") && is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':')
 }
 

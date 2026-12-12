@@ -382,7 +382,9 @@ element. For handlers written directly in the component's markup, the name after
 one identifier or several joined by `-` or `:`. So `on:document:keydown`, `on:corten:error`,
 `on:corten:progress`, `on:document:corten:notice` and `on:sl-change` work like `on:click`.
 Handlers in a nested `#[component]` function count toward that component's root, not the
-enclosing function's.
+enclosing function's. The check recognizes any attribute path ending in `component`, including
+`#[corten::view::component]` and `#[::corten::prelude::component]`. It cannot resolve imports:
+keep the name `component` for a nested definition, even when re-exporting the attribute.
 
 The check runs before other macros expand. Even a quoted handler such as
 `stringify!(on:click={js::remove(scope)})` counts: it can require a single root or, in a
@@ -656,6 +658,10 @@ an owner's handler takes is the owner's root, so the owner needs one (a ref, a h
 `scope`, or a script that keeps state; a part whose owner has none does not compile), and a part
 whose handlers take `scope` or keep state renders inside its owner. An owner without a script
 does not compile (E0432, naming the owner's hidden handler module).
+
+Write the owner's call directly as `js::name(..)`. Parentheses or a block containing just
+that call do not change whose root it uses: `on:click={(js::remove(scope))}` and
+`on:document:keydown={{ js::remove(scope) }}` both require the owner's root, not the part's.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]
