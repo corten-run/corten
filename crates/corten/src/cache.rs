@@ -1258,12 +1258,22 @@ pub(crate) fn enforce_no_store(headers: &mut HeaderMap) {
 
 /// Make an answer private without dropping its storage or compression opt-out.
 pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
-    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+    if kept_out {
+        restrict(headers, PRIVATE_NEVER);
+        return;
+    }
+    let entry = headers.entry(header::CACHE_CONTROL);
+    let no_store = matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
+    restrict_entry(entry, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
 
-fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
-    match headers.entry(header::CACHE_CONTROL) {
+fn restrict(headers: &mut HeaderMap, policy: (HeaderValue, HeaderValue)) {
+    restrict_entry(headers.entry(header::CACHE_CONTROL), policy);
+}
+
+#[inline]
+fn restrict_entry(entry: header::Entry<'_, HeaderValue>, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
+    match entry {
         header::Entry::Vacant(entry) => {
             entry.insert(ordinary);
         }
@@ -1309,15 +1319,23 @@ fn forbids_transform(member: &[u8]) -> bool {
 }
 
 pub(crate) fn no_transform<'a>(lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
-    let mut lines = lines.peekable();
-    let opted_out = |value: &[u8]| directives(value).any(forbids_transform);
-    while let Some(line) = lines.next() {
+    let mut quotes = Quotes::default();
+    for line in lines {
+        let continued = quotes.open;
         // A line without either spelling of the f in no-transform or a quote can neither
-        // name the directive nor open a quoted continuation on the next line.
-        if *line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none() {
+        // name the directive nor open a quoted continuation on the next line, unless the
+        // previous line already opened one.
+        if !continued && (*line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none()) {
             continue;
         }
-        if opted_out(&field_value(line, &mut lines)) {
+        // The virtual ", " between lines consumes a pending escape without closing a quote.
+        quotes.escaped = false;
+        let mut members = line.as_bytes().split(|&b| quotes.separator(b, b','));
+        if continued {
+            // This member contains a quote from an earlier line, so it cannot be bare.
+            members.next();
+        }
+        if members.any(forbids_transform) {
             return true;
         }
     }
@@ -1376,6 +1394,24 @@ mod tests {
 
     fn seen() -> Seen {
         Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }
+    }
+
+    #[test]
+    fn making_an_answer_private_keeps_restrictions_from_every_cache_control_line() {
+        for (lines, kept_out, expected) in [
+            (&[][..], false, "private, no-cache"),
+            (&[][..], true, "private, no-store"),
+            (&["public, no-transform", "note=\"NO-STORE\""], false, "private, no-store, no-transform"),
+            (&["public", "max-age=60"], false, "private, no-cache"),
+        ] {
+            let mut headers = HeaderMap::new();
+            for &line in lines {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+            }
+            restrict_private(&mut headers, kept_out);
+            assert_eq!(headers.get_all(header::CACHE_CONTROL).iter().count(), 1);
+            assert_eq!(headers[header::CACHE_CONTROL], expected);
+        }
     }
 
     /// [`tag`] compares a `Cache-Control` line with the default before it searches the line for

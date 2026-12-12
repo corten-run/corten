@@ -518,6 +518,7 @@ async fn fields(req: Request) -> Result<Bytes, BodyRejection> {
     if matches!(*req.method(), Method::GET | Method::HEAD) {
         return Ok(req.uri().query().map_or_else(Bytes::new, |query| Bytes::copy_from_slice(query.as_bytes())));
     }
+    let limit = crate::extract::body_limit(req.extensions())?;
     let kind = req.headers().get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok());
     if !kind.is_some_and(|kind| crate::api::media_type(kind).eq_ignore_ascii_case("application/x-www-form-urlencoded")) {
         return Err(BodyRejection::new(
@@ -525,7 +526,6 @@ async fn fields(req: Request) -> Result<Bytes, BodyRejection> {
             "Form requests must have `Content-Type: application/x-www-form-urlencoded`",
         ));
     }
-    let limit = crate::extract::body_limit(req.extensions());
     crate::extract::whole(req.into_body(), limit).await
 }
 
@@ -3016,6 +3016,9 @@ mod tests {
         let mut req = http::Request::builder().method(method).uri(uri);
         if let Some(content_type) = content_type {
             req = req.header(header::CONTENT_TYPE, content_type);
+        }
+        if method == "POST" {
+            req = req.extension(crate::Signal::with_body_limit(crate::extract::BODY_LIMIT));
         }
         req.body(crate::body::Body::from(body)).unwrap()
     }

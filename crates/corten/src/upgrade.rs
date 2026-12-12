@@ -38,7 +38,8 @@ use crate::{Abort, Error, Signal};
 /// switches. An offer with no protocol or an invalid protocol name or version
 /// also gets a 400. A URL that is both a page (or a relayed answer) and a socket takes
 /// `Option<Upgrade>`, which is `None` for a request that does not ask, and answers
-/// [`SwitchOr`].
+/// [`SwitchOr`]. A switch cannot check its origin without the deadline stage's policy context;
+/// missing context is a 500.
 ///
 /// Corten reads the handshake and hands over the bytes; frames are the app's to read, for
 /// example with `tokio_tungstenite::WebSocketStream::from_raw_socket(stream, Role::Server, config)`,
@@ -157,12 +158,13 @@ impl Upgrade {
         // it is held to what a write is: the app's own pages, an origin the policy allows, or a
         // client that is not a browser. Checked here, where it costs other requests nothing:
         // looking for `Upgrade` on every GET cost 130 instructions a request, hyper's mark 50.
-        let shared = parts.extensions.get::<Signal>().and_then(Signal::shared);
-        let allowed = shared.map_or(&[][..], |s| &s.allowed_origins[..]);
-        let https_only = shared.is_some_and(|s| s.https_only);
+        let shared =
+            parts.extensions.get::<Signal>().and_then(Signal::shared).ok_or_else(|| {
+                Error::corten("corten::Upgrade: missing the deadline stage's allowed origins and HTTPS setting")
+            })?;
         // Under an API, the sites its `allow_origin` names too, as for its writes.
-        let api = shared.and_then(|s| s.scopes.as_ref()?.mount(parts.uri.path()));
-        if !crate::security::write_allowed(allowed, https_only, &parts.uri, &parts.headers)
+        let api = shared.scopes.as_ref().and_then(|scopes| scopes.mount(parts.uri.path()));
+        if !crate::security::write_allowed(&shared.allowed_origins, shared.https_only, &parts.uri, &parts.headers)
             && !api.is_some_and(|mount| crate::security::allowed(&parts.headers, mount.origins()))
         {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")

@@ -2,13 +2,12 @@
 
 use std::{
     cell::Cell,
-    convert::Infallible,
     future::Future,
     hash::{Hash, Hasher},
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, LazyLock,
+        Arc,
     },
 };
 
@@ -1426,7 +1425,7 @@ where
         // Its extractors and handler run in custody of the request's signal, as a route's do, so
         // a key drawn or a caller read through a signal one of them replaced or took away still
         // reaches the answer's caching (#3106).
-        let stages = parts.extensions.get::<crate::Signal>().cloned();
+        let stages = crate::Signal::staged(&parts.extensions).cloned();
         Box::pin(crate::signal::InCustody::new(page.clone().answer(failure, parts, state.clone()), stages))
     })
 }
@@ -1727,10 +1726,6 @@ impl Shared {
         }
     }
 }
-
-/// Used by handlers that run without an [`crate::App`] (unit tests of a bare router).
-static DEFAULT: LazyLock<Arc<Shared>> =
-    LazyLock::new(|| Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new())));
 
 /// A patch builder borrowed from a request checked by [`Req::action`].
 /// It consumes itself to answer once, just as [`FormPatch`] draws once. It has no public
@@ -2134,10 +2129,18 @@ impl PartialEq for Notice {
 
 impl<St: Send + Sync> FromRequestParts<St> for Req {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &St) -> std::result::Result<Self, Self::Rejection> {
-        let shared = parts.extensions.get::<crate::Signal>().and_then(crate::Signal::shared).unwrap_or(&DEFAULT).clone();
+        let context = parts
+            .extensions
+            .get::<crate::Signal>()
+            .and_then(|signal| signal.shared().map(|shared| (signal.clone(), shared.clone())));
+        let Some((signal, shared)) = context else {
+            return Err(
+                Error::corten("corten::Req: missing the page context carried by the deadline stage's signal").into_response()
+            );
+        };
         // A page route started the layout's reads as it was called; a route of Corten's own
         // starts them here, after the middleware, beside the handler's own reads.
         if !shared.layout_reads.is_empty() {
@@ -2147,8 +2150,7 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
         }
         // A HEAD request (a link checker, a preview) gets no body, so it leaves the notice for the
         // page's GET.
-        let mut req =
-            Req::new(&parts.headers, &parts.extensions, &parts.uri, shared, &parts.method, parts.method != http::Method::HEAD);
+        let mut req = Req::new(parts, signal, shared);
         // In a staged route's poll, one with another signal than the stages' is tied to theirs, so
         // work the handler moves it to still marks the answer (#2205).
         crate::signal::taken(&req.signal);
@@ -2161,40 +2163,22 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
     }
 }
 
-/// The signal of a request a middleware passed on without one ([`crate::signal::Detached`]),
-/// shared by every `Req` of it and read as its answer comes back, or a signal of the `Req`'s own
-/// where there is none (a bare router in a test).
-#[cold]
-#[inline(never)]
-fn detached(extensions: &Extensions) -> crate::Signal {
-    extensions.get::<crate::signal::Detached>().map_or_else(crate::Signal::untied, |detached| detached.0.clone())
-}
-
 impl Req {
-    /// `notice`: read the request's notice (its answer then removes it). Only a write's `Origin`
+    /// Read the request's notice (its answer then removes it). Only a write's `Origin`
     /// is looked at for the plain cookie; a `GET` looks up one header more, the notice a page
     /// reading itself again sends back.
-    pub(crate) fn new(
-        headers: &HeaderMap,
-        extensions: &Extensions,
-        uri: &Uri,
-        shared: Arc<Shared>,
-        method: &http::Method,
-        notice: bool,
-    ) -> Self {
+    fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
+        let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
         let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
-        let signal = extensions.get::<crate::Signal>();
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
-        let whole_action =
-            mode == Mode::Action && write && signal.map_or_else(|| prefers_whole(headers), |signal| signal.draws_whole(headers));
-        let signal = signal.cloned().unwrap_or_else(|| detached(extensions));
+        let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
             mode,
             nonce: extensions.get::<NonceSlot>().cloned(),
             uri: uri.clone(),
             accept_language: headers.get(header::ACCEPT_LANGUAGE).cloned(),
-            notice: if notice {
+            notice: if *method != http::Method::HEAD {
                 Notice::of(headers, uri.path(), &signal, !shared.https_only, *method == http::Method::GET)
             } else {
                 None
@@ -2675,7 +2659,9 @@ impl Req {
         rendered
     }
 
-    /// This request's CSP nonce, for the layout's own inline scripts. Empty without a policy.
+    /// This request's CSP nonce, for the layout's own inline scripts. Empty if the request has
+    /// no nonce slot: an `App::api` route, or a request whose middleware or an earlier extractor
+    /// discarded the slot.
     ///
     /// Asking for it makes one and puts it in the CSP, so the page is different bytes on every
     /// request and is never cached for other users (see [`crate::App`], caching). Prefer a

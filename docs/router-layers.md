@@ -2,9 +2,10 @@
 
 [Back to the README](../README.md)
 
-A design ahead of its code. Nothing on this page is built. [docs/design.md](design.md) records
-what Corten does, and has no Choice that is decided and not built, so this design is kept here
-until it is: each step [below](#the-order-it-is-built-in) lands on its own reading, moves the
+A design with its first step built: missing context fails with its reason. Later steps are
+not built. [docs/design.md](design.md) records what Corten does, and has no Choice that is
+decided and not built, so this design is kept here until it is: each step
+[below](#the-order-it-is-built-in) lands on its own reading, moves the
 text it makes true into a Choice in the house form (and rewrites
 [design Choice 28](design.md#choice-fixed-stages) and
 [design Limit 12](design.md#limit-fixed-stages) where it changes them). The page is removed
@@ -222,10 +223,8 @@ this table's rows, as the readers' test does, so an answer type added without a 
 3. A reader's context comes from the stage that makes it: the `Signal`, `Nonce`, `Req`,
    `ClientIp` and `ClientZone` rows. Where types cannot reach (a `Router` driven by another
    server or a test that skips its stages), the reader answers `500` and logs the stage that
-   was missing, as `ClientIp` does for a missing peer address. Today `Signal` falls back to a
-   signal nothing cancels, `Req` to a shared default, `Nonce` to a fresh nonce no header
-   carries, a body reader to the 2 MiB default limit where its scope set a smaller one,
-   `ClientIp` to no trusted proxies and `Upgrade` to an app that is not HTTPS only.
+   was missing. This runtime part is built ([Choice 28](design.md#choice-fixed-stages)); the
+   reader bounds for the layers and standalone router come in later steps.
 4. A reader of credentials keeps the cache rule: the `cache_rule` rows. A document, `Req` and
    `Nonce` keep it too, so no page goes out with its nonce and no `Cache-Control`.
 5. A middleware never runs without the deadline or the cache rule. A middleware is given the
@@ -408,17 +407,15 @@ entry is not moved.
 
 Smallest first, each pull request reviewable and readable alone.
 
-1. Missing context fails with its reason (guarantee 3's runtime half): `Signal`, `Req` and
-   `Nonce` where no stage made their context; a body reader with no signal to carry its
-   scope's limit, in place of the 2 MiB default; `ClientIp` where the scope's proxies cannot
-   be read; `Upgrade` where the scope's origins and HTTPS setting cannot. Each answers `500`
-   and logs the missing stage. [Values](../README.md#values) 4: what the compiler cannot see
-   fails where it is seen. Tests: each reader through a `Router` driven without its stages;
-   the existing suites. Reading: counted. Estimated cost: none to about 10 instructions on
-   `get` (the lookups exist; a default becomes a branch), none on `unstaged`, whose handlers
-   cannot take these readers. Benefit: closes what took the bare router out of the standalone
-   `Server`'s pull request, and step 7 needs it. It changes what a test that calls a handler
-   outside an app sees, so it carries a changelog note.
+1. Built in [#3132 Reject extractors without their request context](https://github.com/corten-run/corten/pull/3132):
+   missing context fails with its reason (guarantee 3's runtime half). The implemented behavior
+   is in [Choice 28](design.md#choice-fixed-stages). This closes what took the bare router out
+   of the standalone `Server`'s pull request, and step 7 needs it. Tests drive each reader
+   through a `Router` without its stages; the examples test that missing proxy settings stop a
+   rate-limited write. Reading: counted. The design estimated none to about 10 additional
+   instructions on `get`, where the body limit lookup already existed, and none on `unstaged`,
+   whose handlers cannot take these readers. `Body` and `Violations` add a signal lookup rather
+   than changing an existing one; see the pull request for the candidate's readings.
 2. The floor's `Strict-Transport-Security`: an `unstaged` answer, and the floor's own
    refusals, carry it in an app whose `Policy` says `hsts`. A security fix to a default, so
    it lands on its own with a changelog note. Tests: the line on an `unstaged` answer and on
