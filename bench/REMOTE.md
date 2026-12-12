@@ -59,7 +59,10 @@ stop responding. This applies to connections accepted after the reload, not
 to those already open during startup. A disconnection during polling does not
 stop the job. The host packs its results into one archive, which is copied
 back and unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
-A failed copy is retried once.
+A failed copy is retried once. If the launcher still cannot download or unpack
+the results after dispatch, it exits non-zero and prints the exact
+`node bench/remote.mjs --collect <output-dir>` command. It leaves the droplet
+running (and billable) and keeps the receipt and any downloaded archive.
 
 If the launcher dies after dispatching the job, pass its directory under
 `bench/results-remote/` to `--collect` once the old launcher is no longer running.
@@ -72,6 +75,9 @@ can still be collected. After copying the log and results and saving the
 receipt, it deletes the exact droplet and confirms its absence. If it cannot
 read a terminal status or copy the files, it leaves the host for another try
 or manual recovery.
+If the droplet is already gone, collection removes `.upload/` and returns the
+saved exit code when the results were unpacked. Otherwise it reports the lost
+results and exits non-zero.
 
 `remote.json` records the runner's exit code; Client Heavy's runner exits 2
 even on a pass, so read each group's own verifier for the verdict. A failure may leave only partial results or a

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -368,17 +368,27 @@ async function collect(output, signal, invoke, pause) {
   const { group, commit, context, dropletId: id, ip, name, pollUntil } = receipt ?? {};
   if (!Object.hasOwn(groups, group) || typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) ||
       typeof context !== "string" || !context || typeof id !== "string" || !validId(id) ||
-      typeof name !== "string" || !isIPv4(ip ?? "") || !Number.isSafeInteger(pollUntil) ||
-      !existsSync(resolve(repo, relativeOutput, ".upload/known_hosts"))) {
-    throw new Error("remote.json does not identify a started run with a saved SSH host key");
+      typeof name !== "string" || !isIPv4(ip ?? "") || !Number.isSafeInteger(pollUntil)) {
+    throw new Error("remote.json does not identify a started run");
   }
+  if (!new RegExp(`^corten-bench-${group}-${commit.slice(0, 10)}-[a-f0-9]{8}$`).test(name))
+    throw new Error("saved droplet name does not match the receipt group and commit");
   const [dir, , , , nested, summary] = groups[group];
   const p = { output: `./${relativeOutput}`, result: resultPath(dir, nested), summary };
   const o = { context };
-  const [host] = JSON.parse(await invoke(get(o, id), { signal }));
+  let host;
+  try { [host] = JSON.parse(await invoke(get(o, id), { signal })); }
+  catch (error) {
+    if (!notFound(error, id)) throw error;
+    if (!Number.isInteger(receipt.exitCode) || !statSync(localPath(p, "results"), { throwIfNoEntry: false })?.isDirectory())
+      throw new Error(`Droplet ${id} is gone and the results are lost`);
+    await retire(o, p, [], invoke, pause);
+    return receipt.exitCode;
+  }
   if (String(host?.id) !== id || host.name !== name || publicIp(host) !== ip ||
       !Array.isArray(host.tags) || !host.tags.includes(tag))
     throw new Error("saved droplet identity does not match the provider");
+  if (!existsSync(localPath(p, ".upload/known_hosts"))) throw new Error("missing saved SSH host key");
   receipt.exitCode = receipt.endedAt = receipt.summary = null;
   const code = await download(p, receipt, transport(p, ip, true), signal, invoke, pause, true);
   saveReceipt(p, receipt);
@@ -414,7 +424,7 @@ export async function run(o, signal, invoke = command, pause = sleep) {
   mkdirSync(local("."));
   const receipt = { group: p.group, commit, size: p.size, region: p.region, name: p.name,
     context: o.context, dropletId: null, ip: null, startedAt: null, endedAt: null, exitCode: null, summary: null };
-  let id, ids = [];
+  let id, ids = [], downloading = false;
   try {
     mkdirSync(local(".upload"), { mode: 0o700 });
     for (const args of sourceCommands(p)) await invoke(args, { signal, timeout: 15 * 60_000 });
@@ -460,13 +470,21 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 60_000;
     saveReceipt(p, receipt);
     await invoke(wire.start, { signal });
+    downloading = true;
     receipt.pollUntil = Date.now() + p.hours * hour + 60_000;
     saveReceipt(p, receipt);
-    return await download(p, receipt, wire, signal, invoke, pause);
+    const code = await download(p, receipt, wire, signal, invoke, pause);
+    downloading = false;
+    return code;
   } finally {
-    receipt.endedAt ??= new Date().toISOString();
-    try { saveReceipt(p, receipt); }
-    finally { await retire(o, p, ids, invoke, pause); }
+    if (downloading && !signal.aborted) {
+      console.error(`Retry: node bench/remote.mjs --collect ${p.output}`);
+    } else {
+      if (downloading) receipt.exitCode = null; // A cancelled unpack can leave a partial results directory.
+      receipt.endedAt ??= new Date().toISOString();
+      try { saveReceipt(p, receipt); }
+      finally { await retire(o, p, ids, invoke, pause); }
+    }
   }
 }
 

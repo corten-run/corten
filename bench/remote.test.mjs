@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -121,13 +121,17 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
   }
 });
 
-for (const mode of ["normal", "interrupted", "late", "cancel"]) {
+for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "cancel unpack"]) {
   const cancel = mode === "cancel", late = mode === "late", interrupted = mode === "interrupted" || late;
+  const retry = mode.endsWith(" fails"), cancelUnpack = mode === "cancel unpack";
   test(cancel ? "Ctrl-C during create waits for the ID and cleans up without starting SSH" :
+    cancelUnpack ? "Ctrl-C during unpack still retires the droplet" :
+    retry ? `when ${mode}, the launcher keeps the host and files for --collect` :
     late ? "an expired collector checks status once and only retires after collecting a finished run" :
     interrupted ? "collect after the launcher disappears preserves the same receipt and files before exact-ID cleanup" :
     "poll connection loss retries and preserves the runner's status and files before cleanup", async (t) => {
     const tick = fakeClock(t);
+    const errors = t.mock.method(console, "error", () => {});
     const controller = new AbortController(), resumed = new AbortController(), calls = [];
     const root = resolve(repo, "bench/results-remote"), rootExisted = existsSync(root);
     const start = "2026-12-10T01:02:03Z", end = "2026-12-10T01:03:04Z";
@@ -158,6 +162,10 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
         if (args[0] === "-xzf") {
           assert.equal(readFileSync(resolve(repo, args[1]), "utf8"), "complete");
           writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{}");
+          if (!recovering && (mode === "unpack fails" || cancelUnpack)) {
+            if (cancelUnpack) controller.abort();
+            throw new Error("incomplete extraction");
+          }
         }
         return "";
       }
@@ -175,7 +183,7 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
         assert.equal(target, "7");
         if (verb === "delete") {
           const saved = JSON.parse(readFileSync(resolve(output, "remote.json")));
-          if (!cancel) assert.equal(saved.summary, "results/summary.json");
+          if (!cancel && !cancelUnpack) assert.equal(saved.summary, "results/summary.json");
           deleted = true;
           return "";
         }
@@ -206,7 +214,7 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
           atPoll.resolve();
           return new Promise(() => {}); // The old process never runs another step, including finally.
         }
-        assert.equal(opts.signal, interrupted ? resumed.signal : controller.signal);
+        assert.equal(opts.signal, recovering ? resumed.signal : controller.signal);
         if (recovering) {
           assert.ok(args.includes("StrictHostKeyChecking=yes") && args.includes("GlobalKnownHostsFile=none"));
           const knownHosts = args.find((arg) => arg.startsWith("UserKnownHostsFile=")).split("=")[1];
@@ -223,7 +231,7 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
         if (target.endsWith("/run.log")) writeFileSync(resolve(repo, target), "output");
         if (target.endsWith("/.upload/results.tgz")) {
           assert.equal(deleted, false);
-          if (++copies === 1) {
+          if (++copies === 1 || (mode === "copy fails" && !recovering)) {
             writeFileSync(resolve(repo, target), "partial");
             throw Object.assign(new Error("copy timed out"), { timedOut: true });
           }
@@ -238,6 +246,16 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
     };
     let result = run(options(["--group", "fullstack-browser", "--ssh-key", "42", "--context", context]),
       controller.signal, invoke, pause);
+    if (retry) {
+      await assert.rejects(result, /could not download results/);
+      assert.equal(deleted, false);
+      const relativeOutput = plan(options(["--group", "fullstack-browser"]), sha, at).output;
+      assert.ok(errors.mock.calls.some(({ arguments: args }) => args.join(" ").includes(
+        `node bench/remote.mjs --collect ${relativeOutput}`)));
+      assert.equal(JSON.parse(readFileSync(resolve(output, "remote.json"))).exitCode, null);
+      assert.equal(readFileSync(resolve(output, ".upload/results.tgz"), "utf8"), mode === "copy fails" ? "partial" : "complete");
+      result = run(options(["--collect", output]), resumed.signal, invoke, pause);
+    }
     if (interrupted) {
       await Promise.race([atPoll.promise, result]);
       const saved = JSON.parse(readFileSync(resolve(output, "remote.json")));
@@ -268,10 +286,13 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
     if (cancel) {
       await assert.rejects(result, { name: "AbortError" });
       assert.ok(calls.every((call) => call === "doctl"));
+    } else if (cancelUnpack) {
+      await assert.rejects(result);
+      assert.equal(errors.mock.calls.length, 0);
     } else {
       assert.equal(await result, 1);
-      assert.equal(polls, late ? 1 : 3);
-      assert.equal(copies, 2);
+      assert.equal(polls, late ? 1 : retry ? 4 : 3);
+      assert.equal(copies, retry ? 3 : 2);
       const receipt = JSON.parse(readFileSync(resolve(output, "remote.json")));
       assert.deepEqual(receipt, { group: "fullstack-browser", commit: sha, size: "c-8", region: "sfo2",
         name, context, dropletId: "7", ip, startedAt: start, endedAt: end, exitCode: 1,
@@ -284,6 +305,40 @@ for (const mode of ["normal", "interrupted", "late", "cancel"]) {
     assert.ok(!existsSync(resolve(output, ".upload")));
   });
 }
+
+test("collect refuses mismatched group or commit, and settles only a complete folder on exact-ID 404", async (t) => {
+  const output = mkdtempSync(resolve(repo, "remote-collect-test-"));
+  t.after(() => rmSync(output, { recursive: true }));
+  const upload = resolve(output, ".upload"), results = resolve(output, "results");
+  mkdirSync(upload);
+  writeFileSync(resolve(upload, "known_hosts"), "pinned key");
+  const receipt = { group: "json-api", commit: sha, name: `corten-bench-json-api-${sha.slice(0, 10)}-12345678`,
+    dropletId: "7", ip: "192.0.2.1", context: "bench", pollUntil: +at, exitCode: 2 };
+  const save = (changes = {}) => writeFileSync(resolve(output, "remote.json"), JSON.stringify({ ...receipt, ...changes }));
+  const calls = [];
+  const collect = () => run(options(["--collect", output]), new AbortController().signal, async (args) => {
+    calls.push(args);
+    assert.deepEqual(args, ["doctl", "--context", "bench", "compute", "droplet", "get", "7", "--output", "json"]);
+    throw gone(7);
+  });
+  for (const changes of [{ group: "catalog-page" }, { commit: "a".repeat(40) }]) {
+    save(changes);
+    await assert.rejects(collect(), /name/);
+  }
+  assert.equal(calls.length, 0);
+  save();
+  await assert.rejects(collect(), /gone.*results.*lost/i);
+  mkdirSync(results);
+  save({ exitCode: null });
+  await assert.rejects(collect(), /gone.*results.*lost/i);
+  assert.ok(existsSync(upload));
+  save();
+  assert.equal(await collect(), 2);
+  assert.ok(!existsSync(upload));
+  assert.equal(await collect(), 2); // Already cleaned up, including the SSH host key.
+  assert.deepEqual(JSON.parse(readFileSync(resolve(output, "remote.json"))), receipt);
+  assert.equal(calls.length, 4);
+});
 
 test("cleanup selects only old droplets with the exact tag", () => {
   const created_at = "2026-12-09T00:00:00Z", tags = ["corten-bench-remote"];
