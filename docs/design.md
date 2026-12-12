@@ -8038,20 +8038,31 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
-    A zero-based `NumberField` with an `f64` step that needs more than 18 fractional
-    places in fixed notation, and a maximum within `10^15` steps, uses HTML's
-    `step="any"` only as a native hint. Keep the logical cap in exponent notation and
-    the decimal step in the input's `data-grid-step` attribute. In Chromium and WebKit,
-    lowering the native hint to the last point can block another spelling of that
-    point that reads as the same float. The step count bound keeps adjacent points
-    distinguishable as doubles. A point whose exact decimal lies above the cap's shortest
-    spelling can still read as the cap; the script includes it only on exact equality
-    after parsing. An equivalent spelling of a rounded point stays on that point for
-    stepping. Keep the typed server grid unchanged. A fixed or scientific step spelling
+    A stepped `f64` `NumberField` keeps native stepping only when its grid fits the native
+    decimal arithmetic. At the finer of the minimum's and step's scales, a bound on twice
+    the largest endpoint magnitude plus ten steps keeps all grid coefficients, the span,
+    and a Page Up or Down within 15 digits. This leaves room in the 18-digit decimal
+    implementations used by [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
+    and [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/Decimal.h),
+    and keeps the grid points distinct and round-trippable in binary64. The fixed
+    scale must also fit within 18 fractional places. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
+    uses decimal arithmetic too. This guarantees room for exact grid points, not identical
+    validation of arbitrary drafts: native step checks can allow a remainder the typed
+    server check refuses.
+
+    Else use `step="any"` and give the script the three logical grid operands separately.
+    For the native range hints use compact exponent notation, rounding the hints outward
+    at the midpoint to the adjacent binary64 value. There is no largest decimal strictly
+    below an exclusive rounding midpoint. The browser also has fewer digits than some
+    submitted spellings; a hint may let an invalid spelling through to the server, but
+    it should not cut off a spelling that rounds to the endpoint. Never use the round-trip
+    hint as a new grid origin or cap. The script includes the next exact point above the
+    logical cap's shortest spelling only if it reads as that cap. It preserves equivalent
+    spellings of a point when there is no move. The typed server grid stays unchanged.
+    A fixed or scientific step spelling
     alone can admit the last valid point but block the first, or vice versa, in Chromium and
     WebKit ([control on #2429 Keep fine NumberField steps submittable at the upper bound](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).
-    Plain inputs and other NumberField grids keep their hints; this is not a general guarantee
-    of native precision.
+    Plain inputs, non-`f64` widgets and ordinary native grids keep their existing hints.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.

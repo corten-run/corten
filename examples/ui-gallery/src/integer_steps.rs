@@ -2,6 +2,8 @@
 use corten::{http::StatusCode, prelude::*};
 use corten_ui::{Number, NumberField};
 
+use crate::app::url::NumberGrid;
+
 #[derive(Fields)]
 pub(super) struct Values {
     copies: Entry<u32>,
@@ -156,4 +158,57 @@ pub(super) async fn submit(Form(values): Form<Values>) -> Result<String, corten:
         ) => Ok(format!("{copies} {serial} {volume} {near} {fine} {rounded} {below} {walk} {native} {further}")),
         _ => Err(corten::Error::new("Not on the step grid").with_status(StatusCode::UNPROCESSABLE_ENTITY)),
     }
+}
+
+#[derive(Fields)]
+pub(super) struct GridValue {
+    value: Entry<f64>,
+}
+
+#[derive(Id)]
+struct GridId;
+
+fn grid_bounds(route: &NumberGrid) -> Result<Bounds<f64>, corten::Error> {
+    let numbers = [&route.min, &route.max, &route.step].map(|text| text.parse::<f64>().ok().filter(|n| n.is_finite()));
+    if let [Some(min), Some(max), Some(step)] = numbers
+        && min <= max
+        && step > 0.0
+    {
+        return Ok(Bounds::new(min, max).step(step));
+    }
+    Err(corten::Error::new("Invalid grid").with_status(StatusCode::BAD_REQUEST))
+}
+
+pub(super) async fn grid(req: Req, Params(route): Params<NumberGrid>) -> HtmlResult {
+    let bounds = grid_bounds(&route)?;
+    let field = Number {
+        required: true,
+        value: bounds.min().into(),
+        ..Number::new(GridId, GridValue::FIELDS.value, bounds, "Lower grid value", "Raise grid value")
+    };
+    req.page(html! {
+        <!DOCTYPE html>
+        <html lang="en">
+            <head>
+                <title>"Number grid"</title>
+                <Corten />
+            </head>
+            <body>
+                <main>
+                    <form method="post" action={route}>
+                        <label for={GridId}>"Grid value"</label>
+                        <NumberField field={&field} />
+                        <button>"Submit"</button>
+                    </form>
+                </main>
+            </body>
+        </html>
+    })
+}
+
+pub(super) async fn submit_grid(Params(route): Params<NumberGrid>, Form(form): Form<GridValue>) -> Result<String, corten::Error> {
+    grid_bounds(&route)?
+        .read(&form.value)
+        .map(|value| format!("{value:e}"))
+        .ok_or_else(|| corten::Error::new("Not on the step grid").with_status(StatusCode::UNPROCESSABLE_ENTITY))
 }

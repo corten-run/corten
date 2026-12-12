@@ -276,25 +276,26 @@ mod tests {
         let bounds = Bounds::new(0.0, 1e-9).step(2.9e-18);
         let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
         let html = NumberField { field: &field }.to_html();
-        assert!(html.contains(r#" min="0" max="1e-9" step="any" data-grid-step="2.9e-18""#), "{html}");
+        assert!(html.contains(r#" step="any" data-grid-step="2.9e-18" data-grid-min="0e0" data-grid-max="1e-9""#), "{html}");
         assert_eq!(bounds.read(&Entry::typed("9.999999994e-10")), Some(9.999999994e-10));
         assert_eq!(bounds.read(&Entry::typed("9.999999995e-10")), None);
         for (max, step, expected) in [
-            (2.0000000000000005e-18, 1.0000000000000003e-18, "2.0000000000000005e-18"),
+            (2.0000000000000005e-18, 1.0000000000000003e-18, "2.0000000000000006e-18"),
             (2e-18, 1.0000000000000003e-18, "1.00000000000000031e-18"),
             (1e-8, 2.91e-17, "9.9999999801e-9"),
+            (0.01, 2.9e-17, "0.009999999999999984"),
         ] {
             let bounds = Bounds::new(0.0, max).step(step);
             let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
             let html = NumberField { field: &field }.to_html();
-            assert!(html.contains(&format!(r#" max="{max:e}" step="any" data-grid-step="{step:e}""#)), "{html}");
+            assert!(html.contains(&format!(r#" step="any" data-grid-step="{step:e}" data-grid-min="0e0" data-grid-max="{max:e}""#)), "{html}");
             assert!(bounds.read(&Entry::typed(expected)).is_some());
         }
         let native = Number::new(FineId, Form::FIELDS.measure, Bounds::new(0.0, 9e-17).step(1e-18), "Less", "More");
         let html = NumberField { field: &native }.to_html();
         assert!(html.contains(r#" step="0.000000000000000001""#) && !html.contains("data-grid-step"), "{html}");
         let field = Number { bounds: Bounds::new(0.0, 1.0).step(2.9e-18), ..field };
-        assert!(NumberField { field: &field }.to_html().contains(r#" step="0.0000000000000000029""#));
+        assert!(NumberField { field: &field }.to_html().contains(r#" step="any" data-grid-step="2.9e-18""#));
     }
 
     #[test]

@@ -63,15 +63,15 @@ For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes
 0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
 The Increase button can still look enabled there: on a decimal grid it follows
 the drawn maximum, and a click does nothing when no higher native step fits.
-For a zero-based `f64` grid with a positive step that needs more than 18
-fractional places when written out, and a maximum within `10^15` steps, the
-input advertises `step="any"`. Chromium and WebKit can otherwise refuse valid
-values depending on their decimal spelling. The native `max` hint keeps the
-logical maximum in exponent notation. Lowering it to the last point can
-block another spelling of the same valid float. With the script, the buttons,
+For a stepped `f64` grid too fine or too large for native decimal arithmetic,
+the input advertises `step="any"`. A tiny step by itself need not trigger this:
+the number of digits in the scaled grid matters as well as the fractional places.
+Chromium and WebKit can otherwise refuse valid values depending on their decimal
+spelling. The browser receives range hints in exponent notation that allow for
+rounding to the logical bounds; the script uses the original bounds. With the script, the buttons,
 arrow keys and Page Up/Down step on the grid, and End selects the last point
 that reads at or below the logical maximum. Without it, type the value and submit
-normally; the browser checks the range but not grid membership and does not
+normally; the browser checks the advisory range but not grid membership and does not
 provide exact arrow or spin-button increments. In either case the handler's
 original `Bounds::read` must check the step and report an off-grid submission.
 Other grids keep their native hints, which may still differ from the handler's check.

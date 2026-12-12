@@ -257,8 +257,8 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
-    /// Native hints for the widget. When fixed notation would lose a fine step, keep
-    /// the logical maximum and leave the step check to the handler.
+    /// Native hints for the widget. When native decimal arithmetic cannot keep the
+    /// grid, render the logical grid separately and leave the step check to the handler.
     #[doc(hidden)]
     #[inline]
     pub fn number_field_hints(&self) -> impl Attrs + crate::view::__private::Writes + use<'_, T, S> {
@@ -552,28 +552,74 @@ whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usiz
 impl sealed::Sealed for f64 {
     #[inline]
     fn write_widget_bounds(self, min: Self, step: Self, out: &mut String) {
-        // A shortest f64 spelling has at most 17 significant digits. From 0.01 up
-        // that fits the fixed precision budget, so ordinary steps need no inspection.
-        let may_lose_precision = step < 0.01 && min == 0.0 && step > 0.0 && self >= 0.0 && self <= step * 1e15;
-        if !(may_lose_precision && write_fine_widget_bounds(self, step, out)) {
+        // Common hundredths (including whole and quarter steps) need no decimal formatter
+        // for the proof. The reconstructed coefficients fit with the same spare digits.
+        let cents = |n: f64| (n * 100.0).round() / 100.0 == n;
+        if (min.abs().max(self.abs()).max(step) < 1e11 && cents(step) && cents(min) && cents(self))
+            || native_f64_grid(min, self, step)
+        {
             self.write_bounds(min, step, out);
+        } else {
+            write_fine_widget_bounds(min, self, step, out);
         }
     }
 }
 
+// Keep all coefficients (including the span and a Page Up/Down) within f64's
+// 15 decimal digits, leaving spare digits in the engines' 18-digit arithmetic.
 #[cold]
-fn write_fine_widget_bounds(max: f64, step: f64, out: &mut String) -> bool {
-    use std::fmt::Write;
-    let mut hint = Buf::<32> { bytes: [0; 32], len: 0 };
-    write!(hint, "{step:e}").unwrap(); // A finite f64's shortest exponent spelling fits.
-    let Some(step) = super::number::written(hint.text()) else { return false };
-    if step.fraction.len() as i64 - step.exponent <= NATIVE_DECIMAL_PLACES as i64 {
+fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
+    let (Some(min), Some(max), Some(step)) = (Decimal::of(min), Decimal::of(max), Decimal::of(step)) else {
+        return false;
+    };
+    let e = min.exponent.min(step.exponent).min(0);
+    if e < -(NATIVE_DECIMAL_PLACES as i32)
+        || max.exponent < -(NATIVE_DECIMAL_PLACES as i32)
+        || max.digits.unsigned_abs() >= 1_000_000_000_000_000_000
+    {
         return false;
     }
-    // Do not tighten max: some spellings of the last point compare above that point
-    // in the browser even though they round to the same f64 in the typed handler.
-    write!(out, r#" min="0" max="{max:e}" step="any" data-grid-step="{}""#, hint.text()).unwrap();
-    true
+    let (Some(lo), Some(hi), Some(gap)) = (min.at(e), max.floor_at(e), step.at(e)) else { return false };
+    let extent = lo.unsigned_abs().max(hi.unsigned_abs()).saturating_add(1);
+    extent.saturating_mul(2).saturating_add(gap.unsigned_abs().saturating_mul(10)) < 1_000_000_000_000_000
+}
+
+#[cold]
+fn write_fine_widget_bounds(min: f64, max: f64, step: f64, out: &mut String) {
+    use std::fmt::Write;
+    out.push_str(" min=\"");
+    write_f64_range_hint(min, false, out);
+    out.push_str("\" max=\"");
+    write_f64_range_hint(max, true, out);
+    write!(out, r#"" step="any" data-grid-step="{step:e}" data-grid-min="{min:e}" data-grid-max="{max:e}""#).unwrap();
+}
+
+// Bracket the outer rounding midpoint (inclusive or exclusive in binary64). The two
+// scientific conversions each err by at most half a unit at their own last place.
+// Align at the coarser place, then round out with one spare unit for those errors.
+// There need not be a largest accepted decimal below an exclusive midpoint; the
+// HTML hint is advisory and must not cut off a spelling the typed bound accepts.
+fn write_f64_range_hint(value: f64, upper: bool, out: &mut String) {
+    use std::fmt::Write;
+    let neighbor = if upper { value.next_up() } else { value.next_down() };
+    if value == 0.0 || !neighbor.is_finite() || neighbor == 0.0 {
+        write!(out, "{value:e}").unwrap();
+        return;
+    }
+    let a = Decimal::precise(value);
+    let b = Decimal::precise(neighbor);
+    let scale = a.exponent.min(b.exponent);
+    // Adjacent nonzero f64s can cross at most one decimal decade.
+    let sum = a.at(scale).unwrap() + b.at(scale).unwrap();
+    let allowance = 1 + 10_i128.pow(a.exponent.abs_diff(b.exponent)) / 2;
+    let digits = if upper { (sum + 1).div_euclid(2) + allowance } else { sum.div_euclid(2) - allowance };
+    // Keep the point in scientific notation: fixed notation can lose digits even
+    // when its exponent spelling compares correctly in the same browser.
+    let sign = if digits < 0 { "-" } else { "" };
+    let mut buf = Buf::<32> { bytes: [0; 32], len: 0 };
+    write!(buf, "{}", digits.unsigned_abs()).unwrap();
+    let (first, rest) = buf.text().split_at(1);
+    write!(out, "{sign}{first}.{rest}e{}", scale + rest.len() as i32).unwrap();
 }
 
 impl sealed::Sealed for f32 {
@@ -1118,7 +1164,17 @@ impl Decimal {
         // `{:e}` is the shortest decimal in one form, `-4.915205e3`, which fits 32 bytes for an f64.
         let mut text = Buf { bytes: [0; 32], len: 0 };
         write!(text, "{value:e}").ok()?;
-        let text = std::str::from_utf8(&text.bytes[..text.len]).ok()?;
+        Self::from_scientific(text.text())
+    }
+
+    fn precise(value: f64) -> Self {
+        use std::fmt::Write;
+        let mut text = Buf::<32> { bytes: [0; 32], len: 0 };
+        write!(text, "{value:.21e}").unwrap();
+        Self::from_scientific(text.text()).unwrap()
+    }
+
+    fn from_scientific(text: &str) -> Option<Self> {
         let (mantissa, exponent) = text.split_once('e')?;
         let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         let negative = whole.starts_with('-');

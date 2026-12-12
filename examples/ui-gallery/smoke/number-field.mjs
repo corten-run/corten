@@ -221,6 +221,7 @@ export async function fineSteps(browser) {
       const native = page.getByLabel("Native tiny grid", { exact: true });
       const further = page.getByLabel("Further fine grid", { exact: true });
       const alias = "2.0000000000000005e-18", first = "1.0000000000000003e-18";
+      const exactAlias = "2.0000000000000006e-18";
       const longer = "1.00000000000000031e-18";
       const bothCaps = "0 0.0000000000000000020000000000000005 0.0000000000000000010000000000000003 0 0 0";
       /** @param {string} name @param {number} status @param {string} [shown] @param {import("playwright").Locator} [field] */
@@ -314,8 +315,9 @@ export async function fineSteps(browser) {
           await submit(key + " on the 2.91e-17 grid", 200, "0 0 0 0 0 0.0000000099999999801", further);
         }
         await page.goto(url);
-        await rounded.fill(alias);
+        await rounded.fill(exactAlias);
         await below.fill(longer);
+        await endTwice(rounded, exactAlias, "");
         await endTwice(below, longer, "");
         await submit("End preserves the longer spelling below the logical cap", 200, bothCaps, below);
         await page.goto(url);
@@ -343,7 +345,8 @@ export async function fineSteps(browser) {
           ["1e-9", 422, ""],
         ]) {
           await page.goto(url);
-          check("The fine max hint keeps the logical cap in exponent notation", await fine.getAttribute("max") === "1e-9");
+          check("The fine grid retains the logical cap separately from the browser hint",
+            await fine.getAttribute("data-grid-max") === "1e-9");
           await fine.fill(value);
           await submit("Without script: " + value, status, shown + " 0 0 0 0 0");
         }
@@ -360,7 +363,7 @@ export async function fineSteps(browser) {
           return accepted && rejected && probe.valueAsNumber === 1e-18;
         });
         check("The working tiny grid keeps 91 native steps, rejects 90 half steps and steps up", nativeGrid);
-        await rounded.fill(alias);
+        await rounded.fill(exactAlias);
         await below.fill(longer);
         await submit("No-script typed POST keeps the longer spelling and the aliased cap", 200, bothCaps, below);
         await page.goto(url);
@@ -371,7 +374,7 @@ export async function fineSteps(browser) {
         await submit("No-script off-grid neighbor on the 2.91e-17 grid", 422, "", further);
         await page.goto(url);
         const form = await fine.evaluate(i => Object.fromEntries(Array.from(new FormData(i.form), ([key, value]) => [key, String(value)])));
-        for (const [key, value] of [["below", alias], ["rounded", "2e-18"]]) {
+        for (const [key, value] of [["below", alias], ["rounded", "2e-18"], ["rounded", "2.000000000000001e-18"]]) {
           const refused = await page.request.post(url, { headers: { origin: base }, form: { ...form, [key]: value } });
           check("Typed Bounds still refuses the off-grid or above-cap value " + key + "=" + value, refused.status() === 422);
         }

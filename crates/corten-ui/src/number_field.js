@@ -181,7 +181,7 @@ function fineStep(input) {
 
 /** @param {HTMLInputElement} input @param {boolean} wide @param {string} [fine] */
 function exactGrid(input, wide, fine) {
-  if (fine) return decimalGrid(input.min, input.max, fine, true);
+  if (fine) return decimalGrid(input.dataset.gridMin ?? input.min, input.dataset.gridMax ?? input.max, fine, true);
   if (!wide) return;
   const lo = whole(input.min), last = whole(input.max), stride = whole(input.step);
   if (lo === undefined || last === undefined || stride === undefined || last < lo || stride <= 0n) {
@@ -216,8 +216,8 @@ function readPoint(target, places) {
 /** @param {string} text @param {Grid} grid */
 function gridPosition(text, { lo, stride, places, rounded }) {
   const p = position(text, places);
-  if (!p || !rounded || p.floor < lo) return p;
-  const below = p.floor - (p.floor - lo) % stride;
+  if (!p || !rounded) return p;
+  const below = p.floor < lo ? lo : p.floor - (p.floor - lo) % stride;
   const value = Number(text);
   // The emitted shortest f64 spelling may lie on either side of its exact grid point.
   // Only equality after reading identifies the point; a real between-step edit still snaps.
