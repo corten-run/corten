@@ -953,17 +953,62 @@ async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
     assert!(wrong.is_empty(), "{} differ:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+const H2_PREFACE: &str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+#[tokio::test(start_paused = true)]
+async fn a_taken_head_with_invalid_lengths_closes_silently_only_before_a_buffered_preface() {
+    for own in BOTH {
+        let connect = super::h1_fuzz::serve_app(App::new(routes()), own, HTTP.head);
+        for lengths in ["content-length: x", "content-length: 1\r\ncontent-length: 2"] {
+            for suffix in ["", "PRI * HTTP/2.0\r\n\r\nSX", H2_PREFACE] {
+                let (mut client, server) = tokio::io::duplex(4096);
+                client.write_all(format!("GET / HTTP/1.1\r\n{HOST}{lengths}\r\n\r\n{suffix}").as_bytes()).await.unwrap();
+                connect.send(server).unwrap();
+                let mut reply = String::new();
+                tokio::time::timeout(SOON, client.read_to_string(&mut reply)).await.unwrap().unwrap();
+                if suffix == H2_PREFACE {
+                    assert!(reply.is_empty(), "own: {own}, {lengths}: {reply}");
+                } else {
+                    assert_eq!(statuses(&reply), [400], "own: {own}, {lengths}: {reply}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_cortens_connection_waits_for_the_rest_of_an_exact_preface() {
+    for own in BOTH {
+        let connect = super::h1_fuzz::serve_app(App::new(routes()), own, HTTP.head);
+        for cut in [12, 18, 23] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            connect.send(server).unwrap();
+            client.write_all(&H2_PREFACE.as_bytes()[..cut]).await.unwrap();
+            let mut reply = String::new();
+            if own {
+                assert!(tokio::time::timeout(Duration::from_millis(1), client.read_u8()).await.is_err());
+                client.write_all(&H2_PREFACE.as_bytes()[cut..]).await.unwrap();
+            }
+            tokio::time::timeout(SOON, client.read_to_string(&mut reply)).await.unwrap().unwrap();
+            if own {
+                assert!(reply.is_empty(), "cut {cut}: {reply}");
+            } else {
+                assert_eq!(statuses(&reply), [400], "cut {cut}: {reply}");
+            }
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_split_unfinished_head_and_a_split_preface_keep_their_refusal() {
     let valid = "GET / HTTP/1.1\r\nx: ";
     let bad = format!("{valid}\x01{}", "x".repeat(300 - valid.len() - 1));
     let bad_at_limit = format!("{valid}{}\x01", "x".repeat(300 - valid.len() - 1));
-    let preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     let mut wrong = Vec::new();
     for (wire, cuts, expected) in [
         (bad.as_str(), vec![0, valid.len()], vec![400]),
         (bad_at_limit.as_str(), vec![0, 299], vec![400]),
-        (preface, (0..preface.len()).collect(), vec![]),
+        (H2_PREFACE, (0..H2_PREFACE.len()).collect(), vec![]),
         ("PRI * HTTP/2.0\r\n\r\nSX", vec![0, 18, 19], vec![400]),
     ] {
         for cut in cuts {
