@@ -5,6 +5,10 @@
 Speed at the user's end is Corten's first value, so every claim about it has a measured number.
 This page gathers the comparisons; how each number is taken is in the benchmark READMEs it links.
 
+The [benchmark results](../bench/results/README.md) list published runs by workload, measured
+commit and date, with host sizes and pass/fail coverage in each report. Compare adapters within
+a run, not against the historical tables below.
+
 ## Reading the comparisons
 
 No single table establishes overall framework speed. The historical marketplace measures a
@@ -43,6 +47,9 @@ a single performance score.
 
 ## Nightly scope
 
+This section describes the historical nightly rounds. New runs use
+[the native group launcher](../bench/REMOTE.md).
+
 Starting at official r17, the [nightly procedure](../bench/marketplace/nightly.md) uses only
 marketplace v2, not a duplicate catalog run. Later official rounds use fresh `rN` identifiers
 with N >= 17; `wN` is for development. V2 has a new baseline: compare only compatible v2
@@ -56,8 +63,8 @@ requires every adapter in the reserved [framework group](../bench/marketplace/ni
 both sources and every conformance profile for each feature-qualified candidate. Popular and
 performance-oriented shortlists share one deduplicated production run; native capability
 probes exclude unsupported peers, with explicit reasons. Axum is not an automatic anchor.
-A round can be [split across droplets](../bench/marketplace/nightly.md#split-rounds) started
-together; the nightly default stays one host.
+Historical split rounds ran parts on multiple droplets started together. The
+current launcher uses one host per group.
 A group result does not rank unmeasured apps; only identical groups, admitted sets and
 otherwise compatible configurations can be compared. The scoped production checklist's
 ETag and downstream-readiness exceptions are disclosed in the group contract.

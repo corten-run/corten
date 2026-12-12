@@ -139,7 +139,7 @@ async function running(script, args, asked = {}, { preload = true, capability, i
     const connections = existsSync(noted) ? /** @type {string[][]} */ (JSON.parse(readFileSync(noted, "utf8"))) : null;
     const started = existsSync(join(stand.directory, "started.json"));
     const startup = started ? stand.notes("started.json") : null;
-    return { ...run, port, started, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
+    return { ...run, port, started, mallocConf: startup?.MALLOC_CONF, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
   } finally {
     stand.remove();
   }
@@ -301,6 +301,39 @@ test("OPTIONS captures reject old answers and bytes after the final 204 without 
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
 
+test("cookie captures require the exact path for the measured source", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "cookie-path"];
+  const merge = "56ace22c0f66a7cddbd0d1943eb67ae388fde2d7";
+  const earlier = spawnSync("git", ["rev-parse", merge + "^1"], { cwd: kit, encoding: "utf8" });
+  assert.equal(earlier.status, 0, earlier.stderr);
+  const file = join(directory, "cookie-path.http");
+  const raw = { REQUEST_COST_SOURCE_COMMIT: earlier.stdout.trim(), STAND_IN_COOKIE_PATH: "raw" };
+  const old = await running("count.mjs", options, raw);
+  assert.equal(old.status, 0, old.stderr);
+  assert.ok(readFileSync(file).includes(Buffer.from("/caf\u00e9")));
+  const wrong = await running("count.mjs", options, { ...raw, REQUEST_COST_SOURCE_COMMIT: merge });
+  assert.equal(wrong.status, 1, wrong.stderr);
+  assert.match(wrong.stderr, /cookie-path: wrong or duplicate Set-Cookie/);
+  assert.equal(existsSync(file), false);
+  const current = await running("count.mjs", options, { REQUEST_COST_SOURCE_COMMIT: merge });
+  assert.equal(current.status, 0, current.stderr);
+  assert.ok(readFileSync(file).includes(Buffer.from("/caf%C3%A9")));
+});
+
+test("a kept count prints no figure if the server sends extra bytes after the client's FIN", { skip }, async () => {
+  const args = ["--cases", "options-star", "--reps", "1", "--json"];
+  const sound = await running("count.mjs", args, { STAND_IN_OPTIONS: "valid" });
+  assert.equal(sound.status, 0, sound.stderr);
+  assert.equal(JSON.parse(sound.stdout).case, "options-star");
+
+  const extra = await running("count.mjs", args, { STAND_IN_OPTIONS: "trailing" });
+  assert.equal(extra.status, 1, extra.stderr);
+  assert.equal(extra.stdout, "");
+  assert.match(extra.stderr, /bytes after the last answer/);
+});
+
 test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -422,6 +455,21 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
   assert.equal(started.configuration, "api");
   assert.equal(started.PROBE_IDLE_MEMORY, null);
   assert.deepEqual([started.LD_PRELOAD, started.MALLOC_CONF, started.PROBE_ALLOCATOR], ["libjemalloc.so.2", "background_thread:false,tcache_max:524288", "jemalloc"]);
+});
+
+test("only counted body-reset probes disable page decay", { skip }, async (t) => {
+  const out = mkdtempSync(join(tmpdir(), "reset-answer-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const normal = "background_thread:false,tcache_max:524288";
+  for (const [name, options, expected] of [
+    ["body-reset-own", ["--reps", "1"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["body-reset-own", ["--allocations"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["body-reset-own", ["--answers", out], normal], ["reset-own", ["--allocations"], normal],
+  ]) {
+    const run = await running("count.mjs", ["--cases", name, ...options], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.mallocConf, expected);
+  }
 });
 
 test("turnover counts one opened and closed connection per request and keeps warm-up outside the window", { skip }, async () => {
@@ -553,6 +601,24 @@ test("the batch pause is absent from turnover warm-up and instructions and from 
   }
 });
 
+test("a produced static allocation reading requires whole multiples on the serving and all threads", { skip }, async () => {
+  const args = ["--cases", "static-range", "--json", "--allocations"];
+  const whole = await running("count.mjs", args, { STAND_IN_OTHER_MALLOCS: "1000" });
+  assert.equal(whole.status, 0, whole.stderr);
+  const reading = JSON.parse(whole.stdout);
+  assert.deepEqual(reading.calls, { malloc: 17_000 });
+  assert.deepEqual(reading.serving.calls, { malloc: 16_000 });
+  for (const [env, refusal] of [
+    [{ STAND_IN_OTHER_MALLOCS: "1" }, /all threads malloc: 16001 calls in 1000 requests/],
+    [{ STAND_IN_GROWS: "probe" }, /serving thread realloc: 1 calls in 1000 requests/],
+  ]) {
+    const uneven = await running("count.mjs", args, env);
+    assert.equal(uneven.status, 1, uneven.stderr || uneven.stdout);
+    assert.equal(uneven.stdout, "");
+    assert.match(uneven.stderr, refusal);
+  }
+});
+
 test("a produced turnover allocation reading requires whole multiples on all threads", { skip }, async () => {
   const args = ["--cases", "close", "--json", "--allocations"];
   const options = { imports: [paceClock] };
@@ -614,9 +680,9 @@ function seedReadings(at) {
       case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
     } } : {};
     const witnesses = { ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
-    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
-      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...((turnover || expect.case.startsWith("static-")) && {
+      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees },
+    }), ...(turnover && { ...sweep, pace: { batch: 160, pauseMs: 1250 } }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
       instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));

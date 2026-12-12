@@ -39,7 +39,7 @@
 // CPU-seconds (the container's cgroup counter: the work, whatever the core count) and the peak of
 // its processes' memory (sampled five times a second, without the page cache).
 // Usage: node build.mjs <round> [apps=all] [runs=3]
-// BENCH_BUILD_CPUS pins the builds to those cores (droplet.mjs: 1-4); otherwise to the host's
+// BENCH_BUILD_CPUS pins the builds to those cores (the former launcher: 1-4); otherwise to the host's
 // first four, the vCPUs of a standard CI runner. Pinned, not a CPU quota, so `nproc` and Node's
 // `availableParallelism()` see four, as on the runner; Node's `os.cpus()` still lists every core
 // of the host (README, caveat 14). Each step may use 12 GiB of memory (less on a smaller host), so

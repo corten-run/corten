@@ -824,19 +824,19 @@ function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop 
 
 // Native (zero-based) call sites of the stable registrations in this exact
 // Corten runtime body. A new body is unknown until its own sites are reviewed.
-const cortenRuntime = "e9080362053330c70f46e2d88fea3f042bca1b37877ed79efd414d4056d4aeab";
+const cortenRuntime = "fb8f3360fd0df4e721b8350e4d963dde0a551c109195d91840126201dd42eb6f";
 const cortenHoverClock = ([kind, , , target, line, column]) =>
-  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 33192;
+  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 33712;
 export function cortenHoverReleaseAt(sample, receipt) {
   if (receipt?.scriptSha256 === cortenRuntime && sample.unattributed.timers === 1
     && receipt.registrations.filter(([kind]) => kind === "timers").length === 1
     && receipt.registrations.some(cortenHoverClock)) return sample.at + 65;
 }
 const cortenSites = Object.entries({
-  document: [2162, 2796, 27106, 33137, 33235, 33296, 39022, 39022],
-  window: [40471, 46067, 46097],
-  navigation: [35105, 38857],
-  "document-element": [13610],
+  document: [2162, 2796, 27384, 33657, 33755, 33816, 39542, 39542],
+  window: [40991, 46587, 46617],
+  navigation: [35625, 39377],
+  "document-element": [13887],
 }).flatMap(([target, columns]) => columns.map((column) => JSON.stringify([
   target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
 ]))).sort();
@@ -1152,7 +1152,7 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
             && (!targetKinds.has(target) || targetKinds.get(target) === type), "Reused Corten registration identity");
           ids.add(id); targetKinds.set(target, type);
           if (type === "history-entry") {
-            need(kind === "listeners" && line === 1 && column === 19875 && !historyTargets.has(target)
+            need(kind === "listeners" && line === 1 && column === 20152 && !historyTargets.has(target)
               && (!historyIds.has(target) || historyIds.get(target) === id), "Unmatched Corten history listener");
             historyTargets.add(target); history.set(id, target); historyIds.set(target, id);
           } else if (type === "one-shot-clock") {

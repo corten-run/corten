@@ -5,6 +5,32 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Python security refresh, 2026-12-12
+
+Django and FastAPI move to `python:3.15.3-slim`, pinned by its multi-arch index
+digest `sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d`
+(checked against Docker Hub on 2026-12-12). The 3.15.3 security release's fixes are listed in the tracking issue and are not
+re-audited here.
+The Linux/amd64 image reports `PYTHON_VERSION=3.15.3` and Debian 13.8 (trixie),
+the same distribution release as the previous pin. These were network-disabled
+version commands in the base image, not app builds or parity results. No app
+dependency lock, app source or workload changed. Future builds use the new
+input; earlier results and reservations keep the Python 3.15.2 image they
+recorded, and this update implies no speed change.
+
+## Phoenix and OTP security refresh, 2026-12-10
+
+Both the item-page and Live Delivery apps require
+[Phoenix 1.8.18](https://hex.pm/packages/phoenix/1.8.18) for the
+[published socket message memory fix](https://github.com/phoenixframework/phoenix/security/advisories/GHSA-mp48-9ff3-7rrv),
+and both builders move to the rebuilt `elixir:1.20.5-otp-29` index
+`sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e`, whose
+amd64 image reports [OTP 29.2](https://github.com/erlang/otp/releases/tag/OTP-29.2)
+(ERTS 17.1.3). Phoenix 1.8.18 has the same requirements as 1.8.17, so only its
+lock entry changes. Other locked versions, the Debian 13.8 release runtime and
+the workloads stay the same. Future builds use the new inputs; past comparisons
+keep the versions they recorded. This is not a performance comparison.
+
 ## Phoenix LiveView security refresh, 2026-12-09
 
 Both the item-page and Live Delivery apps require
@@ -540,13 +566,14 @@ results. No performance effect was measured.
 
 ## Gin Go security refresh (2026-12-09)
 
-Both Gin apps build with [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
-on the same digest-pinned Alpine 3.24 builder, and both modules select
+Both Gin apps moved to [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
+on the same digest-pinned Alpine 3.24 builder, and both modules selected
 [`golang.org/x/net` v0.64.0](https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.info).
-The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
-Debian runtime bases, and workload settings are unchanged. Future builds use
-the new Go standard library and module graph; earlier results retain the
-inputs they recorded. No performance effect was measured.
+The Live app also took the required `x/crypto` v0.60.0. The Gin framework,
+Debian runtime bases, and workload settings did not change. The refresh changed
+the Go standard library and module graph for subsequent builds; earlier results
+retain the inputs they recorded. No performance effect was measured.
+See the [later Alpine 3.25 builder pin](../workloads/version-refresh-go.md#alpine-325-builder-for-gin).
 
 ## Rails Puma (2026-12-09)
 

@@ -8,9 +8,11 @@ placements, so that costs that each passed do not add up unseen
 command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table with no row
 means no run's row has been published here, not that nobody has made a run.
 
-A row gates nothing: no pull request waits on it and no release is refused by it. For a workload
-it reads, it compares the two trees it names, every difference between them together, and
-attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
+A row gates no pull request. A release from `main` takes a row against the last release;
+[Release readiness](../../../RELEASING.md#readiness-checkpoints) says which candidate it reads
+and when an unread or flagged row goes to the maintainer for a decision.
+For a workload it reads, the row compares the two trees it names, every difference between them
+together, and attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
 2026-12-03 row's head, so that row's difference need not be only what `main` merged after the
 release.
 
@@ -55,12 +57,15 @@ accepted on 2026-11-25, as a proposal, for what a release may carry over the one
 there of the request-cost kit's counts of instructions in a case and not of cycles. Those are
 the first run's bounds, not a limit on what a run of this plan can show. The 2026-12-03 row adds
 a reading for `unstaged` only. No run shows what rise a release can carry: the threshold is a
-ruling, not a measured line, and it gates nothing. It is read again once four weekly rows
-are in the table below. The threshold is not the +1% a measured change is held to: that is read
-on the bound, and the kit's own page for a gated part still prints that reading (a pilot's
-reads nothing: it sizes K). For a run past the threshold the command drafts an issue with the
-pull requests merged since the row before it, or since the release when the draft says so, and
-opens nothing.
+ruling, not a measured line. Revisit it once four weekly rows are in the table below. The
+standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
+bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
+bound. For a run past the threshold the command drafts an issue with the pull requests merged
+since the row before it, or since the release when the draft says so, and opens nothing.
+
+The [contributor policy](../../../CONTRIBUTING.md#pull-requests) specifies a future comparison
+with the previous row's head. The standing runner does not yet execute or gate on that comparison,
+and a fresh row against the release cannot establish its verdict.
 
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
 them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,

@@ -29,7 +29,7 @@ const summary = { tier, ...(tier === "matched" ? { edge: edgeOf(raw) ? "on" : "o
 // Packed rounds keep tools.json in raw.tar.xz. Never fill historical gaps with today's pin.
 const tools = read(join(raw, "tools.json"));
 if (tools) summary.tools = tools;
-// Steps droplet.mjs skipped after the droplet hung ("<time> step <name> skipped: <why>"): their
+// Steps the former launcher skipped after the droplet hung ("<time> step <name> skipped: <why>"): their
 // results are partly or wholly missing. Only rounds with one get the key.
 const skippedFile = join(dir, "skipped.txt");
 if (existsSync(skippedFile)) {

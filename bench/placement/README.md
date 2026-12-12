@@ -33,7 +33,8 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `probe.build` | The build command, run in the probe's copy. |
 | `probe.binary` | The built binary under the target directory, as `release/probe`. |
 | `probe.start` | The command that serves `$BIN` on `127.0.0.1:$PORT`: the allocator, its settings and the probe's configuration belong here, since a server sees `PATH`, `HOME`, `PORT` and `BIN` and nothing else of the shell `run.sh` is run from. It must be, or `exec`, the process that listens: the kit stops the process the command is and nothing it started, so a command that starts the server and waits (a shell that does not `exec` it, say) can end on TERM and leave the server listening, and `verify.sh` fails when anything still accepts on its port after a stop. A workload may give a `start` of its own. |
-| `host.cpuModel` | Text the host's CPU model must contain, or `null` for any. |
+| `host.split` | `true` for a split plan, otherwise absent. The individual assignments go in the posted plan. |
+| `host.cpuModel` | For a split plan, the exact CPU model all hosts must have, as `sh run.sh --host-id` prints it after `model `. Otherwise, text the host's CPU model must contain, or `null` for any. |
 | `host.cpus` | `server`, `load` (a list) and `driver`: CPUs of their own for the server, `wrk`, and the driver with `perf`. |
 | `load` | `threads` and `connections` of `wrk`, and a turn's `seconds`. |
 | `R` | Recorded pairs per placement, after one that is not. |
@@ -44,7 +45,8 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
-| `workloads[].K` | `"pilot"`, the smallest K the sizing check passes from this plan's pilot, or a number from 5 to 254. |
+| `workloads[].K` | One of the [fixed PR classes](#fixed-pr-classes). For a previously declared plan or standing trend, `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
+| `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
 | `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
 | `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
@@ -115,6 +117,31 @@ bodies were the same, and `plan.mjs` now refuses both: record it again. Kept res
 the kit they ran under compared their answers, and their `kit-sha256.txt` names that kit's
 files: results of an earlier kit were held to the bodies' lengths, or to no body when the headers
 alone differed, not to the bodies.
+
+## Fixed PR classes
+
+For a new measured PR, use `"K": "ordinary"`, `"delay"`, `"pipeline"` or `"brotli"` as
+[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Set `R` to 4 and use
+three-second turns of `wrk -t2 -c64`. For one host set `host.cpuModel` to `null` and report
+its recorded model. A split plan still records the assigned hosts and their common model.
+Declare `"margin"` in `reads`, with `"reduction"` as well
+when claiming a CPU-cost win. Set `recordsSpread` to `false` and omit `pilot`, `sizedFrom` and
+`balancedPhase`. Run the `gated` part without `--sized-from` or `--phase-from`; there is no
+separate pilot. The kit resolves the class's K, runs the change and its own two-direction A/A,
+and holds all three upper bounds strictly below +2% in total cycles. It reports the equivalent
+user-cycle percentage assuming kernel cycles are fixed. It prints the pilot's eligibility
+statistics on the same-run A/A as diagnostics, not as a separate gate. A missing or unresolved
+bound stays not passed. At most one retry is allowed. Declare the retry before the first plan's
+first turn. Run it only when the first run is complete and its A/A reads `not resolved`; an
+incomplete run goes to the maintainer. The retry plan differs only by `retry: true` on the
+workload; its K is 1.5 times the class K, rounded up. Pass `--retry-from <first run results dir>`
+to `plan.mjs` for a non-dry retry. It replays the first run, checks that the plan and inputs match,
+and records the first report's SHA-256 in the resolved retry plan. Keep both reports; review
+checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>`.
+Declaring a class does not prove the workload belongs to it; review checks the actual work.
+Previously declared plans and the standing trend keep their sizing and +1% A/A rules. If
+[item 2.1's temporary fallback](../../CONTRIBUTING.md#pull-requests) takes effect, declare new
+measured plans with `K: "pilot"` and use the same plan's pilot to size K for the +1% gate.
 
 ## Balanced-phase blocks
 
@@ -214,7 +241,8 @@ A part is run once. `run.sh` refuses a work directory that already holds results
 that a part of a plan has not been run before, in another work directory or on another host, is
 the author's to keep, and so is keeping every run's results, a failed run's included.
 
-A plan in two parts, a pilot and then a gated run whose K the pilot gives:
+For a previously declared or standing plan in two parts, a pilot and then a gated run whose K
+that pilot gives:
 
 1. Run the `pilot` part as above. `node pilot.mjs <pilot work dir>/results` prints whether the A/A
    is eligible, the models kept and the smallest K that passes the sizing check. The scan takes
@@ -222,7 +250,15 @@ A plan in two parts, a pilot and then a gated run whose K the pilot gives:
 2. `node plan.mjs <plan.json> gated <workload> <work dir> --sized-from <pilot work dir>/results`
    takes that K, and refuses when the pilot ran under another plan file or on other files than
    the plan now names by path, is not eligible or sizes no K. Then `build.sh` and `run.sh` on the
-   new work directory, on a host of the pilot's CPU model: `run.sh` refuses another.
+   new work directory, on a host of the pilot's CPU model. Under the
+   [machine-and-boot rules](../../CONTRIBUTING.md#workloads-on-separate-hosts), a split plan
+   keeps a workload's pilot and gated part on its assigned machine and boot.
+
+   A plan run on one machine posts no host assignment and may reboot between parts.
+   If any part runs on another machine, whether for a split plan or for a gate run on another
+   machine of the pilot's CPU model, post each machine's machine ID fingerprint and Linux
+   boot ID before its first turn under the plan, including a dry-run turn. A part whose saved
+   IDs do not match the posted IDs for its machine is not read.
 
 With a number for K the plan's `sizedFrom` says which A/A it was sized from. When that A/A is
 results of this kit, `--sized-from <results dir>` checks the number: the A/A must be eligible, K
@@ -293,6 +329,10 @@ directory the command makes: an absolute path without white space, outside the c
 where it really is (a link is followed), not there yet, in a directory that is. Leave the host
 alone until the command ends. The row is then in `trend/README.md`, to be committed as it is,
 and `<run dir>` is what its figures are read from, to be kept as any run's results are.
+For [release evidence](../../RELEASING.md#readiness-checkpoints), verify the row's head and tag
+against the last release and candidate (or its preparation-only parent as the release policy
+allows). Keep `row.md` and its receipts with the release record before committing the page
+update, which would otherwise advance `main`.
 
 The trend's plan is a plan as [the plan file](#the-plan-file) above, less what only a run can
 give, with the rules that give it. A field that is not in this table is refused.
@@ -517,7 +557,7 @@ while it ran.
 | The second pad | `build.sh`, `map.mjs data` | With aligned code, the smallest of 16, 32, 48 and 64 bytes that puts `.data` where the rule says, with a line a placement. |
 | The map check | `map.mjs check` | With aligned code, the placement's map against the unpadded link's by LLD's layout rule, in place of "moved by the pad". |
 | Distinct SHA-256s | `build.sh` | No two placements of one build are one binary. |
-| The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, and every counter above zero and at 100% for an attached process, before any turn. |
+| The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, a machine and boot record in `results/host-id.txt`, and every counter above zero and at 100% for an attached process, before any turn. |
 | The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
 | Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
@@ -537,6 +577,37 @@ the whole group. The new supervisor is a changed apparatus input, not evidence o
 that this run does not read it; both readings of the A/A; the benefit side when one is declared;
 whether the A/A records a spread; every measure across placements; every placement; and each
 side's aligned sections, its list and the second pads' lines.
+
+### Fixed-K curtailment (shadow only)
+
+For a complete, non-dry ordinary gate, the reports also show when the threshold verdict would
+have become fixed if the unseen measurements could have taken any valid values. A *paired
+placement* here is one index in the seeded order after both the A/A and the change have run at
+that index. A look at paired placement `t` ends at schedule sequence `2 * t`. Each look keeps the
+original K and ranks, not the bound of a smaller sample. It uses unrounded cycle changes and
+reverses each A/A turn-pair's ratio before taking the swapped placement median.
+
+In `report.json`, `gated.shadowCurtailment.checks` records the first paired placement (`turn`)
+that forces each fixed-rank test to hold or not (`holds`), with that check's `rank`, `operator`
+and `threshold` (a fraction). It checks both A/A upper bounds and only the change thresholds
+in `reads`. A reduction also checks both A/A lower bounds. `outcomes` gives the first fixed turn
+for A/A resolution and each declared reading, including the reason a reduction did not pass.
+For example, an A/A that cannot resolve settles a declared margin without needing the change
+bound's threshold test to be fixed. `settledAt` is the earliest turn when all those outcomes are
+fixed. Each check's `verdictSettled` says whether that turn had already been reached when the
+check itself became fixed.
+
+This is a replay diagnostic, not a stopping rule. The runner still attempts all K paired
+placements, and the saved verdicts and numerical bounds are unchanged. The trend row's own
+decision compares the change's lower bound against the trend threshold; it is not one of the
+shadow outcomes and still needs all K. A gated A/A reused to size another run also needs all K
+for its eligibility and sizing checks. The shadow does not predict failures or drift in an unrun
+suffix or establish a spread or numeric bound from a prefix. It is omitted for incomplete or
+refused evidence, non-finite gate medians, pilots, dry runs and balanced-phase blocks.
+
+For gates that now get a shadow section, `report.mjs --recompute-digest` will not match stock
+report digests published before the section was added. Use the original kit version to verify
+those digests.
 
 ## What it does not do
 
@@ -566,7 +637,20 @@ side's aligned sections, its list and the second pads' lines.
 10. It does not know whether a part of a plan has been run before. It refuses a work directory
     that already holds results; a second run in another work directory or on another host, or
     results thrown away, it cannot see. Running each part once and keeping what it left is the
-    author's.
+    author's. When the [machine-and-boot rules](../../CONTRIBUTING.md#workloads-on-separate-hosts)
+    call for posted IDs, run `sh run.sh --host-id` from the kit directory on each host before that
+    host's first turn. It prints the same fields as `results/host-id.txt` without running a probe:
+    model, microcode, kernel, OS, `machine-id` (the SHA-256 of `corten-placement/v1`, a newline,
+    the Linux machine ID, and a final newline) and `boot-id` (the Linux boot UUID). Put those two
+    IDs in the posted plan or assignment, alongside the host label if assigned, not in
+    `plan.json`. The kit enforces the exact CPU model in `plan.json` for a split plan but does
+    not enforce the posted assignments. Match each `placement.txt` to its
+    part's run ID and check its UTC `started` and `ended` lines for overlap between parts on one
+    host. Two labels with one boot ID share one running kernel: their parts must not overlap.
+    Equal fingerprints alone do not identify one machine: cloned images can carry the same
+    machine ID. The boot ID distinguishes their running instances. The record does not attest
+    quiet or physical hardware. Older receipts lack the IDs; model and timestamps alone cannot
+    show that two parts ran on the same machine.
 11. It compares an A/A's setup with a plan's only so far. For a K from the plan's own pilot: the
     workload, the plan file and the files it names by path, which is everything a plan says, and
     the CPU model.
@@ -597,9 +681,10 @@ side's aligned sections, its list and the second pads' lines.
     logs for other workloads.
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
-    go in the posted plan, before the plan's first turn and before either count is taken. Nor
-    does it check the workload such a plan names for each target: a workload's `declared` can
-    carry the match and its reason, which the report prints as written. A workload read for
+    go in the posted plan, before the plan's first turn and before either count is taken. See the
+    [assignment and receipt rules](../../CONTRIBUTING.md#workloads-on-separate-hosts) for the
+    count's host. Nor does it check the workload such a plan names for each target: a workload's
+    `declared` can carry the match and its reason, which the report prints as written. A workload read for
     that case after one build read its margin outside names the margin in `reads`; the report's
     pass or miss for it then says only whether the target comes under the case, and the single
     build's reading stands.
@@ -624,8 +709,10 @@ The scripts assume, and nothing in a plan changes: an x86-64 Linux host (a pad i
 `0xcc`); ports 18081 and 18082 on 127.0.0.1 for a placement's two servers (`plan.mjs` writes
 them to `resolved.sh` as `PORT_A` and `PORT_B`) and 18083 for `verify.sh`'s, free when a run starts; `cc` on `PATH` as the C compiler that assembles the pads
 and that `rustc` links through (`wrap/cc` runs `/usr/bin/cc` after recording the link); a probe
-binary named `probe`; `/proc/cpuinfo` for the CPU model; and, for `setup.sh` only, Debian 13's
-package names. `get.lua` and the generated request script are `wrk`'s Lua.
+binary named `probe`; `/proc/cpuinfo` for the CPU model; a valid `/etc/machine-id` (32 lowercase
+hex digits, not all zero) and `/proc/sys/kernel/random/boot_id` for the host record; and, for
+`setup.sh` only, Debian 13's package names. `run.sh` refuses invalid IDs before creating run
+results. `get.lua` and the generated request script are `wrk`'s Lua.
 
 ## Carried files
 
@@ -640,10 +727,14 @@ files of those names under the tag `evidence/deadline-timer-2`; about a fifth of
 ## Tests
 
 `npm run check` runs `pads.test.mjs`, `stats.test.mjs`, `map.test.mjs`, `report.test.mjs`,
-`answers.test.mjs`, `trend.test.mjs` and `verify.test.mjs` without a bench host. Two of them read earlier runs' kept files where they are kept, under the
-tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
+`answers.test.mjs`, `trend.test.mjs` and `verify.test.mjs` without a bench host. The Linux
+fixture that runs the full dry-run pipeline skips without a valid `/etc/machine-id`. Two test
+files read earlier runs' kept files under the tags `evidence/placement-sizing-1999` (an A/A's counts) and `evidence/placement-aligned-code-6`
 (the maps), which are too large for `bench/`; in a checkout without those tags they fail with the
 `git fetch` that brings them ([`tags.mjs`](tags.mjs)).
+
+`trend.test.mjs` keeps a full-size mock schedule for the end-to-end run. The malformed-report
+and single-record refusal cases use smaller valid schedules, with the same saved-evidence readers.
 
 `answers.test.mjs` runs `answers.mjs` on servers of its own. Its declarative batch tests
 hold all replies until a single connection has sent all requests. The Linux comparisons check

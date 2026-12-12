@@ -48,6 +48,15 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
+        stages.clone().run(req, route)
+    }
+
+    /// Bind the concrete handler future to this scope's stages before type erasure.
+    fn json_read(self: Arc<Self>, _: &Arc<crate::app::JsonRead>) -> Option<Route> {
+        None
+    }
+
     fn action_patches(&self) -> bool {
         false
     }
@@ -95,6 +104,23 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     #[inline]
     fn call(&self, req: Request) -> Answering {
         Box::pin(self.handler.clone().call(req, self.state.clone()))
+    }
+
+    fn json_read(self: Arc<Self>, plan: &Arc<crate::app::JsonRead>) -> Option<Route> {
+        if !H::JSON_READ {
+            return None;
+        }
+        let bound = Arc::new((self.clone(), plan.clone()));
+        Some(Arc::new(ReadMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            planned: move |req| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                }) as Answering
+            },
+        }))
     }
 
     fn action_patches(&self) -> bool {
@@ -936,6 +962,56 @@ struct Entry {
     stages: Option<Arc<dyn Stages>>,
 }
 
+/// Only entries with a planned method get a different stage slot. The normal method
+/// selection still decides between explicit HEAD, GET, another method, or a refusal.
+struct Reads(Arc<dyn Stages>);
+
+impl Reads {
+    fn bind(slots: &mut [Option<Route>; 9], stages: Arc<dyn Stages>, plan: &Arc<crate::app::JsonRead>) -> Arc<dyn Stages> {
+        let mut any = false;
+        for route in slots[..=HEAD].iter_mut().flatten() {
+            if let Some(planned) = route.clone().json_read(plan) {
+                *route = planned;
+                any = true;
+            }
+        }
+        if any {
+            Arc::new(Self(stages))
+        } else {
+            stages
+        }
+    }
+}
+
+impl Stages for Reads {
+    fn run(self: Arc<Self>, req: Request, route: &Route) -> Answering {
+        route.planned_or(req, &self.0, route)
+    }
+}
+
+struct ReadMethod<F> {
+    plan: Arc<crate::app::JsonRead>,
+    planned: F,
+    ordinary: Route,
+}
+
+impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
+    }
+
+    // Keep request eligibility and construction of the planned future out of ordinary dispatch.
+    // This method may be hot on a JSON API, so it is not marked cold.
+    #[inline(never)]
+    fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, _: &Route) -> Answering {
+        if self.plan.accepts(&req) {
+            (self.planned)(req)
+        } else {
+            stages.clone().run(req, &self.ordinary)
+        }
+    }
+}
+
 enum OtherMethods {
     Any(Route),
     Refuse(Route),
@@ -976,7 +1052,7 @@ impl Router {
         table: Table,
         connect: Option<(Route, Arc<dyn Stages>)>,
         stages: Option<Arc<dyn Stages>>,
-        at: impl Fn(&str) -> Option<Arc<dyn Stages>>,
+        at: impl Fn(&str) -> Option<(Arc<dyn Stages>, Option<Arc<crate::app::JsonRead>>)>,
     ) -> Self {
         let mut paths = matchit::Router::new();
         let mut routes = Vec::with_capacity(table.routes.len());
@@ -991,9 +1067,9 @@ impl Router {
                     OtherMethods::Refuse(Arc::new(WrongMethod(allow)))
                 }
             };
-            let around = match through {
-                Through::App => at(&path).or_else(|| stages.clone()),
-                Through::Lane(lane) => Some(lane as Arc<dyn Stages>),
+            let (around, plan) = match through {
+                Through::App => at(&path).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan)),
+                Through::Lane(lane) => (Some(lane as Arc<dyn Stages>), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
             // A page's named posts: its `POST` handler chooses among them by the post's `do`, so
@@ -1008,7 +1084,11 @@ impl Router {
                     slots = slots.map(|slot| slot.map(|inner| Arc::new(Posts { inner }) as Route));
                 }
             }
-            routes.push(Entry { path, slots, other, written, stages: around });
+            let stages = match (around, plan) {
+                (Some(stages), Some(plan)) => Some(Reads::bind(&mut slots, stages, &plan)),
+                (stages, _) => stages,
+            };
+            routes.push(Entry { path, slots, other, written, stages });
         }
         let not_found: Route = Arc::new(Status(StatusCode::NOT_FOUND));
         let not_implemented: Route = Arc::new(Unimplemented);
@@ -1065,7 +1145,7 @@ impl Router {
     }
 
     #[inline]
-    fn answer(&self, req: Request) -> RouterFuture {
+    pub(crate) fn answer(&self, req: Request) -> RouterFuture {
         match &self.inner {
             Inner::Routes(dispatch) => dispatch.answer(req, self.edge),
             Inner::Layered(outer) => {
@@ -1216,7 +1296,7 @@ impl Fix {
                     res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
                 }
             }
-            *res.body_mut() = Body::empty();
+            res.body_mut().empty_for_head();
         }
         res
     }
@@ -1389,6 +1469,15 @@ impl MatchedPath {
         &self.path
     }
 
+    /// Borrow two matched parameters only when neither needs percent decoding.
+    #[inline]
+    pub(crate) fn unescaped_pair(&self) -> Option<(&str, &str)> {
+        let &[(a, b), (c, d)] = self.ranges() else { return None };
+        let path = self.path.path();
+        let (first, second) = (&path[a as usize..b as usize], &path[c as usize..d as usize]);
+        (!first.as_bytes().contains(&b'%') && !second.as_bytes().contains(&b'%')).then_some((first, second))
+    }
+
     #[inline]
     fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>) -> Self {
         let path = uri.path();
@@ -1541,6 +1630,30 @@ mod tests {
                 </body>
             </html>
         })
+    }
+
+    #[cfg(feature = "json")]
+    #[tokio::test]
+    async fn planned_json_checks_the_method_even_after_the_get_slot_was_picked() {
+        #[derive(crate::Route)]
+        #[route("/api")]
+        struct Api;
+        #[derive(crate::Route)]
+        #[route("/api/item")]
+        struct Item;
+        let router = App::new(crate::Routes::new())
+            .dev(false)
+            .api::<Api>(|api| api.route::<Item>(crate::route::get(|| async { crate::Json(7_i64) })))
+            .build_router(true);
+        let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
+        let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
+        let get = entry.pick(&Method::GET, dispatch);
+        for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
+            let req =
+                http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
+            let answer = entry.stages.as_ref().unwrap().clone().run(req, get).await;
+            assert_eq!(answer.body().json_fields().is_some(), planned);
+        }
     }
 
     #[test]

@@ -473,7 +473,10 @@ attributes for native validation, and `Bounds::read` gives the handler the numbe
 the bounds, or `None` for the field's message, whatever the client sent.
 For an integer range, the input's `max` is the last whole step from `min`: a range
 from 1 to 10 in steps of 4 writes `max="9"`. `Bounds::max()` still returns 10.
-Floating-point ranges keep their declared maximum.
+Floating-point ranges keep their declared maximum as a typed value. For a stepped
+`f32`, if the drawn cap would block its only usable grid spelling, the input can
+write that spelling as `max` and as the prefill for the maximum. Both read as the
+original cap, and `Bounds::read` still enforces the same rule.
 
 ```rust,ignore
 const COPIES: Bounds<u32> = Bounds::new(0, 3); // decimals: Bounds::new(0.0, 10_000.0).step(0.01)

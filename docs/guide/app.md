@@ -28,7 +28,7 @@ not remove that requirement.
 | Middleware of your own | none | `.middleware((RequestId, RateLimit))`: steps of the app's own, at one place in Corten's order; `Area::middleware`, `Api::middleware` for the requests at a prefix ([below](#your-own-middleware)) |
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
 | Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with tokio's intervals ([below](#on-a-schedule)) |
-| Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted, up to 511 in each listener's queue on Linux, and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
+| Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted (each default listener asks for a queue of 1,024, subject to the OS cap), and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
 | Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
@@ -156,10 +156,11 @@ library's read and write buffers, which these floods did not measure), so it siz
 from that too, with room left
 for the platform's health probes: they wait behind a full cap like any other connection, and a
 platform restarts an app whose liveness probe keeps timing out. Past the cap,
-connections wait in each listener's queue (up to 511 from `corten::listeners` on Linux). By how
-Linux queues them (reasoned, not measured), the kernel keeps what each has sent so far, up to its
-receive buffer, in the host's TCP memory, and charges it to the container when the app accepts
-the connection, so it lands as the cap frees room. The Dockerfile `corten new` writes preloads jemalloc in the image's last
+connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket, subject
+to the OS cap. By how Linux queues connections (reasoned), a client chooses how much to send before
+the app accepts it, up to the queued socket's receive buffer. The
+[measured queue cost](../design.md#choice-listen-backlog) used clients sending 1 KiB each, not a
+bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the image's last
 stage with that background thread and a 512 KiB thread cache, which keeps brotli's buffers between
 responses for a page up to about 200 KB ([design Choice 23](../design.md#choice-jemalloc-image));
 with it, on a quiet Linux host, the floods above left 9.3 to 10.3 MiB where glibc's allocator left
@@ -254,8 +255,8 @@ but that size: one that says another, or is not a number, is refused with none o
 sent and the connection closed. When Corten's encoder refuses a reply's head, it logs one
 warning before closing: `cannot send response head; closing connection`, followed by the reason.
 Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
-omits the target from the line. The warning does not include header values or app-supplied header
-names. A `204` is sent without a `Content-Length`.
+omits the target and writes the event as a single line. The warning does not include header values
+or app-supplied header names. A `204` is sent without a `Content-Length`.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
@@ -304,6 +305,15 @@ behind that request's answer. What the answer is then is the reader's: `Json`,
 `Form`, `String` and `Bytes` answer 400. An HTTP/1.1 client that sent `Expect: 100-continue` is told to
 send when the handler first asks for the body, and is told nothing if the handler answers
 without asking. The app's usual body limits and request deadline still apply.
+Of a body that has already arrived, the connection gives the app two pieces (a piece can be one
+byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
+handler and an answer streamed from that body take together, and then lets other connections run.
+The body's end does not count. Small chunks that have arrived together are given as one piece of
+up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
+first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
+chunk of a body from its first chunk extension or zero before a size on are given one at a time.
+Under a flood of one-byte chunks, a new client then waited no longer than on hyper's connection
+in v0.3.2 when measured, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
@@ -314,7 +324,10 @@ request deadline and any limits the reader sets, but a background task that keep
 unread after the answer can keep the connection open without a body-read deadline. When the
 app drops the reader of a body the connection has not read to its end, Corten's own connection
 keeps the connection only if, checking without waiting, it finds the end within two pieces
-and 24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+and 24 KiB, fewer by each chunk it was given gathered behind the first of a piece, as hyper's
+connection gives a chunk a piece. So it is never kept where hyper's closes; a handler that reads
+to a number of bytes, given them in fewer pieces than on hyper's, can have it closed where
+hyper's keeps it. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
 
@@ -357,7 +370,8 @@ limits and [host checks](#host-names) apply. The details are:
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
 5. A body a handler dropped before the connection read it to its end keeps the connection only if
-   the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
+   the connection, checking without waiting, finds its end within two pieces (fewer by each chunk
+   the handler was given gathered behind another) and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
    consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
    ends the connection as item 8 says).
@@ -373,7 +387,9 @@ limits and [host checks](#host-names) apply. The details are:
    one with `Connection: close`. [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6)
    allows this: a half-close neither delimits a request nor means an answer is unwanted. A
    merely incomplete request head gets no answer, and a malformed unfinished one gets a 400; a
-   body cut short fails the handler's read and can get a 400.
+   body cut short fails the handler's read and can get a 400. A standalone `Server` also
+   keeps a complete request waiting for readiness after a clean half-close, under its
+   [admission timeout](#serve-without-an-app).
 
    A read error (such as a reset) ends the connection. A handler reading its body
    is given the error first, but nothing it answers after that is written; answers already
@@ -383,7 +399,7 @@ limits and [host checks](#host-names) apply. The details are:
    fails when its next transport read notices expiry. The connection closes as after a clean
    FIN, waiting for the transport's shutdown under `send_timeout`. With `send_timeout(None)`
    that wait has no timeout: plain TCP shuts down without waiting, but TLS can wait to send
-   `close_notify` and still holds its place under `max_connections`. A clean FIN does not cancel
+   `close_notify` and still holds its place under `max_connections`. For an ordinary response, a clean FIN does not cancel
    waiting work. Once the server has read it and flushed its output, `send_timeout` (60 s by
    default) bounds a wait in which nothing is written, even with `deadline(None)`. With
    `send_timeout(None)`, the 60 s bound is only for this quiet wait. On a runtime with no clock (built
@@ -397,11 +413,26 @@ limits and [host checks](#host-names) apply. The details are:
    HTTP/1.1 (an HTTP/1.0 request, whose connection closes by default, gets `HTTP/1.0 503` with
    no connection field); an answer already started is cut. The client may still be reading,
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
-   neither a length nor chunks) looks complete. A proxy tells the app
-   its client left by closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)): keep a handler deadline, and bound any
-   stream that must end. Corten's own live streams and feeds write a keep-alive every
-   15 seconds, so they find a departed viewer by those writes 15 to 30 seconds later.
+   neither a length nor chunks) looks complete. A proxy may tell the app its client left by
+   closing its upstream connection cleanly, which looks the same
+   ([Deploying](deploy.md#cortens-own-connection)), and so does a browser that aborts a fetch.
+   So on plain TCP on Linux, a handler that waits behind a known FIN on an HTTP/1.1 request,
+   with no body left for it to read and none of its answer written, has `HTTP/1.1 100 Continue`
+   sent ahead of its answer, once a connection. Every HTTP/1.1 client must accept an interim
+   answer it did not ask for ([RFC 9110 section 15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)).
+   A client that has closed its socket answers it with a reset, and the reset drops the handler
+   (`Abort::Disconnected`) about a round trip after the client left, as any reset does; a
+   client that closed only its sending side reads the `100` and then its answer. A handler that
+   answers without waiting is never probed, an HTTP/1.0 request (to which no `1xx` may go) and
+   other transports keep the bounds above, and a client that vanished without a reset, or one
+   behind a relay that takes the reset itself ([Deploying](deploy.md#cortens-own-connection)),
+   is still held to them. A started [live feed subscription](live-data.md#rows-feeds)
+   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
+   server has flushed its output.
+   It need not wait for the next event or keep-alive. A client that still wants events must
+   leave its sending side open. Other responses, including live fragments, ordinary relayed
+   event streams and a feed's finite resync reply, keep the ordinary half-close rule.
+   Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
@@ -557,6 +588,7 @@ included, since the browser treats the rebound page as same-origin. On loopback,
 machine can reach the app, that is the access model it would break, so the check is the default
 rather than a setting to remember.
 
+<a id="host-compatibility"></a>
 The same check answers `400 Bad Request` to a request HTTP does not allow, whatever names the
 app has and with `Policy::any_host()` too, and nothing of the app runs for it either. The
 first two are what HTTP requires, and the last two are Corten's choice where HTTP leaves one:
@@ -1192,15 +1224,14 @@ binds `HOST`:`PORT` (both loopback addresses without `HOST`, port 3000 without `
 that implements `corten::Listener`, with `serve`'s shutdown across all of them
 (tasks told, live streams ended, every listener closed and drained, tasks waited for). A Unix
 socket, or a socket a supervisor hands over, is a listener of the app's own.
-Each of `listeners`' sockets asks the system to hold up to 511 connections that finished their
-handshake but are not yet accepted (Node's default, and nginx's on Linux), not the standard library's
-128 ([design Choice 34](../design.md#choice-listen-backlog)).
-On Linux, which caps it at `net.core.somaxconn` (4096 since 5.4), a burst of clients faster than
-the server accepts them then waits in that queue rather than a second or more for a resent SYN.
-macOS caps it at `kern.ipc.somaxconn`, 128 by default, so there the change takes a raised
-setting. Windows 11 held 200 (one run, a Winsock listener on loopback asking for 511) and refused a
-connection past them, the client seeing the error after about 2 s; Windows Server was not tried.
-A listener of the app's own sets its own.
+Each of `listeners`' sockets asks the system to queue 1,024 connections that finished their
+TCP handshake but have not been accepted, rather than the standard library's 128
+([design Choice 34](../design.md#choice-listen-backlog)). A burst that fits can wait in the queue
+rather than about a second for a TCP retry. Linux caps the requested depth at
+`net.core.somaxconn` (4,096 by default since 5.4). macOS caps it at `kern.ipc.somaxconn`, 128
+by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
+Windows 11 held 200 and refused the next connection when asked for 511; Windows with a requested
+depth of 1,024 was not tested. A listener of the app's own sets its own backlog.
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and
@@ -1227,9 +1258,9 @@ let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
 corten::serve_wrapped(corten::listeners(3000).await?, move |tcp| acceptor.accept(tcp), app).await
 ```
 
-The step is held to what a connection is. It runs in the connection's own task, so a client
-that stalls in its handshake holds up no other; it counts against `App::max_connections` from
-before the TCP accept; and `App::header_timeout` runs from the accept, so a client that never
+The step runs in its connection's own task. A client waiting in its handshake does not hold up
+other connections, including with `per_core()`, except that it counts against `App::max_connections`
+from before the TCP accept. `App::header_timeout` runs from the accept, so a client that never
 sends its ClientHello, or never sends a request after the handshake, is closed at the same time.
 A step that fails closes the connection, and shutdown ends the steps in progress. A listener of
 the app's own that ran the handshake before `serve_on` saw the connection would have it outside
@@ -1259,6 +1290,64 @@ An app whose own default port is not 3000 (another service has it on that machin
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
 
+### Serve without an app
+
+Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
+`Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
+Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
+The server checks HTTP framing, request-target and authority syntax, including the
+[Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
+authority wins; the original `Host` value still reaches the service unchanged. An authority-form
+`GET host:80` reaches it with an empty path. The transport bounds neither request-body size nor
+read time: apply those bounds in the service or a proxy.
+
+Only a complete, valid request head waits for service readiness. An idle socket holds no
+service permit, and bad heads are refused without waiting. Earlier replies can flush while
+admission waits. A clean half-close still lets a complete request wait for readiness. With an
+empty read buffer and no FIN seen, the server can observe a failed read and end the connection;
+that read can also buffer one piece of an unfinished upload. As with `App` when it stops reading,
+a reset behind buffered input or after a known FIN can go unseen. Unless a write reports failure,
+that wait ends only on readiness, idle expiry or shutdown. With `header_timeout(None)`, the socket
+can keep its connection slot until readiness or shutdown.
+
+Readiness uses the same idle clock as keep-alive: `header_timeout` runs from acceptance or the
+previous reply's flush, not from when the new head arrives. A request on a long-idle connection
+gets only the remaining time to wait for readiness, not a new timeout. With no complete head
+when that clock expires, the connection closes without a reply.
+
+Like `App`, `Server` polls the connection before observing shutdown, so it may read and answer a
+head that arrives on the same wake. A complete head dispatches if its service is ready on that poll,
+even after shutdown is observed or the idle clock has just expired. If the service is still pending
+when either limit is reached, `Server` sends an empty `503` with `Cache-Control: private, no-store`
+and closes without dispatching. Shutdown grace covers calls and writes already in progress, not a
+further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
+admission into `503`s at idle expiry or shutdown.
+
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+On an admission `503`, the server also drops the service clone before flushing or draining.
+Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
+unread input.
+
+The server does not supply a host allowlist, origin policy, security headers, cache rules,
+error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
+to bound open connections, and limit body reads and request time in the service or a proxy.
+The service owns those decisions. Keep
+`corten::serve(App::new(routes))` for the app defaults, including state-changing routes that
+rely on the same-origin check.
+
+`Server::serve_tcp` takes exclusive ownership of TCP sockets and stops them on shutdown even if
+an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrapped_with` only
+close their copies of supplied listeners. The wrapped variants run a handshake under the same
+head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
+progress get `shutdown_grace` to finish before the server drops their futures and sockets.
+Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
+sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
+neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
+App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
+Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
+sends an empty `500` and closes instead. Protocol handoff is available only when serving an `App`.
+
 ## One event loop per core
 
 On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
@@ -1270,7 +1359,10 @@ from the same TCP listening sockets: even one HTTPS listener can use all of them
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
 take turns accepting instead. If workers run out of descriptors while accepting, each can log
 one error a second per listening address. A connection's handshake, requests and the tasks its
-handlers spawn stay on its worker. The OS schedules the threads; the option
+handlers spawn stay on its worker. For each server, a worker yields after at most eight
+consecutive accepts without waiting, giving connections already on the worker a chance to run.
+Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
+for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
@@ -1325,6 +1417,17 @@ CSP allows it by its SHA-256 hash, computed once at startup. A nonce is made onl
 (`req.nonce()` in the layout, or a handler that takes `Nonce`). A session lookup runs only for a
 handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
 never touch the session store.
+
+A JSON API handler returning `Json<T>` and taking only `Params` or no arguments needs no
+extra configuration. For an HTTP/1.1 `GET` or `HEAD` with exactly one field, `Host`, Corten's own server can run
+that handler and its stages in one future and write the scope's fixed response fields together.
+The host check, the scope's deadline, and the private JSON failure responses still apply.
+Dev mode, stored `Json<Raw>` responses, a route that can match more than one API scope, and
+requests offering compression use the ordinary stages. So do apps with outer layers or an
+access log and scopes with middleware or CORS (allowed origins): those readers must see real
+headers. `App::router()` always exposes the ordinary service. Tests through `App::test()`
+exercise those same ordinary stages, not the native plan; use a running server to test the
+planned wire response.
 
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
@@ -1883,6 +1986,7 @@ forms become ready. A versioned file's stored Brotli or gzip tag hashes the enco
 When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
 including the weak tag of a file compressed as it is sent. Corten can settle revalidation
 after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
+Forwarding a rebuilt request without all its original request extensions can also defer revalidation.
 Middleware that changes the tag depending on the response status must keep its own `200`
 and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
@@ -1894,6 +1998,8 @@ and a whole file compressed as it is sent have weak tags, so only `*` can satisf
 Corten can settle these conditions in the file handler when it already knows the coding,
 for example for a small identity file or stored gzip. If response middleware changes the
 validator on an already-settled answer, it is responsible for preserving those conditions.
+When a matching range must wait for this decision, Corten slices the selected identity bytes
+in their existing response body rather than boxing them again.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text
@@ -1911,8 +2017,11 @@ ranges, a player that sends no strong validator may join ranges of a clip whose 
 old tag in `If-Range` asks for the whole new file; in `If-Match`, it instead refuses the changed
 file with a `412`. A file sent compressed is sent whole, since the
 compressed bytes' offsets are not the file's, and so is the favicon, whose URL outlives every
-deploy. No answer sends `Accept-Ranges`: browsers ask for a range without it
-([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
+deploy. If middleware supplies its own transfer coding before Corten settles a deferred range,
+Corten also sends the whole file once its preconditions pass: a range names representation bytes,
+not the wire bytes made by that transfer coding. If `If-Match` fails, the empty `412` does not
+carry the discarded body's transfer coding. No answer sends `Accept-Ranges`: browsers ask
+for a range without it ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
 an `If-Match` request, and the video or audio a player loads to the network. The worker caches
 whole files (including captions and posters), not ranges, and a player does not read a video
 back from it, so a video does not play offline. A video is
@@ -1997,8 +2106,12 @@ is a tool's answer from an MCP endpoint whose `Tools::auth` found its caller (wi
 answer carries that with it: another app
 of Corten's whose staged middleware asks it for an answer inline and relays it (as it is, or
 changed in place, its cookie taken off included) sends it the same way, though that app's own
-request read no caller, while an answer that middleware makes in its place, or a relayed answer
-nothing made personal, keeps what it writes. An answer relayed over HTTP carries only its
+request read no caller. For consistency, Corten also keeps the in-process mark on an already
+unshareable failure when its request was marked personal, and on an early HTML refusal when
+rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
+answer that middleware makes in place of a relayed answer, or one that nothing
+made personal, keeps what it writes. An answer relayed over HTTP carries only its
 headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
@@ -2012,7 +2125,9 @@ exactly, are the whole list (a `Public` answer cannot set one either); any other
 ones a middleware wrote. An answer that draws a submit key loses a tag (`ETag`) too, not only
 the one Corten would make: one the app (`Public::header`), a middleware or a relayed upstream
 gave it names a body whose key the browser may already have sent, and a `304` to it would keep
-that body.
+that body. It loses its date (`Last-Modified`) for the same reason: Corten answers no
+`If-Modified-Since` itself, but a `304` the app or a middleware gives to one would keep the body
+too.
 
 Keeping a personal answer out of a shared cache by any other means is the deployment's: a name
 its CDN is configured to read (RFC 9213 allows any), a layer around the app (`App::layer`, which
@@ -2045,7 +2160,25 @@ a task it spawned, a blocking task or a thread of its own is not seen, nor is on
 body is sent after the handler returned (`Media::stream`, a relay's body, a live stream's
 fragments), nor one already in bytes the app relays or in a feed's rows. A render that marks the
 answer itself (a page's, a patch's, one made with `req.rendered`) does not rely on the watch and is
-seen on whatever thread it runs. So a `Public` handler
+seen on whatever thread it runs. On a staged route, whatever the answer's type, a key drawn while
+the route's extractors and handler run is also seen however it was drawn (a bare `to_html()` in
+text or `Json<T>` included), and so are a caller read and a locale negotiated from
+`Accept-Language`, even through a `Req` whose signal an extractor of the app's own replaced or
+took away, or one a handler made itself from the whole request: Corten notes each on the thread
+the route's work runs on and gives it to the request's own signal. A fragment rendered elsewhere
+(`Rendered`) that holds a key is seen where it is placed, and a caller, `ClientIp`, `ClientZone`
+or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
+A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
+awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
+signal. So can the request or its parts as the handler was given them (also behind a middleware
+that rebuilt the request), or given a signal made with `Signal::default()` while the route's
+extractors and handler run: a `Req` made of them there, or a caller read there, is seen. Not
+seen: a bare `to_html()` in such a task, whose text carries no mark (render with the moved `Req`,
+`req.rendered`, and place what it gives), and a `Req` made or a caller read there from a request
+or parts with no signal, or with one made in that task or earlier; make the `Req` and read the
+caller in the handler and move those instead. The app's error page is watched as a route is: a
+key drawn or a caller read there through a signal one of its extractors replaced or took away
+keeps it from shared caches. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
@@ -2126,7 +2259,7 @@ file's 416, the 421 for another host, the 403 for a cross-site write, the 500 fo
 header is not one (`private, no-store` when the answer was `NoStore` or a `Cache::no_store()` part
 of the same tuple asks for it, whatever order the parts are in), a document with no `<Corten />` or a
 kept page that cannot be read, the empty answer sent in place of one whose body failed as Corten
-read it to tag or compress it (`private, no-store`, without the answer's validators), and a debug
+read it to tag it (`private, no-store`, without the answer's validators or transfer coding), and a debug
 build's error about the app's code, which keeps a `NoStore` answer's `private, no-store` where it
 replaces one. A handler that passes such a failure on with `?`, or gives it another status, keeps
 the mark, as one does that met an extractor's rejection as a value (`Result<Json<T>, BodyRejection>`,
@@ -2151,12 +2284,16 @@ could still keep the answer). A directive with a value (`private="set-cookie"`, 
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
-goes out where every reader sees it: several lines are joined into one, and beside a quoted value
-or a byte that is not text it goes out alone (its other directives dropped, so no reader can find
-anything else). A personal answer (it sets a cookie, read a caller, has the CSP nonce, draws a
-form's new submit key, or is a `Cache` answer to a request with credentials) whose header does
-not count goes out
-`private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
+goes out where every reader sees it. When the rules for personal answers, partial pages or new
+submit keys do not rewrite the header, one line of unquoted text such as `no-transform, no-store`
+stays as written, and several lines of unquoted text are joined in their original order. Beside
+a quoted value or a byte that is not text, Corten drops the other directives, except a bare
+`no-transform`: that still tells Corten not to compress the response. A personal answer (it
+sets a cookie, read a caller, has the CSP nonce, draws a form's new submit key, or is a `Cache`
+answer to a request with credentials) whose header does not count goes out `private, no-cache`,
+or `private, no-store` if any reader could find a `no-store` in its header, and both keep a bare
+`no-transform`: an answer that sets a cookie and says `no-transform, no-store` sends
+`private, no-store, no-transform`.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)
 never changes there. `Public::immutable(answer)` sends it as Corten's versioned files are sent,
@@ -2224,7 +2361,8 @@ only inputs that cannot tell who is asking. A page is kept when each of them is 
 own for a page (`Params`, `Form`, `State`, `Req`, `Signal`, `Method`, `Uri`), as Corten fills
 it, since all those read of a page's request is in the key below. An `Option` of one is not,
 nor a `Form` before the handler's last argument: Corten fills neither, so it would be the app's
-own. (`State` is not yet held to this: [#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031).) An extractor of the app's own that is `Anonymous`
+own. For `State<T>`, the handler is eligible only when Corten fills it from the router's state
+through `FromRef`, not when an extractor of the app's own fills it. An extractor of the app's own that is `Anonymous`
 may read another header (a device, a country) and still not tell who asks, so a page whose
 handler takes one is made for every request, and an extractor has no way to say otherwise. A
 value the URL alone gives (a page number, a filter) is read with `Params` instead, as a query
@@ -2433,13 +2571,24 @@ them, and a proxy in front of the app must pass the browser's `Accept-Encoding` 
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable
-`HEAD` gets an `ETag` regardless of coding, so a shared cache does not freshen an untagged `GET`
+`HEAD` gets an `ETag` regardless of coding when Corten holds its body (see below), so a shared cache does not freshen an untagged `GET`
 just because the lengths match ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
 Not tagged: a body with this request's nonce or a form's new submit key (`SubmitKey::field`;
 either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
-relayed page, an error, a write and an API's answer. An answer compression sends as it is (a PNG, a
+relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
+over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
+whose `If-None-Match` names a tag (or is `*`), `HEAD` included, and only when its exact size is at
+most 2 MiB: Corten then reads it whole first, with no deadline of its own. On a successful read,
+the head waits until the body ends (its trailers too), and the trailer frames and `Trailer` header
+are dropped. A body that fails while read, or goes on past 2 MiB after giving a smaller size,
+gives an empty `private, no-store` answer instead. Any other request, an empty `If-None-Match`,
+one that names no tag and a body over 2 MiB included, gets it untagged and unread; send your own
+`ETag` for a large body whose version you know
+([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
+Adding or removing the compression opt-out changes the generated tag: an old tag alone cannot
+revalidate a copy with the old compression policy.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
 on a `304`; send such a header on every answer at that URL, or none. The hash's key is made when the
@@ -3569,8 +3718,18 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    `HttpOnly; Secure; SameSite=Lax; Path=/` the default, and an answer that sets a cookie is never
    stored by a shared cache. A JSON sign-in sets it the same way, `Json(session).with_cookie(..)`.
    Never append a `Set-Cookie` header by hand.
-   `SetCookie::path` requires a leading `/` and rejects semicolons and ASCII control bytes where
-   you set it. Non-ASCII paths are sent as UTF-8 bytes.
+   `SetCookie::path` takes the path as your links write it, such as a typed route's `href()`: a
+   browser matches the cookie's path against the request path byte for byte, and asks for the
+   path its link wrote. Bytes a browser encodes in a path (non-ASCII, a space and a few
+   punctuation marks) are encoded the same way, so `path("/café")` is `Path=/caf%C3%A9`; the
+   rest, `%` included, are sent as given. A route's `href()` escapes more than a browser does
+   (`'`, `@` in a parameter), so pass the href, not the text it was made from, and leave off any
+   query or fragment. A path no request can match is refused: no leading `/`, a semicolon, a `?`
+   or `#`, a `|` (browsers disagree on it), an ASCII control byte, a backslash, a `.` or `..`
+   segment, an escaped letter, digit or `-._~`, or more than 1,024 bytes once encoded. Like
+   `new`, `path` panics on one, which suits a literal; for a path that holds text a request sent
+   (a route whose parameter came from the URL), `SetCookie::try_path` returns an
+   `InvalidCookiePath` the handler answers instead.
    A return address the sign-in page was given (`?next=/account/cart`) is text from outside:
    `corten::Local::parse(&next)` keeps it only when it is a path on this site (not `//host`,
    `/\host`, a `..` segment or a full URL, so the redirect cannot lead elsewhere; nor a
@@ -4081,13 +4240,14 @@ middleware made of the failure's header, and on a page Corten never lets be shar
 ([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
 404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
 CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-goes out bare unless the page is personal.
+does not add `private` unless the page is personal. The replacement page keeps its own
+`no-transform` if it set one; it does not inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
-`private, no-store`), with no CDN caching headers or `ETag`. This applies even if the error page
+`private, no-store`), with no CDN caching headers, `ETag` or `Last-Modified`. This applies even if the error page
 discards the key or refuses and Corten sends plain text instead. When a refused write's
-error page draws a key on another thread with `req.rendered`, it also loses its `ETag`,
+error page draws a key on another thread with `req.rendered`, it also loses its `ETag` and `Last-Modified`,
 even if the page discards the rendered text.
 
 Subject to those cache rules, the page for a handler's own failure (its 404, its `Error`) keeps

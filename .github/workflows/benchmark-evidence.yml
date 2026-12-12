@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # A draft runs only the fast checks; marking it ready runs the rest (CONTRIBUTING.md, Checks).
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
   workflow_dispatch:
     inputs:
@@ -14,10 +16,6 @@ on:
         default: false
       cold_tools:
         description: Build each Evidence suite's tools from signed source instead of sharing the Git install
-        type: boolean
-        default: false
-      docker_exit_control:
-        description: Also exercise the experimental Docker cgroup exit control
         type: boolean
         default: false
 
@@ -37,6 +35,7 @@ permissions:
 
 jobs:
   scope:
+    if: "!(github.event_name == 'pull_request' && github.event.pull_request.draft)"
     # Only direct main pushes query the API. Reusable callers must still allow this permission.
     permissions:
       contents: read
@@ -149,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [core, contracts, browser]
+        suite: [contracts, browser]
     steps:
       # Source replay needs the actual history and evidence tags, without lazy fetching.
       - uses: actions/checkout@v7
@@ -242,15 +241,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
-      - name: Exercise dedicated SSH ingress bootstrap with simulated APT contention
-        run: node --test --test-name-pattern='SSH ingress' bench/workloads/cloud-bootstrap-execution.test.mjs
-      - name: Exercise dedicated SSH ingress in private Linux namespaces
-        run: |
-          if [[ ! -x /usr/sbin/nft ]]; then
-            sudo apt-get update -qq
-            sudo env NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends nftables
-          fi
-          sudo /bin/bash scripts/benchmark-ssh-ingress-ci.sh "$(command -v node)"
       # Docker Hub has refused this job's image pull with toomanyrequests (#1499).
       # Adds Google's Hub cache to the daemon's registry mirrors, which it tries before falling
       # back to Hub, and reloads Docker without restarting it; the reference stays Hub's. The
@@ -259,10 +249,8 @@ jobs:
       - name: Add Google's Docker Hub cache to Docker's registry mirrors
         # sudo resets the environment, so the two variables the script's guard reads are passed on.
         run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"
-      - name: Exercise actual delegated process and Docker participant boundaries
-        env:
-          CORTEN_NATIVE_DOCKER_EXIT: ${{ github.event_name == 'workflow_dispatch' && inputs.docker_exit_control && '1' || '0' }}
-        run: sudo env CORTEN_NATIVE_DOCKER_EXIT="$CORTEN_NATIVE_DOCKER_EXIT" /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"
+      - name: Prove Mixed source mounts on a synthetic Docker participant
+        run: sudo /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"
       - name: Prove bracketed JSON resource reads on a synthetic Docker participant
         timeout-minutes: 3
         run: |

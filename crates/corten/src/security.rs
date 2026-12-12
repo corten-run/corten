@@ -75,6 +75,7 @@ impl ReportTo for http::Uri {
 pub struct Nonce(pub Arc<str>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Nonce {
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = Infallible;
 
     /// Without a [`Policy`] nothing checks a nonce, so any fresh one is as good.
@@ -1078,6 +1079,12 @@ pub(crate) fn base64_groups(bytes: &[u8]) -> impl Iterator<Item = [u8; 4]> + '_ 
 
 /// A scope replays these in order; it never looks up a name in them after startup.
 pub(crate) struct Lines(Box<[(HeaderName, HeaderValue)]>);
+
+impl Lines {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &(HeaderName, HeaderValue)> {
+        self.0.iter()
+    }
+}
 
 impl From<&HeaderMap> for Lines {
     fn from(headers: &HeaderMap) -> Self {
@@ -2575,6 +2582,24 @@ fn refused_host_line(host: &[u8]) -> String {
     format!("corten: refused a request for host {host} (421): if the app is served under that name, list it with Policy::host")
 }
 
+/// Refusals of a standalone wire request, before the service is asked for readiness.
+pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
+    let connect = req.method() == http::Method::CONNECT;
+    // Standalone never sets the App's wire switch marker. Still require authority form.
+    if (req.version() == http::Version::HTTP_11 && !req.headers().contains_key(header::HOST))
+        || (connect && (req.uri().authority().is_none() || req.uri().scheme().is_some()))
+        || asked(req, || host_lines(req.headers()), None) == Asked::Malformed
+    {
+        return Some(StatusCode::BAD_REQUEST);
+    }
+    if connect {
+        return Some(
+            crate::upgrade::tunnel_framing(req.headers()).map_or(StatusCode::NOT_IMPLEMENTED, |refused| refused.status()),
+        );
+    }
+    None
+}
+
 /// [`Policy::asked`], held apart from the policy: the names the app answers to, or `None` when
 /// it answers to any.
 #[derive(Clone)]
@@ -2929,13 +2954,12 @@ pub mod cookie {
     /// A `Set-Cookie` value: `HttpOnly; Secure; SameSite=Lax; Path=/` unless changed.
     #[derive(Clone, Debug)]
     pub struct SetCookie {
-        name: String,
-        value: String,
+        pair_and_path: String,
+        path_start: usize,
         max_age: Option<i64>,
         http_only: bool,
         secure: bool,
         same_site: &'static str,
-        path: String,
     }
 
     /// What [`SetCookie::try_new`] refused: a name or value with a character a cookie cannot carry
@@ -2958,6 +2982,19 @@ pub mod cookie {
     }
 
     impl std::error::Error for InvalidCookie {}
+
+    /// What [`SetCookie::try_path`] refused: a path no request path can equal, so a browser would
+    /// keep the cookie and never send it back (or, over 1,024 bytes, scope it to another path).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct InvalidCookiePath;
+
+    impl std::fmt::Display for InvalidCookiePath {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a cookie path no request path can match")
+        }
+    }
+
+    impl std::error::Error for InvalidCookiePath {}
 
     impl SetCookie {
         /// Panics if the name or value contains characters a cookie cannot carry; a session token
@@ -2998,15 +3035,14 @@ pub mod cookie {
             if !value.bytes().all(octet) {
                 return Err(InvalidCookie::Value);
             }
-            Ok(SetCookie {
-                name: name.into(),
-                value: value.into(),
-                max_age: None,
-                http_only: true,
-                secure: true,
-                same_site: "Lax",
-                path: "/".into(),
-            })
+            let mut pair_and_path = String::with_capacity(name.len() + value.len() + "=; Path=/".len());
+            pair_and_path.push_str(name);
+            pair_and_path.push('=');
+            pair_and_path.push_str(value);
+            pair_and_path.push_str("; Path=");
+            let path_start = pair_and_path.len();
+            pair_and_path.push('/');
+            Ok(SetCookie { pair_and_path, path_start, max_age: None, http_only: true, secure: true, same_site: "Lax" })
         }
 
         /// Expires the cookie in the browser (sign-out).
@@ -3037,26 +3073,113 @@ pub mod cookie {
             self
         }
 
-        /// Panics on a path that does not start with `/`, or has a `;` or an ASCII control byte.
-        /// A non-ASCII path is sent as its UTF-8 bytes.
+        /// The app's own path, as its links write it: a typed route's `href()`, or a literal. A
+        /// browser matches a cookie's path against the request's byte for byte (RFC 6265 5.1.4),
+        /// and asks for the path its link wrote, encoded. So a byte the URL Standard's path
+        /// percent-encode set holds (non-ASCII, a space, `"`, `<`, `>`, `^`, `` ` ``, `{`, `}`)
+        /// is percent-encoded here, as Chromium's URL parser does: `path("/café")` is
+        /// `Path=/caf%C3%A9`. Every other byte is sent as given, `%` included, so a path already
+        /// encoded matches links that write the same escapes. A route's `href()` escapes more
+        /// than that (`'`, `(`, `@` and the like, in a parameter), so pass the href, not the text
+        /// it was made from.
+        ///
+        /// Panics on a path no request path can equal in every browser: one that does not start
+        /// with `/`, has a `;`, a `?` or `#` (a query or fragment: pass the path alone), a `|`
+        /// (Chromium asks for `%7C`, Firefox for `|`), an ASCII control byte, a `\`, a `.` or `..`
+        /// segment, an escaped letter, digit or `-._~` (`%2e`, `%61`: WebKit may ask for those as
+        /// the plain character), or is longer than the 1,024 bytes a browser
+        /// keeps once encoded (it drops a longer `Path` and scopes the cookie to the request's
+        /// directory instead). Like [`SetCookie::new`] it suits the app's own literals; for a path
+        /// that holds text a request sent (a route whose parameter came from the URL),
+        /// [`SetCookie::try_path`] lets the handler answer.
         #[track_caller]
-        pub fn path(mut self, path: &str) -> Self {
-            assert!(path.starts_with('/') && !path.bytes().any(|b| b == b';' || b.is_ascii_control()), "invalid cookie path");
-            self.path = path.into();
-            self
+        pub fn path(self, path: &str) -> Self {
+            match self.try_path(path) {
+                Ok(cookie) => cookie,
+                Err(InvalidCookiePath) => panic!("invalid cookie path"),
+            }
+        }
+
+        /// The cookie with that path, encoded as [`SetCookie::path`] says, or
+        /// [`InvalidCookiePath`] where `path` would panic. `?` on it in a handler is a 500.
+        ///
+        /// ```
+        /// use corten::security::cookie::{InvalidCookiePath, SetCookie};
+        ///
+        /// let long = format!("/{}", "a".repeat(1024));
+        /// assert_eq!(SetCookie::new("s", "v").try_path(&long).unwrap_err(), InvalidCookiePath);
+        /// assert!(SetCookie::new("s", "v").try_path("/caf\u{e9}").is_ok());
+        /// ```
+        pub fn try_path(mut self, path: &str) -> Result<Self, InvalidCookiePath> {
+            if !path.starts_with('/') || path.len() > 1024 {
+                return Err(InvalidCookiePath);
+            }
+            // Each byte's class, ORed over the path: one load a byte, as `route`'s encoder does.
+            const ENCODE: u8 = 1;
+            const REFUSE: u8 = 2;
+            const PERCENT: u8 = 4;
+            const DOT: u8 = 8;
+            const CLASS: [u8; 256] = {
+                let mut table = [0; 256];
+                let mut b = 0;
+                while b < 256 {
+                    table[b] = match b as u8 {
+                        b';' | b'\\' | b'?' | b'#' | b'|' | 0..=0x1f | 0x7f => REFUSE,
+                        b'%' => PERCENT,
+                        b'.' => DOT,
+                        b' ' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'}' | 0x80.. => ENCODE,
+                        _ => 0,
+                    };
+                    b += 1;
+                }
+                table
+            };
+            let mut encoded = 0;
+            let mut class = 0;
+            for b in path.bytes() {
+                let byte = CLASS[usize::from(b)];
+                encoded += usize::from(byte & ENCODE);
+                class |= byte;
+            }
+            let dotted = class & DOT != 0 && path.split('/').any(|s| s == "." || s == "..");
+            // An escaped `.` is unreserved, so this refuses an escaped dot segment (`%2e`) too.
+            let escaped = class & PERCENT != 0 && crate::route::escapes_unreserved(path);
+            let len = path.len() + 2 * encoded;
+            if class & REFUSE != 0 || dotted || escaped || len > 1024 {
+                return Err(InvalidCookiePath);
+            }
+            let out = &mut self.pair_and_path;
+            out.truncate(self.path_start);
+            out.reserve_exact(len);
+            if encoded == 0 {
+                out.push_str(path);
+                return Ok(self);
+            }
+            for b in path.bytes() {
+                if CLASS[usize::from(b)] == ENCODE {
+                    out.push_str(percent_encoding::percent_encode_byte(b));
+                } else {
+                    out.push(char::from(b));
+                }
+            }
+            Ok(self)
         }
 
         pub fn header(&self) -> HeaderValue {
-            let mut out = format!("{}={}; Path={}; SameSite={}", self.name, self.value, self.path, self.same_site);
-            if let Some(age) = self.max_age {
-                out.push_str(&format!("; Max-Age={age}"));
+            let http_only = if self.http_only { "; HttpOnly" } else { "" };
+            let secure = if self.secure { "; Secure" } else { "" };
+            let age = self.max_age.map(|seconds| seconds.to_string());
+            let len = self.pair_and_path.len() + "; SameSite=".len() + self.same_site.len() + http_only.len() + secure.len();
+            let mut out = String::with_capacity(len + age.as_ref().map_or(0, |s| "; Max-Age=".len() + s.len()));
+            out.push_str(&self.pair_and_path);
+            out.push_str("; SameSite=");
+            out.push_str(self.same_site);
+            if let Some(age) = age {
+                out.push_str("; Max-Age=");
+                out.push_str(&age);
             }
-            if self.http_only {
-                out.push_str("; HttpOnly");
-            }
-            if self.secure {
-                out.push_str("; Secure");
-            }
+            out.push_str(http_only);
+            out.push_str(secure);
             HeaderValue::try_from(out.into_bytes()).expect("checked in try_new and path")
         }
     }
@@ -4367,20 +4490,99 @@ mod tests {
     }
 
     #[test]
-    fn a_path_with_a_control_character_panics_where_it_is_set_not_when_sent() {
-        for path in ["/a\nb", "/a\rb", "/a\tb", "/a\x01", "/a\x7f", "/a;b", "a"] {
+    fn a_path_no_request_can_match_panics_where_it_is_set_not_when_sent() {
+        // No request path equals these: a browser drops a `\` for `/`, removes dot segments
+        // (escaped ones too), may ask for an escaped unreserved character as itself, ends the
+        // path at `?` or `#`, and drops a `Path` longer than 1,024 bytes once encoded.
+        let long = format!("/{}", "\u{e9}".repeat(171));
+        let at_encoded = format!("/{}abc", "\u{e9}".repeat(170));
+        let over_encoded = format!("{at_encoded}d");
+        let over = format!("/{}", "a".repeat(1024));
+        for path in [
+            "/a\nb",
+            "/a\rb",
+            "/a\tb",
+            "/a\x01",
+            "/a\x7f",
+            "/a;b",
+            "a",
+            "/e\\f",
+            "/a/../b",
+            "/a/./b",
+            "/..",
+            "/a/.",
+            "/a/%2e%2e/b",
+            "/a/%2E/b",
+            "/a/.%2e",
+            "/a/%2e.",
+            "/%61",
+            "/a%7E",
+            "/a%2Db",
+            "/a|b",
+            "/a%7e",
+            "/a?b",
+            "/a#b",
+            &long,
+            &over,
+            &over_encoded,
+        ] {
+            let refused = cookie::SetCookie::new("s", "v").try_path(path);
+            assert_eq!(refused.unwrap_err(), cookie::InvalidCookiePath, "{path:?}");
+            // `path` panics with a fixed message: never the path, which may hold request text.
             let set = std::panic::catch_unwind(|| cookie::SetCookie::new("s", "v").path(path));
-            assert!(set.is_err(), "{path:?}");
+            assert_eq!(set.unwrap_err().downcast_ref::<&str>().copied(), Some("invalid cookie path"), "{path:?}");
         }
+        // Up to 1,024 bytes once encoded is kept: 1,021 with escapes, 1,024 without.
+        let longest = format!("/{}", "\u{e9}".repeat(170));
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&longest).header().len(),
+            "s=v; Path=; SameSite=Lax; HttpOnly; Secure".len() + 1021
+        );
+        let at = format!("/{}", "a".repeat(1023));
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&at_encoded).header(),
+            format!("s=v; Path=/{}abc; SameSite=Lax; HttpOnly; Secure", "%C3%A9".repeat(170))
+        );
+        assert_eq!(
+            cookie::SetCookie::new("s", "v").path(&at).header(),
+            format!("s=v; Path={at}; SameSite=Lax; HttpOnly; Secure")
+        );
         assert_eq!(
             cookie::SetCookie::new("s", "v").path("/account").header(),
             "s=v; Path=/account; SameSite=Lax; HttpOnly; Secure"
         );
-        // A non-ASCII path is not a control character: it is set and sent as its UTF-8 bytes.
+        // A browser asks for a non-ASCII path percent-encoded and matches the cookie's path
+        // against that byte for byte, so the cookie's is sent encoded too.
         assert_eq!(
-            cookie::SetCookie::new("s", "v").path("/caf\u{e9}").header().as_bytes(),
-            "s=v; Path=/caf\u{e9}; SameSite=Lax; HttpOnly; Secure".as_bytes()
+            cookie::SetCookie::new("s", "v").path("/caf\u{e9}").header(),
+            "s=v; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure"
         );
+        // The rest of the URL Standard's path set is encoded as a browser does; a `%` is kept,
+        // so a path already encoded is sent as given.
+        for (path, sent) in [
+            ("/a b\"<>^`{}", "/a%20b%22%3C%3E%5E%60%7B%7D"),
+            ("/caf%C3%A9", "/caf%C3%A9"),
+            ("/100%", "/100%"),
+            ("/a%zz", "/a%zz"),
+            ("/a%27s/%2F%40", "/a%27s/%2F%40"),
+            ("/a..b/.c/", "/a..b/.c/"),
+            ("/a!$&'()*+,=@[]~:-._", "/a!$&'()*+,=@[]~:-._"),
+            ("/z\u{fc}rich/caf\u{e9}", "/z%C3%BCrich/caf%C3%A9"),
+        ] {
+            assert_eq!(
+                cookie::SetCookie::new("s", "v").path(path).header(),
+                format!("s=v; Path={sent}; SameSite=Lax; HttpOnly; Secure"),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn changing_the_path_replaces_only_the_path() {
+        let set = cookie::SetCookie::new("s", "v==").path("/a long path").strict().max_age(-1);
+        let short = set.clone().path("/x").insecure().script_readable();
+        assert_eq!(short.header(), "s=v==; Path=/x; SameSite=Strict; Max-Age=-1");
+        assert_eq!(set.header(), "s=v==; Path=/a%20long%20path; SameSite=Strict; Max-Age=-1; HttpOnly; Secure");
     }
 
     #[test]

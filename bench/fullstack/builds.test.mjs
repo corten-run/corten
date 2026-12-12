@@ -677,11 +677,6 @@ const otherSpringBuilds = [
     builds: 2, seconds: 20 * 60, forward: "", shorter: ["20 * 60 * 1000", "15 * 60 * 1000"] },
   { runner: "bench/json-api/run.mjs", call: '{ timeout: 60 * 60 * 1000, file: join(folder, `build-${app}-${payload}.log`) });',
     builds: 1, seconds: 60 * 60, forward: 'const docker = (args, opts) => command("docker", args, opts);', shorter: ["60 * 60 * 1000", "15 * 60 * 1000"] },
-  // The defaults and legacy Live rounds build every image in one remote setup step of 90 minutes, a
-  // limit all those images share, not Spring's own: this checks only that it is passed on and that
-  // Spring's Maven runs alone fit inside it.
-  { runner: "bench/fullstack/droplet.mjs", call: '].join(" && ")), 90), lockLost));', builds: 0, seconds: 90 * 60,
-    forward: "`flock -E ${flockBusy} -w ${limit * 60} /tmp/droplet.lock timeout -k 30 ${limit * 60} bash -c ${quote(script)}`,", shorter: ["), 90), lockLost));", "), 15), lockLost));"] },
 ];
 
 /** Whether a runner builds images in its known calls only, with its deadline written and passed on as expected. */

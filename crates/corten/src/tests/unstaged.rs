@@ -150,6 +150,7 @@ async fn unstaged_relayed_no_store() -> NoStore<crate::Relay> {
     ] {
         headers.insert(http::HeaderName::from_static(name), http::HeaderValue::from_static(value));
     }
+    headers.append(http::header::CACHE_CONTROL, http::HeaderValue::from_static("NO-TRANSFORM"));
     NoStore(crate::Relay::new(StatusCode::OK, headers, Body::from("once")))
 }
 
@@ -158,6 +159,7 @@ async fn unstaged_shared_cookie() -> crate::response::Response {
     crate::response::Response::builder()
         .header("set-cookie", "id=fresh")
         .header("cache-control", "public, max-age=60")
+        .header("cache-control", "no-transform")
         .header("cdn-cache-control", "max-age=600")
         .header("vercel-cdn-cache-control", "max-age=600")
         .header("surrogate-control", "max-age=600")
@@ -250,7 +252,7 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     assert_eq!(headers["cache-control"], "private, no-cache");
     // Whatever caching it says, a CDN's own header too, and `no-store` where it says one.
     let (_, headers, _) = call_with(router.clone(), "GET", "/shared-cookie", None, None).await;
-    assert_eq!(headers["cache-control"], "private, no-cache");
+    assert_eq!(headers["cache-control"], "private, no-cache, no-transform");
     // Any `*cache-control`, as before, besides the names Corten lists that do not end so.
     for cdn in [
         "cdn-cache-control",
@@ -273,7 +275,7 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     // first that the upstream sent (any `*cache-control` too): a CDN would obey them over it.
     let (status, headers, body) = call_with(router.clone(), "GET", "/relayed-no-store", None, None).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "once"));
-    assert_eq!(headers["cache-control"], "private, no-store");
+    assert_eq!(headers["cache-control"], "private, no-store, no-transform");
     for cdn in [
         "cdn-cache-control",
         "cloudflare-cdn-cache-control",
@@ -955,6 +957,7 @@ fn upstream(body: String) -> crate::Public<crate::Relay> {
     let mut headers = http::HeaderMap::new();
     headers.insert("surrogate-control", http::HeaderValue::from_static("max-age=3600"));
     headers.insert(http::header::ETAG, http::HeaderValue::from_static("\"upstream\""));
+    headers.insert(http::header::LAST_MODIFIED, http::HeaderValue::from_static("Tue, 01 Dec 2026 00:00:00 GMT"));
     crate::Public::new(Duration::from_secs(60), crate::Relay::new(StatusCode::OK, headers, Body::from(body)))
 }
 
@@ -1000,8 +1003,8 @@ async fn an_unstaged_tuple_whose_part_refuses_with_a_keyed_public_answer_is_the_
 
 /// `NoStore` around a `Public` relay is watched as the relay is: one whose handler drew a key goes
 /// out `private, no-store` without the upstream's `Surrogate-Control`, which `no-store` does not
-/// replace, and without its tag; one without a key goes out `private, no-store` without that
-/// header too, as every unstaged `NoStore` answer does, and keeps its tag.
+/// replace, and without its tag or date; one without a key goes out `private, no-store` without
+/// that header too, as every unstaged `NoStore` answer does, and keeps its tag and date.
 #[tokio::test]
 async fn an_unstaged_no_store_answer_around_a_keyed_public_relay_keeps_no_cdn_header() {
     let router = App::new(unstaged_shared_url::router()).router();
@@ -1009,14 +1012,17 @@ async fn an_unstaged_no_store_answer_around_a_keyed_public_relay_keeps_no_cdn_he
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "private, no-store", "{headers:?}");
     assert!(!headers.contains_key("surrogate-control") && !headers.contains_key("etag"), "{headers:?}");
+    assert!(!headers.contains_key("last-modified"), "{headers:?}");
     assert!(body.contains("data-submit value="));
     let (_, headers, _) = call_with(router.clone(), "GET", "/no-store-relay-plain", None, None).await;
     assert_eq!(headers["cache-control"], "private, no-store", "{headers:?}");
     assert!(!headers.contains_key("surrogate-control") && headers["etag"] == "\"upstream\"", "{headers:?}");
+    assert!(headers.contains_key("last-modified"), "{headers:?}");
 }
 
-/// An unstaged answer whose handler drew a key goes out without a tag it was given, an upstream's
-/// here; a `Public` relay without one keeps the upstream's tag and caching header.
+/// An unstaged answer whose handler drew a key goes out without a tag or `Last-Modified` it was
+/// given, an upstream's here (`cache::drop_keyed_reuse`, as a staged one); a `Public` relay
+/// without one keeps the upstream's validators and caching header.
 #[tokio::test]
 async fn an_unstaged_answer_whose_handler_drew_a_submit_key_keeps_no_tag_it_was_given() {
     let router = App::new(unstaged_shared_url::router()).router();
@@ -1024,9 +1030,11 @@ async fn an_unstaged_answer_whose_handler_drew_a_submit_key_keeps_no_tag_it_was_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "private, no-cache", "{headers:?}");
     assert!(!headers.contains_key("etag") && !headers.contains_key("surrogate-control"), "{headers:?}");
+    assert!(!headers.contains_key("last-modified"), "{headers:?}");
     let (_, headers, _) = call_with(router.clone(), "GET", "/relay-plain", None, None).await;
     assert_eq!(headers["cache-control"], "public, max-age=60", "{headers:?}");
     assert_eq!(headers["etag"], "\"upstream\"", "{headers:?}");
+    assert!(headers.contains_key("last-modified"), "{headers:?}");
     assert_eq!(headers["surrogate-control"], "max-age=3600", "{headers:?}");
 }
 

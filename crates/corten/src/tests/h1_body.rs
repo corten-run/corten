@@ -111,6 +111,46 @@ fn app(log: &Log) -> App {
         .route("/framing", any(framing))
         .route("/hints", any(hints))
         .route("/first", any(|req: Request<Body>| async move { first(&mut req.into_body()).await }))
+        // Two frames of the body, then the body dropped with the answer. What the two frames
+        // held is not said: Corten's own gathers chunks that have arrived into one, hyper does not.
+        .route(
+            "/second",
+            any(|req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let read = first(&mut body).await;
+                let second = body.frame().await.map(|frame| frame.is_ok());
+                format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
+            }),
+        )
+        // Two frames, then a moment with the body held, then the body dropped, and the answer a
+        // moment after that.
+        .route(
+            "/second-held-wait",
+            any(move |req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let read = first(&mut body).await;
+                let second = body.frame().await.map(|frame| frame.is_ok());
+                moment().await;
+                drop(body);
+                moment().await;
+                format!("{} {second:?}", read.split(' ').next().unwrap_or(""))
+            }),
+        )
+        // Frames of the body until it has three bytes, then the body dropped with the answer.
+        .route(
+            "/three-bytes",
+            any(|req: Request<Body>| async move {
+                let mut body = req.into_body();
+                let mut read = 0;
+                while read < 3 {
+                    match body.frame().await {
+                        Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+                        _ => break,
+                    }
+                }
+                "three"
+            }),
+        )
         // The first piece, then a moment with the body held, and then the answer.
         .route(
             "/first-held",
@@ -527,6 +567,62 @@ async fn framing_checks_hold_for_switches_and_kept_http_1_0() {
     assert!(find(&theirs.before.0, b"body=5").is_some(), "hyper's: {}", brief(&theirs));
     assert_eq!(did(&ours), (vec![(200, true), (400, false)], false), "behind kept HTTP/1.0: {}", brief(&ours));
     assert!(find(&ours.before.0, b"HTTP/1.0 400 Bad Request\r\ncontent-length: 0\r\n").is_some(), "{}", brief(&ours));
+}
+
+/// A body of one-byte chunks that has all arrived, dropped by a handler that took a part of it:
+/// Corten's own gives the chunks behind the first gathered into one frame, and each chunk it
+/// gathered counts as a piece hyper gave the handler and read past. So a handler that takes two
+/// frames has its connection kept or closed as on hyper's, whatever the number of chunks; behind
+/// three, hyper's has read past the third and closes, where own, counting the gathered frame
+/// once, would find the end next and keep it. A handler that reads to three bytes is given them
+/// in two frames on own and three on hyper's: behind exactly three chunks hyper's keeps the
+/// connection and own closes it, the one difference, and never the other way.
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_behind_gathered_chunks_is_never_kept_where_hypers_closes() {
+    let pair = pair();
+    let mut wrong = Wrong::default();
+    for path in ["/three-bytes", "/second"] {
+        for chunks in 1..=6_u8 {
+            let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+            let sent = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}0\r\n\r\n");
+            let (theirs, ours) = pair.send(&[&sent], false).await;
+            let ((answered, kept), (hyper_answered, hyper_kept)) = (did(&ours), did(&theirs));
+            let what = || format!("{path}, {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
+            wrong.unless(answered == hyper_answered && (hyper_kept || !kept), what);
+            let differs = path == "/three-bytes" && chunks == 3;
+            wrong.unless((kept == hyper_kept) != differs, what);
+            // Where counting the gathered frame once would keep it and hyper's closes.
+            wrong.unless(!(path == "/second" && chunks == 3 && hyper_kept), what);
+        }
+    }
+    wrong.none();
+}
+
+/// A body found wrong, or cut short by its client's end, behind two frames a handler took and
+/// held a moment before it dropped the body, answering a moment later. Behind two one-byte
+/// chunks, the fault is in the piece hyper read ahead of the handler while it held the body, so
+/// neither answer says the connection closes, though it does. Behind three or four, own gave the chunks behind
+/// the first gathered into the second frame and counts each it gathered as a piece hyper gave
+/// the handler and read past, so no piece it reads behind the drop is the one hyper read ahead:
+/// the fault is past it, and both answers say `connection: close`.
+#[tokio::test(start_paused = true)]
+async fn a_body_found_wrong_behind_gathered_chunks_is_answered_as_hyper_answers_it() {
+    let pair = pair();
+    let mut wrong = Wrong::default();
+    for chunks in 2..=4_u8 {
+        let body: String = (0..chunks).map(|chunk| format!("1\r\n{}\r\n", char::from(b'a' + chunk))).collect();
+        for (fault, tail, closes) in [("wrong", "zz\r\n", false), ("cut short", "", true)] {
+            let sent =
+                format!("POST /second-held-wait HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\n\r\n{body}{tail}");
+            let (theirs, ours) = pair.send(&[&sent], closes).await;
+            let what = || format!("{fault} behind {chunks} chunks: hyper's {}, own {}", brief(&theirs), brief(&ours));
+            let says = |outcome: &Outcome| find(&outcome.before.0, b"\r\nconnection: close\r\n").is_some();
+            wrong.unless(did(&ours) == did(&theirs) && says(&ours) == says(&theirs), what);
+            let answered = answers(&theirs.before.0).len() == 1;
+            wrong.unless(answered && says(&theirs) == (chunks > 2) && !did(&theirs).1, what);
+        }
+    }
+    wrong.none();
 }
 
 /// An HTTP/1.0 request with a body is read as any other, and its connection ends with it.

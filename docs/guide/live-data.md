@@ -373,7 +373,12 @@ a `<corten-live>` stream (above).
 
 For scripts that keep state (a table of live prices, a grid), a `corten::feed::Feed<Row>`
 (feature `feed`) holds keyed rows and serves a snapshot plus ordered patches; an `on:connect`
-handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`.
+handler calls `subscribe(feed, { snapshot, patch, status }, { signal })`. When the browser or
+proxy closes its sending side, HTTP/1 releases a started subscription once it sees EOF, the
+producer is waiting, and the output has flushed. Leave the sending side open while you still
+want events. Return the `FeedResponse` as the handler's answer to keep this behavior; converting
+its raw body with `Body::new` treats it as an ordinary stream. Finite replies and other event streams
+keep the ordinary rule ([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
 upserts and removes name: a `String` or another type that derefs to `str` (`Box<str>`, `&'static
@@ -507,8 +512,9 @@ Feed guarantees: every `write` is one numbered patch carrying the final value of
 touched, encoded once and sent as the same bytes to every subscriber. A snapshot is serialized
 once per change too: its body is kept (in memory, the size of the JSON) until the next write,
 `apply` or `reset`, so pages that subscribe between two writes cost no serialization. A
-subscriber gets the snapshot and then each later patch exactly once, in order; reconnects resume
-from `Last-Event-ID`, and an unknown cursor or a gap ends in a fresh snapshot. A stream that
+subscriber gets the snapshot and then each later patch exactly once, in order; `subscribe()`
+resumes from its last applied cursor in `since` (other SSE clients can use `Last-Event-ID`). An
+unknown cursor or a gap ends in a fresh snapshot. A stream that
 answers the cursor the snapshot just gave with `sync` as it first opens (two feeds behind one
 URL, say) refuses it, so `subscribe()` loads the snapshot again after a backoff that doubles from
 1 s to 30 s, not straight away; a `sync` later or after a reconnect (a `reset`) loads it at
@@ -516,35 +522,36 @@ once. Against a feed that answers every stream with `sync`, one page made 544 sn
 in 3.5 s with the runtime before the backoff and 3 with it in Chromium (Firefox 328 and 3, WebKit
 221 and 3; measured with the check in `scripts/smoke.mjs`, which holds the 3).
 
-A stream that drops is reconnected by the browser after the feed's `retry` (1 s), and in Chromium
-so is one whose connection is refused. An HTTP error ends `EventSource` for good, as a load
-balancer's 502 does while the only instance restarts; `subscribe()` then listens again from its
-cursor after a wait that doubles every second error in a row (1, 1, 1, 2, 2, 4, 4 s and on up to
-30 s), and 1 s again once a stream opens. A snapshot that fails to load (an error, or an answer
-that is not a snapshot), a page's first or one a `sync` asked for, is fetched again on the same
-schedule and counts in the same row; a snapshot that loads starts the count again. With the
-browser's first retry at 1 s and answers that take no time, the tries come 1, 2, 3, 4, 6, 8, 12,
-16, 24, 32, 48 and 64 s after the cut, then every 30 s, where the 1, 2, 4, 8 and 16 s waits before
-put them at 1, 2, 4, 8, 16, 32 and 62 s. In that model no outage up to 48 s is met by a later try
-than before and many are met sooner (one of 5 s at 6 s, not 8 s; 20 s at 24 s, not 32 s), while
-most longer ones are met 2 s later (60 s at 64 s, not 62 s); the time a request takes, a timer
-that runs late and loading the snapshot come on top.
+`subscribe()` closes a failed `EventSource` and opens a new one from its cursor, whether the
+connection drops or the server returns an HTTP error. A relative feed URL is resolved when the
+subscription starts and does not change when the page's address changes. A live stream gets one
+prompt retry after a randomly chosen 20 to 80 ms to spread the requested delays of clients dropped
+together. If
+that retry fails, or a stream fails before it ever opens, the waits are 1, 1, 1, 2, 2, 4, 4 s and
+on up to 30 s. A stream that applies a new patch or stays open for at least 1 s earns another
+prompt retry; repeatedly opening and immediately dropping an empty stream does not. A failed
+snapshot fetch uses the same growing waits. A loaded snapshot resets the count before the first
+prompt retry but does not rearm it. A fresh snapshot followed by another empty drop still backs
+off. The time for requests, browser scheduling and any necessary snapshot is additional.
+Aborting the subscription's
+`signal` cancels a scheduled retry as well as live work. See the
+[reconnect choice](../design.md#choice-feed-reconnect).
 
-With 20 Chromium pages and a local server that answered every request 502 for 5, 8.5 and 20 s and
+With the earlier native retry, 20 Chromium pages and a local server that answered every request
+502 for 5, 8.5 and 20 s and
 came back with a new epoch, the median page had the new snapshot 6.2, 12.3 and 24.4 s after the
 cut at `074398815`, against 8.2, 16.2 and 32.3 s at `42b474017` (medians of two runs and of
 three); after 90 s, the median of five pages had it at 94.2 s, against 92.2 s (one run each).
 Each page sent the 502 responder 12 requests in the 90 s runs, against 7 (11 in the first minute
 against 6 in one page's trace); by the schedule, a server that stays down then gets one every 30 s
-once the wait reaches 30 s, from 64 s after the cut where it was from 32 s. The tries are not
-spread at random: 2,000
+once the wait reaches 30 s, from 64 s after the cut where it was from 32 s. In a separate test, 2,000
 clients of the feed's protocol (four Node processes of 500, not `subscribe()`), each reconnecting
 to a `watchlist` instance on one CPU (its server code as at `42b474017`, on Docker Desktop), all
 had a snapshot and an open stream within 0.64 to 1.41 s of starting together, by their processes'
 clocks, and within 0.71 to 1.94 s when their starts were spread over 0.5 s (three runs each, the
 first of each the slowest). Spreading cut each client's median time (157 to 248 ms against 450 to
-534 ms after the first run) but not the time until the last one was current, so the runtime does
-not spread them.
+534 ms after the first run) but not the time until the last one was current. This is not a
+measurement of the current prompt retry.
 
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
@@ -727,7 +734,7 @@ clients back on the other instance after 1.1 s at the median (measured on async-
 `examples/listings-feed/results/failover-r1.json` and `failover-r2.json`). Those 200
 clients are the benchmark's own Node client of the feed's protocol. When a stream is answered
 with an HTTP error they wait 1 s, doubling to 30 s while the errors go on, and 1 s again once a
-stream has opened (`subscribe()` doubles every second error, above), but they are not an
+stream has opened, but they are not an
 EventSource: they retry a failed snapshot on their own schedule and count a gap in `seq` as lost
 rather than loading a snapshot, so they show what the server sends through a failover. Beside
 them a Chromium page runs `subscribe()` itself through the same run, and it lost nothing either

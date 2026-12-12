@@ -119,8 +119,8 @@ test("actual launch topologies stay distinct, without a framework replacement or
 
 test("server deployment descriptions match the refreshed production runtimes", () => {
   for (const [group, app, runtime] of [
-    ["catalog-page", "fastapi", "CPython 3.15.2"],
-    ["localized-marketplace", "django", "CPython 3.15.2"],
+    ["catalog-page", "fastapi", "CPython 3.15.3"],
+    ["localized-marketplace", "django", "CPython 3.15.3"],
     ["json-api", "spring", "Temurin 27.0.1.1+4 JRE"],
     ["fullstack-browser", "rails", "CRuby 4.0.10"],
     ["fullstack-browser", "laravel", "PHP 8.6.0 ZTS"],
@@ -228,8 +228,8 @@ test("live representatives use dispatched native ports and missing recovery port
 test("native live runtime descriptions match their checked-in build inputs", () => {
   const sources = [
     ["rails", "CRuby 4.0.10", "ruby:4.0.10-slim@sha256:"],
-    ["phoenix", "Elixir 1.20.5 / OTP 29.1.3 release", "elixir:1.20.5-otp-29@sha256:"],
-    ["gin", "Go 1.27.5 native", "golang:1.27.5-alpine3.24@sha256:"],
+    ["phoenix", "Elixir 1.20.5 / OTP 29.2 release", "elixir:1.20.5-otp-29@sha256:"],
+    ["gin", "Go 1.27.5 native", "golang:1.27.5-alpine3.25@sha256:"],
   ];
   for (const [app, runtime, image] of sources) {
     const dockerfile = readFileSync(new URL(`../live/apps/${app}/Dockerfile`, import.meta.url), "utf8");
@@ -246,7 +246,7 @@ test("native live runtime descriptions match their checked-in build inputs", () 
 test("both Phoenix recipes pin the images for the advertised OTP patch and release OS", () => {
   // The Elixir tag names only the OTP major; the digest distinguishes patch releases.
   const expected = [
-    "FROM elixir:1.20.5-otp-29@sha256:028a755eef5692f4f64b06c68104b7a326e0f610646e9d8faa8d3a651f1060f3 AS tools",
+    "FROM elixir:1.20.5-otp-29@sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e AS tools",
     "FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
   ];
   for (const suite of ["fullstack", "live"]) {
@@ -255,8 +255,8 @@ test("both Phoenix recipes pin the images for the advertised OTP patch and relea
   }
 });
 
-test("both Gin recipes and modules use the reviewed Go patch and x/net version", () => {
-  const builder = "golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968";
+test("both Gin recipes and modules use the reviewed Go builder and x/net version", () => {
+  const builder = "golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1";
   for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
     const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
     const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
@@ -547,6 +547,7 @@ test("native reservations validate actual work, all container resources, process
     assert.equal(validateDeploymentBudget(group, pinned), pinned);
     const invalid = [
       (b) => { b.schema = "unknown"; }, (b) => { b.group = "hardening"; }, (b) => { b.runner = "bench/live/run.mjs"; },
+      (b) => { b.options.receipts = "old-audit.json"; },
       (b) => { delete b.options.duration; }, (b) => { b.options.rate = "150"; }, (b) => { b.options.passes = 2; },
       (b) => { b.options.duration = 301; }, (b) => { b.options.startupTimeout = -1; }, (b) => { b.options.checkOnly = true; },
       (b) => { b.options.apps.pop(); }, (b) => { b.options.unrelated = true; },
