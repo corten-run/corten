@@ -3956,8 +3956,8 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
             let coding = match offered {
-                Some(coding) => coding,
-                None => crate::compress::negotiate(pending.get().headers()),
+                Some(coding) if PLANNED => coding,
+                _ => crate::compress::negotiate(pending.get().headers()),
             };
             #[cfg(feature = "compress")]
             let accepts_coding = coding.any();
