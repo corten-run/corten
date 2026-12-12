@@ -230,27 +230,29 @@ export async function fineSteps(browser) {
       if (script) {
         for (const key of ["End", "PageUp"]) {
           await page.goto(url);
-          const result = await fine.evaluate(async (input, key) => {
-            input.value = "0.0000000009999999936";
+          await fine.fill("0.0000000009999999936");
+          const counts = await fine.evaluateHandle(input => {
             const events = [];
             for (const type of ["input", "change"]) input.addEventListener(type, () => events.push(type));
-            const press = () => input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-            press();
-            const value = input.value;
-            press();
-            const repeated = input.value;
-            input.value = "9.999999994e-10";
-            press();
-            const alternate = input.value;
-            input.value = repeated;
-            return { value, repeated, alternate, events };
-          }, key);
-          check(key + " selects the last fine step once and preserves equivalent text",
-            Number(result.value) === Number(last) && result.repeated === result.value &&
-            result.alternate === "9.999999994e-10" && result.events.join() === "input,change",
-            JSON.stringify(result));
+            return events;
+          });
+          await fine.press(key);
+          const value = await fine.inputValue();
+          await fine.press(key);
+          const repeated = await fine.inputValue();
+          const fired = (await counts.jsonValue()).join();
+          check(key + " selects the last fine step and fires input/change only once",
+            Number(value) === Number(last) && repeated === value && fired === "input,change",
+            JSON.stringify({ value, repeated, fired }));
+          await counts.dispose();
           await submit(key, 200, last);
         }
+        await page.goto(url);
+        await fine.fill("9.999999994e-10");
+        await endTwice(fine, "9.999999994e-10", "");
+        await fine.press("PageUp");
+        check("Page Up at an equivalent fine endpoint preserves its spelling",
+          await fine.inputValue() === "9.999999994e-10");
         await page.goto(url);
         await fine.press("PageUp");
         await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029");
@@ -259,6 +261,13 @@ export async function fineSteps(browser) {
         await fine.press("PageUp");
         check("Page Up does not move an unsent above-grid draft backwards",
           await fine.inputValue() === "0.0000000009999999995");
+        await fine.fill("");
+        await fine.pressSequentially("1e");
+        const unfinished = await fine.evaluate(i => i.validity.badInput);
+        await fine.press("PageUp");
+        await fine.press("End");
+        check("Fine stepping keeps an unfinished edit",
+          unfinished && await fine.evaluate(i => i.validity.badInput));
       } else {
         for (const [value, status, shown] of [
           [last, 200, last],
