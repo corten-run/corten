@@ -167,9 +167,9 @@ function step(input, by, wide, arrow = false) {
     // the native range. Only retry a misread spelling, never a rounded Number
     // or a coefficient too long for the engine to step from.
     const outside = input.validity.rangeUnderflow || input.validity.rangeOverflow;
-    const lost = !wide && outside && input.step.includes(".") && /^(-?)0?\.0{18,}([1-9]\d{0,14})e[+-]?\d{1,3}$/i.exec(before);
-    const places = lost && scale(before);
-    if (lost && typeof places === "number" && Math.abs(places) <= 18) {
+    const lost = !wide && outside && input.step.startsWith("0.") && /^(-?)0?\.0{18,}([1-9]\d{0,14})e[+-]?\d{1,3}$/i.exec(before);
+    const places = lost ? scale(before) : Infinity;
+    if (lost && Math.abs(places) <= 18) {
       const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
       // A physical arrow won't move farther out of range; stepDown/stepUp can
       // instead snap to the bound, even when the draft only *looks* outside.

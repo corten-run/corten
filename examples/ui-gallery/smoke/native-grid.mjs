@@ -91,8 +91,15 @@ function reference([min, max, step, last, scripted = true]) {
     const fraction = m[3] ?? "", digits = (m[2] + fraction).replace(/^0+/, ""), trimmed = digits.replace(/0+$/, "");
     return trimmed ? m[1] + trimmed + "e" + (Number(m[4] ?? 0) - fraction.length + digits.length - trimmed.length) : "0";
   };
+  // Main pads the stored prefill too. Even a trailing zero affects the
+  // browser's comparison at blur and hence whether it sends a trusted change.
+  const pad = value => {
+    if (!value || !step.includes(".") || /e/i.test(value)) return value;
+    const [whole, fraction = ""] = value.split(".");
+    return whole + "." + fraction.padEnd(step.split(".")[1].length, "0");
+  };
   const i = document.createElement("input");
-  Object.assign(i, {type: "number", name: "value", required: true, min, max, step, defaultValue: min});
+  Object.assign(i, {type: "number", name: "value", required: true, min, max, step, defaultValue: pad(min)});
   document.querySelector("input[type=number]").replaceWith(i);
   if (!scripted) return;
   i.addEventListener("keydown", event => {
@@ -105,10 +112,7 @@ function reference([min, max, step, last, scripted = true]) {
       probe.value = last;
       if (exact(before) !== exact(last) && probe.checkValidity()) i.value = last;
     } else return;
-    if (event.key !== "End" && i.value && step.includes(".") && !/e/i.test(i.value)) {
-      const [whole, fraction = ""] = i.value.split(".");
-      i.value = whole + "." + fraction.padEnd(step.split(".")[1].length, "0");
-    }
+    if (event.key !== "End" && pad(i.value) !== i.value) i.value = pad(i.value);
     if (i.value !== before) {
       for (const type of ["input", "change"]) i.dispatchEvent(new Event(type, {bubbles: true}));
     }

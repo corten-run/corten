@@ -615,9 +615,8 @@ fn loses_widget_point(bounds: &Bounds<f64>) -> bool {
         let point = point.max(min.next_up());
         point <= max
             && point.fract() != 0.0
-            && Decimal::of(point).is_some_and(|d| {
-                d.exponent < -(NATIVE_DECIMAL_PLACES as i32) || d.digits.unsigned_abs() >= 1_000_000_000_000_000
-            })
+            && Decimal::of(point)
+                .is_some_and(|d| d.exponent < -(NATIVE_DECIMAL_PLACES as i32) || d.digits.unsigned_abs() >= 1_000_000_000_000_000)
             && bounds.holds(point)
     };
     // Probe the first step and the one just below or at the cap. Failure
