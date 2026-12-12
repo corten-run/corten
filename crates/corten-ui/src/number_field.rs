@@ -25,7 +25,8 @@ pub struct Number<'a, I, T, S = T> {
     pub value: Entry<T>,
     /// Its `min`, `max` and `step`: a button adds one step; Page Up and Page Down add ten.
     /// A stored float can use a finer minimum's decimals or a different `f32` spelling to stay
-    /// on the native grid without changing its value. Native arrow keys use the input's own hints.
+    /// on the native grid without changing its value. On ordinary grids the arrow keys use
+    /// the input's own hints.
     /// `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
     /// as it is, both buttons are drawn disabled, so the field keeps its layout, and the arrow
     /// keys are the browser's, which add 1 and never step past the ends the input says.
@@ -332,11 +333,9 @@ mod tests {
         const WEIGHT: Bounds<f64> = Bounds::new(1e-20, 1.0).step(1e-20);
         let weight = Number { value: 1e-20.into(), ..Number::new(TinySteppedId, Form::FIELDS.weight, WEIGHT, "Less", "More") };
         assert!(WEIGHT.holds(1e-20));
-        assert!(
-            NumberField { field: &weight }
-                .to_html()
-                .contains(r#"value="0.00000000000000000001" min="0.00000000000000000001" max="1" step="0.00000000000000000001""#)
-        );
+        assert!(NumberField { field: &weight }
+            .to_html()
+            .contains(r#"value="0.00000000000000000001" min="0.00000000000000000001" max="1" step="0.00000000000000000001""#));
     }
 
     #[test]

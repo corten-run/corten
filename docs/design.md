@@ -8044,8 +8044,8 @@ rules something out.
     last whole step. The upper bound on the step count keeps adjacent points distinguishable
     as doubles. Keep the typed server grid unchanged. A fixed or scientific step spelling
     alone can admit the last valid point but block the first, or vice versa, in Chromium and
-    WebKit ([fixed versus scientific control](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).
-    Plain inputs and other widgets' grids keep their hints; this is not a general guarantee
+    WebKit ([control on #2429 Keep fine NumberField steps submittable at the upper bound](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).
+    Plain inputs and other NumberField grids keep their hints; this is not a general guarantee
     of native precision.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
@@ -8061,7 +8061,11 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
+    Last checked: 2026-12-12, on `11b940498`, UI Gallery's fine-grid smoke in Chromium,
+    Firefox and WebKit: End and Page Up each posted the last step (200), with no events
+    on repeat. With scripting disabled, both endpoint spellings and the fixed first step
+    posted 200, and the neighboring off-grid value and the nominal cap posted 422.
+    2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit
     (Playwright 1.65.1) submitted
