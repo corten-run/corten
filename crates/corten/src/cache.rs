@@ -859,7 +859,7 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
 
 /// The key a page's tag is made with ([`tag`]): random for each process, so nobody outside it can
 /// make two bodies share a tag.
-static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
+pub(crate) static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
 
 /// Marks `res` as an answer that drew a form's new submit key ([`Unrepeatable`]), where the mark
 /// is not on it already: a second insert into a full map would grow it. The stages call it too
@@ -935,11 +935,14 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         return res;
     }
     let (mut parts, body) = res.into_parts();
-    // A kept answer's body is read once, for its first tag.
-    let hash = |extensions: &http::Extensions, bytes: &bytes::Bytes| crate::kept::Kept::hashed(extensions, bytes, &*TAG_KEY);
+    let validator = |parts: &http::response::Parts, bytes: &bytes::Bytes| {
+        let opted_out = cfg!(feature = "compress")
+            && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
+        (crate::kept::Kept::validator(&parts.extensions, bytes, &parts.headers, ready, opted_out), opted_out)
+    };
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
-    let (hashed, body, collected) = if let Some(bytes) = body.held() {
-        (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
+    let ((tag, _opted_out), body, collected) = if let Some(bytes) = body.held() {
+        (validator(&parts, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
     } else if !has.iter().any(|line| names_any(line.as_bytes()))
         || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
     {
@@ -949,27 +952,24 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
             return unread(parts);
         };
         parts.headers.remove(header::TRAILER);
-        (hash(&parts.extensions, &bytes), Body::empty(), Some(bytes))
+        (validator(&parts, &bytes), Body::empty(), Some(bytes))
     };
-    let opted_out = cfg!(feature = "compress")
-        && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
-    let tag = tagged(hashed, &parts.headers, ready, opted_out);
-    if has.iter().any(|line| names(line.as_bytes(), &tag[2..])) {
+    if has.iter().any(|line| names(line.as_bytes(), &tag.as_bytes()[2..])) {
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
         #[cfg(feature = "compress")]
-        if !opted_out
+        if !_opted_out
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
             crate::compress::vary(&mut parts.headers);
         }
         parts.headers.remove(header::CONTENT_TYPE);
         parts.headers.remove(header::CONTENT_LENGTH);
-        parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
+        parts.headers.insert(header::ETAG, tag);
         return Response::from_parts(parts, Body::new(Unsized));
     }
-    parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
+    parts.headers.insert(header::ETAG, tag);
     // Bytes read here were not the app's to hand over whole: they stay out of compression.
     let body = match collected {
         None => body,
@@ -1014,7 +1014,7 @@ impl http_body::Body for Unsized {
 fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
     let body = bytes::Bytes::copy_from_slice(body);
     let opted_out = cfg!(feature = "compress") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
-    tagged(crate::kept::Kept::hashed(&http::Extensions::new(), &body, &*TAG_KEY), headers, false, opted_out)
+    crate::kept::Kept::validator(&http::Extensions::new(), &body, headers, false, opted_out).as_bytes().try_into().unwrap()
 }
 
 /// Whether a header line of an answer leaves it without a tag ([`tag`]): a tag or an encoding of
@@ -1039,7 +1039,7 @@ fn untagged(headers: &HeaderMap) -> bool {
 }
 
 /// Whether a header line of this name is part of an answer's tag ([`tagged`]).
-fn counts(name: &header::HeaderName) -> bool {
+pub(crate) fn counts(name: &header::HeaderName) -> bool {
     name == header::CONTENT_TYPE || name.as_str().starts_with("corten-")
 }
 
@@ -1068,10 +1068,10 @@ impl BesideATag {
 }
 
 /// The tag from `hasher`, which has read the body with its length
-/// ([`crate::kept::Kept::hashed`]), and the headers that count, in the order the answer has them:
+/// ([`crate::kept::Kept::validator`]), and the headers that count, in the order the answer has them:
 /// found among all of them, or, for an answer whose other lines are beside a tag (`ready`,
 /// [`tag`]), its `Content-Type` alone, the one line of such an answer that can count.
-fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, opted_out: bool) -> [u8; 20] {
+pub(crate) fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, opted_out: bool) -> [u8; 20] {
     use std::hash::Hasher;
     let mut line = |name: &header::HeaderName, value: &HeaderValue| {
         hasher.write_usize(name.as_str().len());
