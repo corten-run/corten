@@ -1,0 +1,1 @@
+- The catalog count (`bench/fullstack/count-pairs.mjs`) counts three loads in each invocation and reads the least, and reports each side's loads more than 10% above their invocation's least. [The catalog count's A/A](https://github.com/corten-run/corten/issues/2150).
