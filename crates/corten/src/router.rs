@@ -1043,17 +1043,17 @@ enum OtherMethods {
 }
 
 impl Entry {
-    /// Select the handler and record the HEAD decision in the same lookup, before middleware.
+    /// The handler for `method`, or the endpoint that refuses it.
     #[inline]
-    fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> (&'a Route, HeadRoute) {
-        let (own, head) = match *method {
-            Method::HEAD => match &self.slots[HEAD] {
-                Some(route) => return (route, HeadRoute::Explicit),
-                None => (self.slots[GET].as_ref(), HeadRoute::OfGet),
-            },
-            _ => (slot_of(method).and_then(|at| self.slots[at].as_ref()), HeadRoute::NotHead),
+    fn pick<'a>(&'a self, method: &Method, dispatch: &'a Dispatch) -> &'a Route {
+        let own = match *method {
+            Method::HEAD => self.slots[HEAD].as_ref().or(self.slots[GET].as_ref()),
+            _ => slot_of(method).and_then(|at| self.slots[at].as_ref()),
         };
-        (own.unwrap_or_else(|| self.other.pick(method, dispatch)), head)
+        match own {
+            Some(route) => route,
+            None => self.other.pick(method, dispatch),
+        }
     }
 }
 
@@ -1197,13 +1197,18 @@ impl Dispatch {
         let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
-                // A segment without the text the route writes after its parameter is not the
-                // route's, whatever the method; no other route answers it either.
-                let (route, head) = match entry.written {
-                    Some(written) if !crate::route::routes_path(written, path) => (&self.not_found, HeadRoute::NotHead),
-                    _ => entry.pick(req.method(), self),
+                let head = match *req.method() {
+                    Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
+                    Method::HEAD => HeadRoute::OfGet,
+                    _ => HeadRoute::NotHead,
                 };
                 let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
+                // A segment without the text the route writes after its parameter is not the
+                // route's, whatever the method; no other route answers it either.
+                let route = match entry.written {
+                    Some(written) if !crate::route::routes_path(written, path) => &self.not_found,
+                    _ => entry.pick(req.method(), self),
+                };
                 Some((route, entry.stages.as_ref(), matched))
             }
             Err(_) => None,
@@ -1686,7 +1691,7 @@ mod tests {
             .build_router(true);
         let Inner::Routes(dispatch) = &router.inner else { panic!("expected the native router") };
         let entry = &dispatch.routes[*dispatch.paths.at("/api/item").unwrap().value];
-        let (get, _) = entry.pick(&Method::GET, dispatch);
+        let get = entry.pick(&Method::GET, dispatch);
         for (method, planned) in [(Method::GET, true), (Method::POST, false)] {
             let req =
                 http::Request::builder().method(method).uri("/api/item").header("host", "localhost").body(Body::empty()).unwrap();
@@ -1728,7 +1733,7 @@ mod tests {
         let Inner::Routes(dispatch) = &router.inner else { panic!("expected a router with no outer layer") };
         let matched = dispatch.paths.at("/small/one").unwrap();
         let entry = &dispatch.routes[*matched.value];
-        let (route, _) = entry.pick(&Method::GET, dispatch);
+        let route = entry.pick(&Method::GET, dispatch);
         let request = || http::Request::builder().uri("/small/one").body(Body::empty()).unwrap();
         let stage = entry.stages.as_ref().unwrap().clone().run(request(), route);
         let handler = route.call(request());
