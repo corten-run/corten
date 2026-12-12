@@ -4591,10 +4591,10 @@ impl AsyncWrite for Wide {
 }
 
 /// A step that holds its stream across a wait, as a TLS handshake holds its connection.
-async fn widen(io: TcpStream) -> Result<(Wide, ()), std::convert::Infallible> {
+async fn widen(io: TcpStream) -> Result<Wide, std::convert::Infallible> {
     let wide = Wide { io, _state: [0; 148] };
     tokio::task::yield_now().await;
-    Ok((wide, ()))
+    Ok(wide)
 }
 
 /// The size of the task of a connection served on what `wrap` gives, after one request.
@@ -4628,7 +4628,8 @@ where
 #[tokio::test]
 async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let plain = task_size(crate::app::plain).await;
-    let wrapped = task_size(widen).await;
+    // As `serve_wrapped` adapts the app's step.
+    let wrapped = task_size(move |io| futures_util::FutureExt::map(widen(io), crate::app::no_value)).await;
     let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
     eprintln!("connection task: {plain} bytes over TCP, {wrapped} over a stream {wider} bytes wider");
     assert!(wrapped > plain && wrapped - plain <= wider + 64, "{plain} bytes over TCP, {wrapped} wrapped");
