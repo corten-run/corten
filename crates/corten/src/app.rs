@@ -4018,8 +4018,8 @@ trait Offered {
     fn read(req: &Request) -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
-    /// Whether a request that offers a coding also carries a credential the plan refuses, found
-    /// by its name's tag alone before the plan reads every name, as a coded offer was once
+    /// Whether a request that offers a coding also carries a `Cookie`, which the plan refuses,
+    /// found by its name's tag alone before the plan reads every name, as a coded offer was once
     /// declined unread; a request with no coding offered, as from curl, is not looked at.
     fn declined(held: Self::Held, req: &Request) -> bool;
     /// The offer the ordinary stages answer with.
@@ -4059,9 +4059,9 @@ impl Offered for Offer<true> {
     }
     #[inline(always)]
     fn declined(held: Self::Held, req: &Request) -> bool {
-        // Comparing each name's tag with two costs less than one hashed lookup (measured).
-        held.is_some_and(crate::compress::Accepts::any)
-            && req.headers().keys().any(|name| matches!(*name, header::COOKIE | header::AUTHORIZATION))
+        // Comparing each name's tag costs less than one hashed lookup, and comparing it with one
+        // name less than with two (both measured). `Authorization` still declines in the scan.
+        held.is_some_and(crate::compress::Accepts::any) && req.headers().keys().any(|name| *name == header::COOKIE)
     }
     #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
