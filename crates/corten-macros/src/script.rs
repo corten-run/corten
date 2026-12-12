@@ -339,7 +339,11 @@ fn group(g: &ArgGroup, file: &str) -> TokenStream {
         bounded.extend(q("__A0: ::corten::script::Arg<__A1>,", &[ty.clone(), path.clone()]));
         plain.extend(q("__A0,", std::slice::from_ref(&ty)));
         fields.extend(q("pub __A0: __A1,", &[ident.clone(), ty.clone()]));
-        scopes = q("(<__A0 as ::corten::script::Arg<__A1>>::Scope, __A2)", &[ty.clone(), path.clone(), scopes]);
+        // An app's own data or event type can be private. It cannot be the scope
+        // keyword; don't expose its path through the generated public group.
+        if !matches!(param, Param::Event(_) | Param::Feed(_) | Param::Screen(_) | Param::Generated { .. }) {
+            scopes = q("(<__A0 as ::corten::script::Arg<__A1>>::Scope, __A2)", &[ty.clone(), path.clone(), scopes]);
+        }
         writes.extend(q(
             "::corten::script::__private::group_field::<__A0, __A1>(__A2, __A3, &self.__A4, ctx, out);",
             &[ty, path, q(if i == 0 { "true" } else { "false" }, &[]), literal(field), ident],
