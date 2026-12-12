@@ -4189,11 +4189,12 @@ Corten uses the detail only when it can read it as UTF-8
 charset, repeated `Content-Type` fields, malformed parameters, or invalid bytes give the same error
 without a detail. The browser only gets
 the detail in dev mode, and a JSON client does not get a 5xx detail in production. When the error
-filter replaces a body, it drops the original transfer coding and trailer declaration as well as
-digests and validators (`Content-Digest`, `Repr-Digest`,
+filter replaces a body, it drops the original transfer coding and trailer declaration, the fields
+that describe the old body (`Content-Encoding`, `Content-Disposition`, `Content-Language` and
+`Content-Location`), and digests and validators (`Content-Digest`, `Repr-Digest`,
 `ETag`, and `Last-Modified`). A `HEAD` has no body and carries the replacement `GET` length, not
 the original `Content-Length`. On a 416, it keeps `Content-Range`, which describes the requested
-representation, not the error body. A streaming body can still send trailers after zero data bytes, so
+representation, not the error body; on any other status it drops it. A streaming body can still send trailers after zero data bytes, so
 the error filter does not treat a zero byte count alone as an empty body.
 
 A method is one the app implements when some route in it has a handler for that method, or

@@ -2265,7 +2265,8 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-11, at `960704ec3`, API and page error-media tests cover repeated `Content-Type`
+    Last checked: 2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
+    trailer kept its data and its trailer frame without a coding; 2026-12-11, at `960704ec3`, API and page error-media tests cover repeated `Content-Type`
     fields and the replacement `HEAD` length; 2026-12-11, at `ba3491d8a`, tests cover case, charset, lookalike subtypes and
     pending trailers. The native HTTP/1 loopback with gzip negotiation preserves an app's
     transfer coding in [#2556 Match failure media types by their full type](https://github.com/corten-run/corten/pull/2556);
@@ -3836,7 +3837,8 @@ rules something out.
     live stream, a feed and a streamed `Media` are compressed as one stream per connection,
     flushed after each event or chunk with the context kept, so the client decodes each at once
     and a redraw costs about what changed. An app response with a `Content-Digest` or
-    `Repr-Digest` header is not recoded, for the same reason as a held response
+    `Repr-Digest` header, or one that names either in `Trailer`, is not recoded, for the same
+    reason as a held response
     ([Limit 21](#limit-etag)). Playwright's WebKit (27.2, on Windows) dispatches a
     flushed brotli event that decodes to more than 16 KiB only once more of the body arrives, so the
     last change before a quiet spell showed one event late: an event of 16,385 bytes showed only
