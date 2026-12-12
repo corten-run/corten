@@ -1,0 +1,2 @@
+- A handler on a document, Corten or dashed event now receives its own component's root for `scope`, even inside another component. A part calling its owner's handler still uses the owner's root.
+  [#2826 A component whose only scope handler is on:document:, on:corten: or a dashed event gets no root, so scope resolves to another component's root or throws](https://github.com/corten-run/corten/issues/2826)

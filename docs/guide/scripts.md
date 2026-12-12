@@ -384,6 +384,13 @@ Two `OfferList`s on one page never see each other's rows (a handler a component 
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component
 can be a `<tr>` or an `<li>`.
 
+This includes `on:document:keydown`, `on:corten:error`, `on:corten:progress`,
+`on:document:corten:notice` and dashed events such as `on:sl-change`. The event can listen
+on the document and still pass the component's own element to its handler. If a conditional
+handler on one of these events is the only reason for a root, the component marks its outer
+element only when it writes that call. Give the component one outer element on every branch
+that needs it, even when the handler is on a child built in a separate `let`.
+
 A document can put `<!DOCTYPE html>` before its `<html>` root too: the declaration is not a
 second element, and the browser needs it for standards mode. Literal HTML nesting that closes
 an element early (a `<div>` in a `<p>`, nested anchors or list items) is refused where the macro
@@ -646,6 +653,13 @@ an owner's handler takes is the owner's root, so the owner needs one (a ref, a h
 `scope`, or a script that keeps state; a part whose owner has none does not compile), and a part
 whose handlers take `scope` or keep state renders inside its owner. An owner without a script
 does not compile (E0432, naming the owner's hidden handler module).
+
+Binding an owner's function to a local name does not move its `scope` to the part. A part can
+return siblings when it only borrows the owner's handler. If the same function pointer can
+instead call a handler taking the part's own `scope`, give the part a single root. Rendering
+the local call with two siblings panics rather than handing it an enclosing component's root.
+Prefer passing a view to a child over turning it into a string: `raw` inserts bytes as they
+are, without rebinding a handler to a different ancestor.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]
