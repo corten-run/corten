@@ -181,6 +181,8 @@ async fn planned_text_matches_staged_wire_answers() {
                 let before = PLANNED_WRITES.get();
                 let mut client = TcpStream::connect(server.addr).await.unwrap();
                 client.write_all(request.as_bytes()).await.unwrap();
+                // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
                 client.shutdown().await.unwrap();
                 let mut reply = Vec::new();
                 tokio::time::timeout(SOON, client.read_to_end(&mut reply)).await.unwrap().unwrap();
