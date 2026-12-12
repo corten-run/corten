@@ -208,13 +208,14 @@ impl Module {
         vis: TokenStream,
         ident: Ident,
         owner: TokenStream,
-        home: Option<&str>,
+        home: Option<(&str, bool)>,
         rootless: bool,
         items: TokenStream,
     ) -> TokenStream {
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
-            Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),
+            Some((scope, false)) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),
+            Some((scope, true)) => q("::corten::script::__private::PendingRoot::home(__A0)", &[literal(scope)]),
             None => q("::corten::script::__private::current_scope()", &[]),
         };
         let mut fns = items;
@@ -224,6 +225,7 @@ impl Module {
         for h in &self.handlers {
             let mut generics = TokenStream::new();
             let mut params = TokenStream::new();
+            let mut checks = TokenStream::new();
             // The arguments as a tuple, `(a, b, c)`, or for more than a tuple takes, `Both` of two
             // halves, so a call takes any number, nested only as deep as the logarithm of the count.
             let (mut each_arg, mut each_out) = (Vec::new(), Vec::new());
@@ -232,7 +234,9 @@ impl Module {
                 let arg: TokenStream = TokenTree::Ident(rust_ident(name, i)).into();
                 let path = param_path(param);
                 generics.extend(q("__A0: ::corten::script::Arg<__A1>", &[ty.clone(), path.clone()]));
-                generics.extend(root_bound(param, rootless));
+                if rootless {
+                    checks.extend(check_root(&ty, &path));
+                }
                 // A refused type: a call does not compile, and says why (`#[deprecated]` below).
                 if let Param::Refused(_) = param {
                     generics.extend(q("+ ::corten::script::Refused", &[]));
@@ -260,6 +264,7 @@ impl Module {
             fns.extend(q(
                 "#[doc = __A0] #[allow(non_snake_case, clippy::too_many_arguments)] #[must_use]
                 pub fn __A1<__A2>(__A3) -> ::corten::script::__private::Call<__A4> {
+                    __A12
                     ::corten::script::__private::Call::new(__A5, __A6, __A9, __A11, __A10, __A7, __A8)
                 }",
                 &[
@@ -275,6 +280,7 @@ impl Module {
                     home.clone(),
                     q(if self.keeps { "true" } else { "false" }, &[]),
                     declared_home.clone(),
+                    checks,
                 ],
             ));
         }
@@ -322,16 +328,9 @@ fn param_path(param: &Param) -> TokenStream {
     }
 }
 
-// Only these parameters admit the root keyword. Put the restriction on the
-// function itself, so Rust checks the same call through imports and aliases.
-fn root_bound(param: &Param, rootless: bool) -> TokenStream {
-    if rootless
-        && (matches!(param, Param::Any) || matches!(param, Param::Checked(p) if p == "el::Element" || p == "el::HTMLElement"))
-    {
-        q("+ ::corten::script::__private::WithoutScope", &[])
-    } else {
-        TokenStream::new()
-    }
+// Ask the concrete argument, not the caller of a generic Arg helper.
+fn check_root(ty: &TokenStream, path: &TokenStream) -> TokenStream {
+    q("<__A0 as ::corten::script::Arg<__A1>>::__check_root::<false>();", &[ty.clone(), path.clone()])
 }
 
 /// A group: `pub struct Selection<A0: Arg<..>, ..> { pub rows: A0, .. }`, a marker type its
@@ -347,7 +346,10 @@ fn group(g: &ArgGroup, file: &str, rootless: bool) -> TokenStream {
         let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
         let path = param_path(param);
         let ident: TokenStream = TokenTree::Ident(rust_ident(field, i)).into();
-        bounded.extend(q("__A0: ::corten::script::Arg<__A1> __A2,", &[ty.clone(), path.clone(), root_bound(param, rootless)]));
+        bounded.extend(q("__A0: ::corten::script::Arg<__A1>,", &[ty.clone(), path.clone()]));
+        if rootless {
+            writes.extend(check_root(&ty, &path));
+        }
         plain.extend(q("__A0,", std::slice::from_ref(&ty)));
         fields.extend(q("pub __A0: __A1,", &[ident.clone(), ty.clone()]));
         writes.extend(q(

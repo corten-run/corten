@@ -333,7 +333,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let owner_scope = js_owner.is_some() && handlers_take_scope(&body.stream(), Some(true), false);
     // This is only a fast path out of tracking. A name in Rust tokens cannot tell us
     // whether the markup runs, or which function an alias or function pointer calls.
-    let conditional = !scoped && handlers_take_scope(&body.stream(), None, true);
+    let compound = handlers_take_scope(&body.stream(), None, true);
+    let conditional = !scoped && (compound || returns_macro(&body));
     if returns_classes && (script.is_some() || js_owner.is_some() || view.is_some() || scoped) {
         return err(
             name.span(),
@@ -375,6 +376,9 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
     let mut scope = TokenStream::new();
+    if conditional {
+        scope.extend(q("#[allow(unused_imports)] use ::corten::script::__private::TrackRoot as _;", &[]));
+    }
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
     let mut guarded: Vec<(&str, String, bool)> = Vec::new();
@@ -408,7 +412,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             q("::core::option::Option::None", &[]),
             // A scoped component's handlers are its own wherever they render, children a child
             // renders included, and a part's.
-            (scoped || conditional).then_some(scope_name.as_str()),
+            (scoped || conditional).then_some((scope_name.as_str(), conditional)),
             !scoped && !conditional,
             // Whether it has a root, which a part's handler taking `scope` needs.
             q(if scoped || conditional { "pub const SCOPED: bool = true;" } else { "pub const SCOPED: bool = false;" }, &[]),
@@ -537,11 +541,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         q(
             &format!(
                 "{{
-                let __root = ::corten::script::__private::PendingRoot::enter(__A1, __corten_component_out);
-                __root.draw(&__A0, __corten_component_out, {render_fn});
+                let __root = ::corten::script::__private::PendingRoot::enter(__A1, __A2, __corten_component_out);
+                {render_fn}(__root.drawing(&__A0), __corten_component_out);
+                __root.finish(__corten_component_out);
             }}"
             ),
-            &[TokenTree::Group(body).into(), literal(&scope_name)],
+            &[TokenTree::Group(body).into(), literal(&scope_name), literal(&format!(" data-scope=\"{scope_name}\""))],
         )
     } else {
         q(&format!("{render_fn}(&__A0, __corten_component_out);"), &[TokenTree::Group(body).into()])
@@ -577,10 +582,11 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         } else if conditional {
             q(
                 "{
-                    let __root = ::corten::script::__private::PendingRoot::enter(__A1, __corten_component_out);
-                    __root.document(&__A0, __corten_component_out, __corten_part);
+                    let __root = ::corten::script::__private::PendingRoot::enter(__A1, __A2, __corten_component_out);
+                    ::corten::view::Document::render_part(__root.drawing(&__A0), __corten_component_out, __corten_part);
+                    __root.finish(__corten_component_out);
                 }",
-                &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
+                &[TokenTree::Group(doc_body).into(), literal(&scope_name), literal(&format!(" data-scope=\"{scope_name}\""))],
             )
         } else {
             q(&format!("{draw};"), &[TokenTree::Group(doc_body).into()])
@@ -823,6 +829,14 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>, compound: bool) -
         TokenTree::Group(g) => handlers_take_scope(&g.stream(), js, compound),
         _ => false,
     })
+}
+
+// The last expression can itself expand to markup which the component cannot see.
+fn returns_macro(body: &Group) -> bool {
+    let mut tokens = body.stream().into_iter().collect::<Vec<_>>().into_iter().rev();
+    matches!(tokens.next(), Some(TokenTree::Group(_)))
+        && is_punct(tokens.next().as_ref(), '!')
+        && matches!(tokens.next(), Some(TokenTree::Ident(name)) if name.to_string() != "html")
 }
 
 /// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.

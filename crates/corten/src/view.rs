@@ -858,13 +858,6 @@ pub use corten_macros::component;
 pub trait Render {
     fn render(&self, out: &mut String);
 
-    /// Offset just after the tag name of the single element emitted by html!.
-    /// Zero for a view that cannot supply a component root.
-    #[doc(hidden)]
-    fn __component_tag_end(&self) -> usize {
-        0
-    }
-
     /// Renders into a new string.
     fn to_html(&self) -> String {
         let mut out = String::new();
@@ -879,7 +872,6 @@ pub trait Render {
 /// borrows from the view around it; build the view again to render it again.
 pub struct Html<F> {
     render: Cell<Option<F>>,
-    tag_end: usize,
     /// The size this `html!` call last rendered to on its own, so the next string it renders into
     /// is allocated once at the right size.
     size: &'static AtomicUsize,
@@ -890,25 +882,17 @@ static NO_SIZE: AtomicUsize = AtomicUsize::new(0);
 impl<F> Html<F> {
     /// Used by `html!`, which gives every call site its own `size`.
     pub fn new(size: &'static AtomicUsize, render: F) -> Self {
-        Self::__markup(size, render, 0)
-    }
-
-    #[doc(hidden)]
-    pub fn __markup(size: &'static AtomicUsize, render: F, tag_end: usize) -> Self {
-        Html { render: Cell::new(Some(render)), size, tag_end }
+        Html { render: Cell::new(Some(render)), size }
     }
 
     /// Markup that only ever renders into its parent's string (a component's children).
     pub fn child(render: F) -> Self {
-        Self::new(&NO_SIZE, render)
+        Html { render: Cell::new(Some(render)), size: &NO_SIZE }
     }
 }
 
 // The closure returns the view's shape (see `Patch`): `()` for children, which are never a patch.
 impl<F: FnOnce(&mut String) -> S, S> Render for Html<F> {
-    fn __component_tag_end(&self) -> usize {
-        self.tag_end
-    }
     #[inline]
     fn render(&self, out: &mut String) {
         match self.render.take() {
@@ -1120,20 +1104,13 @@ pub struct DocHtml<F> {
     render: Cell<Option<F>>,
     size: &'static AtomicUsize,
     shell: u64,
-    tag_end: usize,
 }
 
 impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
     /// Used by `html!`, which gives every call site its own `size`, and `shell`, a hash of where
     /// the call site is: which layout rendered the page.
     pub fn new(size: &'static AtomicUsize, shell: u64, render: F) -> Self {
-        DocHtml { render: Cell::new(Some(render)), size, shell, tag_end: 0 }
-    }
-
-    #[doc(hidden)]
-    pub fn __root(mut self, tag_end: usize) -> Self {
-        self.tag_end = tag_end;
-        self
+        DocHtml { render: Cell::new(Some(render)), size, shell }
     }
 }
 
@@ -1145,10 +1122,6 @@ thread_local! {
 }
 
 impl<F: FnOnce(&mut String, Part)> Render for DocHtml<F> {
-    fn __component_tag_end(&self) -> usize {
-        self.tag_end
-    }
-
     #[inline]
     fn render(&self, out: &mut String) {
         self.render_part(out, Part::Full)
@@ -2047,10 +2020,6 @@ impl Render for char {
 }
 
 impl<T: Render + ?Sized> Render for &T {
-    fn __component_tag_end(&self) -> usize {
-        (**self).__component_tag_end()
-    }
-
     #[inline]
     fn render(&self, out: &mut String) {
         (**self).render(out)
@@ -2063,10 +2032,6 @@ impl<T: Render + ?Sized> Render for &T {
 }
 
 impl<T: Render + ?Sized> Render for Box<T> {
-    fn __component_tag_end(&self) -> usize {
-        (**self).__component_tag_end()
-    }
-
     fn render(&self, out: &mut String) {
         (**self).render(out)
     }
@@ -2077,20 +2042,12 @@ impl<T: Render + ?Sized> Render for Box<T> {
 }
 
 impl<T: Render + ?Sized> Render for Rc<T> {
-    fn __component_tag_end(&self) -> usize {
-        (**self).__component_tag_end()
-    }
-
     fn render(&self, out: &mut String) {
         (**self).render(out)
     }
 }
 
 impl<T: Render + ?Sized> Render for Arc<T> {
-    fn __component_tag_end(&self) -> usize {
-        (**self).__component_tag_end()
-    }
-
     fn render(&self, out: &mut String) {
         (**self).render(out)
     }
@@ -2098,10 +2055,6 @@ impl<T: Render + ?Sized> Render for Arc<T> {
 
 /// Nothing for `None`.
 impl<T: Render> Render for Option<T> {
-    fn __component_tag_end(&self) -> usize {
-        self.as_ref().map_or(0, Render::__component_tag_end)
-    }
-
     fn render(&self, out: &mut String) {
         if let Some(value) = self {
             value.render(out)

@@ -115,10 +115,9 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             if let Err((span, message)) = check_document(&nodes) {
                 return compile_error(span, &message);
             }
-            let mut gen = Gen::default();
+            let mut gen = Gen { document_scope: scope.is_none() && uses_scope(&nodes), ..Gen::default() };
             gen.doc_nodes(&nodes);
             let draw = render_closure(&nodes, inside, Some("::corten::view::Part"), gen.finish());
-            let tag_end = if nodes.iter().any(|n| matches!(n, Node::Markup(_))) { "<!DOCTYPE html><html" } else { "<html" };
             q(
                 "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
@@ -126,8 +125,8 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 }, {
                     const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
                     SHELL
-                }, __A0).__root(__A1.len())",
-                &[draw, literal(tag_end)],
+                }, __A0)",
+                &[draw],
             )
         }
         // One component: the component itself, its props evaluated where the markup is, so a
@@ -165,7 +164,10 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 &[draw],
             )
         }
-        Ok(nodes) => {
+        Ok(mut nodes) => {
+            if scope.is_none() {
+                root_sites(&mut nodes);
+            }
             let mut gen = Gen::default();
             // The closure returns the view's shape, which says whether it is a patch (see
             // `corten::view::Patch`). A view with a part that cannot be one is written as before.
@@ -197,21 +199,43 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 body.extend(q("::corten::view::__private::TextOrElementWithoutId", &[]));
                 body
             };
-            let mut elements = nodes.iter().filter(|n| !matches!(n, Node::Let(_)));
-            let tag_end = match (elements.next(), elements.next()) {
-                (Some(Node::Element { name, .. }), None) if scope.is_none() => name.len() + 1,
-                _ => 0,
-            };
             let draw = render_closure(&nodes, inside, None, body);
             q(
-                "::corten::view::Html::__markup({
+                "::corten::view::Html::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __A0, __A1)",
-                &[draw, TokenTree::Literal(proc_macro::Literal::usize_unsuffixed(tag_end)).into()],
+                }, __A0)",
+                &[draw],
             )
         }
         Err((span, message)) => compile_error(span, &message),
+    }
+}
+
+// Report only a single literal outer element, never a delegated component, loop
+// or sibling list. The selected branch knows its own tag. A component which
+// tracks compound handlers imports TrackRoot; elsewhere this resolves to a no-op.
+fn root_sites(nodes: &mut Vec<Node>) {
+    let mut items = nodes.iter_mut().filter(|n| !matches!(n, Node::Let(_)));
+    match (items.next(), items.next()) {
+        (Some(Node::Element { name, .. }), None) => {
+            let tag = literal(&format!("<{name}"));
+            nodes.insert(0, Node::Let(q(
+                "{
+                    #[allow(unused_imports)] use ::corten::script::__private::NoRoot as _;
+                    (&::corten::script::__private::RootSite).__corten_tag(__OUT, __A0);
+                }",
+                &[tag],
+            )));
+        }
+        (Some(Node::Block { head, bodies, arms }), None)
+            if *arms || is_ident(head[0].clone().into_iter().next().as_ref(), "if") =>
+        {
+            for body in bodies {
+                root_sites(body);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -2205,6 +2229,7 @@ fn has_raw_delimiters(nodes: &[Node], raw: bool) -> bool {
 struct Gen {
     out: TokenStream,
     text: String,
+    document_scope: bool,
     /// Type checks that print nothing, emitted before the writes so they do not split runs of
     /// static markup.
     checks: TokenStream,
@@ -2853,6 +2878,18 @@ impl Gen {
     fn open_tag(&mut self, name: &str, attrs: &[Attr], children: &[Node]) {
         self.text.push('<');
         self.text.push_str(name);
+        if self.document_scope && name == "html" {
+            self.document_scope = false;
+            self.level(Level::Always);
+            self.code(q(
+                "{
+                    #[allow(unused_imports)] use ::corten::script::__private::NoRoot as _;
+                    (&::corten::script::__private::RootSite).__corten_document(__OUT, __PART);
+                }",
+                &[],
+            ));
+            self.level(Level::Layout);
+        }
         let mut actions_printed = false;
         // Whether the element has a key (`key={..}`, written `data-key`), for a handler's
         // Map<string, El>: every element of a ref has one, or none does.
