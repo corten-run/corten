@@ -8,7 +8,8 @@
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
 //! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes, and libdeflate's gzip 1 is both
 //! smaller and cheaper than brotli 1 (2,220 bytes in 11.3 µs against 2,373 in 19.5 on a 9,793-byte
-//! item page, one thread's CPU time), so a client that offers both at the same weight gets gzip.
+//! item page, one thread's CPU time), so a client that offers both at the same weight gets gzip
+//! (`docs/design.md`, Choice 82).
 //! brotli's other fast levels cost
 //! more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds
 //! 745,000 for 2,492. The runtime and [`crate::assets`] files never change, so they are compressed
@@ -222,9 +223,11 @@ mod fast_gzip {
     }
     thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
 
-    /// Compressors this thread has made, for the tests.
     #[cfg(test)]
-    thread_local! { static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    thread_local! {
+        /// Compressors this thread has made, for the tests.
+        static MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
 
     /// `None` if the thread's compressor is already in use or libdeflate refused; the caller then
     /// uses flate2.
