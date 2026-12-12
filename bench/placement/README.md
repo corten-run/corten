@@ -359,10 +359,10 @@ The previous-head pair repeats the steps with the same probe, workloads and seed
 own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budget an estimated
 6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
 on top of a single-pair run of about 9.4 hours wall time. The extra estimate excludes builds,
-verification and reporting; the new pair's own pilot can size a different K. No previous row
-or the same head is `not compared`; a same-head row carries the earlier previous-head reading
-and names its original date without taking new figures. A missing exact previous commit is
-`not read`. Each step is one of the commands above with its output in the pair's `log/`:
+verification and reporting; the new pair's own pilot can size a different K. See the
+[trend page](trend/README.md) for when a same-head run retakes the earlier pair or carries
+its reading. A missing exact previous commit is `not read`. Each step is one of the commands
+above with its output in the pair's `log/`:
 
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
 2. For each workload it resolves and builds a dry part and turns nothing, so a probe that does

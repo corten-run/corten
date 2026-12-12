@@ -65,10 +65,13 @@ bound. For a run past the threshold the command drafts an issue with the pull re
 since the row before it, or since the release when the draft says so, and opens nothing.
 
 The previous-head comparison uses the same workloads, seeds and sizing rule, but its own
-pilot, A/A and receipts under `previous-head/` in the run directory. No previous row or the same
-head is recorded as `not compared`, with no new figure. For the same head, the row carries the
-earlier previous-head reading with the date it came from, so a flag or unread workload stays
-visible. An unavailable previous commit, unresolved A/A, or difference in the pair's answers
+pilot, A/A and receipts under `previous-head/` in the run directory. With no previous row the
+second pair is `not compared`. At the same head, if the previous-head reading was unread and
+no workload was flagged, a run on a later date retakes that exact pair. The new row records
+its own date and verdict and leaves the original row unchanged. Otherwise the second pair is
+`not compared`, and the row carries the earlier previous-head reading and its date, if any.
+A flagged reading is not automatically retaken; it needs a recorded maintainer decision.
+An unavailable previous commit, unresolved A/A, or difference in the pair's answers
 leaves the affected workload `not read`. Thresholds use the unrounded lower bound. Older rows have
 only the release comparison; subtracting their figures does not give a matched comparison.
 

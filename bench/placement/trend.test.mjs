@@ -638,7 +638,7 @@ for (const [label, exit, verdict, previousReports] of [
   ["flagged", 1, "release-readiness flag (above +0.50%): `plain`", {
     plain: report("plain", 0.006, 0.01, { base: EARLIER }), unstaged: report("unstaged", 0, 0.01, { base: EARLIER }),
   }],
-  ["unread", 3, "release-readiness flag (above +0.50%): `plain`; not read: `unstaged`", {
+  ["flagged and unread", 3, "release-readiness flag (above +0.50%): `plain`; not read: `unstaged`", {
     plain: report("plain", 0.006, 0.01, { base: EARLIER }), unstaged: COMPACT_PASS.unstaged,
   }],
 ]) {
@@ -653,6 +653,7 @@ for (const [label, exit, verdict, previousReports] of [
       assert.equal(r.exit, exit);
       assert.equal(r.issue, null);
       assert.ok(!existsSync(join(r.dir, "previous-head")) && !r.calls.some((c) => c.startsWith("previous ")));
+      assert.ok(r.page.endsWith([...before].reverse().join("\n") + "\n"));
       before.push(r.line);
     }
   });
@@ -690,6 +691,41 @@ test("an unavailable exact previous head is unread, not replaced by the release 
     assert.match(rows(r.page)[0].workloads, /not read: the exact previous head is not available/);
     assert.ok(!r.calls.some((c) => c.startsWith("previous ")));
   }
+});
+
+test("an unflagged unread previous-head pair is retaken at the same head on a later date", () => {
+  const older = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const unread = compactCommand({ before: older, commits: { [EARLIER]: undefined } });
+  assert.equal(unread.exit, 3);
+  const retried = compactCommand({ before: [older, unread.line], date: "2026-12-09" });
+  assert.equal(retried.exit, 0, retried.line);
+  const pair = JSON.parse(retried.file(join("previous-head", "plan.json")));
+  assert.deepEqual([pair.base, pair.head, pair.workloads[0].seed], [EARLIER, HEAD, seed("2026-12-09", 0)]);
+  assert.ok(retried.calls.includes("previous gated plain run"));
+  const [current, ...earlier] = rows(retried.page);
+  assert.equal(current.date, "2026-12-09");
+  assert.equal(current.reading, result(PASSES, "no rise above +0.50% shown"));
+  assert.ok(current.workloads.includes(`<br>Previous head (2026-11-25, ${L(EARLIER)})`));
+  assert.deepEqual(earlier, rows(unread.page));
+  assert.ok(retried.page.endsWith(`${unread.line}\n${older}\n`));
+
+  const carried = compactCommand({ before: [older, unread.line, retried.line], date: "2026-12-16" });
+  assert.equal(carried.exit, 0);
+  assert.equal(rows(carried.page)[0].reading, result(PASSES, "not compared: same head; carried from 2026-12-09: no rise above +0.50% shown"));
+  assert.ok(!carried.calls.some((c) => c.startsWith("previous ")));
+});
+
+test("a release flag prevents retaking an unread previous-head pair", () => {
+  const older = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const flagged = compactCommand({ before: older, commits: { [EARLIER]: undefined }, reports: {
+    ...COMPACT_PASS, plain: report("plain", 0.024, 0.031, { K: K_MIN }),
+  } });
+  assert.equal(rows(flagged.page)[0].reading, result("past +2.00%: `plain`", "not read: `plain`, `unstaged`"));
+  const carried = compactCommand({ before: [older, flagged.line], date: "2026-12-09" });
+  assert.equal(carried.exit, 3);
+  assert.equal(rows(carried.page)[0].reading, result(PASSES, "not compared: same head; carried from 2026-12-02: not read: `plain`, `unstaged`"));
+  assert.ok(!carried.calls.some((c) => c.startsWith("previous ")));
+  assert.ok(carried.page.endsWith(`${flagged.line}\n${older}\n`));
 });
 
 test("a previous-head workload with an unresolved A/A or a release report is not read, even above the threshold", () => {

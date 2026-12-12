@@ -32,11 +32,12 @@ keeping or changing the cadence. No schedule is in effect until approved.
    release's tag and, when the newest previous row names a different head, against that exact
    head. Normally every workload in each required comparison must be read, its A/A must
    resolve, and no workload may be flagged. The release threshold is a lower bound at or above
-   +2%; a previous-head lower bound strictly above +0.5% also flags the row. No previous row
-   or the same head is recorded as not compared, not as a pass. A same-head row carries the
-   earlier previous-head reading, if any. Resolve any outstanding flag or unread previous-head
-   reading before release even if later rows have the same head. Do not infer the comparison
-   from old release-relative rows.
+   +2%; a previous-head lower bound strictly above +0.5% also flags the row. With no previous
+   row there is no second comparison. At the same head, a later run retakes the exact earlier
+   previous-head pair if it was unread and no workload was flagged. Otherwise it records
+   `not compared` and carries the earlier previous-head reading, if any. Resolve outstanding
+   unread readings and flags before release. A flagged result is not automatically retaken;
+   it needs a recorded maintainer decision. Do not infer the comparison from old release-relative rows.
    A row for another commit or tag does not qualify, except for the preparation-only allowance
    below. Keep the row and its receipts with the release record before tagging; do not advance
    the candidate by merging its results into `main` first. Publish the row to the trend page
