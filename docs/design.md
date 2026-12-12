@@ -3196,11 +3196,20 @@ rules something out.
     Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,299 instead of 15,223
     instructions (-25.8%), a head constructed from the deploy guide's nginx recipe 12,375 instead
     of 16,245, and the Firefox `read()` head with its encoding offer replaced by `identity` 18,003
-    instead of 21,335: 7, 8 and 7 allocations instead of 12, 13 and 12. The `Host`-only control,
+    instead of 21,335: 7, 8 and 7 allocations instead of 12, 13 and 12. Those allocation counts
+    hold while the decoded head fits a staged answer's twelve header slots, so up to twelve lines
+    with `Host`. The `json-read-wide` head, fifteen admitted names after `Host` on the kept
+    connection, was counted at `1c81645ad2` against the same base, the same way: 21,867 instead
+    of 25,415 instructions (-14.0%) and 13 allocations instead of 18. Each of its planned answers
+    leaves the larger map with its request, so the next request is decoded into a new map, as
+    after a staged answer: both paths take six allocations more than for curl's head. That count
+    reproduced the other rows here within one instruction at the candidate and three at the base.
+    The `Host`-only control,
     planned in both builds, took 9,625 instead of 9,602, and `text-planned` 9,999 instead of
     9,976 (+23 each, +0.24%), for the inlined field scan's wider planned method and the check of
-    the decoded map's room. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in
-    that browser sent coding offers and stayed staged, taking 15 instructions more each (+0.08%,
+    the decoded map's room; the scan is inlined into each planned handler's method, so every
+    planned route carries its own copy. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's
+    `read()` in that browser sent coding offers and stayed staged, taking 15 instructions more each (+0.08%,
     +0.07%, +0.07%). The planned text route's Cookie fallback took 15,052 instead of 15,003
     (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which the scan declines on its last
     name, 16,189 instead of 16,111 (+78, +0.48%), with 13 allocations in both. At the previous
@@ -3213,9 +3222,8 @@ rules something out.
     changed. The release `staged_page_future_sizes` reads 2,168 bytes for the stage on both
     revisions, and 2,832 in a debug build: the planned stages' coding offer is a zero-sized type
     for the ordinary stages (the previous head recorded 2,176, for an optional offer every stage
-    future held). The
-    handler's future is 760 bytes and the request 240 on both. The probe grew from 6,475,864 to
-    6,491,560 bytes (+0.24%).
+    future held). The handler's future is 760 bytes and the request 240 on both. The probe grew
+    from 6,475,864 to 6,491,560 bytes (+0.24%).
     These are instruction counts on those heads, not a latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
@@ -3561,7 +3569,10 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the client-head Request Cost rows, the late-decline row and the
+    Last checked: 2026-12-12, the `json-read-wide` Request Cost row and the other planned rows at
+    `1c81645ad2` against `0c7febe72e`, both builds counted the same way, and the header-room test
+    at the twelve-slot boundary;
+    2026-12-12, the client-head Request Cost rows, the late-decline row and the
     planned text controls at `b48f5aaab3` against `0c7febe72e`, both builds counted the same way,
     the release and debug `staged_page_future_sizes` on both, and the native wire tests for a head
     wider than a staged answer's header map (only `Date` masked);
