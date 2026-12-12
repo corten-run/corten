@@ -4,6 +4,8 @@ name: Request Cost
 
 on:
   pull_request:
+    # A draft runs only the fast checks; marking it ready runs the rest (CONTRIBUTING.md, Checks).
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,6 +16,7 @@ permissions:
 
 jobs:
   prepare:
+    if: "!(github.event_name == 'pull_request' && github.event.pull_request.draft)"
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     outputs:
@@ -132,7 +135,12 @@ jobs:
           PREPARE_RESULT: ${{ needs.prepare.result }}
           PLAN_RUN: ${{ needs.prepare.outputs.run }}
           READ_RESULT: ${{ needs.read.result }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
+          if [ "${DRAFT:-}" = true ]; then
+            echo "::error::Draft pull request: Request Cost runs when it is marked ready for review."
+            exit 1
+          fi
           case "$PREPARE_RESULT:$PLAN_RUN:$READ_RESULT" in
             success:false:skipped)
               echo "Not counted, this pull request changes nothing the probe is built from or counted with (bench/request-cost/README.md, The hosted job)." >> "$GITHUB_STEP_SUMMARY"
@@ -190,7 +198,7 @@ jobs:
             echo '~~~'
             echo
             printf 'Compiler: %s.\n' "$BUILD_RUSTC"
-            echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on the paired readers listed above. Build seconds: $build_seconds. The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push or a reopening of the pull request starts, not by a rerun of this one."
+            echo "Run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT, on the paired readers listed above. Build seconds: $build_seconds. The head is counted against the commit where it left the base's branch, not as merged: what the base gained since is in neither build. The description was read as it stood when this run started: a line added to it since is read by the next run a push, a reopening or marking the pull request ready starts, not by a rerun of this one."
           } | tee "$GITHUB_STEP_SUMMARY"
           digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
           echo "Request Cost SHA-256: ${digest%% *}"
