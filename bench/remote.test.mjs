@@ -135,6 +135,7 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
       ...(context === "default" ? [] : ["--context", context])]);
     await run(o, new AbortController().signal, ([bin, ...args]) => {
       assert.equal(bin, "git");
+      if (args.includes("grep")) return "";
       assert.ok(args.includes("rev-parse"));
       return sha;
     });
