@@ -12741,7 +12741,8 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, whole and split malformed heads, body read-ahead and HTTP/2
+    Last checked: 2026-12-11, `df3bd18456` reproduced the different answers to whole and
+    split malformed heads, body read-ahead and HTTP/2
     preface cuts ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped

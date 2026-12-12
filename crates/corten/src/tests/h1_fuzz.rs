@@ -3593,7 +3593,7 @@ async fn judged<I: CaptureIo>(
                     SwitchDifference::RefusalCut { parser_confirmed: false } | SwitchDifference::LimitRefusalCut
                 );
                 let unanswered = matches!(candidate, SwitchDifference::ConnectRefusedUnanswered { .. });
-                let replay = if replays && stream.pipe != WIDE {
+                let mut replay = if replays && stream.pipe != WIDE {
                     let wide = Stream { pipe: WIDE, ..stream.clone() };
                     Some(observed_exchange(hyper, &wide).await)
                 } else if unanswered && stream.closes {
@@ -3603,6 +3603,16 @@ async fn judged<I: CaptureIo>(
                 } else {
                     None
                 };
+                if matches!(candidate, SwitchDifference::LimitRefusalCut)
+                    && replay.as_ref().is_some_and(|wide| wide.outcome == *ours)
+                {
+                    // Widening the pipe can also bring hyper the malformed header in its
+                    // first read. Give it room for its whole answer, but send no more input
+                    // at once than the original pipe held. The original cut must still match
+                    // the replay byte for byte, and both 431 first writes must have evidence.
+                    let writes = stream.writes.iter().flat_map(|w| w.chunks(stream.pipe).map(<[u8]>::to_vec)).collect();
+                    replay = Some(observed_exchange(hyper, &Stream { writes, pipe: WIDE, ..stream.clone() }).await);
+                }
                 // The replay of a `CONNECT` behind which the client closed its side stands for
                 // hyper's answer to it: it is held to own by the fifth class's whole rule, with
                 // the bytes its own pipe took, so it too must have taken the head whole.
@@ -4428,7 +4438,6 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (5_300_000_011, 20_625),
         (7_706_029_295, 32_549),
         (424_242, 28_941),
-        (77_777_777, 33_789),
         (4_400_556_945, 23_891),
         (4_402_042_081, 26_829),
         (4_404_084_143, 20_637),
@@ -4451,6 +4460,7 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         assert_eq!((found.same, found.listed), (1, 0), "seed {seed}, stream {index} is answered alike");
     }
     let streams = [
+        (77_777_777, 33_789, LIMIT_OR_GRAMMAR),
         (600_613, 12_353, BOTH_FRAMINGS),
         (23, 32_636, BOTH_FRAMINGS),
         (20_261_203, 8_379, BOTH_FRAMINGS),

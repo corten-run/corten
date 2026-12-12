@@ -892,7 +892,7 @@ async fn a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_re
 /// behind them too, which is not looked for behind a refusal of the lines alone; and a method
 /// that fills what one empty line leaves of the limit is the 501 with too many headers or a byte
 /// no request line has behind it, which the parser sees only where they came with it; and behind
-/// the GET, a head past the limit with a byte no header has behind it is the 431 either way.
+/// either first request, a head with a bad header byte past the limit is the 431 either way.
 /// hyper's answers, recorded here and not changed, follow the read in some of these.
 #[tokio::test]
 async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
@@ -957,10 +957,12 @@ async fn a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read() {
 async fn a_split_unfinished_head_and_a_split_preface_keep_their_refusal() {
     let valid = "GET / HTTP/1.1\r\nx: ";
     let bad = format!("{valid}\x01{}", "x".repeat(300 - valid.len() - 1));
+    let bad_at_limit = format!("{valid}{}\x01", "x".repeat(300 - valid.len() - 1));
     let preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     let mut wrong = Vec::new();
     for (wire, cuts, expected) in [
         (bad.as_str(), vec![0, valid.len()], vec![400]),
+        (bad_at_limit.as_str(), vec![0, 299], vec![400]),
         (preface, (0..preface.len()).collect(), vec![]),
         ("PRI * HTTP/2.0\r\n\r\nSX", vec![0, 18, 19], vec![400]),
     ] {
@@ -975,6 +977,9 @@ async fn a_split_unfinished_head_and_a_split_preface_keep_their_refusal() {
                 let _ = client.write_all(&wire.as_bytes()[cut..]).await;
                 let mut reply = String::new();
                 client.read_to_string(&mut reply).await.unwrap();
+                if expected.is_empty() {
+                    assert!(reply.is_empty(), "preface cut at {cut}: {reply}");
+                }
                 statuses(&reply)
             };
             let (_, got) = tokio::time::timeout(SOON, async { tokio::join!(serving, asking) }).await.unwrap();
