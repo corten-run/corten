@@ -308,8 +308,12 @@ without asking. The app's usual body limits and request deadline still apply.
 Of a body that has already arrived, the connection gives the app two pieces (a piece can be one
 byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
 handler and an answer streamed from that body take together, and then lets other connections run.
-The body's end does not count. Under a flood of one-byte chunks, a new client then waits about as
-long as on hyper's connection in v0.3.2, where without the bound it waited about twice as long.
+The body's end does not count. Small chunks that have arrived together are given as one piece of
+up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
+first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
+chunk of a body from its first chunk extension or zero before a size on are given one at a time.
+Under a flood of one-byte chunks, a new client then waited no longer than on hyper's connection
+in v0.3.2 when measured, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
@@ -320,7 +324,10 @@ request deadline and any limits the reader sets, but a background task that keep
 unread after the answer can keep the connection open without a body-read deadline. When the
 app drops the reader of a body the connection has not read to its end, Corten's own connection
 keeps the connection only if, checking without waiting, it finds the end within two pieces
-and 24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+and 24 KiB, fewer by each chunk it was given gathered behind the first of a piece, as hyper's
+connection gives a chunk a piece. So it is never kept where hyper's closes; a handler that reads
+to a number of bytes, given them in fewer pieces than on hyper's, can have it closed where
+hyper's keeps it. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
 
@@ -363,7 +370,8 @@ limits and [host checks](#host-names) apply. The details are:
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
 5. A body a handler dropped before the connection read it to its end keeps the connection only if
-   the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
+   the connection, checking without waiting, finds its end within two pieces (fewer by each chunk
+   the handler was given gathered behind another) and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
    consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
    ends the connection as item 8 says).
@@ -2566,11 +2574,13 @@ either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
 relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
 over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
-whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, with no
-deadline of its own. On a successful read, the head waits until the body ends (its trailers too),
-and the trailer frames and `Trailer` header are dropped. A body that fails while read gives an
-empty `private, no-store` answer instead. Any other request, an empty `If-None-Match` or one that
-names no tag included, gets it untagged and unread
+whose `If-None-Match` names a tag (or is `*`), `HEAD` included, and only when its exact size is at
+most 2 MiB: Corten then reads it whole first, with no deadline of its own. On a successful read,
+the head waits until the body ends (its trailers too), and the trailer frames and `Trailer` header
+are dropped. A body that fails while read, or goes on past 2 MiB after giving a smaller size,
+gives an empty `private, no-store` answer instead. Any other request, an empty `If-None-Match`,
+one that names no tag and a body over 2 MiB included, gets it untagged and unread; send your own
+`ETag` for a large body whose version you know
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)

@@ -871,12 +871,16 @@ pub(crate) struct Unrepeatable;
 ///
 /// A body of exact size that Corten does not hold whole (an app's own `Body::new`, a received
 /// frame sent back) is read only for a request that names a tag (a line of `has` names one or is
-/// `*`, [`names_any`]). A `GET` that only accepts a coding, a `HEAD`, or an `If-None-Match` that
-/// names no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread,
-/// so its head is not held back for its last byte and its trailers are kept (#2560). A conditional request for it waits
-/// for the whole body, with no deadline of its own: a body that never ends holds the head back
-/// until the client leaves. What it read is sent as read, without its trailers, and is not held
-/// for compression, so it goes out uncoded as it does to the request without the condition.
+/// `*`, [`names_any`]), and only when its size is at most [`READ_FOR_A_TAG`]. A `GET` that only
+/// accepts a coding, a `HEAD`, an `If-None-Match` that names no tag (empty, commas alone, a list
+/// that does not parse), or a larger body leaves it untagged and unread, so its head is not held
+/// back for its last byte and its trailers are kept (#2560). `*` is read for a tag too, though it
+/// matches any answer: a `304` without one would have a cache that holds an untagged copy freshen
+/// it (RFC 9111 4.3.4). A conditional request for a body it reads waits for the whole body, with
+/// no deadline of its own: a body that never ends holds the head back until the client leaves.
+/// What it read is sent as read, without its trailers, and is not held for compression, so it goes
+/// out uncoded as it does to the request without the condition. A body that goes on past the bound
+/// though its size said less fails as read (#3120).
 ///
 /// `given` is what the answer's scope's lines say of themselves ([`BesideATag`]) when it was
 /// given them in one pass ([`crate::security::Applied::ready`]): it brought its `Content-Type` at
@@ -903,10 +907,12 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
     let (hashed, body, collected) = if let Some(bytes) = body.held() {
         (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
-    } else if !has.iter().any(|line| names_any(line.as_bytes())) {
+    } else if !has.iter().any(|line| names_any(line.as_bytes()))
+        || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
+    {
         return Response::from_parts(parts, body);
     } else {
-        let Ok(bytes) = crate::body::to_bytes(body, usize::MAX).await else {
+        let Ok(bytes) = crate::body::to_bytes(body, READ_FOR_A_TAG).await else {
             return unread(parts);
         };
         parts.headers.remove(header::TRAILER);
@@ -937,6 +943,15 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     };
     Response::from_parts(parts, body)
 }
+
+/// The most of a body Corten does not hold whole that it reads to make a tag ([`tag`]): 2 MiB, the
+/// default of what a request's own body is read to ([`crate::extract::BODY_LIMIT`]), so a request
+/// that names a tag makes Corten read no more of an answer it did not make whole than a request may
+/// by default make it read of the body it sends. It is fixed: it does not follow an app's
+/// `body_limit`, which an app raises for its uploads, not for its answers. A body whose exact size
+/// is more is not read: it goes out as it does to a request without the condition, untagged and
+/// uncoded (#3120).
+pub(crate) const READ_FOR_A_TAG: usize = crate::extract::BODY_LIMIT;
 
 /// A `304`'s empty body, of no stated size: a `304`'s `Content-Length` may only be the `200`'s
 /// (RFC 9110 8.6), which compression has not decided, so nothing after this reads a length of
