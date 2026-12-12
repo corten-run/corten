@@ -554,7 +554,7 @@ impl sealed::Sealed for f64 {
     fn write_widget_bounds(self, min: Self, step: Self, out: &mut String) {
         // Common hundredths (including whole and quarter steps) need no decimal formatter
         // for the proof. The reconstructed coefficients fit with the same spare digits.
-        let cents = |n: f64| (n * 100.0).round() / 100.0 == n;
+        let cents = |n: f64| ((n.abs() * 100.0 + 0.5) as i64) as f64 / 100.0 == n.abs();
         if (min > -1e11 && self < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(self))
             || native_f64_grid(min, self, step)
         {
@@ -608,17 +608,34 @@ fn write_f64_range_hint(value: f64, upper: bool, out: &mut String) {
         out.push('0');
         return;
     }
+    if value == 0.0 {
+        if !upper {
+            out.push('-');
+        }
+        // Just inside the midpoint to the least subnormal; the inside and outside
+        // brackets for zero have the same 18-digit decimal prefix.
+        out.push_str("2.47032822920623272e-324");
+        return;
+    }
     let neighbor = if upper { value.next_up() } else { value.next_down() };
     if !neighbor.is_finite() {
         write!(out, "{value:e}").unwrap();
         return;
     }
-    let b = Decimal::precise(neighbor);
-    let a = if value == 0.0 { Decimal { digits: 0, exponent: b.exponent } } else { Decimal::precise(value) };
-    let scale = a.exponent.min(b.exponent);
-    // Adjacent nonzero f64s can cross at most one decimal decade.
-    let sum = a.at(scale).unwrap() + b.at(scale).unwrap();
-    let allowance = 1 + 10_i128.pow(a.exponent.abs_diff(b.exponent)) / 2;
+    let a = Decimal::precise(value);
+    let spacing = neighbor - value; // subtraction of adjacent finite floats is exact
+    let (scale, sum, allowance) = if spacing.is_normal() {
+        // A shortest spelling of this power of two errs by far less than one
+        // unit at the endpoint's 22-digit scale. Allow for that and the floor.
+        let offset = Decimal::of(spacing).unwrap().floor_at(a.exponent).unwrap();
+        (a.exponent, 2 * a.digits + offset, 2)
+    } else {
+        let b = if neighbor == 0.0 { Decimal { digits: 0, exponent: a.exponent } } else { Decimal::precise(neighbor) };
+        let scale = a.exponent.min(b.exponent);
+        // Adjacent nonzero f64s can cross at most one decimal decade.
+        let allowance = 1 + 10_i128.pow(a.exponent.abs_diff(b.exponent)) / 2;
+        (scale, a.at(scale).unwrap() + b.at(scale).unwrap(), allowance)
+    };
     let lo = sum.div_euclid(2) - allowance;
     let hi = (sum + 1).div_euclid(2) + allowance;
     let (inside, outside) = if upper { (lo, hi) } else { (hi, lo) };

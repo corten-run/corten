@@ -231,7 +231,10 @@ function gridPosition(text, { lo, stride, places, rounded }) {
  * @param {bigint} target @param {Grid} grid */
 function selectPoint(input, before, p, target, { places, rounded }) {
   if (before && p && !p.fraction && p.floor === target) return false;
-  if (rounded) return select(input, before, String(readPoint(target, places)));
+  if (rounded) {
+    const value = readPoint(target, places);
+    return before && Number(before) === value ? false : select(input, before, String(value));
+  }
   const digits = String(target < 0n ? -target : target).padStart(places + 1, "0");
   const value = places ? digits.slice(0, -places) + "." + digits.slice(-places) : digits;
   return select(input, before, target < 0n ? "-" + value : value);

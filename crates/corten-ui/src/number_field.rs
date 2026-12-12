@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tiny_stepped_value_and_its_bounds_keep_the_same_notation() {
+    fn a_tiny_stepped_prefill_keeps_its_value_when_native_grid_validation_is_disabled() {
         #[derive(Fields)]
         #[allow(dead_code)]
         struct Form {
@@ -345,10 +345,10 @@ mod tests {
         struct TinySteppedId;
         const WEIGHT: Bounds<f64> = Bounds::new(1e-20, 1.0).step(1e-20);
         let weight = Number { value: 1e-20.into(), ..Number::new(TinySteppedId, Form::FIELDS.weight, WEIGHT, "Less", "More") };
-        assert!(WEIGHT.holds(1e-20));
-        assert!(NumberField { field: &weight }
-            .to_html()
-            .contains(r#"value="0.00000000000000000001" min="0.00000000000000000001" max="1" step="0.00000000000000000001""#));
+        let html = NumberField { field: &weight }.to_html();
+        let prefill = html.split_once("value=\"").unwrap().1.split_once('"').unwrap().0;
+        assert_eq!(WEIGHT.read(&Entry::typed(prefill)), Some(1e-20));
+        assert!(html.contains(r#" step="any" data-grid-step="1e-20" data-grid-min="1e-20" data-grid-max="1e0""#), "{html}");
     }
 
     #[test]
