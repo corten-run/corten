@@ -989,6 +989,96 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
+    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use std::{
+        future::pending,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::{
+        io::{duplex, DuplexStream},
+        sync::{mpsc, oneshot},
+        time::timeout,
+    };
+
+    // More than the rejected handshake cap, with every wrapping step still pending.
+    const ARRIVALS: usize = 65;
+    struct ReadyListener {
+        accepts: Arc<AtomicUsize>,
+        wait: Option<(usize, oneshot::Receiver<()>)>,
+    }
+    impl crate::Listener for ReadyListener {
+        type Io = DuplexStream;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let accepted = self.accepts.load(Ordering::Relaxed);
+            if accepted == ARRIVALS {
+                return pending().await;
+            }
+            if self.wait.as_ref().is_some_and(|(after, _)| *after == accepted) {
+                self.wait.take().unwrap().1.await.unwrap();
+            }
+            self.accepts.fetch_add(1, Ordering::Relaxed);
+            (duplex(1).0, ())
+        }
+
+        fn local_addr(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn observe(wait_after: Option<usize>) -> Vec<usize> {
+        let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+        let handles = pool.handles.clone();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let (stop, stopped) = oneshot::channel();
+        let (resume, waiting) = oneshot::channel();
+        let mut resume = Some(resume);
+        let (started, mut wrapping) = mpsc::unbounded_channel();
+        let server = tokio::spawn(serve_per_core(
+            vec![ReadyListener { accepts: accepts.clone(), wait: wait_after.map(|after| (after, waiting)) }],
+            move |_| {
+                let _ = started.send(accepts.load(Ordering::Relaxed));
+                pending::<std::io::Result<(DuplexStream, ())>>()
+            },
+            App::new(Routes::new()).router(),
+            Connections { header_timeout: None, ..Connections::default() },
+            async {
+                let _ = stopped.await;
+            },
+            |_| Ok(handles),
+            prepare_supplied,
+        ));
+        let mut observed = Vec::with_capacity(ARRIVALS);
+        for i in 0..ARRIVALS {
+            observed
+                .push(timeout(PER_CORE_WAIT, wrapping.recv()).await.expect("pending wrappers do not throttle accepts").unwrap());
+            if wait_after == Some(i + 1) {
+                // The listener and wrappers share the worker. Release the accept after the waiting
+                // listener has handed the worker to all the wrappers started before the wait.
+                resume.take().unwrap().send(()).unwrap();
+            }
+        }
+        stop.send(()).unwrap();
+        timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+        assert_eq!(wrapping.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+        observed
+    }
+
+    for (i, accepted) in observe(None).await.into_iter().enumerate() {
+        let bound = 8 * (i / 8 + 1);
+        assert!(accepted <= bound, "wrapper {i} ran after {accepted} ready accepts (bound: {bound})");
+    }
+
+    const WAIT_AFTER: usize = 3;
+    let observed = observe(Some(WAIT_AFTER)).await;
+    assert_eq!(&observed[..WAIT_AFTER], &[WAIT_AFTER; WAIT_AFTER]);
+    assert_eq!(observed[WAIT_AFTER], WAIT_AFTER + 8, "the first batch after a natural wait gets all eight accepts");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn per_core_strict_pipelining_flushes_before_the_next_handler() {
     use super::h1::{assert_every_previous_answer_flushed, mark_handler_start, PipelineIo, PipelineWrites};
     use super::h1_fuzz::Piped;
