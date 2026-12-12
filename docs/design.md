@@ -8038,15 +8038,16 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
-    A zero-based `NumberField` with an `f64` step below `1e-17` that needs more than 18
-    fractional places in fixed notation, and a maximum within `10^15` steps, uses HTML's
-    `step="any"` only as a native hint. Write the last reachable point as the native
-    maximum using the compact number formatter, and keep the decimal step in the input's
-    `data-grid-step` attribute. The upper bound on the step count keeps adjacent points
+    A zero-based `NumberField` with an `f64` step that needs more than 18 fractional
+    places in fixed notation, and a maximum within `10^15` steps, uses HTML's
+    `step="any"` only as a native hint. Keep the logical cap in exponent notation and
+    the decimal step in the input's `data-grid-step` attribute. In Chromium and WebKit,
+    lowering the native hint to the last point can block another spelling of that
+    point that reads as the same float. The step count bound keeps adjacent points
     distinguishable as doubles. A point whose exact decimal lies above the cap's shortest
-    spelling can still read as the cap; the renderer and script include it only on exact
-    equality after parsing. An equivalent spelling of a rounded point stays on that point
-    for stepping. Keep the typed server grid unchanged. A fixed or scientific step spelling
+    spelling can still read as the cap; the script includes it only on exact equality
+    after parsing. An equivalent spelling of a rounded point stays on that point for
+    stepping. Keep the typed server grid unchanged. A fixed or scientific step spelling
     alone can admit the last valid point but block the first, or vice versa, in Chromium and
     WebKit ([control on #2429 Keep fine NumberField steps submittable at the upper bound](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).
     Plain inputs and other NumberField grids keep their hints; this is not a general guarantee
@@ -8067,8 +8068,9 @@ rules something out.
 
     Last checked: 2026-12-12, UI Gallery's stepped-number smoke. The controls submit
     the last step with and without script and send an off-grid neighbor to the same typed
-    handler. They include a cap with a rounded witness, a cap just below that witness,
-    and a working native 18-place grid whose native validation stays enabled.
+    handler. They include a cap with a rounded witness, a longer spelling of the last
+    point below a cap, both the `2.9e-18` and `2.91e-17` grids, and a working native
+    18-place grid whose native validation stays enabled.
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit

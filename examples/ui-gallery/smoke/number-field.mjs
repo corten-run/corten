@@ -137,13 +137,13 @@ export async function integerSteps(browser) {
         page.getByRole("button", { name: "Submit" }).click(),
       ]);
       check("the typed handler accepts the exact step endpoints " + (script ? "with script" : "without script"),
-        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3 0 0 0 0 0");
+        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3 0 0 0 0 0 0");
       if (!script) {
         const refused = await page.request.post(base + "/integer-steps", {
           headers: { origin: base },
           form: {
             copies: "100000000", serial: last, volume: "0.75", near: "0.3000000001",
-            fine: "0", rounded: "0", below: "0", walk: "0", native: "0",
+            fine: "0", rounded: "0", below: "0", walk: "0", native: "0", further: "0",
           },
         });
         check("the typed handler refuses the cap that only looks aligned to the browser", refused.status() === 422);
@@ -219,7 +219,10 @@ export async function fineSteps(browser) {
       const below = page.getByLabel("Below cap", { exact: true });
       const walk = page.getByLabel("Fine walk", { exact: true });
       const native = page.getByLabel("Native tiny grid", { exact: true });
+      const further = page.getByLabel("Further fine grid", { exact: true });
       const alias = "2.0000000000000005e-18", first = "1.0000000000000003e-18";
+      const longer = "1.00000000000000031e-18";
+      const bothCaps = "0 0.0000000000000000020000000000000005 0.0000000000000000010000000000000003 0 0 0";
       /** @param {string} name @param {number} status @param {string} [shown] @param {import("playwright").Locator} [field] */
       const submit = async (name, status, shown = "", field = fine) => {
         const key = await field.evaluate(i => i.name);
@@ -256,7 +259,7 @@ export async function fineSteps(browser) {
             Number(value) === Number(last) && repeated === value && fired === "input,change",
             JSON.stringify({ value, repeated, fired }));
           await counts.dispose();
-          await submit(key, 200, last + " 0 0 0 0");
+          await submit(key, 200, last + " 0 0 0 0 0");
         }
         await page.goto(url);
         await fine.fill("9.999999994e-10");
@@ -272,7 +275,7 @@ export async function fineSteps(browser) {
         check("Arrow Down uses the fine step rather than the native default", Number(await fine.inputValue()) === 9.999999704e-10);
         await page.goto(url);
         await fine.press("PageUp");
-        await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029 0 0 0 0");
+        await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029 0 0 0 0 0");
         await page.goto(url);
         await fine.fill("0.0000000009999999995");
         await fine.press("PageUp");
@@ -300,8 +303,21 @@ export async function fineSteps(browser) {
               await field.inputValue() === cap && fired === "input,change", fired);
             await events.dispose();
           }
-          await submit(key + " at both alias boundaries", 200, "0 0.0000000000000000020000000000000005 0.0000000000000000010000000000000003 0 0", rounded);
+          await submit(key + " at both alias boundaries", 200, bothCaps, rounded);
+          await page.goto(url);
+          await further.fill("9.9999999219e-9");
+          if (key === "End") await endTwice(further, "9.9999999801e-9");
+          else {
+            await further.press(key);
+            check("Page Up on the 2.91e-17 grid reaches its final point", await further.inputValue() === "9.9999999801e-9");
+          }
+          await submit(key + " on the 2.91e-17 grid", 200, "0 0 0 0 0 0.0000000099999999801", further);
         }
+        await page.goto(url);
+        await rounded.fill(alias);
+        await below.fill(longer);
+        await endTwice(below, longer, "");
+        await submit("End preserves the longer spelling below the logical cap", 200, bothCaps, below);
         await page.goto(url);
         for (const point of [first, alias, String(Number("3.0000000000000009e-18"))]) {
           await walk.press("ArrowUp");
@@ -317,18 +333,19 @@ export async function fineSteps(browser) {
         await walk.fill("2.5e-18");
         await walk.press("ArrowDown");
         check("Arrow Down snaps a between-step draft down", await walk.inputValue() === alias);
-        await submit("Arrow and button movement remains submittable", 200, "0 0 0 0.0000000000000000020000000000000005 0", walk);
+        await submit("Arrow and button movement remains submittable", 200, "0 0 0 0.0000000000000000020000000000000005 0 0", walk);
       } else {
         for (const [value, status, shown] of [
           [last, 200, last],
           ["9.999999994e-10", 200, last],
           ["0.0000000000000000029", 200, "0.0000000000000000029"],
           ["9.999999993e-10", 422, ""],
+          ["1e-9", 422, ""],
         ]) {
           await page.goto(url);
-          check("The fine max hint is the compact spelling of the aligned point", await fine.getAttribute("max") === "9.999999994e-10");
+          check("The fine max hint keeps the logical cap in exponent notation", await fine.getAttribute("max") === "1e-9");
           await fine.fill(value);
-          await submit("Without script: " + value, status, shown + " 0 0 0 0");
+          await submit("Without script: " + value, status, shown + " 0 0 0 0 0");
         }
         await page.goto(url);
         const nativeGrid = await native.evaluate(i => {
@@ -344,12 +361,17 @@ export async function fineSteps(browser) {
         });
         check("The working tiny grid keeps 91 native steps, rejects 90 half steps and steps up", nativeGrid);
         await rounded.fill(alias);
-        await below.fill(first);
-        await submit("No-script typed POST at the aliased cap and the point below", 200,
-          "0 0.0000000000000000020000000000000005 0.0000000000000000010000000000000003 0 0", rounded);
+        await below.fill(longer);
+        await submit("No-script typed POST keeps the longer spelling and the aliased cap", 200, bothCaps, below);
+        await page.goto(url);
+        await further.fill("9.9999999801e-9");
+        await submit("No-script endpoint on the 2.91e-17 grid", 200, "0 0 0 0 0 0.0000000099999999801", further);
+        await page.goto(url);
+        await further.fill("9.999999994e-9");
+        await submit("No-script off-grid neighbor on the 2.91e-17 grid", 422, "", further);
         await page.goto(url);
         const form = await fine.evaluate(i => Object.fromEntries(Array.from(new FormData(i.form), ([key, value]) => [key, String(value)])));
-        for (const [key, value] of [["fine", "1e-9"], ["below", alias], ["rounded", "2e-18"]]) {
+        for (const [key, value] of [["below", alias], ["rounded", "2e-18"]]) {
           const refused = await page.request.post(url, { headers: { origin: base }, form: { ...form, [key]: value } });
           check("Typed Bounds still refuses the off-grid or above-cap value " + key + "=" + value, refused.status() === 422);
         }

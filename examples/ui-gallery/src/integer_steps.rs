@@ -13,6 +13,7 @@ pub(super) struct Values {
     below: Entry<f64>,
     walk: Entry<f64>,
     native: Entry<f64>,
+    further: Entry<f64>,
 }
 
 #[derive(Id)]
@@ -33,6 +34,8 @@ struct BelowCapId;
 struct WalkId;
 #[derive(Id)]
 struct NativeTinyId;
+#[derive(Id)]
+struct FurtherFineId;
 
 const COPIES: Bounds<u32> = Bounds::new(0, 100_000_001).step(100_000_000);
 const SERIAL: Bounds<i64> = Bounds::new(18_014_398_509_481_990, 18_014_398_509_481_995).step(3);
@@ -44,6 +47,7 @@ const ROUNDED_CAP: Bounds<f64> = Bounds::new(0.0, 2.0000000000000005e-18).step(A
 const BELOW_CAP: Bounds<f64> = Bounds::new(0.0, 2e-18).step(ALIAS_STEP);
 const WALK: Bounds<f64> = Bounds::new(0.0, 1e-16).step(ALIAS_STEP);
 const NATIVE: Bounds<f64> = Bounds::new(0.0, 9e-17).step(1e-18);
+const FURTHER: Bounds<f64> = Bounds::new(0.0, 1e-8).step(2.91e-17);
 
 pub(super) async fn page(req: Req) -> HtmlResult {
     let f = Values::FIELDS;
@@ -82,6 +86,10 @@ pub(super) async fn page(req: Req) -> HtmlResult {
         value: 0.0.into(),
         ..Number::new(NativeTinyId, f.native, NATIVE, "Lower native tiny value", "Raise native tiny value")
     };
+    let further = Number {
+        value: 0.0.into(),
+        ..Number::new(FurtherFineId, f.further, FURTHER, "Lower further fine value", "Raise further fine value")
+    };
     req.page(html! {
         <!DOCTYPE html>
         <html lang="en">
@@ -110,6 +118,8 @@ pub(super) async fn page(req: Req) -> HtmlResult {
                         <NumberField field={&walk} />
                         <label for={NativeTinyId}>"Native tiny grid"</label>
                         <NumberField field={&native} />
+                        <label for={FurtherFineId}>"Further fine grid"</label>
+                        <NumberField field={&further} />
                         <button>"Submit"</button>
                     </form>
                 </main>
@@ -129,6 +139,7 @@ pub(super) async fn submit(Form(values): Form<Values>) -> Result<String, corten:
         BELOW_CAP.read(&values.below),
         WALK.read(&values.walk),
         NATIVE.read(&values.native),
+        FURTHER.read(&values.further),
     );
     match submitted {
         (
@@ -141,7 +152,8 @@ pub(super) async fn submit(Form(values): Form<Values>) -> Result<String, corten:
             Some(below),
             Some(walk),
             Some(native),
-        ) => Ok(format!("{copies} {serial} {volume} {near} {fine} {rounded} {below} {walk} {native}")),
+            Some(further),
+        ) => Ok(format!("{copies} {serial} {volume} {near} {fine} {rounded} {below} {walk} {native} {further}")),
         _ => Err(corten::Error::new("Not on the step grid").with_status(StatusCode::UNPROCESSABLE_ENTITY)),
     }
 }

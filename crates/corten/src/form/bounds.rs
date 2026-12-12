@@ -257,8 +257,8 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
-    /// Native hints for the widget. When fixed notation would lose a fine step, use the
-    /// last reachable maximum and leave the step check to the handler.
+    /// Native hints for the widget. When fixed notation would lose a fine step, keep
+    /// the logical maximum and leave the step check to the handler.
     #[doc(hidden)]
     #[inline]
     pub fn number_field_hints(&self) -> impl Attrs + crate::view::__private::Writes + use<'_, T, S> {
@@ -326,14 +326,7 @@ struct NumberFieldHints<'a, T, S> {
 impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<'_, T, S> {
     #[inline]
     fn render_attrs(&self, out: &mut String) {
-        if let Some((step, max)) = <S as Spacing<T>>::fine_widget_grid(self.bounds) {
-            out.push_str(r#" min="0""#);
-            number_attr(" max", max, out);
-            out.push_str(r#" step="any""#);
-            number_attr(" data-grid-step", step, out);
-        } else {
-            self.bounds.render_attrs(out);
-        }
+        S::render_widget_attrs(self.bounds, out);
     }
 }
 
@@ -345,8 +338,8 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldHi
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
-    fn fine_widget_grid(_bounds: &Bounds<T, Self>) -> Option<(f64, f64)> {
-        None
+    fn render_widget_attrs(bounds: &Bounds<T, Self>, out: &mut String) {
+        Self::render_attrs(bounds, out);
     }
     #[doc(hidden)]
     fn wide_integer_grid(_bounds: &Bounds<T, Self>, _input_max: T) -> bool {
@@ -370,8 +363,8 @@ impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
 
     #[inline]
-    fn fine_widget_grid(bounds: &Bounds<T>) -> Option<(f64, f64)> {
-        bounds.step.fine_widget_grid(bounds.min, bounds.max)
+    fn render_widget_attrs(bounds: &Bounds<T>, out: &mut String) {
+        bounds.max.write_widget_bounds(bounds.min, bounds.step, out);
     }
 
     #[inline]
@@ -485,11 +478,11 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
-        fn fine_widget_grid(self, _min: Self, _max: Self) -> Option<(f64, f64)>
+        fn write_widget_bounds(self, min: Self, step: Self, out: &mut String)
         where
-            Self: Sized,
+            Self: super::Numeric,
         {
-            None
+            self.write_bounds(min, step, out);
         }
 
         fn write_bounds(self, min: Self, step: Self, out: &mut String)
@@ -557,17 +550,32 @@ whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usiz
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
 impl sealed::Sealed for f64 {
-    fn fine_widget_grid(self, min: Self, max: Self) -> Option<(f64, f64)> {
-        if !(self > 0.0 && self < 1e-17 && min == 0.0 && max >= 0.0 && max <= self * 1e15) {
-            return None;
+    #[inline]
+    fn write_widget_bounds(self, min: Self, step: Self, out: &mut String) {
+        // A shortest f64 spelling has at most 17 significant digits. From 0.01 up
+        // that fits the fixed precision budget, so ordinary steps need no inspection.
+        let may_lose_precision = step < 0.01 && min == 0.0 && step > 0.0 && self >= 0.0 && self <= step * 1e15;
+        if !(may_lose_precision && write_fine_widget_bounds(self, step, out)) {
+            self.write_bounds(min, step, out);
         }
-        let step = Decimal::of(self)?;
-        if step.exponent >= -(NATIVE_DECIMAL_PLACES as i32) {
-            return None;
-        }
-        Some((self, step.last_f64_step(max)?))
     }
 }
+
+#[cold]
+fn write_fine_widget_bounds(max: f64, step: f64, out: &mut String) -> bool {
+    use std::fmt::Write;
+    let mut hint = Buf::<32> { bytes: [0; 32], len: 0 };
+    write!(hint, "{step:e}").unwrap(); // A finite f64's shortest exponent spelling fits.
+    let Some(step) = super::number::written(hint.text()) else { return false };
+    if step.fraction.len() as i64 - step.exponent <= NATIVE_DECIMAL_PLACES as i64 {
+        return false;
+    }
+    // Do not tighten max: some spellings of the last point compare above that point
+    // in the browser even though they round to the same f64 in the typed handler.
+    write!(out, r#" min="0" max="{max:e}" step="any" data-grid-step="{}""#, hint.text()).unwrap();
+    true
+}
+
 impl sealed::Sealed for f32 {
     fn write_bounds(self, min: Self, step: Self, out: &mut String) {
         fn hint(out: &mut String, prefix: &str, v: f32) -> std::ops::Range<usize> {
@@ -1070,24 +1078,6 @@ impl Decimal {
         }
         let cut = (exponent - self.exponent) as u32;
         Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
-    }
-
-    /// Last point of a zero-based grid whose steps stay distinct when read as f64.
-    fn last_f64_step(self, max: f64) -> Option<f64> {
-        use std::fmt::Write;
-        let cap = Self::of(max)?.floor_at(self.exponent)?;
-        let last = cap - cap % self.digits;
-        let read = |digits| {
-            let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
-            write!(text, "{digits}e{}", self.exponent).ok()?;
-            text.text().parse::<f64>().ok()
-        };
-        // The shortest cap spelling may sit just below a point that rounds back to it.
-        if read(last.checked_add(self.digits)?) == Some(max) {
-            Some(max)
-        } else {
-            read(last)
-        }
     }
 
     // Native origins and steps scale up exactly. A cap can have finer places;
