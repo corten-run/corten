@@ -11,6 +11,9 @@ const REPEAT = 60;
 /** The field's press and hold, and the button each pointer is pressing, by pointer id. */
 const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLButtonElement>} */ (new Map()) }));
 
+/** @param {Map<HTMLInputElement, boolean>} inputs @returns {[HTMLInputElement | undefined, boolean]} */
+const field = inputs => inputs.entries().next().value ?? [undefined, false];
+
 /**
  * When the field joins the page: the buttons match the value, after a form reset too (which
  * sends no `input`), and a hold ends wherever the pointer is released.
@@ -18,9 +21,8 @@ const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLB
  * @param {AbortSignal} signal
  */
 export function connect(decrease, inputs, increase, signal) {
-  const pair = inputs.entries().next().value;
-  if (!pair) return;
-  const [input] = pair;
+  const [input] = field(inputs);
+  if (!input) return;
   sync(decrease, inputs, increase);
   // `reset` comes before the form puts its values back.
   const form = input.form;
@@ -49,10 +51,8 @@ export function connect(decrease, inputs, increase, signal) {
  * @param {PointerEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, boolean>} inputs @param {number} by
  */
 export function press(event, button, inputs, by) {
-  const pair = inputs.entries().next().value;
-  if (!pair) return;
-  const [input, wide] = pair;
-  if (event.button !== 0 || button.disabled) return;
+  const [input, wide] = field(inputs);
+  if (!input || event.button !== 0 || button.disabled) return;
   // Keeps focus where it was (usually the input) and selects no text.
   event.preventDefault();
   const s = held();
@@ -71,9 +71,8 @@ export function press(event, button, inputs, by) {
  * @param {MouseEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, boolean>} inputs @param {number} by
  */
 export function click(event, button, inputs, by) {
-  const pair = inputs.entries().next().value;
-  if (!pair) return;
-  const [input, wide] = pair;
+  const [input, wide] = field(inputs);
+  if (!input) return;
   const { pressed } = held();
   const pointer = event.detail > 0 ? [...pressed].find(([, pressing]) => pressing === button)?.[0] : undefined;
   if (pointer === undefined) step(input, by, wide);
@@ -83,18 +82,18 @@ export function click(event, button, inputs, by) {
 /** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs */
 export function key(event, inputs) {
   if (event.defaultPrevented) return;
-  const pair = inputs.entries().next().value;
-  if (!pair) return;
-  const [input, wide] = pair;
+  const [input, wide] = field(inputs);
+  if (!input || input.disabled || input.readOnly) return;
   const fine = input.step === "any";
-  if (input.disabled || input.readOnly || (fine && !input.dataset.gridStep)) return;
+  if (fine && !input.dataset.gridStep) return;
+  const {key} = event;
   let by;
-  if (event.key === "PageUp") by = 10;
-  else if (event.key === "PageDown") by = -10;
-  else if (!wide && event.key === "ArrowUp") by = 1;
-  else if (!wide && event.key === "ArrowDown") by = -1;
-  else if (event.key === "Home" && input.min) by = -Infinity;
-  else if (event.key === "End" && input.max) by = Infinity;
+  if (key === "PageUp") by = 10;
+  else if (key === "PageDown") by = -10;
+  else if (!wide && key === "ArrowUp") by = 1;
+  else if (!wide && key === "ArrowDown") by = -1;
+  else if (key === "Home" && input.min) by = -Infinity;
+  else if (key === "End" && input.max) by = Infinity;
   else return;
   const arrow = Math.abs(by) === 1;
   // Native arrows on step=any ignore the logical grid, even at its limit.
@@ -103,9 +102,8 @@ export function key(event, inputs) {
 
 /** @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase */
 export function sync(decrease, inputs, increase) {
-  const pair = inputs.entries().next().value;
-  if (!pair) return;
-  const [input, wide] = pair;
+  const [input, wide] = field(inputs);
+  if (!input) return;
   if (wide) {
     const p = position(input.value), lo = position(input.min), hi = position(input.max);
     if (p && lo && hi) {
@@ -125,7 +123,7 @@ export function sync(decrease, inputs, increase) {
  * @param {HTMLInputElement} input @param {number} by @param {boolean} wide @param {boolean} [arrow] */
 function step(input, by, wide, arrow = false) {
   if (input.disabled || input.readOnly) return false;
-  const before = input.value;
+  const before = input.value, v = Number(before);
   const fine = input.step === "any";
   const grid = (wide || fine || by === Infinity) && decimalGrid(input, fine);
   if (grid) {
@@ -136,7 +134,6 @@ function step(input, by, wide, arrow = false) {
     else if (fine) {
       // Bounds reads a float, not an index. Find the first strictly different
       // reading in the requested direction, even if trillions of indices alias.
-      const v = Number(before);
       let l = 0n, r = (last - lo) / stride + 1n;
       while (l < r) {
         const m = (l + r) / 2n, n = Number(point(lo + m * stride, grid));
@@ -153,7 +150,7 @@ function step(input, by, wide, arrow = false) {
     target = target < lo ? lo : target > last ? last : target;
     if (fine) {
       const n = Number(point(target, grid));
-      const delta = n - Number(before);
+      const delta = n - v;
       if (before && (!delta || (Number.isFinite(by) && by * delta < 0))) return false;
       return select(input, before, String(n));
     }
@@ -166,14 +163,17 @@ function step(input, by, wide, arrow = false) {
   else {
     // Compare on a detached input. A different spelling alone is not a reason
     // to replace a native key (including its trusted input/change events).
-    const shortest = String(Number(before));
+    const shortest = String(v);
     if (!wide && before && before !== shortest) {
       const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
-      const native = nativeStep(probe, by);
+      // A physical arrow won't move farther out of range; stepDown/stepUp can
+      // instead snap to the bound, even when the draft only *looks* outside.
+      const outward = by > 0 ? input.validity.rangeOverflow : input.validity.rangeUnderflow;
+      const native = arrow && outward ? v : nativeStep(probe, by);
       probe.value = shortest;
       const next = nativeStep(probe, by);
       if (native !== next) {
-        if (by * (next - Number(before)) <= 0) return arrow;
+        if (by * (next - v) <= 0) return arrow && native !== v;
         input.value = probe.value;
         return stepped(input, before);
       }

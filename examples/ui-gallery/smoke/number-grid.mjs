@@ -132,7 +132,7 @@ async function nativeKeys(js, bare) {
     const widget = js.getByLabel("Grid value", {exact: true});
     await widget.evaluate(i => {
       const native = document.createElement("input");
-      Object.assign(native, {id: "native", type: "number", min: i.min, max: i.max, step: i.step});
+      Object.assign(native, {id: "native", type: "number", min: i.min, max: i.max, step: i.step, defaultValue: i.defaultValue});
       document.body.append(native);
     });
     for (const field of [js.locator("#native"), widget]) {
