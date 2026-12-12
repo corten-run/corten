@@ -3273,9 +3273,8 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` if Corten observes shutdown before the callback's future completes. If both
-   are ready on the same poll, the callback can finish without its signal aborting. A clone kept
-   after the callback returns does not abort on a later shutdown.
+   `Abort::Shutdown` when process drain begins, even for a clone kept by a task after the callback
+   returns. A callback that starts after drain has begun receives an already-aborted signal.
    Shutdown does not wait for the callback.
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The
@@ -3403,8 +3402,8 @@ timeout and handler deadline no longer bound it; the send timeout still bounds a
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
 timeout. Select the callback's `Signal` for process shutdown. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
-Tunnel signals observe process drain even if the callback has already returned. Shutdown does
-not wait for the tunnel callback.
+As with a protocol switch, retained clones observe `Abort::Shutdown` even after the callback
+returns. Shutdown does not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 

@@ -4,7 +4,7 @@
 use std::{
     future::Future,
     io,
-    pin::{pin, Pin},
+    pin::Pin,
     sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
 };
@@ -27,7 +27,7 @@ pub(crate) mod oracle;
 use oracle::{HyperCommit, HyperRequest, OnUpgrade, TokioIo, TunnelHyper, Upgraded};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::{Abort, Error, Signal};
+use crate::{Error, Signal};
 
 /// A request that asks to switch protocols (`Connection: upgrade`, `Upgrade: websocket`): the
 /// handler answers it with a [`Switch`], and its work then runs on the connection's [`Stream`].
@@ -291,7 +291,7 @@ impl Upgrade {
                 let start: oracle::StartHyper = Box::new(|on| {
                     tokio::spawn(async move {
                         let Ok(upgraded) = on.await else { return };
-                        work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
+                        run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff()).await;
                     });
                 });
                 request.0.register((on, start)).then_some(Registered::Hyper(request))
@@ -299,25 +299,11 @@ impl Upgrade {
             On::Native(native) => native
                 .0
                 .register(Box::new(|stream| {
-                    tokio::spawn(work(stream, run));
+                    tokio::spawn(async move { run(stream, Signal::handoff()).await });
                 }))
                 .then_some(Registered::Native(native)),
         };
         Switch { res, registered, websocket }
-    }
-}
-
-async fn work<F, Fut>(stream: Stream, run: F)
-where
-    F: FnOnce(Stream, Signal) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    let signal = Signal::untied();
-    let mut work = pin!(run(stream, signal.clone()));
-    let draining = pin!(crate::draining());
-    if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {
-        signal.abort(Abort::Shutdown);
-        work.await;
     }
 }
 
@@ -428,8 +414,7 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// Middleware can edit the head; replacing the body discards the acceptance. A `2xx` without
 /// it, including one from a handler that never called this, becomes a closing `501`.
 /// The stream holds the connection permit and includes bytes read ahead. The callback gets
-/// its own [`Signal`], aborted with [`Abort::Shutdown`] at process drain.
-/// A retained clone still observes drain after the callback returns.
+/// the same shutdown [`Signal`] contract as a [`Switch`], including for retained clones.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
 where
     F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -440,7 +425,7 @@ where
             let mut pending = offer.0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted(())) {
                 *pending = Pending::Work(Box::new(move |stream| {
-                    tokio::spawn(async move { run(stream, Signal::tunnel()).await });
+                    tokio::spawn(async move { run(stream, Signal::handoff()).await });
                 }));
                 return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Native(offer.clone())))));
             }
@@ -455,7 +440,7 @@ where
                         Box::new(move |on| {
                             tokio::spawn(async move {
                                 let Ok(upgraded) = on.await else { return };
-                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::tunnel()).await;
+                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff()).await;
                             });
                         }),
                     ));
@@ -910,6 +895,8 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 ///
 /// The connection starts the work only once the request's end is known and the 101 has been
 /// flushed through the transport (`docs/design.md#limit-protocol-switch`).
+/// The callback gets its own [`Signal`]. It and its clones observe [`crate::Abort::Shutdown`]
+/// at process drain, even after the callback returns. Shutdown does not wait for the callback.
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,
@@ -1015,12 +1002,8 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 
 /// The connection after a protocol switch or a successful CONNECT: bytes both ways
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
-/// connection permit is held until it is dropped. A [`tunnel`] callback receives a [`Signal`]
-/// that aborts with [`Abort::Shutdown`] at process drain, even if only a retained clone remains.
-/// A [`Switch`] callback's signal aborts at drain only if Corten observes the drain before the
-/// callback's future completes; if both are ready on the same poll, the callback can finish
-/// without its signal aborting. A clone kept after that future returns does not abort on a later
-/// drain.
+/// connection permit is held until it is dropped. Both [`Switch`] and [`tunnel`] callbacks
+/// receive a [`Signal`] that aborts at process drain, even if only a retained clone remains.
 /// Shutdown waits for neither callback.
 pub struct Stream(StreamIo);
 
