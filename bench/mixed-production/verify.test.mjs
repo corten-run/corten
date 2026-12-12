@@ -852,12 +852,12 @@ test("semantic hash-only qualification facts require exclusive native variants a
     ];
     for (const [index, [key, probe]] of malformed.entries()) {
       const app = inventory[index], q = structuredClone(original), path = `measurement/${app}/fixture/qualification/qualification.json`;
-      q.app = app; q.probes = { [key]: probe }; save(path, q);
+      q.app = app; q.imageId = s.apps[app].image.id; q.probes = { [key]: probe }; save(path, q);
       s.timing.cells[app].fixture.qualification = { eligible: q.eligible, missing: q.missing, failure: q.failure, artifact: ref(path) };
     }
     // Well-shaped retained native variants still lack original replayable probes.
     const app = inventory[8], q = structuredClone(original), path = `measurement/${app}/fixture/qualification/qualification.json`;
-    q.app = app; q.probes = { page: { sha256: hash, status: 200, ms: 1, bodyLength: 2 }, bigHead: { sha256: hash, error: "ECONNRESET", ms: 1 },
+    q.app = app; q.imageId = s.apps[app].image.id; q.probes = { page: { sha256: hash, status: 200, ms: 1, bodyLength: 2 }, bigHead: { sha256: hash, error: "ECONNRESET", ms: 1 },
       slow: { sha256: hash, timedOut: true, ms: 1 }, unfinishedHead: { sha256: hash, closedMs: 1 },
       cap: { sha256: hash }, liveness: { sha256: hash }, form: { sha256: hash } };
     save(path, q); s.timing.cells[app].fixture.qualification = { eligible: q.eligible, missing: q.missing, failure: q.failure, artifact: ref(path) };
@@ -1062,7 +1062,7 @@ test("qualification execution facts reject contradictions while absent native pr
     ];
     for (const [index, mutate] of variants.entries()) {
       const app = inventory[index], q = structuredClone(original), path = `measurement/${app}/fixture/qualification/qualification.json`, p = structuredClone(participants);
-      mutate(p); q.app = app; save(path, q);
+      p.app.imageId = s.apps[app].image.id; mutate(p); q.app = app; q.imageId = s.apps[app].image.id; save(path, q);
       s.timing.cells[app].fixture.qualification = { eligible: true, failure: null, missing: [], artifact: ref(path), ...(index === 6 ? {} : { participants: p }) };
     }
     save("summary.json", s); const result = await verify(); failed(result);
