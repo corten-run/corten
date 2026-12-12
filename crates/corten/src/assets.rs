@@ -1356,12 +1356,22 @@ enum Url {
 /// send the whole body, as a server may for a header it does not parse, another unit or several
 /// ranges.
 fn byte_range(value: &[u8], len: usize) -> Option<Result<std::ops::Range<usize>, ()>> {
-    let (unit, set) = std::str::from_utf8(value).ok()?.split_once('=')?;
-    if !unit.trim_ascii().eq_ignore_ascii_case("bytes") || set.contains(',') {
+    let mut field = value.splitn(2, |&b| b == b'=');
+    if !field.next()?.trim_ascii().eq_ignore_ascii_case(b"bytes") {
         return None;
     }
-    let (first, last) = set.trim_ascii().split_once('-')?;
-    let number = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse::<u64>().ok()).flatten();
+    let mut bounds = field.next()?.trim_ascii().splitn(2, |&b| b == b'-');
+    let (first, last) = (bounds.next()?, bounds.next()?);
+    // Each bound is decimal digits only; a comma (another range) fails here too.
+    fn number(digits: &[u8]) -> Option<u64> {
+        if digits.is_empty() {
+            return None;
+        }
+        digits.iter().try_fold(0u64, |n, &b| {
+            let digit = b.wrapping_sub(b'0');
+            if digit > 9 { None } else { n.checked_mul(10)?.checked_add(u64::from(digit)) }
+        })
+    }
     let len64 = len as u64;
     let (start, end) = if first.is_empty() {
         // The last `n` bytes; none at all cannot be sent, and of an empty body they are the whole
@@ -1377,7 +1387,7 @@ fn byte_range(value: &[u8], len: usize) -> Option<Result<std::ops::Range<usize>,
     } else {
         let start = number(first)?;
         let end = match last {
-            "" => len64,
+            [] => len64,
             last => number(last).filter(|&last| last >= start)?.saturating_add(1).min(len64),
         };
         if start >= len64 {
@@ -1948,6 +1958,9 @@ mod tests {
         assert_eq!(at("bytes=100-"), Some(Err(())));
         assert_eq!(at("bytes=-0"), Some(Err(())));
         assert_eq!(byte_range(b"bytes=-1", 0), None, "of an empty body, the last bytes are all of it");
+        assert_eq!(at("bytes=00090-18446744073709551615"), Some(Ok(90..100)));
+        assert_eq!(at("bytes=100-18446744073709551616"), None, "invalid end before unsatisfiable start");
+        assert_eq!(byte_range(b"bytes=100-\xff", 100), None);
         for ignored in ["bytes=9-0", "bytes=0-1,5-6", "items=0-1", "bytes=+1-2", "bytes=a-", "bytes", "bytes=-"] {
             assert_eq!(at(ignored), None, "{ignored}");
         }
