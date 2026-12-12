@@ -328,9 +328,9 @@ shorter, not how much each change saved. So:
    [design Choice 76](design.md#choice-counted-or-measured)'s budget and no other case over
    it, with the binary's size and the build's time recorded beside it, and a cycle reading
    before any claim of speed. The planned JSON read was the first such shape: 11,763
-   instructions in place of 17,119 and 9 allocations in place of 14 (measured, in
-   [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request on
-   its `core` workload
+   instructions in place of 17,119 and 9 allocations in place of 14 (measured on a `Host`-only
+   GET in [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request
+   on its `core` workload
    ([#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049)).
    By the table the `unstaged` lane does not qualify, and stays as it is.
 3. A stack with middleware, error pages or a document stays one boxed stage future: its steps
@@ -428,13 +428,13 @@ Smallest first, each pull request reviewable and readable alone.
    1. Built in [#3134 Plan fixed text API reads at startup](https://github.com/corten-run/corten/pull/3134):
       the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The
       security and cache lines are written from the scope's encoded block to the wire, as the
-      planned JSON read does, for a request with `Host` alone.
+      planned JSON read does, for a request whose fields the plan admits, which that Choice lists.
       [#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)
-      admits a second shape for planned text and JSON reads, with `compress`: exactly `Host`
-      and one `Accept-Encoding` field. That shape negotiates per request and sends any coding
-      beside the compiled fields, using the ordinary buffered size threshold and encoder.
-      This is not the "compiled API header maps" variant measured at 14 instructions more on
-      `GET` and 48 more at depth 16
+      extends that list, with `compress`, to any `Accept-Encoding`: the stages negotiate the
+      offer once and the planned writer sends the winning coding beside the compiled fields,
+      using the ordinary buffered size threshold and encoder.
+      This is not the "compiled API header maps" variant measured at
+      14 instructions more on `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
       that one cloned a compiled `HeaderMap` for every answer and then grew it to insert
       `Vary`; this one makes no map on the planned path and leaves every other request on

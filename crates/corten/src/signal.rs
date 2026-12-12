@@ -107,7 +107,7 @@ pub struct Signal(Arc<Inner>);
 
 impl Default for Signal {
     /// A signal of its own, which never aborts. Made where a staged route's extractors and handler
-    /// run, it is tied to the request's signal ([`taken`]): a request or parts the handler gives it
+    /// run, it is tied to the request's signal: a request or parts the handler gives it
     /// and moves to a task still mark the answer through a caller read made there (#3106).
     #[inline]
     fn default() -> Self {
@@ -127,20 +127,24 @@ const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
 const LOCALE_INDEX: u16 = 0x7fff;
 
-/// A CONNECT signal has private state, but only process drain can abort it.
+/// A handed-off connection has private signal state, but only process drain can abort it.
 const PROCESS_DRAIN: u8 = 5;
 
-static TUNNEL_REASON: AtomicU8 = AtomicU8::new(0);
-static TUNNEL_WAKE: Notify = Notify::const_new();
+static DRAIN_REASON: AtomicU8 = AtomicU8::new(0);
+static DRAIN_WAKE: Notify = Notify::const_new();
 
-pub(crate) fn drain_tunnels() {
-    TUNNEL_REASON.store(Abort::Shutdown as u8 + 1, Ordering::Release);
-    TUNNEL_WAKE.notify_waiters();
+pub(crate) fn drain() {
+    DRAIN_REASON.store(Abort::Shutdown as u8 + 1, Ordering::Release);
+    DRAIN_WAKE.notify_waiters();
+}
+
+pub(crate) fn draining() -> impl std::future::Future<Output = Abort> {
+    Signal::wait(&DRAIN_REASON, &DRAIN_WAKE)
 }
 
 #[derive(Default)]
 struct Inner {
-    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] selects the tunnel notifier.
+    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] selects the process notifier.
     reason: AtomicU8,
     notify: Notify,
     /// Something read who is asking ([`crate::Caller`]), so the answer is theirs alone.
@@ -492,7 +496,7 @@ impl Signal {
         (signal.clone(), Shutdown(signal))
     }
 
-    pub(crate) fn tunnel() -> Self {
+    pub(crate) fn handoff() -> Self {
         Self(Arc::new(Inner { reason: AtomicU8::new(PROCESS_DRAIN), ..Inner::default() }))
     }
 
@@ -594,7 +598,7 @@ impl Signal {
     fn abort_code(&self) -> u8 {
         let code = self.0.reason.load(Ordering::Acquire);
         if code == PROCESS_DRAIN {
-            TUNNEL_REASON.load(Ordering::Acquire)
+            DRAIN_REASON.load(Ordering::Acquire)
         } else {
             code
         }
@@ -613,10 +617,14 @@ impl Signal {
     /// Resolves when the signal aborts (at once if it has), with the reason.
     pub async fn aborted(&self) -> Abort {
         let (reason, wake) = if self.0.reason.load(Ordering::Relaxed) == PROCESS_DRAIN {
-            (&TUNNEL_REASON, &TUNNEL_WAKE)
+            (&DRAIN_REASON, &DRAIN_WAKE)
         } else {
             (&self.0.reason, &self.0.notify)
         };
+        Self::wait(reason, wake).await
+    }
+
+    async fn wait(reason: &AtomicU8, wake: &Notify) -> Abort {
         let mut notified = pin!(wake.notified());
         // Registered before the check, so an abort between the two still wakes this future.
         notified.as_mut().enable();

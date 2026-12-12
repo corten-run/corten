@@ -720,8 +720,10 @@ impl Server {
     /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
     /// and sockets.
     ///
-    /// A custom `stop` future does not trigger [`crate::draining`]; [`crate::shutdown_signal`]
-    /// does. Separately spawned work is not cancelled or waited for by `Server`; give it its own
+    /// A custom `stop` future stops this server without starting process-wide drain.
+    /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
+    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`].
+    /// Separately spawned work is not cancelled or waited for by `Server`; give it its own
     /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
     /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
     ///
@@ -3664,9 +3666,22 @@ impl ReadOutput {
     #[inline(never)]
     fn prepare(req: &mut Request, fields: ReadFields) -> Self {
         let mut output = Self(Response::new(fields));
-        std::mem::swap(req.headers_mut(), output.0.headers_mut());
-        output.0.headers_mut().clear();
+        // The connection decodes its next request in this map. Keep no more room than a staged
+        // answer's own map starts with: a larger decoded map goes with the request.
+        let headers = output.0.headers_mut();
+        std::mem::swap(req.headers_mut(), headers);
+        if headers.capacity() > crate::response::APP_HEADERS {
+            Self::shed(headers);
+        } else {
+            headers.clear();
+        }
         output
+    }
+
+    /// Free a decoded map with more room than a staged answer's.
+    #[cold]
+    fn shed(headers: &mut http::HeaderMap) {
+        *headers = http::HeaderMap::new();
     }
 
     pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
@@ -3727,10 +3742,11 @@ impl ReadFields {
     }
 }
 
+/// The coding a planned read answers with: the winner of the stages' one negotiation.
 #[cfg(feature = "compress")]
-type ReadOffer = Option<crate::compress::Coding>;
+pub(crate) type ReadOffer = Option<crate::compress::Coding>;
 #[cfg(not(feature = "compress"))]
-type ReadOffer = ();
+pub(crate) type ReadOffer = ();
 
 /// The read plans offered to the methods in one scope, used only at startup.
 #[derive(Clone)]
@@ -3784,7 +3800,7 @@ impl PlannedRead {
         let (fields, varies) = ReadFields::new(&scope.lines, content_type)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
-            Box::new(move |res, _offer| {
+            Box::new(move |res, _offer: ReadOffer| {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
@@ -3808,21 +3824,107 @@ impl PlannedRead {
         }))
     }
 
+    #[inline(always)]
     pub(crate) fn accepts(&self, req: &Request) -> bool {
-        // HeaderMap counts values, not names: Host, optionally with one Accept-Encoding line,
-        // excludes credentials, framing, upgrades and duplicated fields without scanning a list.
         let headers = req.headers();
-        matches!(*req.method(), http::Method::GET | http::Method::HEAD)
+        // The field scan comes first: a declined field is the common refusal.
+        (headers.len() == 1 || Self::accepts_fields(headers))
+            && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
-            && (headers.len() == 1
-                || cfg!(feature = "compress") && headers.len() == 2 && headers.contains_key(header::ACCEPT_ENCODING))
+            // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
+    }
+
+    /// Inlined into the planned method, as is `accepts_other`: a call of its own saved more
+    /// registers than a declined read's scan of a few names costs.
+    #[inline(always)]
+    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+        // An API does not negotiate a page mode or locale, revalidate a page, or apply
+        // the write's Fetch Metadata check here. Only ClientIp reads X-Forwarded-For,
+        // and a URL-only handler cannot take it. The native parser handles persistence
+        // and framing before dispatch; the planned writer honors its close decision.
+        // HeaderName classifies standard names already and lowercases the rest.
+        // Every name first, so a name outside the list declines before any value is looked up;
+        // then the values of the names whose values matter, every line of a repeated name.
+        // With compression the stages have already negotiated the offer and the writer applies
+        // its winner, so any offer is admitted unread. Without it, only identity is.
+        const ENCODING: u8 = if cfg!(feature = "compress") { 0 } else { 1 };
+        const ACCEPT: u8 = 2;
+        const CONNECTION: u8 = 4;
+        let mut valued = 0;
+        for name in headers.keys() {
+            match *name {
+                header::HOST
+                | header::USER_AGENT
+                | header::ACCEPT_LANGUAGE
+                | header::CACHE_CONTROL
+                | header::PRAGMA
+                | header::REFERER => {}
+                header::ACCEPT_ENCODING => valued |= ENCODING,
+                header::ACCEPT => valued |= ACCEPT,
+                header::CONNECTION => valued |= CONNECTION,
+                // The usual refusals, by the standard name's tag without spelling the name.
+                header::COOKIE
+                | header::AUTHORIZATION
+                | header::ORIGIN
+                | header::IF_NONE_MATCH
+                | header::IF_MODIFIED_SINCE
+                | header::RANGE => return false,
+                _ if Self::accepts_other(name) => {}
+                _ => return false,
+            }
+        }
+        valued == 0 || Self::accepts_valued(headers, valued & ENCODING != 0, valued & ACCEPT != 0, valued & CONNECTION != 0)
+    }
+
+    #[inline(never)]
+    fn accepts_valued(headers: &http::HeaderMap, encoding: bool, accept: bool, connection: bool) -> bool {
+        (!encoding || Self::accepts_values(headers, &header::ACCEPT_ENCODING))
+            && (!accept || Self::accepts_values(headers, &header::ACCEPT))
+            && (!connection || Self::accepts_values(headers, &header::CONNECTION))
+    }
+
+    #[inline(never)]
+    fn accepts_values(headers: &http::HeaderMap, name: &http::HeaderName) -> bool {
+        let lines = headers.get_all(name);
+        match *name {
+            header::ACCEPT_ENCODING => {
+                lines.iter().all(|value| value == "identity" || value.as_bytes().eq_ignore_ascii_case(b"identity"))
+            }
+            header::ACCEPT => {
+                lines.iter().all(|value| value == "*/*" || value.as_bytes().eq_ignore_ascii_case(b"application/json"))
+            }
+            // A lone close token, not a list spread over more than one line.
+            _ => lines.iter().all(|value| {
+                let value = value.as_bytes();
+                value == b"keep-alive"
+                    || value.eq_ignore_ascii_case(b"keep-alive")
+                    || (value.eq_ignore_ascii_case(b"close") && lines.iter().nth(1).is_none())
+            }),
+        }
+    }
+
+    #[inline(always)]
+    fn accepts_other(name: &http::HeaderName) -> bool {
+        matches!(
+            name.as_str().as_bytes(),
+            b"priority"
+                | b"sec-fetch-dest"
+                | b"sec-fetch-mode"
+                | b"sec-fetch-site"
+                | b"sec-fetch-user"
+                | b"sec-ch-ua"
+                | b"sec-ch-ua-mobile"
+                | b"sec-ch-ua-platform"
+                | b"x-forwarded-for"
+        )
     }
 
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Request,
+        offer: ReadOffer,
         handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
@@ -3831,12 +3933,8 @@ impl PlannedRead {
         }
         // No reader gets a signal and the answer cannot stream; nobody can observe one.
         // The same deadline still polls the handler, which is dropped on cancellation.
-        // A URL-only reader needs none of the admitted fields. Give their storage back to the
-        // connection in the reply instead of allocating and later clearing another map.
-        #[cfg(feature = "compress")]
-        let offer = if req.headers().len() == 1 { None } else { crate::compress::negotiate(req.headers()).now() };
-        #[cfg(not(feature = "compress"))]
-        let offer = ();
+        // A URL-only reader needs none of the admitted fields. Give their storage, up to a staged
+        // answer's room, back to the connection in the reply instead of allocating another map.
         let output = ReadOutput::prepare(&mut req, self.fields.clone());
         let target = page::RequestTarget::of(&req);
         let mut held = Some(req);
@@ -3904,14 +4002,79 @@ const _: fn() = || {
     <Inbound<'_> as UniqueIfMoveOnly<_>>::check();
 };
 
+/// The coding offer a stage future holds, by its stages' kind. The planned stages read a
+/// multi-field request's offer once, before the plan: an admitted read is answered with its
+/// winning coding, and a declined one hands the same reading to the stage future. The ordinary
+/// stages hold nothing, so their future keeps its size, and negotiate inside it.
+struct Offer<const PLANNED: bool>;
+
+trait Offered {
+    type Held: Copy + Send + 'static;
+    /// The offer, read before the plan.
+    fn read(req: &Request) -> Self::Held;
+    /// The coding the planned writer applies, decided only once the plan admits the read.
+    fn planned(held: Self::Held) -> ReadOffer;
+    /// The offer the ordinary stages answer with.
+    #[cfg(feature = "compress")]
+    fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
+}
+
+impl Offered for Offer<false> {
+    type Held = ();
+    #[inline(always)]
+    fn read(_: &Request) {}
+    #[inline(always)]
+    fn planned((): ()) -> ReadOffer {
+        ReadOffer::default()
+    }
+    #[cfg(feature = "compress")]
+    #[inline(always)]
+    fn coding((): (), req: &Request) -> crate::compress::Accepts {
+        crate::compress::negotiate(req.headers())
+    }
+}
+
+#[cfg(feature = "compress")]
+impl Offered for Offer<true> {
+    type Held = Option<crate::compress::Accepts>;
+    #[inline(always)]
+    fn read(req: &Request) -> Self::Held {
+        (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
+    }
+    #[inline(always)]
+    fn planned(held: Self::Held) -> ReadOffer {
+        held.and_then(crate::compress::Accepts::now)
+    }
+    #[inline(always)]
+    fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
+        held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+    }
+}
+
+/// Without compression there is no offer to read.
+#[cfg(not(feature = "compress"))]
+impl Offered for Offer<true> {
+    type Held = ();
+    #[inline(always)]
+    fn read(_: &Request) {}
+    #[inline(always)]
+    fn planned((): ()) -> ReadOffer {}
+}
+
 /// The stages around each staged route, as the router runs them: one boxed future per request,
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
-impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
+impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED>
+where
+    Offer<PLANNED>: Offered,
+{
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        // Another field may offer a coding. Negotiate it once: an admitted read is answered with
+        // the winning coding, and the ordinary stages reuse the offer.
+        let offered = <Offer<PLANNED> as Offered>::read(&req);
         let route = if PLANNED {
             match route.planned(&req) {
-                Ok(answer) => return answer(req),
+                Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
                 // Use this same stage Arc on a declined read, not a second Arc around it.
                 Err(ordinary) => ordinary.unwrap_or(route),
             }
@@ -3919,12 +4082,13 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
             route
         };
         let route = route.clone();
-        // Capture the slot directly instead of moving a captured request into it.
+        // Capture the slot directly instead of moving a captured request into it. The future is
+        // built here, not in a helper: passing the request to one copied it once more.
         let mut held = Some(req);
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
-            let coding = crate::compress::negotiate(pending.get().headers());
+            let coding = <Offer<PLANNED> as Offered>::coding(offered, pending.get());
             #[cfg(feature = "compress")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]
@@ -4484,7 +4648,7 @@ mod tests {
         let mut req = request();
         let output = ReadOutput::prepare(&mut req, plan.fields.clone());
         let handler_size = size_of_val(&read(req, output));
-        let stage_size = size_of_val(&plan.run(request(), read));
+        let stage_size = size_of_val(&plan.run(request(), Default::default(), read));
         let plan_size = size_of::<PlannedRead>();
         let compiled_size = size_of::<CompiledRead>();
         let fields_size = size_of::<ReadFields>();

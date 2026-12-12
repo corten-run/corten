@@ -83,8 +83,10 @@ HTTP/1 limits, backpressure and runtime-thread settings, but selects ASGI, with
 WebSocket handling disabled and one Granian blocking thread rather than the
 WSGI-only pool of three. Django's sync middleware, rendering and ORM may still
 use Python threads; record actual thread/process counts on the pinned image.
-Default Gunicorn, matched Granian WSGI and the live Uvicorn entry point keep
-their existing commands, settings and routes.
+New default Mixed builds use the `defaults-asgi` stage and the same async
+routes, without opting into the matched settings or server limits.
+The ordinary Gunicorn image, matched Granian WSGI and live Uvicorn entry points
+keep their existing commands, settings and routes.
 
 Only the marketplace page/form and marketplace record JSON callbacks differ in
 this URL configuration. An async view awaits one HTTPX read for API mode (none

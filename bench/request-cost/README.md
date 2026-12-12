@@ -16,8 +16,9 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
 
-Nothing here is part of the workspace or of `corten`. The scripts are Node, standard library
-only, and a POSIX shell.
+Nothing here is part of the workspace or of `corten`. The scripts use Node's standard library
+and a POSIX shell. The report-only native syscall diagnostic runs only on Linux and also
+requires Python 3 and strace.
 
 ## Which tool for which number
 
@@ -101,6 +102,13 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
+| `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
+| `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
+| `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
+| `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
+| `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
+| `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
+| `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed Brotli, `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
@@ -226,6 +234,13 @@ existing cases. It counts `Json<i64>` serialization and both the buffered and si
 constructors. Each adds one answer capture, three depth-one instruction windows and one allocation
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
+
+The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
+route and never takes the plan. Each of the nine heads adds a capture, a depth-one instruction
+reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
+compression-offer rows are staged controls: the one-byte JSON body is below the compression
+threshold. The offer still reaches negotiation, but none of these rows measures encoding a
+compressed body.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
@@ -824,10 +839,39 @@ deadline does not use `timeout`. That is at most 60 seconds of window deadlines 
 in a separate four-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 
-The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
-not all native kernel entries in each counted window. Do not turn an absent trace into
-zero calls. A by-name syscall count, the multi-worker lock comparison, and any new
-decision rule remain separate work.
+**Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`
+on Linux with Python 3, strace and the normal probe libraries. A separate job after the verdict takes
+one native trace per distinct build for kept depth-one `get`, `post` and `get-10-own`
+(HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
+connection without tracing the whole case matrix. It neither changes nor reads the gated
+counts or their retries. Identical binaries with matching capabilities give one observation;
+when both binaries are observed the masked answers for the case must match.
+
+The driver checks each reply on one socket. The two cuts are completed writes to the
+accepted descriptor at exactly the cumulative response bytes the client read after 240
+and 1,240 replies. For each syscall name the report subtracts the first cumulative count
+from the second and shows both the integer difference and that difference divided by 1,000.
+These are **returns** in that window, including failed calls; a call blocked across a cut
+belongs to the window in which it returns. The trace follows the native probe and its threads
+and descendants, including the clock thread, not the Node client or the tracer. It includes
+work those threads did while serving, not kernel-internal operations or vDSO calls. It
+does not measure elapsed time or untraced scheduling. The existing Valgrind guest socket
+witnesses answer a different question and cannot supply this count.
+
+Only the accepting thread supplies the byte cuts and socket close. A child forked by
+that thread before accept has a separate descriptor table: its calls count but its
+writes and closes cannot mark the socket. An ambiguous same-descriptor write or close
+refuses the trace. Every thread or process observed besides the probe itself must have
+its ID returned by a successful fork, vfork, clone or clone3. The probe and every returned
+child ID need a clean exit, even if the child ran before the parent resumed.
+
+The report requires one accepted socket, both exact byte cuts and a complete trace.
+A Linux child subreaper waits for both probe and tracer to exit successfully. On timeout
+it kills their process group and reaps the children before the next case starts.
+A zero is an observed difference, never a substitute for a missing name or trace.
+Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
+window give no figure. The gated verdict does not wait for this table or use it to decide.
+The multi-worker lock comparison and any new decision rule remain separate work.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so
@@ -1404,7 +1448,8 @@ and not of the other page size or of four bytes a connection over as few as 4,09
 
 `node --test bench/request-cost/*.test.mjs`, which `npm run check` runs file by file. No test
 runs the probe, valgrind or cargo: [`stand-in.mjs`](stand-in.mjs) and scripts on `PATH` stand in
-for them.
+for them. On Linux with strace and Python 3, a stand-in probe under a real tracer also
+checks that cancellation works while the tracer is stopped.
 
 | File | What it holds |
 | --- | --- |

@@ -43,7 +43,7 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
-type ReadWriter = dyn Fn(Request) -> Answering + Sync;
+type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
@@ -56,6 +56,7 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Select the compiled writer, or name the original handler for the ordinary stages.
+    /// The writer takes the coding the stages already negotiated.
     fn planned(&self, _: &Request) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
@@ -120,10 +121,10 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Some(Arc::new(ReadMethod {
             plan: plan.clone(),
             ordinary: self,
-            planned: move |req| {
+            planned: move |req, offer| {
                 let bound = bound.clone();
                 Box::pin(async move {
-                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                    bound.1.run(req, offer, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
                 }) as Answering
             },
         }))
@@ -254,6 +255,11 @@ impl<const TELL: bool> Endpoint for Keeping<TELL> {
                 route.found();
             }
             return Box::pin(std::future::ready(kept));
+        }
+        // The handler and layout can answer HEAD differently. A miss neither admits that
+        // answer for a GET nor leaves a full-store mark or a body-route miss.
+        if *req.method() == Method::HEAD {
+            return self.inner.call(req);
         }
         // In a full store a URL not asked for before is the handler's as any other request.
         let Some(missed) = asked.missed(&req, self.unkept.clone()) else { return self.inner.call(req) };
@@ -1001,7 +1007,7 @@ struct ReadMethod<F> {
     ordinary: Route,
 }
 
-impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
     fn call(&self, req: Request) -> Answering {
         self.ordinary.call(req)
     }
@@ -1175,7 +1181,12 @@ impl Dispatch {
         let routed = match self.paths.at(path) {
             Ok(found) => {
                 let entry = &self.routes[*found.value];
-                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params);
+                let head = match *req.method() {
+                    Method::HEAD if entry.slots[HEAD].is_some() => HeadRoute::Explicit,
+                    Method::HEAD => HeadRoute::OfGet,
+                    _ => HeadRoute::NotHead,
+                };
+                let matched = MatchedPath::new(&entry.path, req.uri(), &found.params, head);
                 // A segment without the text the route writes after its parameter is not the
                 // route's, whatever the method; no other route answers it either.
                 let route = match entry.written {
@@ -1455,10 +1466,17 @@ pub struct MatchedPath {
     path: PathAndQuery,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadRoute {
+    NotHead,
+    Explicit,
+    OfGet,
+}
+
 #[derive(Clone, Debug)]
 enum Ranges {
-    Few(u8, [(u32, u32); 4]),
-    Many(Box<[(u32, u32)]>),
+    Few(u8, HeadRoute, [(u32, u32); 4]),
+    Many(HeadRoute, Box<[(u32, u32)]>),
 }
 
 impl MatchedPath {
@@ -1472,6 +1490,13 @@ impl MatchedPath {
         &self.path
     }
 
+    /// Use the dispatch decision as well as the method after middleware. An explicit HEAD
+    /// or a rewritten HEAD must not read or replace the GET handler's answer.
+    pub(crate) fn keeps_method(&self, head: bool) -> bool {
+        let (Ranges::Few(_, dispatched, _) | Ranges::Many(dispatched, _)) = &self.params;
+        *dispatched == if head { HeadRoute::OfGet } else { HeadRoute::NotHead }
+    }
+
     /// Borrow two matched parameters only when neither needs percent decoding.
     #[inline]
     pub(crate) fn unescaped_pair(&self) -> Option<(&str, &str)> {
@@ -1482,7 +1507,7 @@ impl MatchedPath {
     }
 
     #[inline]
-    fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>) -> Self {
+    fn new(route: &Arc<str>, uri: &Uri, params: &matchit::Params<'_, '_>, head: HeadRoute) -> Self {
         let path = uri.path();
         let base = path.as_ptr() as usize;
         let at = |value: &str| {
@@ -1494,9 +1519,9 @@ impl MatchedPath {
             for (slot, (_, value)) in few.iter_mut().zip(params.iter()) {
                 *slot = at(value);
             }
-            Ranges::Few(params.len() as u8, few)
+            Ranges::Few(params.len() as u8, head, few)
         } else {
-            Ranges::Many(params.iter().map(|(_, value)| at(value)).collect())
+            Ranges::Many(head, params.iter().map(|(_, value)| at(value)).collect())
         };
         // A URI with no path (`*`, an authority) matches no route, so it never has parameters.
         let path = uri.path_and_query().cloned().unwrap_or_else(|| PathAndQuery::from_static("/"));
@@ -1505,8 +1530,8 @@ impl MatchedPath {
 
     fn ranges(&self) -> &[(u32, u32)] {
         match &self.params {
-            Ranges::Few(len, few) => &few[..*len as usize],
-            Ranges::Many(many) => many,
+            Ranges::Few(len, _, few) => &few[..*len as usize],
+            Ranges::Many(_, many) => many,
         }
     }
 

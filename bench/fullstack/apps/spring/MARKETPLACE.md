@@ -236,12 +236,14 @@ deadline. The required 500 ms caller-cancellation observation still fails.
 
 `Dockerfile.mixed` builds a separate WebFlux/Netty application for the localized
 marketplace routes, record JSON and alert forms/readback. The upstream exchange and
-body read belong to the request subscription. The dedicated Mixed recipe selects it
-with `--build --profile matched --spring-deployment spring-webflux` and keeps
-Django on ASGI. The build, source audit and saved execution distinguish this
+body read belong to the request subscription. The ten-second whole-read deadline
+returns 504 and cancels the exchange. Fresh default Mixed builds select this
+image; the dedicated matched recipe still selects it with
+`--build --profile matched --spring-deployment spring-webflux`.
+The build, source audit and saved execution distinguish this
 image from MVC/Tomcat. Other recipes still use `Dockerfile` and MVC/Tomcat.
-The Mixed image has its own `HOSTS` allowlist, strict response headers,
-private dynamic responses, native gzip compression, and `/health/live`.
+Both profiles serve private dynamic responses and `/health/live`. Only the
+matched profile enables the `HOSTS` allowlist, production header filter and gzip compression.
 
 From this directory, build the candidate with `docker build -f Dockerfile.mixed .`.
 Run `node --test mixed-http.test.mjs` with `SPRING_MIXED_IMAGE` set to its full
