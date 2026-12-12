@@ -88,8 +88,11 @@ spelling but accept it in another. For example, both accept `3e-18` but block
 If the browser would step differently from the parsed number's shortest spelling,
 the widget repairs that step. Otherwise the input's arrow keys keep their native
 spelling and events, including from an empty field. A key the page has already
-cancelled does nothing. On a grid too wide for the widget to navigate, Home and
-End still move the caret. No spelling is rewritten on submission.
+cancelled does nothing. Whole operands can share trailing zeroes: on `0 .. 1e21`
+by `1e21` the browser can step even without script. On a navigable grid, Home
+and End select an endpoint even when already there, rather than moving the caret.
+On a grid too wide for the widget to navigate, they still move the caret.
+No spelling is rewritten on submission.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the

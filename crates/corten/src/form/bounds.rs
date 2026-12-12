@@ -608,7 +608,11 @@ fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
     let (Some(min), Some(max), Some(step)) = (Decimal::of(min), Decimal::of(max), Decimal::of(step)) else {
         return false;
     };
-    let e = min.exponent.min(step.exponent).min(0);
+    // Whole operands can share trailing zeroes: 0..1e21 by 1e21 has
+    // coefficients 0, 1 and 1. Zero itself imposes no precision, but the
+    // server reconstructs a zero-origin point in units (15 + 23 digits fit i128).
+    let e = if min.digits == 0 { step.exponent.min(23) } else { min.exponent.min(step.exponent) };
+    let e = if max.digits == 0 { e } else { e.min(max.exponent.max(0)) };
     if e < -(NATIVE_DECIMAL_PLACES as i32) || max.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
         return false;
     }

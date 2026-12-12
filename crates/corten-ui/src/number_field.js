@@ -97,7 +97,8 @@ export function key(event, inputs) {
   else return;
   const arrow = Math.abs(by) === 1;
   // Native arrows on step=any ignore the logical grid, even at its limit.
-  if (step(input, by, wide, arrow) || (arrow && fine)) event.preventDefault();
+  const moved = step(input, by, wide, arrow);
+  if (arrow ? fine || moved : moved !== undefined) event.preventDefault();
 }
 
 /** @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase */
@@ -119,7 +120,8 @@ export function sync(decrease, inputs, increase) {
   increase.disabled = off || (!!input.max && value >= Number(fine ? point(fine.last, fine) : input.max));
 }
 
-/** One or ten steps; signed infinity selects the corresponding endpoint.
+/** One or ten steps; signed infinity selects an endpoint. False at a limit,
+ * undefined without a selectable target (so Home and End can move the caret).
  * @param {HTMLInputElement} input @param {number} by @param {boolean} wide @param {boolean} [arrow] */
 function step(input, by, wide, arrow = false) {
   if (input.disabled || input.readOnly) return false;
@@ -127,7 +129,7 @@ function step(input, by, wide, arrow = false) {
   const fine = input.step === "any";
   const grid = (wide || fine || by === Infinity) && decimalGrid(input, fine);
   if (grid) {
-    if (fine && input.validity.badInput) return false;
+    if (fine && input.validity.badInput) return;
     const { lo, last, stride, places } = grid;
     let target;
     if (!Number.isFinite(by)) target = by > 0 ? last : lo;
@@ -158,7 +160,7 @@ function step(input, by, wide, arrow = false) {
     if (p && ((!p.fraction && target === p.floor) || (Number.isFinite(by) && (by > 0 ? target <= p.floor : target > p.floor)))) return false;
     return select(input, before, point(target, grid));
   }
-  if (fine || by === Infinity) return false;
+  if (fine || by === Infinity) return;
   if (by === -Infinity) input.value = input.min;
   else {
     // Compare on a detached input. A different spelling alone is not a reason

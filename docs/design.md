@@ -8045,7 +8045,10 @@ rules something out.
     implementations used by [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
     and [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/Decimal.h),
     and keeps the grid points distinct and round-trippable in binary64. The fixed
-    scale must also fit within 18 fractional places. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
+    scale must also fit within 18 fractional places. Whole operands can share a
+    positive scale: on `0 .. 1e21` by `1e21` the grid coefficients are 0 and 1.
+    At a zero origin use at most 23 shared trailing zeroes so the typed check can
+    still reconstruct the point in units in signed `i128`. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
     uses decimal arithmetic too. This guarantees room for exact grid points, not identical
     validation of arbitrary drafts: native step checks can allow a remainder the typed
     server check refuses, or block an equivalent spelling of a permitted point. From
