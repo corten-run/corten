@@ -137,11 +137,11 @@ export async function integerSteps(browser) {
         page.getByRole("button", { name: "Submit" }).click(),
       ]);
       check("the typed handler accepts the exact step endpoints " + (script ? "with script" : "without script"),
-        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3");
+        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3 0");
       if (!script) {
         const refused = await page.request.post(base + "/integer-steps", {
           headers: { origin: base },
-          form: { copies: "100000000", serial: last, volume: "0.75", near: "0.3000000001" },
+          form: { copies: "100000000", serial: last, volume: "0.75", near: "0.3000000001", fine: "0" },
         });
         check("the typed handler refuses the cap that only looks aligned to the browser", refused.status() === 422);
       }
@@ -198,6 +198,78 @@ export async function integerSteps(browser) {
           if (action === "PageUp") await serial.press(action);
           else await page.getByRole("button", { name: action }).click();
           check(action + " from blank on the grid starting at " + min, await serial.inputValue() === expected, await serial.inputValue());
+        }
+      }
+    } finally { await page.close(); }
+  }
+}
+
+/** @param {import("playwright").Browser} browser */
+export async function fineSteps(browser) {
+  const url = base + "/integer-steps";
+  const last = "0.0000000009999999994";
+  for (const script of [true, false]) {
+    const page = await browser.newPage({ javaScriptEnabled: script });
+    try {
+      const fine = page.getByLabel("Fine-grid value", { exact: true });
+      const submit = async (name, status, shown = "") => {
+        const value = await fine.inputValue();
+        const valid = await fine.evaluate(i => i.form.checkValidity());
+        check(name + " reaches native submission", valid, value);
+        if (!valid) return;
+        const [answer] = await Promise.all([
+          page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+          page.getByRole("button", { name: "Submit" }).click(),
+        ]);
+        const posted = new URLSearchParams(answer.request().postData() ?? "").get("fine");
+        check(name + " reaches typed Bounds",
+          posted === value && answer.status() === status &&
+          (status !== 200 || await answer.text() === "0 18014398509481990 0.25 0 " + shown),
+          `${posted}, HTTP ${answer.status()}`);
+      };
+      if (script) {
+        for (const key of ["End", "PageUp"]) {
+          await page.goto(url);
+          const result = await fine.evaluate(async (input, key) => {
+            input.value = "0.0000000009999999936";
+            const events = [];
+            for (const type of ["input", "change"]) input.addEventListener(type, () => events.push(type));
+            const press = () => input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+            press();
+            const value = input.value;
+            press();
+            const repeated = input.value;
+            input.value = "9.999999994e-10";
+            press();
+            const alternate = input.value;
+            input.value = repeated;
+            return { value, repeated, alternate, events };
+          }, key);
+          check(key + " selects the last fine step once and preserves equivalent text",
+            Number(result.value) === Number(last) && result.repeated === result.value &&
+            result.alternate === "9.999999994e-10" && result.events.join() === "input,change",
+            JSON.stringify(result));
+          await submit(key, 200, last);
+        }
+        await page.goto(url);
+        await fine.press("PageUp");
+        await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029");
+        await page.goto(url);
+        await fine.fill("0.0000000009999999995");
+        await fine.press("PageUp");
+        check("Page Up does not move an unsent above-grid draft backwards",
+          await fine.inputValue() === "0.0000000009999999995");
+      } else {
+        for (const [value, status, shown] of [
+          [last, 200, last],
+          ["9.999999994e-10", 200, last],
+          ["0.0000000000000000029", 200, "0.0000000000000000029"],
+          ["0.0000000009999999995", 422, ""],
+          ["0.000000001", 422, ""],
+        ]) {
+          await page.goto(url);
+          await fine.fill(value);
+          await submit("Without script: " + value, status, shown);
         }
       }
     } finally { await page.close(); }

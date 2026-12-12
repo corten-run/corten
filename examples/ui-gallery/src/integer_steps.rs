@@ -1,4 +1,4 @@
-//! A stepped number form for the browser smoke: ordinary and wide integers, and a decimal.
+//! A stepped number form for the browser smoke: ordinary and wide integers, and decimals.
 use corten::{http::StatusCode, prelude::*};
 use corten_ui::{Number, NumberField};
 
@@ -8,6 +8,7 @@ pub(super) struct Values {
     serial: Entry<i64>,
     volume: Entry<f64>,
     near: Entry<f64>,
+    fine: Entry<f64>,
 }
 
 #[derive(Id)]
@@ -18,11 +19,14 @@ struct SerialId;
 struct VolumeId;
 #[derive(Id)]
 struct NearId;
+#[derive(Id)]
+struct FineId;
 
 const COPIES: Bounds<u32> = Bounds::new(0, 100_000_001).step(100_000_000);
 const SERIAL: Bounds<i64> = Bounds::new(18_014_398_509_481_990, 18_014_398_509_481_995).step(3);
 const VOLUME: Bounds<f64> = Bounds::new(0.25, 0.9).step(0.5);
 const NEAR: Bounds<f64> = Bounds::new(0.0, 0.3000000001).step(0.1);
+const FINE: Bounds<f64> = Bounds::new(0.0, 1e-9).step(2.9e-18);
 
 pub(super) async fn page(req: Req) -> HtmlResult {
     let f = Values::FIELDS;
@@ -46,6 +50,11 @@ pub(super) async fn page(req: Req) -> HtmlResult {
         value: NEAR.min().into(),
         ..Number::new(NearId, f.near, NEAR, "Lower near-cap value", "Raise near-cap value")
     };
+    let fine = Number {
+        required: true,
+        value: 0.0.into(),
+        ..Number::new(FineId, f.fine, FINE, "Lower fine-grid value", "Raise fine-grid value")
+    };
     req.page(html! {
         <!DOCTYPE html>
         <html lang="en">
@@ -64,6 +73,8 @@ pub(super) async fn page(req: Req) -> HtmlResult {
                         <NumberField field={&volume} />
                         <label for={NearId}>"Near-cap value"</label>
                         <NumberField field={&near} />
+                        <label for={FineId}>"Fine-grid value"</label>
+                        <NumberField field={&fine} />
                         <button>"Submit"</button>
                     </form>
                 </main>
@@ -73,8 +84,8 @@ pub(super) async fn page(req: Req) -> HtmlResult {
 }
 
 pub(super) async fn submit(Form(values): Form<Values>) -> Result<String, corten::Error> {
-    match (COPIES.read(&values.copies), SERIAL.read(&values.serial), VOLUME.read(&values.volume), NEAR.read(&values.near)) {
-        (Some(copies), Some(serial), Some(volume), Some(near)) => Ok(format!("{copies} {serial} {volume} {near}")),
+    match (COPIES.read(&values.copies), SERIAL.read(&values.serial), VOLUME.read(&values.volume), NEAR.read(&values.near), FINE.read(&values.fine)) {
+        (Some(copies), Some(serial), Some(volume), Some(near), Some(fine)) => Ok(format!("{copies} {serial} {volume} {near} {fine}")),
         _ => Err(corten::Error::new("Not on the step grid").with_status(StatusCode::UNPROCESSABLE_ENTITY)),
     }
 }
