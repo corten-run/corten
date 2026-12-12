@@ -291,7 +291,47 @@
 //! ));
 //! ```
 //!
-//! Without that root, even a parenthesized call on a single button is refused:
+//! Grouping just the callee also leaves the root on the owner:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     let line = refs();
+//!     html! { <li ref={line}><Actions /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Actions() -> impl Render {
+//!     html! {
+//!         <button on:click={(js::remove)(scope)}></button>
+//!         <button on:x-y={((js::remove)(scope))}></button>
+//!     }
+//! }
+//!
+//! assert_eq!(CartLine {}.to_html(), concat!(
+//!     r#"<li data-scope="cart-line" data-ref="line">"#,
+//!     r#"<button data-on='click:cart_line.remove($c)'></button>"#,
+//!     r#"<button data-on='x-y:cart_line.remove($c)'></button></li>"#,
+//! ));
+//! ```
+//!
+//! Without that root, even a parenthesized callee or call on a single button is refused:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><Callee /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Callee() -> impl Render {
+//!     html! { <button on:click={(js::remove)(scope)}></button> }
+//! }
+//! ```
 //!
 //! ```compile_fail,E0080
 //! use corten::prelude::*;

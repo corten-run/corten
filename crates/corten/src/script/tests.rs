@@ -362,6 +362,126 @@ fn a_parent_passes_a_handler_and_its_refs_resolve_in_its_scope() {
     );
 }
 
+// The click cases pin the original scanner's output. Only the event name changes for
+// the other spellings, even when the scanner can't determine the resulting handler.
+#[test]
+fn a_tool_attribute_does_not_hide_a_helpers_click() {
+    #[component]
+    fn Outer() -> impl Render {
+        #[rustfmt::component]
+        fn button() -> impl Render {
+            html! { <button on:click={shared::run(scope)}></button> }
+        }
+        html! { <section>{button()}</section> }
+    }
+    assert_eq!(Outer {}.to_html(), r#"<section data-scope="outer"><button data-on='click:shared.run($c)'></button></section>"#);
+}
+
+#[test]
+fn a_tool_attribute_does_not_hide_a_helpers_document_handler() {
+    #[component]
+    fn Outer() -> impl Render {
+        #[rustfmt::component]
+        fn button() -> impl Render {
+            html! { <button on:document:keydown={shared::run(scope)}></button> }
+        }
+        html! { <section>{button()}</section> }
+    }
+    assert_eq!(
+        Outer {}.to_html(),
+        r#"<section data-scope="outer"><button data-on='document.keydown:shared.run($c)'></button></section>"#
+    );
+}
+
+#[test]
+fn cfg_attr_counts_toward_the_parent_like_a_click() {
+    #[component]
+    fn Outer() -> impl Render {
+        #[cfg_attr(all(), component)]
+        fn Child() -> impl Render {
+            html! { <div on:click={shared::run(scope)}></div> }
+        }
+        html! { <section><Child /></section> }
+    }
+    #[component]
+    fn Other() -> impl Render {
+        #[cfg_attr(all(), component)]
+        fn Child() -> impl Render {
+            html! { <div on:x-y={shared::run(scope)}></div> }
+        }
+        html! { <section><Child /></section> }
+    }
+    let click = Outer {}.to_html();
+    assert_eq!(
+        click,
+        r#"<section data-scope="outer"><div data-scope="child" data-on='click:shared.run($c)'></div></section>"#
+    );
+    assert_eq!(Other {}.to_html(), click.replace("outer", "other").replace("click:", "x-y:"));
+}
+
+#[test]
+fn nested_components_with_brace_or_bracket_arguments_own_their_handlers() {
+    #[component]
+    fn Outer() -> impl Render {
+        #[corten::view::component{}]
+        fn First() -> impl Render {
+            html! { <div on:document:keydown={shared::run(scope)}></div> }
+        }
+        #[component[]]
+        fn Second() -> impl Render {
+            html! { <div on:x-y={shared::run(scope)}></div> }
+        }
+        html! {
+            <section>
+                <First />
+                <Second />
+            </section>
+        }
+    }
+    assert_eq!(
+        Outer {}.to_html(),
+        concat!(
+            r#"<section><div data-scope="first" data-on='document.keydown:shared.run($c)'></div>"#,
+            r#"<div data-scope="second" data-on='x-y:shared.run($c)'></div></section>"#,
+        )
+    );
+}
+
+#[test]
+fn a_wrapped_chain_returning_a_shared_handler_keeps_the_parts_click_root() {
+    #[component(js = Field)]
+    fn Part() -> impl Render {
+        use crate::script::Bind as _;
+        html! { <input on:click={(js::trim(target).present().then(|| shared::run(scope)))}> }
+    }
+    assert_eq!(Part {}.to_html(), r#"<input data-scope="part" data-on='click:shared.run($c)'>"#);
+}
+
+#[test]
+fn a_wrapped_chain_keeps_the_parts_root_for_a_dashed_handler() {
+    #[component(js = Field)]
+    fn Part() -> impl Render {
+        use crate::script::Bind as _;
+        html! { <input on:x-y={(js::trim(target).present().then(|| shared::run(scope)))}> }
+    }
+    assert_eq!(Part {}.to_html(), r#"<input data-scope="part" data-on='x-y:shared.run($c)'>"#);
+}
+
+#[test]
+fn a_tuple_and_an_unwrapped_chain_keep_the_original_click_behavior() {
+    #[component(js = Field)]
+    fn Tuple() -> impl Render {
+        html! { <input on:click={(js::trim(target), shared::run(scope)).1}> }
+    }
+    #[component(js = Field)]
+    fn Unwrapped() -> impl Render {
+        use crate::script::Bind as _;
+        html! { <input on:click={js::trim(target).present().then(|| shared::run(scope))}> }
+    }
+    assert_eq!(Tuple {}.to_html(), r#"<input data-scope="tuple" data-on='click:shared.run($c)'>"#);
+    assert_eq!(Unwrapped {}.to_html(), r#"<input data-on='click:shared.run($c)'>"#);
+}
+
 /// A child with refs of its own, inside a parent with refs: the parent's handler names its
 /// refs with the parent's scope.
 #[component(js)]
