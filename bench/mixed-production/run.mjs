@@ -218,6 +218,7 @@ export async function run(args) {
           await own(["run", "-d", "--network", network, "--cpus", "1", "--memory", "1g", "-p", "127.0.0.1::8080", "-v", `${folder}:/fixtures:ro`,
             "-e", `MARKETPLACE_SOURCE=${source}`, "-e", "MARKETPLACE_FIXTURE_PATH=/fixtures/marketplace.json", "-e", `API_BASE=http://${upstreamName}:8080`,
             "-e", "PORT=8080", "-e", `HOSTS=${appName},localhost,127.0.0.1`,
+            ...(app === "topcoat" ? ["-e", "MIXED_PRODUCTION=1"] : []),
             ...(options.profile === "matched" ? ["-e", "PROFILE=matched", "-e", `MAX_CONNECTIONS=${maxConnections}`] : ["-e", "PROFILE="]), entry.image.id], appName);
           stage = "app-readiness";
           await ready(appName, "/marketplace/en-US/item_1", sourceEntry.readiness, "app");

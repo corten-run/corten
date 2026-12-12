@@ -20,6 +20,7 @@ import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.m
 import { resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { parseArgs } from "./run.mjs";
+import { nativeDeployment } from "./source-audit.mjs";
 import { mixedQualificationProfile, nativeObservation, validateSaved } from "./verify.mjs";
 import { packTimingEvidence } from "./producer-evidence.mjs";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
@@ -140,8 +141,10 @@ async function setup() {
     const prefix = `bench/fullstack/apps/${app}`, paths = Object.keys(tracked).filter((p) => app === "corten" || p.startsWith(prefix + "/")).sort();
     const context = app === "corten" ? archive : git(["archive", "--format=tar", `${commit}:${prefix}`]); save(`${app}-build-context.tar`, context);
     for (const path of paths) save(`${app}-build-context/${app === "corten" ? path : path.slice(prefix.length + 1)}`, tracked[path]);
+    const deployment = nativeDeployment(options, app);
     const entry = summary.apps[app] = { selected: true, contextArchiveSha256: sha256(context), buildInputs: paths.map((path) => ({ path, sha256: sha256(tracked[path]) })),
-      image: { id: `sha256:${"a".repeat(64)}`, buildCommit: commit, buildDirty: "false", profile: options.profile, contextArchiveSha256: sha256(context) }, sources: {}, cells: [] };
+      image: { id: `sha256:${sha256(app)}`, buildCommit: commit, buildDirty: "false", profile: options.profile, contextArchiveSha256: sha256(context),
+        ...(deployment && { nativeDeployment: deployment.deployment, buildProfile: deployment.buildProfile }) }, sources: {}, cells: [] };
     const parts = [];
     for (const source of ["fixture", "api"]) {
       const result = structuredClone(functional[source].result); result.capture.app = app; parts.push({ source, capture: result.capture });
@@ -239,7 +242,11 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
     const active = new Map(), netId = "f".repeat(64);
     const docker = async (args) => {
       if (args[0] === "inspect") return JSON.stringify([[...active.values()].find((p) => p.Id === args.at(-1))]);
-      if (args[0] === "image" && args[1] === "inspect") return JSON.stringify([{ Id: args.at(-1), Config: { Cmd: ["node"], Entrypoint: null } }]);
+      if (args[0] === "image" && args[1] === "inspect") {
+        const app = inventory.find((app) => s.apps[app].image.id === args.at(-1));
+        const deployment = nativeDeployment(s.options, app);
+        return JSON.stringify([{ Id: args.at(-1), Config: { Cmd: deployment ? deployment.command : ["node"], Entrypoint: deployment?.entrypoint ?? null } }]);
+      }
       if (args[0] === "network" && args[1] === "inspect") return JSON.stringify([{ Id: netId, Name: `${s.runId}-net`, Labels: { "run.corten.mixed-production": s.runId } }]);
       if (args[0] === "network" && args[1] === "rm") return netId;
       if (args[0] === "ps" && args.some((a) => a.startsWith("name="))) return active.get(args.find((a) => a.startsWith("name=")).slice(7, -1))?.Id ?? "";
@@ -253,9 +260,10 @@ test("complete native HTTP failure evidence admits a gated negative attempt, nev
       for (const [index, name] of [base, `${base}-upstream`, `${base}-capture`].entries()) {
         const imageId = index === 0 ? s.apps[app].image.id : index === 1 ? s.tools.nodeImage : s.tools.browserImage;
         const sourceRoot = join(folder, "build-source"), dependencies = join(folder, "execution/dependencies");
+        const deployment = index === 0 && nativeDeployment(s.options, app);
         const value = { Id: ids[index], Name: `/${name}`, Image: imageId, RestartCount: 0,
-          Config: { Cmd: index === 0 ? ["node"] : index === 1 ? ["node", "bench/mixed-production/upstream.mjs"] : ["node", "bench/mixed-production/worker.mjs", `/out/${app}/${source}/settings.json`], Entrypoint: null,
-            Env: [`MARKETPLACE_SOURCE=${source}`, "PROFILE="], Labels: { "run.corten.mixed-production": s.runId, "agent.owner": "codex", "agent.task": s.runId } },
+          Config: { Cmd: index === 0 ? (deployment ? deployment.command : ["node"]) : index === 1 ? ["node", "bench/mixed-production/upstream.mjs"] : ["node", "bench/mixed-production/worker.mjs", `/out/${app}/${source}/settings.json`], Entrypoint: deployment?.entrypoint ?? null,
+            Env: [`MARKETPLACE_SOURCE=${source}`, "PROFILE=", ...(deployment?.settings ? [`DJANGO_SETTINGS_MODULE=${deployment.settings}`] : [])], Labels: { "run.corten.mixed-production": s.runId, "agent.owner": "codex", "agent.task": s.runId } },
           State: { Status: "running", Running: true, Paused: false, Restarting: false, OOMKilled: false, Dead: false, Pid: 123, ExitCode: 0,
             StartedAt: "2026-01-01T00:00:00.000Z", FinishedAt: "0001-01-01T00:00:00Z" },
           HostConfig: { NanoCpus: index === 0 ? 1e9 : 2e9, CpusetCpus: "", Memory: index === 1 ? 512 * 2 ** 20 : 2 ** 30,
@@ -299,6 +307,10 @@ test("complete real-file functional vectors replay without mutating saved bytes"
     ["mixed-native-saved-proof/v1", "blocked", "blocked", false]);
   assert.ok(result.proof.blockers.includes("native-execution-evidence-not-retained"));
   assert.equal(result.comparisonEligible, false); assert.equal(sha256(readFileSync(join(folder, "summary.json"))), before);
+  await changed("summary.json", (s) => { delete s.apps.spring.image.nativeDeployment; }, (result) => {
+    failed(result);
+    assert.ok(result.issues.some((issue) => issue.kind === "failed" && issue.at === "spring/source"));
+  });
 });
 
 test("filtered JSON source absent from a normalized saved row stays blocked with its original outcome", async () => {

@@ -40,7 +40,8 @@ It is test-only, not a shared application backend or a performance measurement.
 
 ## Matched profile parity
 
-Both profiles enforce a 10-second request deadline. It drops the in-flight
+The matched profile and Mixed defaults (`MIXED_PRODUCTION=1`) enforce a
+10-second request deadline; ordinary defaults do not. The deadline drops the in-flight
 handler and upstream read and returns 503 with a short `text/plain` body.
 The matched security and cache headers remain opt-in.
 

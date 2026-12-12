@@ -94,8 +94,10 @@ fn router() -> Router {
             .layer(LayerFn::new(None::<&str>, marketplace_view::matched_responses))
             .layer(profile_layer(true))
             .layer(hosts::AllowedHosts::from_env())
-    } else {
+    } else if std::env::var("MIXED_PRODUCTION").as_deref() == Ok("1") {
         builder.layer(profile_layer(false))
+    } else {
+        builder
     };
     builder.build()
 }
@@ -111,7 +113,7 @@ async fn live(cx: &Cx) -> Result<&'static str> {
     Ok("ok\n")
 }
 
-/// Topcoat's `TowerLayer` returns 503 at the ten-second deadline in both profiles. The matched
+/// Mixed defaults and the matched tier return 503 at the ten-second deadline. The matched
 /// tier also sets security headers and `Cache-Control: private, no-cache` on an answer that sets
 /// none (the assets keep Topcoat's `public, max-age=31536000, immutable`). An answer still
 /// returned as an `Error` (such as a 413) goes

@@ -61,14 +61,14 @@ test("cancellation proof refuses an upstream socket destroyed before the close c
   } finally { caller.destroy(); await close(server); }
 });
 
-async function withCandidate(args, run, { image = process.env.SPRING_MIXED_IMAGE, command = docker } = {}) {
+async function withCandidate(args, run, { image = process.env.SPRING_MIXED_IMAGE, command = docker, profile = "matched" } = {}) {
   assert.match(image ?? "", /^sha256:[a-f0-9]{64}$/, "set SPRING_MIXED_IMAGE to the local candidate image ID");
   const owner = "spring-mixed-http-" + randomBytes(8).toString("hex");
   let id;
   try {
     id = command("create", "--pull=never", "--name", owner, "--label", "agent.owner=codex", "--label", "agent.task=" + owner,
       ...(process.platform === "linux" ? ["--add-host", "host.docker.internal:host-gateway"] : []),
-      "-p", "127.0.0.1::8080", "-e", "PROFILE=matched", "-e", `HOSTS=${owner},localhost,127.0.0.1`, ...args, image);
+      "-p", "127.0.0.1::8080", "-e", `PROFILE=${profile}`, "-e", `HOSTS=${owner},localhost,127.0.0.1`, ...args, image);
     assert.match(id, /^[a-f0-9]{64}$/);
     assert.equal(command("inspect", "--type", "container", "--format", "{{.Image}}", id), image, "created container image differs from the supplied image ID");
     command("start", id);
@@ -125,6 +125,29 @@ test("Spring Mixed refuses and removes an owned container for a different image 
   };
   await assert.rejects(withCandidate([], () => assert.fail("unexpected candidate"), { image, command }), /created container image differs/);
   assert.deepEqual(calls, ["create", "inspect", "inspect", "rm"]);
+});
+
+test("only matched WebFlux compresses responses, sets production headers and restricts hosts", async (t) => {
+  const server = marketplaceServer(records());
+  try {
+    await listen(server);
+    for (const profile of ["", "matched"]) await t.test(profile || "defaults", () =>
+      withCandidate(["-e", "MARKETPLACE_SOURCE=api", "-e", "API_BASE=http://host.docker.internal:" + server.address().port], async (base) => {
+        const page = await fetch(base + "/marketplace/en-US/item_1", { headers: { "accept-encoding": "gzip" } });
+        assert.equal(page.status, 200);
+        assert.match(await page.text(), /<h1>/);
+        assert.equal(page.headers.get("content-encoding"), profile ? "gzip" : null);
+        for (const header of ["content-security-policy", "x-content-type-options", "referrer-policy",
+          "cross-origin-opener-policy", "permissions-policy"]) assert.equal(page.headers.has(header), !!profile, header);
+        const status = await new Promise((resolve, reject) => {
+          get(base + "/health/live", { headers: { Host: "foreign.invalid" } }, (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          }).on("error", reject);
+        });
+        assert.equal(status, profile ? 400 : 200);
+      }, { profile }));
+  } finally { await close(server); }
 });
 
 test("Spring Mixed image passes the existing bounded production precheck", { timeout: 120000 }, async (t) => {

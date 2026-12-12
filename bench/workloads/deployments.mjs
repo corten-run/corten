@@ -174,6 +174,25 @@ export const optionSources = freeze({
   phpCompiler: "https://www.php.net/manual/en/opcache.configuration.php",
 });
 
+function mixedConfiguration(app, matched) {
+  const context = appRoot(app), profile = matched ? "matched" : "framework-default";
+  const environment = matched ? { PROFILE: "matched", MAX_CONNECTIONS: String(qualificationSettings.maxConnections) } : { PROFILE: "" };
+  if (app === "django") return {
+    profile, server: "Granian ASGI HTTP/1", workers: matched ? "one worker; one runtime thread; one runtime blocking thread; one Python blocking thread" : "Granian defaults",
+    command: ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"],
+    build: "Django with Granian and async HTTPX", environment: { ...environment, DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" },
+    builds: { app: { context, dockerfile: `${context}/Dockerfile`, args: { PROFILE: matched ? "matched-asgi" : "defaults-asgi" } } },
+    sourceRefs: ["Dockerfile", ...native.django.refs, "requirements-matched-asgi.txt", "start_mixed_asgi.py", "itempage/mixed_asgi.py",
+      "itempage/mixed_asgi_settings.py", "itempage/mixed_asgi_urls.py", "itempage/mixed_asgi_views.py"].map((path) => `${context}/${path}`),
+  };
+  const dockerfile = `${context}/${springWebflux.dockerfile}`;
+  return { profile, environment, framework: "Spring Boot WebFlux + Thymeleaf", server: "Reactor Netty",
+    workers: "one JVM; Reactor Netty event loops", command: [...springWebflux.entrypoint], middleware: "WebFlux request and upstream cancellation; native session middleware",
+    builds: { app: { context, dockerfile, args: {} } }, sourceRefs: [dockerfile, ...["mixed/pom.xml",
+      "mixed/src/main/resources/application.properties", "mixed/src/main/java/bench/mixed/MarketplaceApplication.java",
+      "mixed/src/main/java/bench/mixed/MarketplaceController.java", "mixed/src/main/java/bench/mixed/MarketplaceSource.java"].map((path) => `${context}/${path}`)] };
+}
+
 function representative(group, app) {
   const matched = productionGroups.includes(group) && profiles.includes(app);
   const profile = matched ? "matched" : "framework-default";
@@ -232,28 +251,15 @@ function candidates(group, app, baseline) {
       workers: "one application process; Uvicorn loop/http auto selection must be captured", sourceRefs: [...baseline.configuration.sourceRefs, "bench/live/apps.mjs"] };
   }
   if (app === "django" && group === "mixed-production") {
-    const context = appRoot(app);
     candidate("django-granian-asgi", { scope: "dedicated Mixed Production only", buildProfile: "matched-asgi",
       productionParity: "requires full native Mixed qualification before timing" }, [optionSources.granian], "source-present");
-    choices.at(-1).configuration = { ...baseline.configuration, server: "Granian ASGI HTTP/1",
-      workers: "one worker; one runtime thread; one runtime blocking thread; one Python blocking thread (start_mixed_asgi.py)",
-      command: ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"],
-      build: "matched Django build plus requirements-matched-asgi.txt", environment: { ...baseline.configuration.environment,
-        DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" },
-      builds: { app: { context, dockerfile: `${context}/Dockerfile`, args: { PROFILE: "matched-asgi" } } },
-      sourceRefs: [...baseline.configuration.sourceRefs, ...["requirements-matched-asgi.txt", "start_mixed_asgi.py", "itempage/mixed_asgi.py",
-        "itempage/mixed_asgi_settings.py", "itempage/mixed_asgi_urls.py", "itempage/mixed_asgi_views.py"].map((path) => `${context}/${path}`)] };
+    choices.at(-1).configuration = { ...baseline.configuration, ...mixedConfiguration(app, true) };
   }
   if (app === "spring" && group === "mixed-production") {
     const context = appRoot(app), dockerfile = `${context}/${springWebflux.dockerfile}`;
     candidate(springWebflux.deployment, { scope: "dedicated Mixed Production only", buildProfile: springWebflux.buildProfile,
       productionParity: "requires full native Mixed qualification before timing" }, [dockerfile], "source-present");
-    choices.at(-1).configuration = { ...baseline.configuration, framework: "Spring Boot WebFlux + Thymeleaf", server: "Reactor Netty",
-      workers: "one JVM; Reactor Netty event loops", command: [...springWebflux.entrypoint], middleware: "WebFlux request and upstream cancellation; native session middleware",
-      profile: "matched", environment: { ...baseline.configuration.environment, PROFILE: "matched" },
-      builds: { app: { context, dockerfile, args: {} } }, sourceRefs: [dockerfile, ...["mixed/pom.xml",
-        "mixed/src/main/resources/application.properties", "mixed/src/main/java/bench/mixed/MarketplaceApplication.java",
-        "mixed/src/main/java/bench/mixed/MarketplaceController.java", "mixed/src/main/java/bench/mixed/MarketplaceSource.java"].map((path) => `${context}/${path}`)] };
+    choices.at(-1).configuration = { ...baseline.configuration, ...mixedConfiguration(app, true) };
   }
   if (app === "fastapi") {
     candidate("fastapi-uvicorn-asyncio", { server: "Uvicorn", loop: "asyncio; explicit selection rather than auto", compiler: "CPython" }, [optionSources.uvicorn]);
@@ -277,7 +283,11 @@ export function deploymentPlan(group) {
     execution: "plan-only; not execution authorization or certification",
     apps: selectedApps(group).map((app) => {
       const current = representative(group, app);
-      return { app, representative: current.id, deployments: [current, ...candidates(group, app, current)].map((entry) => ({ ...entry, qualification: "pending", evidence: [] })) };
+      const mixed = group === "mixed-production" && ["django", "spring"].includes(app);
+      if (mixed) current.id = app === "django" ? "django-granian-asgi-defaults" : "spring-webflux-defaults";
+      const alternatives = candidates(group, app, current);
+      if (mixed) current.configuration = { ...current.configuration, ...mixedConfiguration(app, false) };
+      return { app, representative: current.id, deployments: [current, ...alternatives].map((entry) => ({ ...entry, qualification: "pending", evidence: [] })) };
     }) });
 }
 

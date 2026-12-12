@@ -326,7 +326,8 @@ request subscription and maps its ten-second upstream deadline to HTTP 504.
 Django's async Mixed view awaits HTTPX inside Django's ASGI request task, so a
 disconnect cancels the read, and its whole-read deadline still returns HTTP 504
 for a page. Topcoat's ten-second request layer drops the handler and its upstream
-read and answers HTTP 503 in either profile. The default profile does not gain
+read and answers HTTP 503 in both Mixed profiles. The Mixed runner sets
+`MIXED_PRODUCTION=1` for Topcoat; ordinary defaults keep no request layer. The default profile does not gain
 Topcoat's matched-only headers. These changes do not replace the separate Spring
 MVC or Django WSGI deployments used by other workloads.
 
