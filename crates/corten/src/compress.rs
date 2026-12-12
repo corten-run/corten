@@ -647,8 +647,9 @@ pub(crate) fn finish(
 fn has_digest(headers: &HeaderMap) -> bool {
     const CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
     const REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
-    // On an ordinary page, one pass over the distinct names costs less than hashing both
-    // custom names. Keep that pass bounded for an app with a large response head.
+    // On an ordinary page (12 names measured), one pass over the distinct names costs less
+    // than hashing both custom names. 16 is a conservative cap on that pass for an app with a
+    // large response head, not a measured crossover.
     if headers.keys_len() <= 16 {
         return headers
             .keys()
@@ -2084,14 +2085,17 @@ mod tests {
                 headers.insert(header::HeaderName::try_from(format!("x-extra-{i}")).unwrap(), HeaderValue::from_static("x"));
             }
             headers.append(header::TRAILER, HeaderValue::from_static("x-content-digest, repr-digest-extra"));
-            for (name, declaration) in [("content-digest", "Other, CONTENT-DIGEST"), ("repr-digest", " RePr-Digest ")] {
+            for (name, declaration) in
+                [("content-digest", "Other, CONTENT-DIGEST, After"), ("repr-digest", " RePr-Digest "), ("repr-digest", "A, repr-digest , B")]
+            {
                 headers.insert(name, HeaderValue::from_static(""));
                 assert!(has_digest(&headers), "the field itself suffices, even after an unrelated Trailer");
                 headers.remove(name);
                 assert!(!has_digest(&headers));
                 let mut declared = headers.clone();
                 declared.append(header::TRAILER, HeaderValue::from_static(declaration));
-                assert!(has_digest(&declared), "read all Trailer field lines");
+                declared.append(header::TRAILER, HeaderValue::from_static("x-after"));
+                assert!(has_digest(&declared), "read every Trailer field line and token");
             }
         }
     }

@@ -13760,7 +13760,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     failure: without a digest they decode to the original bytes; with either digest they keep
     the original bytes and header. Compression checks the final response fields, including on
     kept hits: middleware can add a digest without replacing the stored body. For a small
-    response head it compares the distinct field names once; for larger heads it looks up the
+    response head (16 distinct names or fewer, a conservative cap rather than a measured
+    crossover) it compares the distinct field names once; for larger heads it looks up the
     three names instead. In either case it reads every `Trailer` line until it finds a digest.
 
     An otherwise taggable `HEAD` whose body Corten holds gets a weak
