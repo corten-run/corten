@@ -3,10 +3,13 @@
 //! Pages, patches and JSON are generated per request, so they are compressed per request at the
 //! fastest level that still pays: zstd 1 for clients that accept it (current Chrome, Edge and
 //! Firefox, and Safari over HTTPS from 26.3 as caniuse lists it; Playwright's WebKit does not
-//! send it), otherwise brotli 1, otherwise gzip 1. On
+//! send it), otherwise gzip 1 (libdeflate), otherwise brotli 1. On
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
-//! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. brotli's other fast levels cost
+//! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes, and libdeflate's gzip 1 is both
+//! smaller and cheaper than brotli 1 (2,220 bytes in 11.3 µs against 2,373 in 19.5 on a 9,793-byte
+//! item page, one thread's CPU time), so a client that offers both at the same weight gets gzip.
+//! brotli's other fast levels cost
 //! more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds
 //! 745,000 for 2,492. The runtime and [`crate::assets`] files never change, so they are compressed
 //! once, at brotli 11 and gzip 9, the first time a client asks for them (in a background thread, so
@@ -595,7 +598,7 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 }
 
 /// What a request accepts, read before it moves on: each coding's q-value (in thousandths, `0`:
-/// not accepted), in the server's order of preference, zstd, brotli, gzip.
+/// not accepted), indexed by [`Coding`]: zstd, brotli, gzip.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Accepts([u16; 3]);
 
@@ -605,9 +608,10 @@ impl Accepts {
         self.0 != [0; 3]
     }
 
-    /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
+    /// The coding for a body compressed as it is sent: the highest q-value, then the server's order,
+    /// zstd, gzip, brotli (gzip 1 is smaller and cheaper than brotli 1; see the module's doc).
     fn now(self) -> Option<Coding> {
-        self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
+        self.best(&[Coding::Zstd, Coding::Gzip, Coding::Brotli])
     }
 
     /// The coding for a body compressed as it is sent and flushed a chunk at a time (an event
@@ -1853,6 +1857,10 @@ mod tests {
             (a.now(), a.stored())
         };
         assert_eq!(at("gzip, deflate, br, zstd"), (Some(Coding::Zstd), Some(Coding::Brotli)));
+        // Per request gzip 1 is smaller and cheaper than brotli 1; a stored form is brotli 11.
+        assert_eq!(at("gzip, deflate, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("gzip, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
+        assert_eq!(at("br, gzip;q=0.9"), (Some(Coding::Brotli), Some(Coding::Brotli)));
         assert_eq!(at("zstd"), (Some(Coding::Zstd), None));
         assert_eq!(at("zstd, gzip"), (Some(Coding::Zstd), Some(Coding::Gzip)));
         assert_eq!(at("br;q=0.5, gzip"), (Some(Coding::Gzip), Some(Coding::Gzip)));
