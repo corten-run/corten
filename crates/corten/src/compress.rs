@@ -310,15 +310,18 @@ mod fast_gzip {
             ] {
                 assert_eq!(gunzip(&super::encode(body).unwrap()), body, "{} bytes", body.len());
             }
-            super::CODER.with_borrow(|coder| assert!(coder.as_ref().unwrap().output_len() <= super::KEEP));
+            super::CODER.with_borrow(|coder| assert!(coder.as_ref().unwrap().output_capacity() <= super::KEEP));
         }
 
         /// Bodies built from random pieces (noise, text, runs and copies of earlier bytes at every
         /// distance up to 40,000), from a fixed seed, each decoding to itself: deflate that does not
-        /// decode, or decodes to other bytes, would be a fault in what a client is sent.
+        /// decode, or decodes to other bytes, would be a fault in what a client is sent. The CRC-32
+        /// and length of all 600 answers together are pinned: they are those of libdeflate 1.27's
+        /// level 1 on the same bodies, so a change to the bytes the coder writes shows here.
         #[test]
         fn seeded_random_bodies_decode_to_themselves() {
             let mut next = noise(0x5EED);
+            let mut answers = flate2::Crc::new();
             let text = br#"{"id":12,"name":"Card Name 12","price":{"amount":"4.50","currency":"EUR"},"tags":["a","b"]}<div class="row">"#;
             for case in 0..600 {
                 let target = (next() % if case % 40 == 0 { 300_000 } else { 20_000 }) as usize;
@@ -340,8 +343,11 @@ mod fast_gzip {
                     }
                 }
                 body.truncate(target);
-                assert_eq!(gunzip(&super::encode(&body).unwrap()), body, "case {case}, {target} bytes");
+                let answer = super::encode(&body).unwrap();
+                assert_eq!(gunzip(&answer), body, "case {case}, {target} bytes");
+                answers.update(&answer);
             }
+            assert_eq!((answers.sum(), answers.amount()), (0x790E_0E22, 2_876_182), "the answers' CRC-32 and length");
         }
 
         /// One body's bytes never reach another's answer: the same body gives the same bytes

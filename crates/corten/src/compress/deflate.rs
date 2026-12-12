@@ -18,8 +18,9 @@
 //! Where libdeflate keeps 16-bit positions and clears its table for every call, this table
 //! holds 32-bit positions that keep counting across calls (each call starts a window past the
 //! last one's end), so a call starts without clearing it; a position from an earlier call is
-//! always out of the window and never read. Every match is checked against this call's bytes, so
-//! nothing of an earlier body can reach a later one.
+//! always out of the window and never read. The table is cleared only when the next call's
+//! positions would pass `u32::MAX`, after about 4 GiB of bodies on one thread. Every match is
+//! checked against this call's bytes, so nothing of an earlier body can reach a later one.
 //!
 //! libdeflate's notice, for the parts that follow it:
 //!
@@ -230,16 +231,25 @@ impl Gzip {
         Some(&self.out[..end + 8])
     }
 
-    /// Drops the output space if it grew past `keep` bytes.
+    /// Drops the output space if its allocation grew past `keep` bytes.
     pub(crate) fn trim(&mut self, keep: usize) {
-        if self.out.len() > keep {
+        if self.out.capacity() > keep {
             self.out = Vec::new();
         }
     }
 
+    /// The bytes the output space holds allocated.
     #[cfg(test)]
-    pub(crate) fn output_len(&self) -> usize {
-        self.out.len()
+    pub(crate) fn output_capacity(&self) -> usize {
+        self.out.capacity()
+    }
+
+    /// Starts the next call's positions at `base`, as if that many bytes had gone before.
+    /// It may only move positions on, never back over ones the table holds.
+    #[cfg(test)]
+    fn skip_to(&mut self, base: u32) {
+        assert!(base >= self.base);
+        self.base = base;
     }
 
     /// Writes `data` as raw deflate from `out[start]`; returns where it ends.
@@ -248,7 +258,8 @@ impl Gzip {
         if len <= MAX_STORED_ONLY {
             return stored_only(&mut self.out, data, start);
         }
-        if self.base as usize + len + 2 * WINDOW as usize > u32::MAX as usize {
+        // Summed in u64, so the guard cannot wrap where `usize` is 32 bits.
+        if u64::from(self.base) + len as u64 + 2 * u64::from(WINDOW) > u64::from(u32::MAX) {
             self.table.fill([0; 2]);
             self.base = WINDOW;
         }
@@ -353,6 +364,8 @@ impl Gzip {
         let started = bits.pos * 8 + bits.count as usize;
 
         if best == stored {
+            #[cfg(test)]
+            tests::STORED_AFTER_BITS.with(|seen| seen.set(seen.get() | 1 << bits.count));
             // Ties go to stored, then to the fixed code, as libdeflate breaks them.
             let mut rest = block;
             loop {
@@ -832,5 +845,75 @@ fn length_counts(a: &mut [u32], root: usize, len_counts: &mut [u32; 16], max_len
         }
         len_counts[depth] -= 1;
         len_counts[depth + 1] += 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::io::Read;
+
+    thread_local! {
+        /// The bits a stored block found waiting in the last byte, one flag a count (0 to 7).
+        pub(super) static STORED_AFTER_BITS: Cell<u8> = const { Cell::new(0) };
+    }
+
+    fn gunzip(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).unwrap();
+        out
+    }
+
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect()
+    }
+
+    fn text(len: usize) -> Vec<u8> {
+        (0u32..).flat_map(|i| format!("<li id=\"r{i}\">row {}</li>", i % 1013).into_bytes()).take(len).collect()
+    }
+
+    /// Positions start again, with the table cleared, before a call's would pass `u32::MAX`:
+    /// a call that starts just under, at and just past the last start that still fits, and the
+    /// call after it, write the same bytes as a new coder does.
+    #[test]
+    fn positions_start_again_before_they_pass_u32_max() {
+        let body = [text(12_000), noise(3_000), text(5_000)].concat();
+        let fresh = Gzip::new().encode(&body).unwrap().to_vec();
+        assert_eq!(gunzip(&fresh), body);
+        // The last start from which this call's positions and the next window still fit.
+        let limit = u32::MAX - body.len() as u32 - 2 * WINDOW;
+        for start in [limit - 1, limit, limit + 1] {
+            let mut coder = Gzip::new();
+            coder.encode(&body).unwrap();
+            coder.skip_to(start);
+            assert_eq!(coder.encode(&body).unwrap(), &fresh[..], "from {start}");
+            assert_eq!(coder.base < start, start > limit, "cleared from {start}");
+            assert_eq!(coder.encode(&body).unwrap(), &fresh[..], "after {start}");
+            assert!(coder.base < start, "cleared after {start}");
+        }
+    }
+
+    /// A stored block after a coded one that left 6 or 7 bits in its last byte takes a byte more
+    /// for its three header bits: text cut at each length over a range, then 70 KB of noise, so
+    /// the first block is coded and ends at every bit, and the noise after it is stored.
+    #[test]
+    fn a_stored_block_follows_a_coded_one_at_every_bit() {
+        let (text, noise) = (text(50_096), noise(70_000));
+        let mut coder = Gzip::new();
+        STORED_AFTER_BITS.set(0);
+        for cut in 50_000..=50_096 {
+            let body = [&text[..cut], &noise[..]].concat();
+            assert_eq!(gunzip(coder.encode(&body).unwrap()), body, "{cut} bytes of text");
+        }
+        assert_eq!(STORED_AFTER_BITS.get(), 0xFF, "stored blocks found every count of bits waiting");
     }
 }
