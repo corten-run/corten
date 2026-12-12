@@ -137,11 +137,14 @@ export async function integerSteps(browser) {
         page.getByRole("button", { name: "Submit" }).click(),
       ]);
       check("the typed handler accepts the exact step endpoints " + (script ? "with script" : "without script"),
-        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3 0");
+        answer.status() === 200 && await answer.text() === "100000000 " + last + " 0.75 0.3 0 0 0 0 0");
       if (!script) {
         const refused = await page.request.post(base + "/integer-steps", {
           headers: { origin: base },
-          form: { copies: "100000000", serial: last, volume: "0.75", near: "0.3000000001", fine: "0" },
+          form: {
+            copies: "100000000", serial: last, volume: "0.75", near: "0.3000000001",
+            fine: "0", rounded: "0", below: "0", walk: "0", native: "0",
+          },
         });
         check("the typed handler refuses the cap that only looks aligned to the browser", refused.status() === 422);
       }
@@ -212,9 +215,16 @@ export async function fineSteps(browser) {
     const page = await browser.newPage({ javaScriptEnabled: script });
     try {
       const fine = page.getByLabel("Fine-grid value", { exact: true });
-      const submit = async (name, status, shown = "") => {
-        const value = await fine.inputValue();
-        const valid = await fine.evaluate(i => i.form.checkValidity());
+      const rounded = page.getByLabel("Rounded cap", { exact: true });
+      const below = page.getByLabel("Below cap", { exact: true });
+      const walk = page.getByLabel("Fine walk", { exact: true });
+      const native = page.getByLabel("Native tiny grid", { exact: true });
+      const alias = "2.0000000000000005e-18", first = "1.0000000000000003e-18";
+      /** @param {string} name @param {number} status @param {string} [shown] @param {import("playwright").Locator} [field] */
+      const submit = async (name, status, shown = "", field = fine) => {
+        const key = await field.evaluate(i => i.name);
+        const value = await field.inputValue();
+        const valid = await field.evaluate(i => i.form.checkValidity());
         check(name + " reaches native submission", valid, value);
         if (!valid) return;
         const [answer] = await Promise.all([
@@ -222,10 +232,10 @@ export async function fineSteps(browser) {
           page.waitForEvent("load"),
           page.getByRole("button", { name: "Submit" }).click(),
         ]);
-        const posted = new URLSearchParams(answer.request().postData() ?? "").get("fine");
+        const posted = new URLSearchParams(answer.request().postData() ?? "").get(key);
+        const answerText = status === 200 ? await answer.text() : "";
         check(name + " reaches typed Bounds",
-          posted === value && answer.status() === status &&
-          (status !== 200 || await answer.text() === "0 18014398509481990 0.25 0 " + shown),
+          posted === value && answer.status() === status && (status !== 200 || answerText === "0 18014398509481990 0.25 0 " + shown),
           `${posted}, HTTP ${answer.status()}`);
       };
       if (script) {
@@ -246,7 +256,7 @@ export async function fineSteps(browser) {
             Number(value) === Number(last) && repeated === value && fired === "input,change",
             JSON.stringify({ value, repeated, fired }));
           await counts.dispose();
-          await submit(key, 200, last);
+          await submit(key, 200, last + " 0 0 0 0");
         }
         await page.goto(url);
         await fine.fill("9.999999994e-10");
@@ -262,7 +272,7 @@ export async function fineSteps(browser) {
         check("Arrow Down uses the fine step rather than the native default", Number(await fine.inputValue()) === 9.999999704e-10);
         await page.goto(url);
         await fine.press("PageUp");
-        await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029");
+        await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029 0 0 0 0");
         await page.goto(url);
         await fine.fill("0.0000000009999999995");
         await fine.press("PageUp");
@@ -275,17 +285,73 @@ export async function fineSteps(browser) {
         await fine.press("End");
         check("Fine stepping keeps an unfinished edit",
           unfinished && await fine.evaluate(i => i.validity.badInput));
+        for (const key of ["End", "PageUp"]) {
+          await page.goto(url);
+          for (const [field, cap] of [[rounded, alias], [below, first]]) {
+            const events = await field.evaluateHandle(i => {
+              const events = [];
+              for (const type of ["input", "change"]) i.addEventListener(type, () => events.push(type));
+              return events;
+            });
+            await field.press(key);
+            await field.press(key);
+            const fired = (await events.jsonValue()).join();
+            check(key + " rounds the next exact point only if it fits the cap",
+              await field.inputValue() === cap && fired === "input,change", fired);
+            await events.dispose();
+          }
+          await submit(key + " at both alias boundaries", 200, "0 0.0000000000000000020000000000000005 0.0000000000000000010000000000000003 0 0", rounded);
+        }
+        await page.goto(url);
+        for (const point of [first, alias, String(Number("3.0000000000000009e-18"))]) {
+          await walk.press("ArrowUp");
+          check("Successive Arrow Ups visit each fine step", await walk.inputValue() === point, await walk.inputValue());
+        }
+        await walk.press("ArrowDown");
+        check("Arrow Down returns to the rounded step", await walk.inputValue() === alias);
+        await page.getByRole("button", { name: "Next fine step" }).click();
+        check("The button advances from the rounded step", Number(await walk.inputValue()) === Number("3.0000000000000009e-18"));
+        await walk.fill("2.5e-18");
+        await walk.press("ArrowUp");
+        check("Arrow Up snaps a between-step draft up", Number(await walk.inputValue()) === Number("3.0000000000000009e-18"));
+        await walk.fill("2.5e-18");
+        await walk.press("ArrowDown");
+        check("Arrow Down snaps a between-step draft down", await walk.inputValue() === alias);
+        await submit("Arrow and button movement remains submittable", 200, "0 0 0 0.0000000000000000020000000000000005 0", walk);
       } else {
         for (const [value, status, shown] of [
           [last, 200, last],
           ["9.999999994e-10", 200, last],
           ["0.0000000000000000029", 200, "0.0000000000000000029"],
-          ["0.0000000009999999995", 422, ""],
-          ["0.000000001", 422, ""],
+          ["9.999999993e-10", 422, ""],
         ]) {
           await page.goto(url);
+          check("The fine max hint is the compact spelling of the aligned point", await fine.getAttribute("max") === "9.999999994e-10");
           await fine.fill(value);
-          await submit("Without script: " + value, status, shown);
+          await submit("Without script: " + value, status, shown + " 0 0 0 0");
+        }
+        await page.goto(url);
+        const nativeGrid = await native.evaluate(i => {
+          const probe = i.cloneNode();
+          const accepted = Array.from({ length: 91 }, (_, n) => [n + "e-18", "0." + String(n).padStart(18, "0")]).flat()
+            .every(value => { probe.value = value; return probe.validity.valid; });
+          const rejected = Array.from({ length: 90 }, (_, n) => (10 * n + 5) + "e-19")
+            .every(value => { probe.value = value; return probe.validity.stepMismatch; });
+          probe.value = "0";
+          if (probe.step === "any") return false;
+          probe.stepUp();
+          return accepted && rejected && probe.valueAsNumber === 1e-18;
+        });
+        check("The working tiny grid keeps 91 native steps, rejects 90 half steps and steps up", nativeGrid);
+        await rounded.fill(alias);
+        await below.fill(first);
+        await submit("No-script typed POST at the aliased cap and the point below", 200,
+          "0 0.0000000000000000020000000000000005 0.0000000000000000010000000000000003 0 0", rounded);
+        await page.goto(url);
+        const form = await fine.evaluate(i => Object.fromEntries(Array.from(new FormData(i.form), ([key, value]) => [key, String(value)])));
+        for (const [key, value] of [["fine", "1e-9"], ["below", alias], ["rounded", "2e-18"]]) {
+          const refused = await page.request.post(url, { headers: { origin: base }, form: { ...form, [key]: value } });
+          check("Typed Bounds still refuses the off-grid or above-cap value " + key + "=" + value, refused.status() === 422);
         }
       }
     } finally { await page.close(); }

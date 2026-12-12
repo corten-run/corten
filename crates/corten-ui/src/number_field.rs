@@ -3,7 +3,6 @@ use corten::{
     prelude::*,
     view::{Attrs, Id},
 };
-use std::borrow::Cow;
 
 /// A number field's input and buttons, for a field the user types (`qty: Entry<u32>`). Start from
 /// [`Number::new`] with the field's [`Bounds`], the constant its handler checks
@@ -160,7 +159,7 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 /// let qty = Number { value: 1.into(), ..Number::new(QtyId, Order::FIELDS.qty, Bounds::new(1, 99), "Fewer", "More") };
 /// let html = NumberField { field: &qty }.to_html();
 /// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,=input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
-/// assert!(html.contains(r#"<input data-ref="input" data-ref-value='""' type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
+/// assert!(html.contains(r#"<input data-ref="input" data-ref-value='false' type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
 /// ```
 #[component(js)]
 pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I, T, S>) -> impl Render {
@@ -172,11 +171,8 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
     let max = S::input_max(&f.bounds);
     let at_max = stepless || number.is_some_and(|v| v >= max);
-    let (fine, hints) = f.bounds.number_field_hints();
-    let grid = match fine {
-        Some(step) => Cow::Owned(step),
-        None => Cow::Borrowed(if S::wide_integer_grid(&f.bounds, max) { "wide" } else { "" }),
-    };
+    let wide = S::wide_integer_grid(&f.bounds, max);
+    let hints = f.bounds.number_field_hints();
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
@@ -193,7 +189,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 {f.decrease.content}
             </button>
             <input
-                ref={input.with(grid)}
+                ref={input.with(wide)}
                 type="number"
                 inputmode="decimal"
                 id={&f.id}
@@ -259,13 +255,13 @@ mod tests {
         struct GridId;
         for (max, wide) in [(9_007_199_254_740_991_u128, false), (9_007_199_254_740_992, true), (u128::MAX, true)] {
             let f = Number::new(GridId, Form::FIELDS.whole, Bounds::new(0, max), "Less", "More");
-            assert_eq!(NumberField { field: &f }.to_html().contains("data-ref-value='\"wide\"'"), wide);
+            assert_eq!(NumberField { field: &f }.to_html().contains("data-ref-value='true'"), wide);
         }
         let bounds = Bounds::new(-9_007_199_254_740_991, 2).step(9_007_199_254_740_993);
         let signed = Number::new(GridId, Form::FIELDS.signed, bounds, "Less", "More");
-        assert!(NumberField { field: &signed }.to_html().contains("data-ref-value='\"wide\"'"));
+        assert!(NumberField { field: &signed }.to_html().contains("data-ref-value='true'"));
         let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
-        assert!(NumberField { field: &measure }.to_html().contains("data-ref-value='\"\"'"));
+        assert!(NumberField { field: &measure }.to_html().contains("data-ref-value='false'"));
     }
 
     #[test]
@@ -280,10 +276,19 @@ mod tests {
         let bounds = Bounds::new(0.0, 1e-9).step(2.9e-18);
         let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
         let html = NumberField { field: &field }.to_html();
-        assert!(html.contains(r#" min="0" max="0.000000001" step="any""#), "{html}");
-        assert!(html.contains(r#"data-ref-value='"2.9e-18"'"#), "{html}");
+        assert!(html.contains(r#" min="0" max="9.999999994e-10" step="any" data-grid-step="2.9e-18""#), "{html}");
         assert_eq!(bounds.read(&Entry::typed("9.999999994e-10")), Some(9.999999994e-10));
         assert_eq!(bounds.read(&Entry::typed("9.999999995e-10")), None);
+        for (max, expected) in [(2.0000000000000005e-18, "2.0000000000000005e-18"), (2e-18, "1.0000000000000003e-18")] {
+            let alias = Bounds::new(0.0, max).step(1.0000000000000003e-18);
+            let field = Number::new(FineId, Form::FIELDS.measure, alias, "Less", "More");
+            let html = NumberField { field: &field }.to_html();
+            assert!(html.contains(&format!(r#" max="{expected}" step="any""#)), "{html}");
+            assert!(alias.read(&Entry::typed(expected)).is_some());
+        }
+        let native = Number::new(FineId, Form::FIELDS.measure, Bounds::new(0.0, 9e-17).step(1e-18), "Less", "More");
+        let html = NumberField { field: &native }.to_html();
+        assert!(html.contains(r#" step="0.000000000000000001""#) && !html.contains("data-grid-step"), "{html}");
         let field = Number { bounds: Bounds::new(0.0, 1.0).step(2.9e-18), ..field };
         assert!(NumberField { field: &field }.to_html().contains(r#" step="0.0000000000000000029""#));
     }

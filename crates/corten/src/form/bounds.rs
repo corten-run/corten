@@ -257,13 +257,12 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
-    /// Native hints for the widget. On a finely spaced grid it keeps the range but leaves
-    /// the step check to the handler, not to the browser's decimal parser.
+    /// Native hints for the widget. When fixed notation would lose a fine step, use the
+    /// last reachable maximum and leave the step check to the handler.
     #[doc(hidden)]
-    pub fn number_field_hints(&self) -> (Option<String>, impl Attrs + crate::view::__private::Writes) {
-        let step = S::fine_widget_step(self);
-        let hints = NumberFieldHints { bounds: *self, defer_step: step.is_some() };
-        (step, hints)
+    #[inline]
+    pub fn number_field_hints(&self) -> impl Attrs + crate::view::__private::Writes {
+        NumberFieldHints { bounds: self }
     }
 
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
@@ -320,32 +319,33 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
     const WRITES: &'static [&'static str] = &["min", "max", "step"];
 }
 
-struct NumberFieldHints<T, S> {
-    bounds: Bounds<T, S>,
-    defer_step: bool,
+struct NumberFieldHints<'a, T, S> {
+    bounds: &'a Bounds<T, S>,
 }
 
-impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<T, S> {
+impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<'_, T, S> {
+    #[inline]
     fn render_attrs(&self, out: &mut String) {
-        if self.defer_step {
-            quoted(" min", &self.bounds.min, out);
-            quoted(" max", &self.bounds.max, out);
+        if let Some((step, max)) = S::fine_widget_grid(self.bounds) {
+            out.push_str(r#" min="0""#);
+            number_attr(" max", max, out);
             out.push_str(r#" step="any""#);
+            number_attr(" data-grid-step", step, out);
         } else {
             self.bounds.render_attrs(out);
         }
     }
 }
 
-impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldHints<T, S> {
-    type Static = Bounds<T, S>;
-    const WRITES: &'static [&'static str] = <Self::Static as crate::view::__private::Writes>::WRITES;
+impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldHints<'_, T, S> {
+    type Static = NumberFieldHints<'static, T, S>;
+    const WRITES: &'static [&'static str] = &["min", "max", "step", "data-grid-step"];
 }
 
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
-    fn fine_widget_step(_bounds: &Bounds<T, Self>) -> Option<String> {
+    fn fine_widget_grid(_bounds: &Bounds<T, Self>) -> Option<(f64, f64)> {
         None
     }
     #[doc(hidden)]
@@ -370,8 +370,8 @@ impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
 
     #[inline]
-    fn fine_widget_step(bounds: &Bounds<T>) -> Option<String> {
-        bounds.step.format_fine_step(bounds.min, bounds.max)
+    fn fine_widget_grid(bounds: &Bounds<T>) -> Option<(f64, f64)> {
+        bounds.step.fine_widget_grid(bounds.min, bounds.max)
     }
 
     #[inline]
@@ -485,7 +485,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
-        fn format_fine_step(self, _min: Self, _max: Self) -> Option<String>
+        fn fine_widget_grid(self, _min: Self, _max: Self) -> Option<(f64, f64)>
         where
             Self: Sized,
         {
@@ -557,14 +557,15 @@ whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usiz
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
 impl sealed::Sealed for f64 {
-    fn format_fine_step(self, min: Self, max: Self) -> Option<String> {
-        // Fixed notation here can exceed native decimal precision. Use the same shortest
-        // decimal as the typed step check, only on a zero-based grid with distinct doubles.
-        if self > 0.0 && self < 1e-17 && min == 0.0 && max >= 0.0 && max <= self * 1e15 {
-            Some(format!("{self:e}"))
-        } else {
-            None
+    fn fine_widget_grid(self, min: Self, max: Self) -> Option<(f64, f64)> {
+        if !(self > 0.0 && self < 1e-17 && min == 0.0 && max >= 0.0 && max <= self * 1e15) {
+            return None;
         }
+        let step = Decimal::of(self)?;
+        if step.exponent >= -(NATIVE_DECIMAL_PLACES as i32) {
+            return None;
+        }
+        Some((self, step.last_f64_step(max)?))
     }
 }
 impl sealed::Sealed for f32 {
@@ -1069,6 +1070,20 @@ impl Decimal {
         }
         let cut = (exponent - self.exponent) as u32;
         Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
+    }
+
+    /// Last point of a zero-based grid whose steps stay distinct when read as f64.
+    fn last_f64_step(self, max: f64) -> Option<f64> {
+        use std::fmt::Write;
+        let cap = Self::of(max)?.floor_at(self.exponent)?;
+        let last = cap - cap % self.digits;
+        let read = |digits| {
+            let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
+            write!(text, "{digits}e{}", self.exponent).ok()?;
+            text.text().parse::<f64>().ok()
+        };
+        // The shortest cap spelling may sit just below a point that rounds back to it.
+        if read(last.checked_add(self.digits)?) == Some(max) { Some(max) } else { read(last) }
     }
 
     // Native origins and steps scale up exactly. A cap can have finer places;

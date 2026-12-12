@@ -63,16 +63,18 @@ For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes
 0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
 The Increase button can still look enabled there: on a decimal grid it follows
 the drawn maximum, and a click does nothing when no higher native step fits.
-For a zero-based `f64` grid with a positive step below `1e-17` and at most
-`10^15` steps to the maximum, the input advertises `step="any"` but keeps
-`min`, `max` and `required`. Chromium and WebKit can refuse valid values on
-these grids depending on their decimal spelling. With the script, the buttons,
-arrow keys and Page Up/Down step on the decimal grid and End selects the last
-point at or below the maximum. Without it, type the value and submit normally;
-the browser does not check grid membership or provide exact arrow or spin-button
-increments. In either case the handler's original `Bounds::read` must check the
-step and report an off-grid submission. Other grids keep their native hints,
-which may still differ from the handler's check.
+For a zero-based `f64` grid with a positive step below `1e-17` that needs more
+than 18 fractional places when written out, and a maximum within `10^15`
+steps, the input advertises `step="any"`. Chromium and WebKit can otherwise
+refuse valid values depending on their decimal spelling. The native `max`
+hint is the last step that reads at or below the logical maximum, using an
+exponent when fixed notation would be too long. The logical bounds do not
+change. With the script, the buttons, arrow keys and Page Up/Down step on the
+grid, and End selects that last point. Without it, type the value and submit
+normally; the browser checks the range but not grid membership and does not
+provide exact arrow or spin-button increments. In either case the handler's
+original `Bounds::read` must check the step and report an off-grid submission.
+Other grids keep their native hints, which may still differ from the handler's check.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
