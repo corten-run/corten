@@ -8051,8 +8051,10 @@ rules something out.
     server check refuses, or block an equivalent spelling of a permitted point. From
     `0.0000000000000000003e1` on the native grid starting at `1e-18` by `2e-18`,
     Chromium and WebKit can even step backward on Arrow Up. For a noncanonical
-    entry the widget steps from the shortest spelling of the parsed number. It does
-    not search for a spelling that passes validation or change manual submissions.
+    entry the widget compares the native step from the draft and the shortest spelling
+    of the parsed number on a detached input. It repairs the step only if the readings
+    differ; ordinary arrow keys keep native spelling and trusted events. It does not
+    search for a spelling that passes validation or change manual submissions.
 
     Else use `step="any"` and give the script the three logical grid operands separately.
     For the native range hints, bracket the midpoint to the adjacent binary64 value in

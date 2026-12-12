@@ -107,10 +107,67 @@ export async function numberGridSweep(browser) {
       }
     }
     await nativeSpelling(js, bare);
+    await nativeKeys(js, bare);
     await fallbackSweep(js, bare);
   } finally {
     await js.close();
     await bare.close();
+  }
+}
+
+/** Compare with the same engine's unenhanced field, including its event order and spelling.
+ * @param {import("playwright").Page} js @param {import("playwright").Page} bare */
+async function nativeKeys(js, bare) {
+  for (const [grid, draft, key, cancel] of /** @type {const} */ ([
+    ["0.25/0.9/0.5", "0.25", "ArrowUp", true],
+    ["0.25/0.9/0.5", "0.75", "ArrowDown", true],
+    ["0.25/0.9/0.5", "", "ArrowDown", false],
+    ["0/2/0.01", "0.99", "ArrowUp", false],
+    ["0/2/0.25", "0.25", "ArrowUp", false],
+    ["0/2/0.25", "0.250", "ArrowUp", false],
+    ["1e-18/9e-17/2e-18", "0.0000000000000000003e1", "ArrowUp", true],
+  ])) {
+    const results = [];
+    await js.goto(base + "/number-grid/" + grid);
+    const widget = js.getByLabel("Grid value", {exact: true});
+    await widget.evaluate(i => {
+      const native = document.createElement("input");
+      Object.assign(native, {id: "native", type: "number", min: i.min, max: i.max, step: i.step});
+      document.body.append(native);
+    });
+    for (const field of [js.locator("#native"), widget]) {
+      await field.fill(draft);
+      const trace = await field.evaluateHandle((i, cancel) => {
+        const events = /** @type {string[]} */ ([]);
+        if (cancel) window.addEventListener("keydown", e => e.preventDefault(), {capture: true, once: true});
+        window.addEventListener("keydown", e => events.push("cancelled:" + e.defaultPrevented), {once: true});
+        for (const type of ["input", "change"]) i.addEventListener(type, e => events.push(type + ":" + e.isTrusted));
+        return events;
+      }, cancel);
+      await field.press(key);
+      results.push(JSON.stringify([await field.inputValue(), await trace.jsonValue()]));
+      await trace.dispose();
+    }
+    check(grid + " native " + key + " from " + JSON.stringify(draft) + (cancel ? " (cancelled)" : ""),
+      results[0] === results[1], results.join(" vs "));
+  }
+  for (const key of ["Home", "End"]) {
+    const url = base + "/number-grid/1/1000/1e-22";
+    for (const page of [bare, js]) {
+      await page.goto(url);
+      const field = page.getByLabel("Grid value", {exact: true});
+      await field.fill("12");
+      if (key === "End") await field.press("ArrowLeft");
+      await field.press(key);
+      await field.press("3");
+      const [reply] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+        page.getByRole("button", {name: "Submit"}).click(),
+      ]);
+      const sent = new URLSearchParams(reply.request().postData() ?? "").get("value");
+      check(key + " positions the caret on a manual grid " + (page === js ? "with script" : "without script"),
+        sent === (key === "Home" ? "312" : "123") && reply.status() === 200, String(sent));
+    }
   }
 }
 

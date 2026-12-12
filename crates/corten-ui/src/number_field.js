@@ -82,12 +82,12 @@ export function click(event, button, inputs, by) {
 
 /** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs */
 export function key(event, inputs) {
+  if (event.defaultPrevented) return;
   const pair = inputs.entries().next().value;
   if (!pair) return;
   const [input, wide] = pair;
-  // A truly unstepped field leaves the caret and arrow keys to the browser.
   const fine = input.step === "any";
-  if (fine && !input.dataset.gridStep) return;
+  if (input.disabled || input.readOnly || (fine && !input.dataset.gridStep)) return;
   let by;
   if (event.key === "PageUp") by = 10;
   else if (event.key === "PageDown") by = -10;
@@ -96,8 +96,9 @@ export function key(event, inputs) {
   else if (event.key === "Home" && input.min) by = -Infinity;
   else if (event.key === "End" && input.max) by = Infinity;
   else return;
-  event.preventDefault();
-  step(input, by, wide);
+  const arrow = Math.abs(by) === 1;
+  // Native arrows on step=any ignore the logical grid, even at its limit.
+  if (step(input, by, wide, arrow) || (arrow && fine)) event.preventDefault();
 }
 
 /** @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase */
@@ -121,8 +122,8 @@ export function sync(decrease, inputs, increase) {
 }
 
 /** One or ten steps; signed infinity selects the corresponding endpoint.
- * @param {HTMLInputElement} input @param {number} by @param {boolean} wide */
-function step(input, by, wide) {
+ * @param {HTMLInputElement} input @param {number} by @param {boolean} wide @param {boolean} [arrow] */
+function step(input, by, wide, arrow = false) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
   const fine = input.step === "any";
@@ -152,7 +153,8 @@ function step(input, by, wide) {
     target = target < lo ? lo : target > last ? last : target;
     if (fine) {
       const n = Number(point(target, grid));
-      if (before && (n === Number(before) || (Number.isFinite(by) && (by > 0 ? n < Number(before) : n > Number(before))))) return false;
+      const delta = n - Number(before);
+      if (before && (!delta || (Number.isFinite(by) && by * delta < 0))) return false;
       return select(input, before, String(n));
     }
     const p = position(before, places);
@@ -162,23 +164,31 @@ function step(input, by, wide) {
   if (fine || by === Infinity) return false;
   if (by === -Infinity) input.value = input.min;
   else {
-    // Native decimal stepping can misread a long spelling even on a small grid.
-    // Step its binary64 reading, without rewriting a draft that cannot move.
-    const n = Number(before);
-    if (!wide && before && before !== String(n)) input.value = String(n);
-    try {
-      if (by > 0) input.stepUp(by);
-      else input.stepDown(-by);
-    } catch {
-      if (input.value !== before) input.value = before;
-      return false;
+    // Compare on a detached input. A different spelling alone is not a reason
+    // to replace a native key (including its trusted input/change events).
+    const shortest = String(Number(before));
+    if (!wide && before && before !== shortest) {
+      const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
+      const native = nativeStep(probe, by);
+      probe.value = shortest;
+      const next = nativeStep(probe, by);
+      if (native !== next) {
+        if (by * (next - Number(before)) <= 0) return arrow;
+        input.value = probe.value;
+        return stepped(input, before);
+      }
     }
-    if (before && !wide && (by > 0 ? Number(input.value) <= n : Number(input.value) >= n)) {
-      input.value = before;
-      return false;
-    }
+    if (arrow) return false;
+    nativeStep(input, by);
   }
   return stepped(input, before);
+}
+
+/** @param {HTMLInputElement} input @param {number} by */
+function nativeStep(input, by) {
+  if (by > 0) input.stepUp(by);
+  else input.stepDown(-by);
+  return Number(input.value);
 }
 
 /** @param {bigint} target @param {{places: number, fine: boolean}} grid */

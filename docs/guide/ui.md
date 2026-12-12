@@ -85,8 +85,11 @@ Other grids keep their native hints, which may still differ from the handler's c
 Without script, Chromium and WebKit can block an exact native grid point in one
 spelling but accept it in another. For example, both accept `3e-18` but block
 `0.0000000000000000003e1` on a grid starting at `1e-18` with step `2e-18`.
-The enhanced step controls use the parsed value when moving from such a spelling;
-they do not rewrite text on submission.
+If the browser would step differently from the parsed number's shortest spelling,
+the widget repairs that step. Otherwise the input's arrow keys keep their native
+spelling and events, including from an empty field. A key the page has already
+cancelled does nothing. On a grid too wide for the widget to navigate, Home and
+End still move the caret. No spelling is rewritten on submission.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
