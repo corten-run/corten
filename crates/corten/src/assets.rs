@@ -1790,7 +1790,7 @@ mod tests {
                     }
                 }
                 let before = res.headers().clone();
-                let matches = first.is_some_and(|tag| tag == &strong || tag == &weak);
+                let matches = first.is_some_and(|tag| tag == strong || tag == weak);
                 assert_eq!(finish_match(&condition, &mut res, true), matches);
                 if matches {
                     let mut expected = before;
