@@ -475,7 +475,10 @@ mod handler_roots {
             pub(crate) fn CartLine() -> impl Render {
                 html! { <li on:click={js::run(scope)}></li> }
             }
-            html! { <p></p><ul><CartLine /></ul> }
+            html! {
+                <p></p>
+                <ul><CartLine /></ul>
+            }
         }
 
         assert_eq!(Pair {}.to_html(), r#"<p></p><ul><li data-scope="cart-line" data-on='click:shared.run($c)'></li></ul>"#);
@@ -523,7 +526,12 @@ mod handler_roots {
             fn button() -> impl Render {
                 markup! { <button on:click={js::run(scope)}></button> }
             }
-            html! { <section><Child />{button()}</section> }
+            html! {
+                <section>
+                    <Child />
+                    {button()}
+                </section>
+            }
         }
 
         assert_eq!(
