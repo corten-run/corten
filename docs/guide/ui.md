@@ -63,8 +63,16 @@ For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes
 0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
 The Increase button can still look enabled there: on a decimal grid it follows
 the drawn maximum, and a click does nothing when no higher native step fits.
-On very fine grids browsers can disagree with the handler; the HTML bounds do not
-change, and the handler still checks the result.
+For a zero-based `f64` grid with a positive step below `1e-17` and at most
+`10^15` steps to the maximum, the input advertises `step="any"` but keeps
+`min`, `max` and `required`. Chromium and WebKit can refuse valid values on
+these grids depending on their decimal spelling. With the script, the buttons,
+arrow keys and Page Up/Down step on the decimal grid and End selects the last
+point at or below the maximum. Without it, type the value and submit normally;
+the browser does not check grid membership or provide exact arrow or spin-button
+increments. In either case the handler's original `Bounds::read` must check the
+step and report an off-grid submission. Other grids keep their native hints,
+which may still differ from the handler's check.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the

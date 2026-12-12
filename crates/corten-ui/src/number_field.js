@@ -1,8 +1,6 @@
 // @ts-check
-// NumberField (number_field.rs). The input is a native number input, whose stepUp and stepDown
-// already keep min, max and step; this adds the buttons, press and hold, Page Up and Page Down,
-// Home and End, and trailing zeroes to the step's precision. A step sends `input` and `change`
-// like typing does, and the input's own on:input (`sync`) disables a button at its bound.
+// Native stepping is the ordinary path. A ref value names the wide integer path or carries the
+// exact decimal step when native validation cannot be used. A step sends input and change.
 
 import { keep } from "corten";
 
@@ -16,7 +14,7 @@ const held = () => keep(() => ({ timer: 0, pressed: /** @type {Map<number, HTMLB
 /**
  * When the field joins the page: the buttons match the value, after a form reset too (which
  * sends no `input`), and a hold ends wherever the pointer is released.
- * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase
+ * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, string>} inputs @param {HTMLButtonElement} increase
  * @param {AbortSignal} signal
  */
 export function connect(decrease, inputs, increase, signal) {
@@ -48,12 +46,12 @@ export function connect(decrease, inputs, increase, signal) {
 
 /**
  * Steps by `by` while the button is held.
- * @param {PointerEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, boolean>} inputs @param {number} by
+ * @param {PointerEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, string>} inputs @param {number} by
  */
 export function press(event, button, inputs, by) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
-  const [input, wide] = pair;
+  const [input, grid] = pair;
   if (event.button !== 0 || button.disabled) return;
   // Keeps focus where it was (usually the input) and selects no text.
   event.preventDefault();
@@ -61,7 +59,7 @@ export function press(event, button, inputs, by) {
   s.pressed.set(event.pointerId, button);
   /** @param {number} delay */
   const tick = (delay) => {
-    if (step(input, by, wide)) s.timer = setTimeout(() => tick(REPEAT), delay);
+    if (step(input, by, grid)) s.timer = setTimeout(() => tick(REPEAT), delay);
   };
   clearTimeout(s.timer);
   tick(HOLD);
@@ -70,50 +68,58 @@ export function press(event, button, inputs, by) {
 /**
  * Enter or Space on a button, or an assistive technology's click; the click that ends a pointer's
  * press has stepped already, on the press. A key's click has `detail` 0, so it always steps.
- * @param {MouseEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, boolean>} inputs @param {number} by
+ * @param {MouseEvent} event @param {HTMLButtonElement} button @param {Map<HTMLInputElement, string>} inputs @param {number} by
  */
 export function click(event, button, inputs, by) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
-  const [input, wide] = pair;
+  const [input, grid] = pair;
   const { pressed } = held();
   const pointer = event.detail > 0 ? [...pressed].find(([, pressing]) => pressing === button)?.[0] : undefined;
-  if (pointer === undefined) step(input, by, wide);
+  if (pointer === undefined) step(input, by, grid);
   else pressed.delete(pointer);
 }
 
-/** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs */
+/** @param {KeyboardEvent} event @param {Map<HTMLInputElement, string>} inputs */
 export function key(event, inputs) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
-  const [input, wide] = pair;
-  // With no step there is none to add ten of (`stepUp` throws), and Home and End move the caret,
-  // as in a text field, rather than go to an endpoint. The arrow keys stay the browser's:
-  // they can land on a hinted end, even if the handler refuses it.
-  if (input.step === "any") return;
-  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, wide);
-  else if (event.key === "Home" && input.min !== "") set(input, input.min, wide);
-  else if (event.key === "End" && input.max !== "") set(input, input.max, wide, true);
+  const [input, grid] = pair;
+  // A truly unstepped field leaves the caret and arrow keys to the browser.
+  const fine = input.step === "any" && grid !== "wide" && grid;
+  if (input.step === "any" && !fine) return;
+  if (event.key === "PageUp" || event.key === "PageDown") step(input, event.key === "PageUp" ? 10 : -10, grid);
+  else if (fine && (event.key === "ArrowUp" || event.key === "ArrowDown")) step(input, event.key === "ArrowUp" ? 1 : -1, grid);
+  else if (event.key === "Home" && input.min !== "") set(input, input.min, grid);
+  else if (event.key === "End" && input.max !== "") set(input, input.max, grid, true);
   else return;
   event.preventDefault();
 }
 
 /**
  * Disables each button at its bound, and both when there is no step to add.
- * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase
+ * @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, string>} inputs @param {HTMLButtonElement} increase
  */
 export function sync(decrease, inputs, increase) {
   const pair = inputs.entries().next().value;
   if (!pair) return;
-  const [input, wide] = pair;
+  const [input, grid] = pair;
   const value = input.valueAsNumber;
   const known = !Number.isNaN(value);
-  const off = input.disabled || input.step === "any";
-  if (wide) {
+  const off = input.disabled || (input.step === "any" && (!grid || grid === "wide"));
+  if (grid === "wide") {
     const p = position(input.value), lo = whole(input.min), hi = whole(input.max);
     if (p && lo !== undefined && hi !== undefined) {
       decrease.disabled = off || p.floor < lo || (p.floor === lo && !p.fraction);
       increase.disabled = off || p.floor >= hi;
+      return;
+    }
+  }
+  if (grid && grid !== "wide" && input.step === "any") {
+    const range = decimalGrid(input.min, input.max, grid);
+    if (range) {
+      decrease.disabled = off || (known && value <= Number(input.min));
+      increase.disabled = off || (known && value >= Number(scaled(range.last, range.places)));
       return;
     }
   }
@@ -123,24 +129,30 @@ export function sync(decrease, inputs, increase) {
 
 /**
  * Adds `by` steps; false when the value did not change (at a bound, or disabled).
- * @param {HTMLInputElement} input @param {number} by @param {boolean} wide
+ * @param {HTMLInputElement} input @param {number} by @param {string} grid
  */
-function step(input, by, wide) {
+function step(input, by, grid) {
   if (input.disabled || input.readOnly) return false;
   const before = input.value;
-  if (wide) {
+  if (grid === "wide") {
     // A blank starts at zero, then the stepped target is clipped to the range. Using
     // the native first step here could round even the minimum off the integer grid.
     const p = position(before || "0"), lo = whole(input.min), hi = whole(input.max), stride = whole(input.step);
     if (p && lo !== undefined && hi !== undefined && lo <= hi && stride !== undefined && stride > 0n) {
       const n = p.floor, current = before && !p.fraction ? n : undefined;
       if (before && (by < 0 ? n < lo : n > hi || (n === hi && p.fraction))) return false;
-      // Like stepUp/stepDown, count the next grid point in this direction as the first step.
-      const offset = (n - lo) % stride;
-      const remainder = offset < 0n ? offset + stride : offset;
-      const target = n - remainder + BigInt(by) * stride + (by < 0 && (remainder || p.fraction) ? stride : 0n);
-      return selectWhole(input, before, current, target < lo ? lo : target > hi ? hi : target);
+      return selectWhole(input, before, current, advance(p, lo, hi, stride, by));
     }
+  } else if (grid && input.step === "any") {
+    if (input.validity.badInput) return false;
+    const range = decimalGrid(input.min, input.max, grid);
+    if (!range) return false;
+    const { lo, stride, last, places } = range;
+    const p = position(before || "0", places);
+    if (!p) return false;
+    const target = advance(p, lo, last, stride, by);
+    if (before && (by > 0 ? target <= p.floor : target > p.floor)) return false;
+    return selectFine(input, before, target, places);
   }
   try {
     if (by > 0) input.stepUp(by);
@@ -151,16 +163,32 @@ function step(input, by, wide) {
   return stepped(input, before);
 }
 
+/** Like stepUp/stepDown, count the next grid point in this direction as the first step.
+ * @param {{floor: bigint, fraction: boolean}} p @param {bigint} lo @param {bigint} hi
+ * @param {bigint} stride @param {number} by */
+function advance(p, lo, hi, stride, by) {
+  const offset = (p.floor - lo) % stride;
+  const remainder = offset < 0n ? offset + stride : offset;
+  const target = p.floor - remainder + BigInt(by) * stride + (by < 0 && (remainder || p.fraction) ? stride : 0n);
+  return target < lo ? lo : target > hi ? hi : target;
+}
+
 /**
- * @param {HTMLInputElement} input @param {string} value @param {boolean} wide
+ * @param {HTMLInputElement} input @param {string} value @param {string} grid
  * @param {boolean} [atEnd] The maximum can be between steps.
  */
-function set(input, value, wide, atEnd = false) {
+function set(input, value, grid, atEnd = false) {
   if (input.disabled || input.readOnly) return;
   const before = input.value;
-  if (wide) {
+  if (grid === "wide") {
     const bound = whole(value);
     if (bound !== undefined) return selectWhole(input, before, whole(before), bound);
+  }
+  if (grid && grid !== "wide" && input.step === "any") {
+    if (input.validity.badInput) return;
+    const range = decimalGrid(input.min, input.max, grid);
+    if (range) return selectFine(input, before, atEnd ? range.last : range.lo, range.places);
+    return;
   }
   if (atEnd) return end(input, before, value);
   input.value = value;
@@ -169,20 +197,40 @@ function set(input, value, wide, atEnd = false) {
 
 /** @param {HTMLInputElement} input @param {string} before @param {string} max */
 function end(input, before, max) {
-  // Native stepMismatch can accept a cap just above a step. Use the grid's decimal scale,
-  // rounding the cap down to that scale before choosing the last step.
-  const min = decimal.exec(input.min), step = decimal.exec(input.step);
-  if (!min || !step) return;
-  const places = Math.max(0, (min[3]?.length ?? 0) - Number(min[4] ?? 0), (step[3]?.length ?? 0) - Number(step[4] ?? 0));
-  if (places > 324) return; // smallest finite f64 has 324 decimal places
-  const lo = position(input.min, places), stride = position(input.step, places), hi = position(max, places);
-  if (!lo || lo.fraction || !stride || stride.fraction || stride.floor <= 0n || !hi || hi.floor < lo.floor) return;
-  const target = hi.floor - (hi.floor - lo.floor) % stride.floor;
+  const range = decimalGrid(input.min, max, input.step);
+  if (!range) return;
+  const { last: target, places } = range;
   const current = position(before, places);
   if (current && !current.fraction && current.floor === target) return;
   const digits = String(target < 0n ? -target : target).padStart(places + 1, "0");
   const value = places ? digits.slice(0, -places) + "." + digits.slice(-places) : digits;
   return select(input, before, target < 0n ? "-" + value : value);
+}
+
+/** @param {string} minText @param {string} max @param {string} stepText */
+function decimalGrid(minText, max, stepText) {
+  // Native stepMismatch can accept a cap just above a step. Use the grid's decimal scale,
+  // rounding the cap down to that scale before choosing the last step.
+  const min = decimal.exec(minText), step = decimal.exec(stepText);
+  if (!min || !step) return;
+  const places = Math.max(0, (min[3]?.length ?? 0) - Number(min[4] ?? 0), (step[3]?.length ?? 0) - Number(step[4] ?? 0));
+  if (places > 324) return; // smallest finite f64 has 324 decimal places
+  const lo = position(minText, places), stride = position(stepText, places), hi = position(max, places);
+  if (!lo || lo.fraction || !stride || stride.fraction || stride.floor <= 0n || !hi || hi.floor < lo.floor) return;
+  return { lo: lo.floor, stride: stride.floor, last: hi.floor - (hi.floor - lo.floor) % stride.floor, places };
+}
+
+/** @param {bigint} target @param {number} places */
+function scaled(target, places) {
+  return target && places ? `${target}e-${places}` : String(target);
+}
+
+/** @param {HTMLInputElement} input @param {string} before @param {bigint} target @param {number} places */
+function selectFine(input, before, target, places) {
+  const value = Number(scaled(target, places));
+  // The handler reads f64: keep an equivalent draft, including -0 or a different exponent.
+  // The shortest round-trip spelling avoids giving the native parser a long coefficient.
+  return (!before || Number(before) !== value) && select(input, before, String(value));
 }
 
 /**

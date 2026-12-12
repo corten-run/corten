@@ -252,7 +252,13 @@ export async function fineSteps(browser) {
         await endTwice(fine, "9.999999994e-10", "");
         await fine.press("PageUp");
         check("Page Up at an equivalent fine endpoint preserves its spelling",
-          await fine.inputValue() === "9.999999994e-10");
+          await fine.inputValue() === "9.999999994e-10" && await page.getByRole("button", { name: "Raise fine-grid value" }).isDisabled());
+        await fine.press("PageDown");
+        check("Page Down subtracts ten fine steps", Number(await fine.inputValue()) === 9.999999704e-10);
+        await page.getByRole("button", { name: "Raise fine-grid value" }).click();
+        check("The fine-grid button adds one step", Number(await fine.inputValue()) === 9.999999733e-10);
+        await fine.press("ArrowDown");
+        check("Arrow Down uses the fine step rather than the native default", Number(await fine.inputValue()) === 9.999999704e-10);
         await page.goto(url);
         await fine.press("PageUp");
         await submit("Page Up from zero adds ten fine steps", 200, "0.000000000000000029");

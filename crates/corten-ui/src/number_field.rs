@@ -133,9 +133,10 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// The input is a native `<input type="number">`, so without the script it still steps with the
 /// arrow keys, and the browser checks `min`, `max`, `step` and `required` when the form is
-/// sent. The script (`number_field.js`) adds the buttons (press and hold repeats), Page Up and
-/// Page Down, keeps the step's decimals, disables a button at its bound, and sends `input` and
-/// `change` events like typing does.
+/// sent. On finely spaced zero-based `f64` grids that the widget can step exactly, the browser
+/// checks the range and the handler checks the step. The script (`number_field.js`) adds the
+/// buttons (press and hold repeats), Page Up and Page Down, keeps the step's decimals, disables
+/// a button at its bound, and sends `input` and `change` events like typing does.
 ///
 /// Parts: a `div` around `input` and `button[aria-controls]` twice, the first decreasing;
 /// `button:disabled` at a bound. Hide the input's own spin buttons in the design system's CSS
@@ -157,7 +158,7 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 /// let qty = Number { value: 1.into(), ..Number::new(QtyId, Order::FIELDS.qty, Bounds::new(1, 99), "Fewer", "More") };
 /// let html = NumberField { field: &qty }.to_html();
 /// assert!(html.starts_with(r#"<div data-scope="ui-number-field" data-on='connect:ui.number_field.connect(@decrease,=input,@increase,$s)'><button data-ref="decrease" type="button" aria-controls="ui-qty" aria-label="Fewer" tabindex="-1" disabled"#));
-/// assert!(html.contains(r#"<input data-ref="input" data-ref-value='false' type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
+/// assert!(html.contains(r#"<input data-ref="input" data-ref-value='""' type="number" inputmode="decimal" id="ui-qty" name="qty" value="1" min="1" max="99" step="1""#));
 /// ```
 #[component(js)]
 pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I, T, S>) -> impl Render {
@@ -169,7 +170,8 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
     let at_min = stepless || number.is_some_and(|v| v <= f.bounds.min());
     let max = S::input_max(&f.bounds);
     let at_max = stepless || number.is_some_and(|v| v >= max);
-    let wide = S::wide_integer_grid(&f.bounds, max);
+    let (fine, hints) = f.bounds.number_field_hints();
+    let grid = fine.as_deref().unwrap_or_else(|| if S::wide_integer_grid(&f.bounds, max) { "wide" } else { "" });
     let shown = f.bounds.input_value(&f.value);
     html! {
         <div on:connect={js::connect(decrease, input, increase, signal)}>
@@ -186,13 +188,13 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 {f.decrease.content}
             </button>
             <input
-                ref={input.with(wide)}
+                ref={input.with(grid)}
                 type="number"
                 inputmode="decimal"
                 id={&f.id}
                 name={f.name}
                 value={shown}
-                {..f.bounds}
+                {..hints}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -252,13 +254,33 @@ mod tests {
         struct GridId;
         for (max, wide) in [(9_007_199_254_740_991_u128, false), (9_007_199_254_740_992, true), (u128::MAX, true)] {
             let f = Number::new(GridId, Form::FIELDS.whole, Bounds::new(0, max), "Less", "More");
-            assert_eq!(NumberField { field: &f }.to_html().contains("data-ref-value='true'"), wide);
+            assert_eq!(NumberField { field: &f }.to_html().contains("data-ref-value='\"wide\"'"), wide);
         }
         let bounds = Bounds::new(-9_007_199_254_740_991, 2).step(9_007_199_254_740_993);
         let signed = Number::new(GridId, Form::FIELDS.signed, bounds, "Less", "More");
-        assert!(NumberField { field: &signed }.to_html().contains("data-ref-value='true'"));
+        assert!(NumberField { field: &signed }.to_html().contains("data-ref-value='\"wide\"'"));
         let measure = Number::new(GridId, Form::FIELDS.measure, Bounds::new(0.0, 1e30).step(3.0), "Less", "More");
-        assert!(!NumberField { field: &measure }.to_html().contains("data-ref-value='true'"));
+        assert!(NumberField { field: &measure }.to_html().contains("data-ref-value='\"\"'"));
+    }
+
+    #[test]
+    fn a_fine_grid_sends_the_exact_step_to_the_widget_not_to_native_validation() {
+        #[derive(Fields)]
+        #[allow(dead_code)]
+        struct Form {
+            measure: Entry<f64>,
+        }
+        #[derive(Id)]
+        struct FineId;
+        let bounds = Bounds::new(0.0, 1e-9).step(2.9e-18);
+        let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
+        let html = NumberField { field: &field }.to_html();
+        assert!(html.contains(r#" min="0" max="0.000000001" step="any""#), "{html}");
+        assert!(html.contains(r#"data-ref-value='"2.9e-18"'"#), "{html}");
+        assert_eq!(bounds.read(&Entry::typed("9.999999994e-10")), Some(9.999999994e-10));
+        assert_eq!(bounds.read(&Entry::typed("9.999999995e-10")), None);
+        let field = Number { bounds: Bounds::new(0.0, 1.0).step(2.9e-18), ..field };
+        assert!(NumberField { field: &field }.to_html().contains(r#" step="0.0000000000000000029""#));
     }
 
     #[test]
@@ -306,9 +328,11 @@ mod tests {
         const WEIGHT: Bounds<f64> = Bounds::new(1e-20, 1.0).step(1e-20);
         let weight = Number { value: 1e-20.into(), ..Number::new(TinySteppedId, Form::FIELDS.weight, WEIGHT, "Less", "More") };
         assert!(WEIGHT.holds(1e-20));
-        assert!(NumberField { field: &weight }
-            .to_html()
-            .contains(r#"value="0.00000000000000000001" min="0.00000000000000000001" max="1" step="0.00000000000000000001""#));
+        assert!(
+            NumberField { field: &weight }
+                .to_html()
+                .contains(r#"value="0.00000000000000000001" min="0.00000000000000000001" max="1" step="0.00000000000000000001""#)
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A number field's allowed values, written once for the input and the handler.
 
-use crate::view::{quoted, AttrValue, Attrs, Render};
+use crate::view::{AttrValue, Attrs, Render, quoted};
 
 /// The values a number field allows: from `min` to `max`, in steps of `step` counted from
 /// `min` (1 unless set, as in HTML). One constant gives the input its `min`, `max` and `step`
@@ -257,6 +257,15 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
         S::ANY_STEP
     }
 
+    /// Native hints for the widget. On a finely spaced grid it keeps the range but leaves
+    /// the step check to the handler, not to the browser's decimal parser.
+    #[doc(hidden)]
+    pub fn number_field_hints(&self) -> (Option<String>, impl Attrs + crate::view::__private::Writes) {
+        let step = S::fine_widget_step(self);
+        let hints = NumberFieldHints { bounds: *self, defer_step: step.is_some() };
+        (step, hints)
+    }
+
     /// The `value` of an `<input type="number">` using these bounds. Text sent back by a form
     /// stays as typed. A programmatic float can use a finer minimum's decimals or a different
     /// `f32` spelling to put the same value on the grid within native decimal precision.
@@ -311,8 +320,34 @@ impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for Bounds<T, S> 
     const WRITES: &'static [&'static str] = &["min", "max", "step"];
 }
 
+struct NumberFieldHints<T, S> {
+    bounds: Bounds<T, S>,
+    defer_step: bool,
+}
+
+impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<T, S> {
+    fn render_attrs(&self, out: &mut String) {
+        if self.defer_step {
+            quoted(" min", &self.bounds.min, out);
+            quoted(" max", &self.bounds.max, out);
+            out.push_str(r#" step="any""#);
+        } else {
+            self.bounds.render_attrs(out);
+        }
+    }
+}
+
+impl<T: Numeric, S: Spacing<T>> crate::view::__private::Writes for NumberFieldHints<T, S> {
+    type Static = Bounds<T, S>;
+    const WRITES: &'static [&'static str] = <Self::Static as crate::view::__private::Writes>::WRITES;
+}
+
 /// The spacing of a [`Bounds`]' values: a step, a `T` ([`Bounds::new`]), or [`AnyStep`]. Sealed.
 pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
+    #[doc(hidden)]
+    fn fine_widget_step(_bounds: &Bounds<T, Self>) -> Option<String> {
+        None
+    }
     #[doc(hidden)]
     fn wide_integer_grid(_bounds: &Bounds<T, Self>, _input_max: T) -> bool {
         false
@@ -333,6 +368,11 @@ pub trait Spacing<T: Numeric>: Copy + sealed::Sealed + 'static {
 
 impl<T: Numeric> Spacing<T> for T {
     const ANY_STEP: bool = false;
+
+    #[inline]
+    fn fine_widget_step(bounds: &Bounds<T>) -> Option<String> {
+        bounds.step.fine_widget_step(bounds.min, bounds.max)
+    }
 
     #[inline]
     fn wide_integer_grid(bounds: &Bounds<T>, input_max: T) -> bool {
@@ -445,6 +485,13 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
+        fn fine_widget_step(self, _min: Self, _max: Self) -> Option<String>
+        where
+            Self: Sized,
+        {
+            None
+        }
+
         fn write_bounds(self, min: Self, step: Self, out: &mut String)
         where
             Self: super::Numeric,
@@ -509,7 +556,17 @@ macro_rules! whole {
 whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize,
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
-impl sealed::Sealed for f64 {}
+impl sealed::Sealed for f64 {
+    fn fine_widget_step(self, min: Self, max: Self) -> Option<String> {
+        // Fixed notation here can exceed native decimal precision. Use the same shortest
+        // decimal as the typed step check, only on a zero-based grid with distinct doubles.
+        if self > 0.0 && self < 1e-17 && min == 0.0 && max >= 0.0 && max <= self * 1e15 {
+            Some(format!("{self:e}"))
+        } else {
+            None
+        }
+    }
+}
 impl sealed::Sealed for f32 {
     fn write_bounds(self, min: Self, step: Self, out: &mut String) {
         fn hint(out: &mut String, prefix: &str, v: f32) -> std::ops::Range<usize> {

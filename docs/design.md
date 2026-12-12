@@ -8038,6 +8038,16 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
+    A zero-based `NumberField` with an `f64` step below `1e-17` and a maximum within
+    `10^15` steps uses HTML's `step="any"` only as a native hint. Keep the range hints and
+    send the exact decimal step through the input's typed ref for stepping and selecting the
+    last whole step. The upper bound on the step count keeps adjacent points distinguishable
+    as doubles. Keep the typed server grid unchanged. A fixed or scientific step spelling
+    alone can admit the last valid point but block the first, or vice versa, in Chromium and
+    WebKit ([fixed versus scientific control](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).
+    Plain inputs and other widgets' grids keep their hints; this is not a general guarantee
+    of native precision.
+
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
     A stepped bound stays off an end by starting one step in.
