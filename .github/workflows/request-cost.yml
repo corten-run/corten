@@ -229,3 +229,31 @@ jobs:
         run: |
           echo "::error::Request Cost verdict refused because the run was cancelled"
           exit 1
+
+  requested-bytes:
+    # Downstream only: cannot consume a reading's deadline, cause a retry or change the verdict.
+    needs: [prepare, request-cost]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.run == 'true' }}
+    continue-on-error: true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/request-cost
+      - name: Requested bytes for GET and POST (report only)
+        run: |
+          builds=$RUNNER_TEMP/request-cost
+          node bench/request-cost/shards.mjs restore "$builds"
+          sudo apt-get update && sudo apt-get install -y valgrind libjemalloc2 libzstd1
+          node bench/request-cost/bytes.mjs "$builds/bin/$(cat "$builds/base/commit")" "$builds/bin/$(cat "$builds/head/commit")" "$(($(nproc) - 1))" >> "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        run: echo 'Requested allocator bytes unavailable. The separate diagnostic did not complete.' >> "$GITHUB_STEP_SUMMARY"

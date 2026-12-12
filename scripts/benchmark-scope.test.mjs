@@ -2726,7 +2726,11 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   const requestCost = parse(source);
   assert.deepEqual(requestCost.on, { pull_request: prTypes });
   assert.deepEqual(requestCost.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost"]);
+  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost", "requested-bytes"]);
+  const bytes = requestCost.jobs["requested-bytes"];
+  assert.deepEqual(bytes.needs, ["prepare", "request-cost"]);
+  assert.equal(bytes["continue-on-error"], true);
+  assert.equal(bytes["timeout-minutes"], 4);
   const { prepare, read, "request-cost": verdict } = requestCost.jobs;
   for (const job of [prepare, read, verdict]) {
     assert.equal(job.permissions, undefined);
@@ -3187,7 +3191,7 @@ test("PR and multi-commit push diffs see inputs beyond the hosted path-filter li
 const toolchainJobs = {
   "catalog.yml": { node: ["scope", "harness", "parity", "json-harness", "json-aot"], upload: ["parity", "json-aot"] },
   "benchmark-evidence.yml": { node: ["scope", "evidence-tools", "evidence", "kernel"], upload: ["evidence-tools"] },
-  "request-cost.yml": { node: ["prepare", "read", "request-cost"], upload: ["prepare", "read"] },
+  "request-cost.yml": { node: ["prepare", "read", "request-cost", "requested-bytes"], upload: ["prepare", "read"] },
 };
 
 test("Benchmark Evidence names its Git artifact by build inputs and attempt, and reuses it by immutable ID", () => {
