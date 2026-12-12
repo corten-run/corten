@@ -475,29 +475,29 @@ mod handler_roots {
                 fn Outer() -> impl Render {
                     #[component]
                     fn Child() -> impl Render {
-                        html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={js::run(scope)}></form> }
+                        html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::run(scope)}></form> }
                     }
                     html! { <section><Child /></section> }
                 }
                 #[component(js = super::Tally)]
                 fn Direct() -> impl Render {
-                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={js::bump(scope)}></form> }
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::bump(scope)}></form> }
                 }
                 #[component(js = super::Tally)]
                 fn Wrapped() -> impl Render {
-                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={(js::bump(scope))}></form> }
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {(js::bump(scope))}></form> }
                 }
                 #[component(js = super::Tally)]
                 fn Callee() -> impl Render {
-                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={(js::bump)(scope)}></form> }
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {(js::bump)(scope)}></form> }
                 }
                 #[component(js = super::Tally)]
                 fn Block() -> impl Render {
-                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+={{ js::bump(scope) }}></form> }
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {{ js::bump(scope) }}></form> }
                 }
                 #[component]
                 fn Quoted() -> impl Render {
-                    let _ = stringify!($($on)+={js::run(scope)});
+                    let _ = stringify!($($on)+ = {js::run(scope)});
                     html! { <div></div> }
                 }
                 [
