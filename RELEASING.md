@@ -29,10 +29,12 @@ keeping or changing the cadence. No schedule is in effect until approved.
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
    P0/P1 defect. For a release from `main`, take the
    [standing trend](bench/placement/trend/README.md) row for the candidate against the last
-   release's tag. Normally every standing workload must be read, its A/A must resolve, and no
-   workload may be flagged. The current threshold is a lower bound at or above +2% against the
-   release. When the runner adds a matched comparison with the previous row's head, a
-   row-over-row lower bound above +0.5% also flags the row; do not infer one from old rows.
+   release's tag and, when the newest previous row names a different head, against that exact
+   head. Normally every workload in each required comparison must be read, its A/A must
+   resolve, and no workload may be flagged. The release threshold is a lower bound at or above
+   +2%; a previous-head lower bound strictly above +0.5% also flags the row. No previous row
+   or the same head is recorded as not compared, not as a pass. Do not infer the comparison
+   from old release-relative rows.
    A row for another commit or tag does not qualify, except for the preparation-only allowance
    below. Keep the row and its receipts with the release record before tagging; do not advance
    the candidate by merging its results into `main` first. Publish the row to the trend page

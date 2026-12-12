@@ -10892,9 +10892,10 @@ rules something out.
     not be an ancestor of `main`, as the 2026-12-03 row shows.
 
     [#3124 Read the weekly placement trend against its previous head so release-relative savings cannot hide a new cost](https://github.com/corten-run/corten/issues/3124)
-    tracks a matched comparison against the prior row's head, not a subtraction of rows.
-    It adds workload coverage and flags a resolved lower bound above +0.5%. That veto is
-    prospective until the runner implements it. For the original coverage gap, see
+    tracks the matched comparison against the prior row's head, not a subtraction of rows.
+    The runner now compares the standing workloads in the same run, with a separate pilot and
+    A/A. A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
+    Extra workloads remain follow-ups. For the original coverage gap, see
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113).
     Maintainers bisect a step with a lower bound of at least +1% across first-parent merges
     with the same workload and resolved A/As, then
@@ -11459,13 +11460,14 @@ rules something out.
     leave it report-only. If the previous-head comparison is not running by the fourth weekly
     row or 35 days after this policy merges, whichever comes first, new measured plans use
     `K: "pilot"` and the pilot-sized +1% gate until it is running; keep declarations already
-    made. Revisit the margin when the prospective row-over-row lower bound is
+    made. Revisit the margin when the row-over-row lower bound is
     above +0.5% two weeks running, a bisect cannot isolate a flagged step, or more than one in
     eight of the randomly audited counted pull requests shows a regression of at least +1%.
     If more than about 10% of counted pull requests need the future reach-map exception, fix
-    the noisy case instead of relying on it. These signals require the named follow-ups before
-    they can be observed. Also revisit when a fix accepted with a performance cost is later shown to regress paths not
-    identified in its review or to cost materially more than the decision allowed for;
+    the noisy case instead of relying on it. The audit and reach-map signals require the named
+    follow-ups before they can be observed. Also revisit when a fix accepted with a performance
+    cost is later shown to regress paths not identified in its review or to cost materially more
+    than the decision allowed for;
     the kit's counts for a patch from a release tag, taken under
     [RELEASING.md](../RELEASING.md#readiness-checkpoints), are more than 2% over the last release
     in a case (four instruction budgets, a proposal as the budget is), or the probe does not
@@ -11537,8 +11539,10 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
-    readiness and the archived margin replay in [Choice 72](#choice-placement-runs);
+    Last checked: 2026-12-11, fixture-checked the matched previous-head plan, unread cases and
+    strict +0.5% boundary added to `fd4467ad4a`, without a PMU run;
+    2026-12-11, checked the standing row's scope on `ac299f4fc8` against release readiness and
+    the archived margin replay in [Choice 72](#choice-placement-runs);
     2026-12-11, the local Linux `parked-upload-reset/v4` check at `65d78f74`.
     Three instruction windows measured 44,648.692 / 44,665.910 / 44,649.012 instructions per
     counted connection. One allocation window measured 37,000 allocations and 35,000 frees

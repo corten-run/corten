@@ -976,20 +976,19 @@ establish a general ranking.
       [Release readiness](RELEASING.md#readiness-checkpoints). No row reads an untested commit
       or a workload outside its plan.
 
-      The current release-relative run can miss a step after earlier savings and cannot separate
-      one merge from another. The prospective backstop adds a matched comparison against the
-      previous row's `main` head in the same run, on JSON, POST, pipelined, compressed and
-      multi-worker workloads as well as the existing cases. Once the runner implements that
-      comparison, a lower bound strictly above +0.5% flags the row and blocks a release from
-      `main`. Do not subtract two release-relative rows or call an unavailable comparison clear.
+      The release comparison can miss a step after earlier savings and cannot separate one
+      merge from another. The same run compares the standing workloads with the newest
+      previous row's exact head, with a separate pilot and A/A for that pair. A lower bound
+      strictly above +0.5% flags release readiness, not a pull request. Do not subtract two
+      release-relative rows or call an unavailable comparison clear.
       The maintainer investigates a flagged step; when its row-over-row lower bound is at
       least +1%, bisect the first-parent merges between the two exact heads with the same
       workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
-      the period instead of attributing the sum to one merge. The additional comparison and
-      automated bisect are not in the standing runner yet. If the previous-head comparison is
-      not running by the fourth weekly row or 35 days after this policy merges, whichever comes
+      the period instead of attributing the sum to one merge. JSON, POST, pipelined, compressed
+      and multi-worker workloads and automated bisect are not in the standing runner yet. If
+      the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
       first, new measured plans use the pilot-sized +1% mode until it is running: declare
       `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
       change a plan already declared.

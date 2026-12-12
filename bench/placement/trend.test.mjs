@@ -33,6 +33,7 @@ const BLANK = (() => { const lines = readFileSync(PAGE, "utf8").split(/\r?\n/), 
 const L = (c) => `[\`${c.slice(0, 9)}\`](https://github.com/corten-run/corten/commit/${c})`;
 const LINE = (workloads, text, { date = "2026-12-02", head = HEAD } = {}) => `| ${date} | v0.2.0 ${L(BASE)} | ${L(head)} | ${workloads} | ${text} |`;
 const PASSES = "pass: no rise of +2.00% shown";
+const result = (release, previous = "not compared: no previous row") => `Release: ${release}<br>Previous head: ${previous}`;
 
 /** A gated part's report.json as far as the trend reads it: what it says it is of, and the change's lower bound, bound and median with its A/A. */
 const RUN = "sealed-v1-0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -376,7 +377,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
   if (a[0] === "merge-base") { assert.deepEqual([a[1], a[3]], ["--is-ancestor", HEAD]); return under.includes(a[2]) ? ok("") : failed(apart.includes(a[2]) ? 1 : 128); }
   if (a[0] === "tag") return tags === null ? failed(128) : ok(tags);
   if (a[0] === "log") { calls.push(`git log ${a.at(-1)}`); return log.status === 0 ? ok(log.text) : failed(log.status); }
-  const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, ...commits }[a.at(-1).replace("^{commit}", "")];
+  const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, [EARLIER]: EARLIER, ...commits }[a.at(-1).replace("^{commit}", "")];
   return commit ? ok(`${commit}\n`) : failed();
 }
 
@@ -402,7 +403,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
-function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {
+function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousReports = null, previousDiffer = [], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
   const reportDigests = new Map();
   const plan = trendPlan ? join(tmp, `plan-${made}.json`) : planFile;
@@ -414,7 +415,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
     writeFileSync(plan, JSON.stringify(fixture));
   }
   const chosen = plan === PLAN ? TREND : JSON.parse(readFileSync(plan, "utf8"));
-  writeFileSync(page, before ? insert(BLANK, before) : BLANK);
+  writeFileSync(page, [].concat(before ?? []).reduce((page, line) => insert(page, line), BLANK));
   const env = { ...process.env, ...(dry ? { DRYRUN: "1" } : {}) };
   if (!dry) delete env.DRYRUN;
   const exec = (cmd, args, { env: e = env, log = null, timeout } = {}) => {
@@ -425,7 +426,10 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
     if (script === "report.mjs" && args[1] === "--recompute-digest") return recompute?.(cmd, args, e, timeout) ?? out(0, "", reportDigests.get(args[2]));
     if (script === "plan.mjs" && args.length === 2) return real ? kit() : out(0, "", "plan trend-2026-12-02\n");
     const work = script === "answers" ? args[3] : script === "plan.mjs" ? args[4] : args[1], [x, y] = basename(work).split("-"), [part, w] = x === "check" ? [x, y] : [y, x], key = `${part} ${w}`;
-    calls.push(`${key} ${script.replace(/\.(mjs|sh)$/, "")}${script === "plan.mjs" && e.DRYRUN === "1" ? " dry" : ""}`);
+    const pair = dirname(work), previous = pair === join(dir, "previous-head");
+    const pairReport = !previous ? reports[w] : previousReports ? previousReports[w]
+      : report(w, -0.002, 0.003, { base: EARLIER, K: dry ? 6 : K_MIN, dry, ...(dry ? { sized: null } : {}) });
+    calls.push(`${previous ? "previous " : ""}${key} ${script.replace(/\.(mjs|sh)$/, "")}${script === "plan.mjs" && e.DRYRUN === "1" ? " dry" : ""}`);
     // As plan.mjs resolves a part: the placements it is to have, K a comparison.
     const resolve = (K) => {
       mkdirSync(join(work, "plan"), { recursive: true });
@@ -433,9 +437,9 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
       writeFileSync(join(work, "plan", "resolved.json"), JSON.stringify(part === "check" ? { K, schedule: [] } : resolvePart(plan, part, w, { K, dry: dryRun(e) })));
     };
     if (script === "plan.mjs" && args.includes("--sized-from")) {
-      assert.equal(args.at(-1), join(dir, `${w}-pilot`, "results"));
+      assert.equal(args.at(-1), join(pair, `${w}-pilot`, "results"));
       if (sizes[w]) return out(1, `sizing from pilot-${w} of run 0f8fad5b\nplan.mjs: ${args.at(-1)} ${sizes[w]}\n`);
-      const K = dry ? 6 : (reports[w]?.K ?? 69);
+      const K = dry ? 6 : (pairReport?.K ?? 69);
       resolve(K);
       return out(0, `gated ${w}: K = ${K} placements (from the pilot, by the sizing rule)\n`);
     }
@@ -449,7 +453,8 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
       if (b.refused) { mkdirSync(join(work, "bin"), { recursive: true }); writeFileSync(join(work, "bin", "refused.txt"), `REFUSED: ${b.refused}\n`); }
       return out(b.status, b.text);
     }
-    const mine = differ.includes(w) ? DIGEST.head : DIGEST.base;
+    const differs = (previous ? previousDiffer : differ).includes(w);
+    const mine = differs ? DIGEST.head : DIGEST.base;
     const workload = chosen.plan.workloads.find(x => x.name === w);
     const empty = sha256("").slice(0, 16);
     const answerBody = (digest) => workload?.status === 304
@@ -463,7 +468,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
       // is read here from the command itself.
       const given = join(work, /turns\.sh" "\$1\/([a-z]+)" "\$W" 0 /.exec(args[1])[1], "answers");
       mkdirSync(given, { recursive: true });
-      const found = diffs[w] ?? (differ.includes(w) ? DIFF : "");
+      const found = diffs[w] ?? (differs ? DIFF : "");
       const body = answerBody(mine);
       writeFileSync(join(given, "bodies.txt"), body);
       // The same answers leave an empty diff.txt (undiffed: none, or with "dir" one that cannot be read).
@@ -479,19 +484,19 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
         fifo(join(given, piped[w].at));
         return out(piped[w].status, `${piped[w].text}${piped[w].status === 1 ? "" : sealed}`);
       }
-      if (!differ.includes(w)) return out(0, `answers: same\n${sealed}`);
+      if (!differs) return out(0, `answers: same\n${sealed}`);
       return differed[w] ? out(differed[w].status, `${DIFF}${differed[w].text}`) : out(4, `${DIFF}${DIFFERS(w)}${sealed}`);
     }
     const res = join(work, "results"), leave = (text) => { mkdirSync(res, { recursive: true }); writeFileSync(join(res, "report.json"), text); };
     // A report says which plan it is of: the one this run wrote.
-    const stamped = (r) => (typeof r === "string" ? r : JSON.stringify(r)).replaceAll(SHA, createHash("sha256").update(readFileSync(join(dir, "plan.json"))).digest("hex"));
+    const stamped = (r) => (typeof r === "string" ? r : JSON.stringify(r)).replaceAll(SHA, createHash("sha256").update(readFileSync(join(pair, "plan.json"))).digest("hex"));
     if (ended[key]) {
       if (ended[key].report) leave(stamped(ended[key].report));
       return out(ended[key].status ?? 1, `== turns start\nRUN-ENDED ${ended[key].outcome}\nALL-DONE\n`);
     }
     // Every placement the part was resolved to have leaves the two bodies it compared.
     const runId = part === "pilot" ? RUN : GATED_RUN;
-    const bytes = readFileSync(join(dir, "plan.json"));
+    const bytes = readFileSync(join(pair, "plan.json"));
     const proof = answerProof(JSON.parse(bytes).workloads.find((x) => x.name === w));
     mkdirSync(join(res, "plan"), { recursive: true });
     writeFileSync(join(res, "run-id"), `${runId}\n`);
@@ -512,7 +517,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
     for (const { comparison: c, i, seq } of schedule) {
       if (short.includes(key) && i > 1) continue;
       const at = join(res, c, `p${String(i).padStart(3, "0")}`, "answers");
-      const change = c === `change-${w}` && differ.includes(w);
+      const change = c === `change-${w}` && differs;
       const [A, B] = sides(c, i, P, Q, balancedPhase);
       const scope = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, ""].join("\n");
       const placement = sha256(scope);
@@ -524,12 +529,12 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], real = fal
       writeFileSync(join(at, "..", "placement.txt"), `${scope}started ${instant(2 * seq)}\nanswers sha256 ${seal}\ncounts sha256 ${counts}\nended ${instant(2 * seq + 1)}\n`);
       if (i === 2 && piped[key]) fifo(join(at, "bodies.txt"));
     }
-    const left = written[key] ?? (part === "pilot" ? piloted(w, reports[w]?.K ?? 69, {
+    const left = written[key] ?? (part === "pilot" ? piloted(w, pairReport?.K ?? 69, {
       K: resolvedPart.K, ...(dry ? { dry, pilot: { sizing: { ok: false, K: null } } } : {}),
-    }) : reports[w]);
+    }) : pairReport);
     leave(stamped(left));
     reportDigests.set(res, sha256(readFileSync(join(res, "report.json"))));
-    afterRun(key, work, res);
+    afterRun(key, work, res, page);
     return out(0, "RUN-ENDED complete: every comparison complete; results/report.md\nALL-DONE\n");
   };
   const result = run({ dir, plan, page, date, env, exec, say: (l) => said.push(l) });
@@ -581,7 +586,7 @@ test("a run: both sides checked before any turn, each workload's pilot and gated
   assert.deepEqual([r.file("bodies-plain.txt"), r.file("bodies-unstaged.txt")], [BODY(DIGEST.base, DIGEST.head), BODY(DIGEST.base, DIGEST.base)]);
   // The check is a dry part, which sizes and turns nothing; the parts that are read are not.
   assert.ok(r.file(join("check-plain", "plan", "resolved.sh")).includes("DRY='1'\n") && r.file(join("plain-pilot", "plan", "resolved.sh")).includes("DRY='0'\n"));
-  const line = LINE(`${PLAIN}, answers differ as recorded; ${UNSTAGED}`, PASSES);
+  const line = LINE(`${PLAIN}, answers differ as recorded; ${UNSTAGED}`, result(PASSES));
   assert.equal(r.line, line);
   assert.equal(r.page, `${BLANK}${line}\n`);
   assert.equal(r.file("row.md"), `${TABLE.join("\n")}\n${line}\n`);
@@ -593,12 +598,81 @@ test("a run: both sides checked before any turn, each workload's pilot and gated
   assert.deepEqual(readdirSync(join(r.dir, "log")).sort(), [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")].map((c) => { const [part, w, step] = c.split(" "); return `${part === "check" ? `check-${w}` : `${w}-${part}`}-${step}.out`; }).sort());
 });
 
+test("the run compares the newest previous row's exact head with the same plan and a separate sized pair", () => {
+  const older = row(at(READ, { date: "2026-11-18", head: BASE })), newest = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const previousReports = {
+    plain: report("plain", 0.005, 0.01, { base: EARLIER, K: K_MIN + 2 }),
+    unstaged: report("unstaged", 0.005001, 0.01, { base: EARLIER, K: K_MIN + 3 }),
+  };
+  const r = compactCommand({ before: [older, newest], previousReports, previousDiffer: ["unstaged"] });
+  const calls = [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")];
+  assert.deepEqual(r.calls, [...calls, ...calls.map((c) => `previous ${c}`)]);
+  const release = JSON.parse(r.file("plan.json")), previous = JSON.parse(r.file(join("previous-head", "plan.json")));
+  assert.equal(release.base, BASE);
+  assert.equal(previous.base, EARLIER);
+  assert.deepEqual({ ...previous, base: BASE, workloads: previous.workloads.map(({ expect, ...w }) => w) },
+    { ...release, workloads: release.workloads.map(({ expect, ...w }) => w) });
+  assert.deepEqual(release.workloads.map((w) => w.expect), ["expect-plain.txt", undefined]);
+  assert.deepEqual(previous.workloads.map((w) => w.expect), [undefined, "expect-unstaged.txt"]);
+  assert.equal(r.file(join("previous-head", "expect-unstaged.txt")), DIFF);
+  assert.equal(r.file(join("previous-head", "probe", "src", "main.rs")), r.file(join("probe", "src", "main.rs")));
+  assert.deepEqual(r.readings.map((w) => w.state), ["pass", "pass"]);
+  assert.deepEqual(r.previous.readings.map((w) => w.state), ["pass", "past"]);
+  const [current, ...earlier] = rows(r.page);
+  assert.deepEqual(earlier, rows(insert(insert(BLANK, older), newest)));
+  assert.ok(current.workloads.includes(`<br>Previous head (2026-11-25, ${L(EARLIER)}): \`plain\` +0.50% to +1.00%, median +0.75%, K = ${K_MIN + 2}, A/A resolved; \`unstaged\` +0.50% to +1.00%, median +0.75%, K = ${K_MIN + 3}, A/A resolved, answers differ as recorded`));
+  assert.equal(current.reading, result(PASSES, "release-readiness flag (above +0.50%): `unstaged`"));
+  assert.deepEqual([r.exit, r.issue, existsSync(join(r.dir, "issue.md"))], [1, null, false]);
+  assert.ok(r.file("row.md").includes(r.line));
+});
+
+test("same head is explicitly not compared, without planning a second pair", () => {
+  const r = compactCommand({ before: row(at(READ, { date: "2026-11-25" })) });
+  assert.equal(r.exit, 0);
+  assert.equal(rows(r.page)[0].reading, result(PASSES, "not compared: same head"));
+  assert.ok(!existsSync(join(r.dir, "previous-head")) && !r.calls.some((c) => c.startsWith("previous ")));
+});
+
+test("an unavailable exact previous head is unread, not replaced by the release or another commit", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  for (const commit of [undefined, BASE]) {
+    const r = compactCommand({ before, commits: { [EARLIER]: commit } });
+    assert.equal(r.exit, 3);
+    assert.equal(rows(r.page)[0].reading, result(PASSES, "not read: `plain`, `unstaged`"));
+    assert.match(rows(r.page)[0].workloads, /not read: the exact previous head is not available/);
+    assert.ok(!r.calls.some((c) => c.startsWith("previous ")));
+  }
+});
+
+test("a previous-head workload with an unresolved A/A or a release report is not read, even above the threshold", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const r = compactCommand({ before, previousReports: {
+    plain: report("plain", 0.02, 0.03, { base: EARLIER, K: K_MIN, resolution: "unresolved", aa: [0.011, 0.002] }),
+    unstaged: { ...COMPACT_PASS.unstaged },
+  } });
+  assert.deepEqual([r.exit, r.issue, rows(r.page)[0].reading], [3, null, result(PASSES, "not read: `plain`, `unstaged`")]);
+  assert.match(r.line, /the A\/A did not resolve .* the report is of another base than this run's/);
+  assert.doesNotMatch(r.line, /release-readiness flag/);
+});
+
+test("the saved row is not published over a different previous row that appeared during the comparisons", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const intervening = row(at(READ, { date: "2026-12-01", head: BASE }));
+  let saved;
+  assert.throws(() => compactCommand({ before, afterRun(key, work, _res, page) {
+    if (key !== "gated unstaged" || basename(dirname(work)) !== "previous-head") return;
+    saved = dirname(dirname(work));
+    writeFileSync(page, insert(readFileSync(page, "utf8"), intervening));
+  } }), /the page's previous row changed during the run/);
+  assert.ok(readFileSync(join(saved, "row.md"), "utf8").includes(`Previous head (2026-11-25, ${L(EARLIER)})`));
+});
+
 test("a run past its threshold: exit 1, and a draft of an issue with the pull requests merged since the row before it", () => {
   const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
   const r = command({ reports: { ...PASS, unstaged: report("unstaged", 0.024, 0.031, { K: 91 }) }, before });
   assert.equal(r.exit, 1);
   assert.equal(r.calls.at(-1), `git log ${EARLIER}..${HEAD}`);
-  assert.deepEqual(rows(r.page).map((x) => [x.date, x.reading]), [["2026-12-02", "past +2.00%: `unstaged`"], ["2026-11-25", PASSES]]);
+  assert.deepEqual(rows(r.page).map((x) => [x.date, x.reading]), [["2026-12-02", result("past +2.00%: `unstaged`", "no rise above +0.50% shown")], ["2026-11-25", PASSES]]);
   assert.equal(r.issue.title, "Trend: main costs a request at least +2.00% more cycles than v0.2.0 on unstaged (run of 2026-12-02)");
   for (const word of ["Merged from the row before this one (2026-11-25, `c6e9be955`) to this run, 4 on `main`'s first-parent line.", `The row before this one (2026-11-25) reads: ${PASSES}.`, "- [#2109 Let a probe read across placements decide a change's cycles](https://github.com/corten-run/corten/pull/2109)", "- `unstaged`: lower bound +2.40%, median +2.75%, bound +3.10%."]) assert.ok(r.issue.body.includes(word), word);
   assert.equal(r.file("issue.md"), `${r.issue.title}\n\n${r.issue.body}`);
@@ -628,7 +702,7 @@ test("a probe that does not build at the release tag: said, written as the row f
   const r = command({ build: { "check plain": { status: 1, text: "error[E0425]: cannot find function `serve_on` in crate `corten`\nbuild: base: the build failed\n" } } });
   assert.equal(r.exit, 3);
   assert.deepEqual(r.calls, ["check plain plan dry", "check plain build"]);
-  const line = LINE("not read: the probe does not build at v0.2.0", "not read: `plain`, `unstaged`");
+  const line = LINE("not read: the probe does not build at v0.2.0", result("not read: `plain`, `unstaged`"));
   assert.deepEqual([r.line, r.page.endsWith(`${line}\n`), r.said.includes(line)], [line, true, true]);
   assert.ok(r.file(join("log", "check-plain-build.out")).includes("cannot find function `serve_on`"));
   // The same of main's side, by the ref the plan names.
@@ -642,7 +716,7 @@ test("not read, never a pass: a side the kit refuses, answers not compared, a pi
   assert.equal(refused.exit, 3);
   assert.deepEqual(refused.calls, ["check plain plan dry", "check plain build", ...CHECKS("unstaged"), ...PARTS("unstaged")]);
   assert.ok(refused.line.includes("`plain` not read: the kit refuses the run: head has no reading across placements: 1 input sections of .text are aligned beyond 64 bytes; `unstaged` -0.20% to +0.30%"));
-  assert.ok(refused.line.endsWith("| not read: `plain` |"));
+  assert.ok(refused.line.endsWith(`| ${result("not read: \`plain\`")} |`));
   // The two sides' answers could not be compared at all, so nothing says how they may differ:
   // not the difference to expect, and no part of that workload is run.
   const silent = command({ reports: PASS, silent: { plain: "nothing answers on 18081" } });
@@ -685,7 +759,7 @@ test("not read, never a pass: a side the kit refuses, answers not compared, a pi
   for (const [how, word] of [[true, "ENOENT: "], ["dir", `${join("check-unstaged", "compare", "answers", "diff.txt")} is a directory, not a regular file, so it is not read)`]]) {
     const bare = command({ reports: PASS, undiffed: { unstaged: how } });
     assert.deepEqual([bare.exit, rows(bare.page).length, bare.file("row.md").includes(bare.line), bare.calls], [3, 1, true, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain")]]);
-    assert.ok(bare.line.includes(`${PLAIN}, answers differ as recorded; \`unstaged\` not read: what the check before any turn left could not be read (${word}`) && bare.line.endsWith("| not read: `unstaged` |"), bare.line);
+    assert.ok(bare.line.includes(`${PLAIN}, answers differ as recorded; \`unstaged\` not read: what the check before any turn left could not be read (${word}`) && bare.line.endsWith(`| ${result("not read: \`unstaged\`")} |`), bare.line);
   }
   // A pilot that sizes no K: the gated part is not resolved, built or run. What plan.mjs said
   // is the row's reason, less the run's directory, which is the host's.
@@ -700,10 +774,10 @@ test("not read, never a pass: a side the kit refuses, answers not compared, a pi
   assert.ok(stopped.line.includes("`unstaged` not read: the pilot part ended verify-failed: a placement does not answer as its unpadded binary"));
   // An A/A that did not resolve, with a change that reads far under the threshold.
   const loose = command({ reports: { ...PASS, plain: report("plain", -0.05, -0.04, { resolution: "not resolved", aa: [0.0103, 0.0079] }) } });
-  assert.deepEqual([loose.exit, rows(loose.page)[0].reading], [3, "not read: `plain`"]);
+  assert.deepEqual([loose.exit, rows(loose.page)[0].reading], [3, result("not read: `plain`")]);
   // Past the threshold on one and not read on the other is both, exits as not read, and still drafts the issue.
   const both = command({ reports: { plain: report("plain", 0.03, 0.04), unstaged: report("unstaged", 0, 0, { resolution: "no bound", K: 91 }) } });
-  assert.deepEqual([both.exit, rows(both.page)[0].reading, Boolean(both.issue)], [3, "past +2.00%: `plain`; not read: `unstaged`", true]);
+  assert.deepEqual([both.exit, rows(both.page)[0].reading, Boolean(both.issue)], [3, result("past +2.00%: `plain`; not read: `unstaged`"), true]);
 });
 
 test("a gated part that did not end with status 0 is not read, whatever report it left, and a report that cannot be read costs its workload alone", () => {
@@ -715,7 +789,7 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   for (const left of [plain(0.03, 0.04), COMPACT_PASS.plain, plain("bad", 0.04, { exit: 1, sized: {} })]) {
     for (const [status, outcome] of [[1, "incomplete: a comparison without all its placements has no bound; results/report.md"], [143, "killed: run.sh got TERM"], [1, "report-crashed: report.mjs exit 3: TypeError"]]) {
       const r = compactCommand({ ended: { "gated plain": { status, outcome, report: left } } });
-      assert.deepEqual([r.exit, r.issue, rows(r.page)[0].reading], [3, null, "not read: `plain`"]);
+      assert.deepEqual([r.exit, r.issue, rows(r.page)[0].reading], [3, null, result("not read: `plain`")]);
       assert.ok(r.line.includes(`\`plain\` not read: the gated part ended ${outcome}; ${unstaged} |`), r.line);
     }
   }
@@ -729,7 +803,7 @@ test("a gated part that did not end with status 0 is not read, whatever report i
   const unreadable = (written, word, calls = PARTS("unstaged")) => {
     const cut = compactCommand({ written });
     assert.equal(cut.exit, 3, cut.line);
-    assert.ok(cut.line.includes(`\`plain\` not read: ${word}`) && cut.line.includes(`; ${unstaged} | not read: \`plain\` |`), cut.line);
+    assert.ok(cut.line.includes(`\`plain\` not read: ${word}`) && cut.line.includes(`; ${unstaged} | ${result("not read: \`plain\`")} |`), cut.line);
     assert.deepEqual([rows(cut.page).length, cut.file("row.md").includes(cut.line), cut.calls.slice(-calls.length)], [1, true, calls]);
   };
   for (const [text, word] of [[whole.slice(0, whole.length / 2), could], ["", could], ["null", "the gated part left no report"], ["[1, 2]", "the gated part left no report"],
@@ -871,7 +945,7 @@ test("a placement that answered with another body than the check kept makes its 
   const few = command({ reports: PASS, short: ["gated plain"] });
   assert.equal(few.exit, 3);
   assert.match(few.line, /`plain` not read: the gated part: (?:aa|change)-plain p\d{3}: missing placement answer handoff evidence;/);
-  assert.ok(few.line.endsWith(`; ${UNSTAGED} | not read: \`plain\` |`), few.line);
+  assert.ok(few.line.endsWith(`; ${UNSTAGED} | ${result("not read: \`plain\`")} |`), few.line);
   assert.match(command({ reports: PASS, short: ["pilot unstaged"] }).line,
     /`unstaged` not read: the pilot part: pilot-unstaged p\d{3}: missing placement answer handoff evidence/);
 });
@@ -1082,7 +1156,7 @@ test("a dry run: every part the kit's dry run, the row kept with the run and mar
   assert.deepEqual(r.calls, [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")].map((c) => (c.endsWith(" plan") ? `${c} dry` : c)));
   assert.equal(r.page, BLANK);
   assert.ok(r.file("row.md").startsWith("DRY RUN: a test of the scripts, read for nothing. This row is not the page's.\n\n"));
-  assert.ok(r.line.includes("`plain` not read: DRY RUN, read for nothing (+3.00% to +4.00%, median +3.50%, K = 6);") && r.line.endsWith("| not read: `plain`, `unstaged` |"));
+  assert.ok(r.line.includes("`plain` not read: DRY RUN, read for nothing (+3.00% to +4.00%, median +3.50%, K = 6);") && r.line.endsWith(`| ${result("not read: \`plain\`, \`unstaged\`")} |`));
   // Nothing is past a threshold in a dry run, whatever a report holds: figures over it, or a
   // report that claims to be a run's. No issue is drafted and git is asked for no log.
   assert.deepEqual([r.issue, existsSync(join(r.dir, "issue.md")), r.calls.some((c) => c.startsWith("git log"))], [null, false, false]);

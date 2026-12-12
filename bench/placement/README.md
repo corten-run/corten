@@ -311,8 +311,8 @@ first on `PATH`.
 
 ## The trend
 
-`main` is read against the last release with this kit, so that costs that each passed do not
-add up unseen ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), Pull requests, item 2.1,
+`main` is read against the last release and against the newest previous row's exact head with
+this kit, so earlier savings cannot hide a new cost ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), Pull requests, item 2.1,
 Trend). It has one plan, [`trend/plan.json`](trend/plan.json), one command and one page,
 [`trend/README.md`](trend/README.md), which holds a row a run. On a quiet Linux host prepared as
 above (`setup.sh` on a fresh Debian 13 host), in a full clone that has `main` and the release
@@ -343,7 +343,7 @@ give, with the rules that give it. A field that is not in this table is refused.
 | `base` | `"release"`: the commit of the highest tag `vX.Y.Z` the checkout has when the run starts. |
 | `head` | A remote's branch, `origin/main`, read as the checkout has it when the run starts. |
 | `seed` | `"date"`: a workload's seed is the run's date in UTC as `YYYYMMDD` and then its place in the plan as two digits (2026120201 for the first workload of a run of 2026-12-02), so each run has seeds of its own and nobody chooses one after a result. One run a date: the date names the run's plan too, so a run whose date is not later than every row of the page is refused, and a plan has at most 99 workloads. That is the page in the run's checkout: nothing reserves a date across checkouts or between two runs made at once. |
-| `threshold` | The rise the trend reports, as a fraction (`0.02`), read on the lower bound. The maintainer settled it at +2% on 2026-11-27; [the trend's page](trend/README.md) says what that rests on and when it is read again. |
+| `threshold` | The rise the trend reports against the release, as a fraction (`0.02`), read on the lower bound. The maintainer settled it at +2% on 2026-11-27; [the trend's page](trend/README.md) says what that rests on and when it is read again. |
 | `plan` | The plan, without `base`, `head` and each workload's `seed` and `expect`. Every workload's K is `"pilot"`: each run sizes K from its own pilot. `probe.dir` is a path from the trend's plan file and may lead out of its directory, since the run copies the probe beside its own plan. It copies nothing else, so no workload names a `request.script`. Each workload's `declared` says why it is in the trend and what it does not read. |
 
 Before anything is made or run the command refuses, with exit 2: a run directory that is not as
@@ -354,12 +354,15 @@ hold; the command's own git calls are made with `GIT_NO_LAZY_FETCH=1`, so one th
 misjudges fails at the object it lacks), a plan that cannot be read or used or whose probe is not
 there, a page that is not the table the command writes with its rows newest first, or whose
 newest row is of today's date or a later one (a dry run, which adds none, is not refused for
-the date), and a checkout without a release tag or the plan's branch. Then, in order, each step
-one of the commands above with its output under `<run dir>/log`:
+the date), and a checkout without a release tag or the plan's branch. The release pair runs first.
+The previous-head pair repeats the steps with the same probe, workloads and seeds, but with its
+own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. No previous row or the
+same head is `not compared`; a missing exact previous commit is `not read`. Each step is one of
+the commands above with its output in the pair's `log/`:
 
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
 2. For each workload it resolves and builds a dry part and turns nothing, so a probe that does
-   not build at the release tag, or a side `build.sh` refuses for its sections, is known before
+   not build at the pair's base, or a side `build.sh` refuses for its sections, is known before
    any turn. That is all the dry build shows: a placement of a pilot or a gated part that no
    second pad fits is refused when that part is built, which for a gated part is after its
    pilot's turns. It then starts the two sides' unpadded binaries once and compares their
@@ -492,12 +495,13 @@ one of the commands above with its output under `<run dir>/log`:
    gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 
-A workload is read only when every step of its pilot and its gated part ended with status 0
+A workload is read for a pair only when every step of its pilot and its gated part ended with status 0
 and the gated part's `report.json` says it is this run's (the plan file's SHA-256, the two
 commits and the workload), complete, at the K this run's pilot sized (the pilot is named by its
-run id), with figures that are numbers, and its A/A resolved. It is then past the threshold when the
-lower bound of the change, `main` against the release, is at or above the threshold, and a pass
-otherwise. A pass says the run did not show a rise of at least the threshold. It does not say
+run id), with figures that are numbers, and its A/A resolved. Against the release a lower bound
+at or above +2% is past the threshold; otherwise the release reading passes. Against the
+previous head a lower bound strictly above +0.5% flags the row for release readiness, not for
+pull requests. A release pass says the run did not show a rise of at least the threshold. It does not say
 the cost is under it: a lower bound of +1.9% under a bound of +5% is a pass. Anything else is
 "not read", with the reason in the row, never a pass: a probe that does not build at the
 release tag, answers not compared in time or a comparison whose files are not what its handoff
@@ -515,7 +519,7 @@ a regular file of its own, never through a link, and never opens a FIFO, a direc
 there, so no file left behind can hold the run; and of an answers check that failed (any status
 but 4 with its line), it opens nothing at all.
 
-For a run past its threshold the command drafts an issue, its title and body kept as
+For a run past the release threshold the command drafts an issue, its title and body kept as
 `<run dir>/issue.md`, with the pull requests `main` merged from the row before it to this one.
 The list starts at the release instead when the page has no row, or when this run's head does
 not descend from that row's commit (as after `main` was moved back), which the draft then says
@@ -525,11 +529,11 @@ empty.
 
 | Exit | What ended |
 | --- | --- |
-| 0 | Every workload was read and none is past the threshold. |
-| 1 | A workload is past the threshold, and every workload was read. |
-| 3 | A workload was not read, whatever another read: 3 outranks 1, and the issue is still drafted for a workload that is past. |
+| 0 | No unread workloads or flags. No previous row or the same head skips that comparison without a reading. |
+| 1 | At least one release or previous-head flag, with no unread workloads. |
+| 3 | A workload was not read in either pair: 3 outranks 1, and the issue is still drafted if a release-relative workload is past its threshold. |
 | 2 | Refused, with nothing run, nothing made and no row. |
-| 4 | `trend.mjs` itself failed: a defect in it, or a page that changed while the run was made so that its row cannot be added. Once the parts have run, the row is in `<run dir>/row.md` before the page is touched. Publishing a row is one run at a time, which is the operator's to keep: this exit is given for a changed page only when the command, reading the page again before it writes, finds a row of this run's date or a later one. Two runs that read the same page before either writes both write it, and the page keeps one row; each row is still in its run's directory. |
+| 4 | `trend.mjs` itself failed, or the page cannot accept the row. Before writing, the command refuses a changed previous row or one with this run's date or later. It keeps the row in `<run dir>/row.md` even when it cannot publish it. Run and publish one at a time; two writes can still race. |
 
 `DRYRUN=1` makes every part a dry run: the row goes to `<run dir>/row.md` alone, marked, the
 page is left as it was and no issue is drafted, whatever a report holds. It exits 0 when every

@@ -1,4 +1,4 @@
-// trend.mjs: reads `main` against the last release across placements, from the one plan in
+// trend.mjs: reads `main` against the last release and the previous row's head across placements, from the one plan in
 // trend/plan.json, and adds the run's row to trend/README.md (CONTRIBUTING.md, Pull requests,
 // item 2.1, Trend; docs/design.md#choice-counted-or-measured):
 //   node trend.mjs <run dir>
@@ -22,7 +22,8 @@
 //              path from the trend's plan file, and may lead out of its directory, since the
 //              probe is copied beside the run's own plan; every workload's K is "pilot", and
 //              none names a request script, since nothing but the probe is copied
-// In order, each step one of the kit's own commands with its output in <run dir>/log:
+// For each pair in order (release, then previous head under <run dir>/previous-head), each
+// step is one of the kit's own commands with its output in that pair's log directory:
 //   resolve    <run dir>/check.json, the plan with the run's base, head and seeds, and
 //              <run dir>/probe, the probe's copy
 //   check      for each workload a dry part of that plan is resolved and built (plan.mjs with
@@ -50,7 +51,7 @@
 //              difference, which ends with a bodies line of the bodies' lengths and SHA-256s
 //              (one body's, when the headers alone differ), and this
 //              holds a pilot's or an A/A's placement, which has no expected difference, to the
-//              release's body on both sides
+//              base's body on both sides
 //   row        each workload's reading from its gated part's report.json, kept as
 //              <run dir>/row.md and then added to the page, newest first
 // A workload is read only when every step of its two parts ended with status 0 and its gated
@@ -58,8 +59,9 @@
 // at the K this run's pilot sized, with figures that are numbers, and its A/A
 // resolved. It is then past the threshold when the lower bound of the change in user plus
 // kernel cycles a request, `main` against the release, is at or above the threshold, and a pass
-// otherwise: a pass says the run did not show a rise of at least the threshold, not that the
-// cost is under it. Anything else is "not read" with the reason, never a pass: a step that
+// otherwise. The previous-head comparison flags a lower bound strictly above +0.5% instead.
+// Neither comparison shows the cost is under its threshold. Anything else is "not read"
+// with the reason, never a pass: a step that
 // failed (whatever report it left), a report that cannot be read, a pilot that sizes no K, an
 // A/A that does not resolve, a comparison without a bound. A probe that does not build at the
 // release tag is such a row, for every workload. Nothing is run again.
@@ -67,13 +69,14 @@
 // when the step that wrote it ended with status 0. The command does not defend against a file
 // edited by hand or by another process. It does guarantee that nothing it cannot read becomes a
 // pass or loses the row: such a workload is "not read", and the row is written.
-// Past the threshold the command drafts an issue, its title and body kept as
+// Past the release threshold the command drafts an issue, its title and body kept as
 // <run dir>/issue.md, with the pull requests merged from the row before this one's head to this
 // one's (from the release when the page has no row, or one whose commit this run's head does
 // not descend from, which the draft says). It calls no service: opening the issue, or adding
 // the draft to one already open, is the reader's.
-// Exit 0: every workload read and none past the threshold; 1: one past it and every workload
-// read; 3: a workload not read, whatever another read (3 outranks 1); 2: refused, with nothing
+// Exit 0: no unread workloads or flags; 1: a release or previous-head flag without an unread
+// workload; 3: an unread workload in either pair, whatever another read (3 outranks 1).
+// No previous row or the same head skips the second pair without a reading. 2: refused, with nothing
 // run, nothing made and no row; anything else (4): trend.mjs itself failed, by a defect in it
 // or because the page changed while the run was made so that its row cannot be added (once the
 // parts have run, the row is in <run dir>/row.md before the page is touched).
@@ -99,6 +102,7 @@ export const REPOSITORY = "https://github.com/corten-run/corten";
 /** The page's table: a row is added under these two lines, so the newest is first. */
 export const TABLE = ["| run | base | head | workloads: lower bound to bound, `main` against the release | reading |", "| --- | --- | --- | --- | --- |"];
 const GATE = "cycles, user and kernel";
+const PREVIOUS_THRESHOLD = 0.005;
 const FIELDS = ["trend", "base", "head", "seed", "threshold", "plan"];
 const HEX40 = /^[0-9a-f]{40}$/;
 const short = (commit) => commit.slice(0, 9);
@@ -166,7 +170,7 @@ export function problems(t) {
  * one place, the report's own measure. A value no report of the kit's holds may make this
  * throw, which a run catches as "not read".
  */
-export function reading(threshold, workload, { report = null, why = null, expect = null } = {}) {
+export function reading(threshold, workload, { report = null, why = null, expect = null, previous = false } = {}) {
   const not = (text) => ({ workload, state: "not read", text });
   if (why) return not(why);
   if (!obj(report)) return not("the gated part left no report");
@@ -185,18 +189,20 @@ export function reading(threshold, workload, { report = null, why = null, expect
   const number = (...xs) => xs.every((x) => typeof x === "number" && Number.isFinite(x));
   if (g.resolution === "no bound" || !number(g.aaBound, g.aaBoundSwapped)) return not("the A/A has no bound");
   if (g.resolution !== "resolved") return not(`the A/A did not resolve (bounds ${fmt(g.aaBound)} and ${fmt(g.aaBoundSwapped)}, against +1%)`);
-  if (!number(c.lower, c.bound, c.median)) return not("main against the release has no bound");
-  return { workload, state: c.lower >= threshold ? "past" : "pass", text: `${figures}, A/A resolved`, lower: c.lower, bound: c.bound, median: c.median };
+  if (!number(c.lower, c.bound, c.median)) return not(`main against the ${previous ? "previous head" : "release"} has no bound`);
+  const past = previous ? c.lower > threshold : c.lower >= threshold;
+  return { workload, state: past ? "past" : "pass", text: `${figures}, A/A resolved`, lower: c.lower, bound: c.bound, median: c.median };
 }
 
 /**
  * A run's reading, the row's last cell: a pass only when every workload passes, and a pass
  * says what it is, that the run showed no rise of the threshold, not that there is none.
  */
-export function verdict(threshold, readings) {
+export function verdict(threshold, readings, previous = false) {
   const of = (state) => readings.filter((r) => r.state === state).map((r) => `\`${r.workload}\``).join(", ");
-  if (readings.length && readings.every((r) => r.state === "pass")) return `pass: no rise of ${pct(threshold)} shown`;
-  return [of("past") && `past ${pct(threshold)}: ${of("past")}`, of("not read") && `not read: ${of("not read")}`].filter(Boolean).join("; ");
+  if (readings.length && readings.every((r) => r.state === "pass")) return previous ? `no rise above ${pct(threshold)} shown` : `pass: no rise of ${pct(threshold)} shown`;
+  const flag = previous ? `release-readiness flag (above ${pct(threshold)})` : `past ${pct(threshold)}`;
+  return [of("past") && `${flag}: ${of("past")}`, of("not read") && `not read: ${of("not read")}`].filter(Boolean).join("; ");
 }
 
 const link = (commit) => `[\`${short(commit)}\`](${REPOSITORY}/commit/${commit})`;
@@ -205,11 +211,19 @@ const link = (commit) => `[\`${short(commit)}\`](${REPOSITORY}/commit/${commit})
  * The page's row for a run: { date, tag, base, head, threshold, readings, differ }, base and
  * head full commit ids, differ the workloads whose two sides answer differently.
  */
-export function row({ date, tag, base, head, threshold, readings, differ = [] }) {
-  const alike = readings.length > 1 && readings.every((r) => r.state === "not read" && r.text === readings[0].text);
-  const each = (r) => `\`${r.workload}\` ${r.state === "not read" ? "not read: " : ""}${r.text}${differ.includes(r.workload) && r.state !== "not read" ? ", answers differ as recorded" : ""}`;
-  const workloads = alike ? `not read: ${readings[0].text}` : readings.map(each).join("; ");
-  return `| ${date} | ${tag} ${link(base)} | ${link(head)} | ${cell(workloads)} | ${cell(verdict(threshold, readings))} |`;
+export function row({ date, tag, base, head, threshold, readings, differ = [], previous = null }) {
+  const describe = (readings, differ) => {
+    const alike = readings.length > 1 && readings.every((r) => r.state === "not read" && r.text === readings[0].text);
+    const each = (r) => `\`${r.workload}\` ${r.state === "not read" ? "not read: " : ""}${r.text}${differ.includes(r.workload) && r.state !== "not read" ? ", answers differ as recorded" : ""}`;
+    return alike ? `not read: ${readings[0].text}` : readings.map(each).join("; ");
+  };
+  let workloads = describe(readings, differ), result = verdict(threshold, readings);
+  if (previous) {
+    const { prior, skipped } = previous;
+    if (prior) workloads += `<br>Previous head (${prior.date}, ${link(prior.head)}): ${skipped ?? describe(previous.readings, previous.differ)}`;
+    result = `Release: ${result}<br>Previous head: ${skipped ?? verdict(PREVIOUS_THRESHOLD, previous.readings, true)}`;
+  }
+  return `| ${date} | ${tag} ${link(base)} | ${link(head)} | ${cell(workloads)} | ${cell(result)} |`;
 }
 
 const ID = `\\[\`([0-9a-f]{9})\`\\]\\(${REPOSITORY.replace(/[.\/]/g, "\\$&")}\\/commit\\/([0-9a-f]{40})\\)`;
@@ -248,10 +262,11 @@ function table(page) {
 export const rows = (page) => table(page).rows;
 
 /** The page with a run's row added under the table's heading, above every earlier row. */
-export function insert(page, line) {
+export function insert(page, line, prior) {
   const t = table(page), r = parsed(line);
   if (!r) throw new Error(`not a row trend.mjs writes: ${line}`);
   if (t.rows.length && !(t.rows[0].date < r.date)) throw new Error(`the page already has a row of ${t.rows[0].date}, and a row goes above rows of earlier dates alone`);
+  if (prior !== undefined && (prior?.date !== t.rows[0]?.date || prior?.head !== t.rows[0]?.head)) throw new Error("the page's previous row changed during the run");
   t.lines.splice(t.at + 2, 0, line);
   return t.lines.join(t.eol);
 }
@@ -337,8 +352,7 @@ export function bodies(file) {
 
 /**
  * Why the placements derived from the plan did not every one answer with the two bodies the
- * check kept, or null:
- * the release's on both sides of an A/A, the release's and main's in the change.
+ * check kept, or null: the base's on both sides of an A/A, the base's and main's in the change.
  */
 export function stray(results, schedule, w, kept, wire = null, expected = null, identity = null, status) {
   const times = [];
@@ -409,7 +423,7 @@ function within(root, p) {
 /**
  * A run. dir: the run's directory; plan and page: the trend's plan file and its page; date:
  * the run's date, YYYY-MM-DD; exec: what runs a command (a test gives its own); say: where a
- * line of progress goes. Returns { exit, line, readings, issue }, or throws an error marked
+ * line of progress goes. Returns { exit, line, readings, previous, issue }, or throws an error marked
  * refused before anything is made or run.
  */
 export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOString().slice(0, 10), env = process.env, exec = execute, say = console.log }) {
@@ -447,16 +461,61 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const tag = latest(tags.split("\n")) ?? refuse("the checkout has no release tag vX.Y.Z: fetch the tags (git fetch --tags)");
   const base = commit(`refs/tags/${tag}`, `${tag} names no commit`);
   const head = commit(`refs/remotes/${t.head}`, `the checkout has no ${t.head} (refs/remotes/${t.head}): fetch it`);
+  const prior = earlier[0] ?? null;
+  const hasPrevious = prior && prior.head !== head;
+  const previousAvailable = hasPrevious && git("rev-parse", "--verify", "--quiet", `${prior.head}^{commit}`) === prior.head;
   // The last refusal makes the directory, and makes it alone: two runs cannot share one.
   try { mkdirSync(dir); } catch (e) {
     refuse(e.code === "EEXIST" ? `${dir} is already there, and a run is made once in a directory of its own: nothing is run again for its result` : e.code === "ENOENT" ? `${dirname(dir)}, where the run's directory is to be made, is not there` : `${dir} cannot be made: ${e.message}`);
   }
 
-  const names = t.plan.workloads.map((w) => w.name), logs = join(dir, "log");
-  mkdirSync(logs);
   cpSync(probe, join(dir, "probe"), { recursive: true });
+  const previousDir = join(dir, "previous-head");
+  if (previousAvailable) cpSync(join(dir, "probe"), join(previousDir, "probe"), { recursive: true });
+  const inputs = { t, head, date, env, exec, say };
+  const release = compare({ ...inputs, dir, base, baseName: tag });
+  const { readings, differ, expected } = release;
+  const skipped = !prior ? "not compared: no previous row" : !hasPrevious ? "not compared: same head" : null;
+  const previous = { prior, skipped };
+  if (previousAvailable) Object.assign(previous, compare({ ...inputs, dir: previousDir, base: prior.head, baseName: "previous head", previous: true }));
+  else if (hasPrevious) {
+    previous.readings = t.plan.workloads.map(({ name }) => reading(PREVIOUS_THRESHOLD, name, { why: "the exact previous head is not available in the checkout" }));
+    previous.differ = [];
+  }
+
+  const at = { date, tag, base, head, threshold: t.threshold, readings, differ, previous }, line = row(at);
+  // Kept with the run before the page is touched: the row, and the draft of an issue.
+  writeFileSync(join(dir, "row.md"), `${dry ? "DRY RUN: a test of the scripts, read for nothing. This row is not the page's.\n\n" : ""}${TABLE.join("\n")}\n${line}\n`);
+  let made = null;
+  if (!dry && readings.some((r) => r.state === "past")) {
+    // From the row before this one when this run's head descends from its commit, and else from the release.
+    const placed = prior && asks("merge-base", "--is-ancestor", prior.head, head).status, since = placed === 0 ? prior : null;
+    const note = prior && !since ? `The row before this one (${prior.date}) names \`${short(prior.head)}\`, ${placed === 1 ? "a commit this run's head does not descend from (`main` was moved back or rewritten since)" : "a commit git could not place before this run's head in the run's checkout"}, so the list below is from ${tag}: the commits \`main\` has that the release does not.` : null;
+    const log = asks("log", "--first-parent", "--format=%H%x1f%s%x1f%b%x1e", `${since ? since.head : base}..${head}`);
+    const records = log.status === 0 ? history(String(log.stdout ?? "")) : null;
+    made = issue({ ...at, line, since, note, prs: records && merged(records), unread: log.status === 0 ? "git log's output is not a list of commits" : `git log ended with status ${log.status}`, expected });
+    writeFileSync(join(dir, "issue.md"), `${made.title}\n\n${made.body}`);
+  }
+  if (!dry) {
+    // The page is replaced whole, by a file written beside it, so a run stopped here leaves it as it was or with the row.
+    const next = insert(readFileSync(page, "utf8"), line, prior), beside = `${page}.${process.pid}.tmp`;
+    writeFileSync(beside, next);
+    try { renameSync(beside, page); } catch (e) { rmSync(beside, { force: true }); throw e; }
+  }
+  say(`\n${TABLE.join("\n")}\n${line}\n\n${dry ? `DRY RUN: the row is in ${join(dir, "row.md")} alone` : `the row is in ${page}: commit it as it is. Keep each pair's plan, parts, expected differences and bodies under ${dir}, with row.md: the row's figures are read from them`}`);
+  if (made) say(`\nPast the threshold. A draft of an issue, kept as ${join(dir, "issue.md")}; the command opens nothing:\n\n${made.title}\n\n${made.body}`);
+  const all = [...readings, ...(previous.readings ?? [])];
+  const exit = dry ? (all.every((r) => r.dry && r.complete) ? 0 : 3) : all.some((r) => r.state === "not read") ? 3 : all.some((r) => r.state === "past") ? 1 : 0;
+  return { exit, line, readings, previous, issue: made };
+}
+
+/** Run the same kit and plan for one pair, with its own answers, pilot and gated evidence. */
+function compare({ dir, t, base, baseName, head, date, env, exec, say, previous = false }) {
+  const names = t.plan.workloads.map((w) => w.name), logs = join(dir, "log");
+  const dry = env.DRYRUN === "1", threshold = previous ? PREVIOUS_THRESHOLD : t.threshold;
+  mkdirSync(logs);
   const write = (name, expect) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(resolved(t, { base, head, date, expect }), null, 2) + "\n"); return f; };
-  say(`trend ${date}${dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: ${t.head} ${head} against ${tag} ${base}; threshold ${pct(t.threshold)} on the lower bound; workloads ${names.join(", ")}`);
+  say(`trend ${date}${dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: ${t.head} ${head} against ${baseName} ${base}; threshold ${pct(threshold)} on the lower bound; workloads ${names.join(", ")}`);
 
   // What a step or a file said, less the run's directory, which is this host's and not for the page.
   const clean = (s) => String(s).replaceAll(dir + sep, "").replaceAll(dir, "the run's directory");
@@ -481,7 +540,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
       // workload builds for none.
       const side = /^build: (base|head): the build failed$/m.exec(readFileSync(failed.log, "utf8"))?.[1];
       if (failed.status === 3) why[w] = clean(said(join(work, "bin", "refused.txt"))).replace(/^REFUSED: /, "the kit refuses the run: ");
-      else if (side) { for (const x of names) why[x] ??= `the probe does not build at ${side === "base" ? tag : t.head}`; break; }
+      else if (side) { for (const x of names) why[x] ??= `the probe does not build at ${side === "base" ? baseName : t.head}`; break; }
       else why[w] = `build.sh failed before any turn: ${failed.said}`;
       continue;
     }
@@ -510,7 +569,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     if (differs) {
       expect[w] = `expect-${w}.txt`; expected[w] = shown;
       writeFileSync(join(dir, expect[w]), diff);
-      say(`${w}: ${tag} and ${t.head} answer differently. The run records this difference, which nobody reviewed, and every placement must show it and no other:\n${shown}`);
+      say(`${w}: ${baseName} and ${t.head} answer differently. The run records this difference, which nobody reviewed, and every placement must show it and no other:\n${shown}`);
     }
   } catch (e) { why[w] = `what the check before any turn left could not be read (${clean(e?.message ?? e)})`; }
 
@@ -574,37 +633,15 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
     const gatedSaved = saved(gated);
     failed = evidence("gated", gated, gatedSaved, K);
     if (failed) return failed;
-    return reading(t.threshold, w, { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run } });
+    return reading(threshold, w, { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run }, previous });
   };
   // Whatever of a workload's own files cannot be read leaves that workload not read, and the row is still written.
   const readings = names.map((w) => {
     let r = why[w];
     if (!r) try { r = workload(w); } catch (e) { r = `the report could not be read (${clean(e?.message ?? e)})`; }
-    return typeof r === "string" ? reading(t.threshold, w, { why: r }) : r;
+    return typeof r === "string" ? reading(threshold, w, { why: r }) : r;
   });
-  const at = { date, tag, base, head, threshold: t.threshold, readings, differ: Object.keys(expect) }, line = row(at);
-  // Kept with the run before the page is touched: the row, and the draft of an issue.
-  writeFileSync(join(dir, "row.md"), `${dry ? "DRY RUN: a test of the scripts, read for nothing. This row is not the page's.\n\n" : ""}${TABLE.join("\n")}\n${line}\n`);
-  let made = null;
-  if (!dry && readings.some((r) => r.state === "past")) {
-    // From the row before this one when this run's head descends from its commit, and else from the release.
-    const prior = earlier[0] ?? null, placed = prior && asks("merge-base", "--is-ancestor", prior.head, head).status, since = placed === 0 ? prior : null;
-    const note = prior && !since ? `The row before this one (${prior.date}) names \`${short(prior.head)}\`, ${placed === 1 ? "a commit this run's head does not descend from (`main` was moved back or rewritten since)" : "a commit git could not place before this run's head in the run's checkout"}, so the list below is from ${tag}: the commits \`main\` has that the release does not.` : null;
-    const log = asks("log", "--first-parent", "--format=%H%x1f%s%x1f%b%x1e", `${since ? since.head : base}..${head}`);
-    const records = log.status === 0 ? history(String(log.stdout ?? "")) : null;
-    made = issue({ ...at, line, since, note, prs: records && merged(records), unread: log.status === 0 ? "git log's output is not a list of commits" : `git log ended with status ${log.status}`, expected });
-    writeFileSync(join(dir, "issue.md"), `${made.title}\n\n${made.body}`);
-  }
-  if (!dry) {
-    // The page is replaced whole, by a file written beside it, so a run stopped here leaves it as it was or with the row.
-    const next = insert(readFileSync(page, "utf8"), line), beside = `${page}.${process.pid}.tmp`;
-    writeFileSync(beside, next);
-    try { renameSync(beside, page); } catch (e) { rmSync(beside, { force: true }); throw e; }
-  }
-  say(`\n${TABLE.join("\n")}\n${line}\n\n${dry ? `DRY RUN: the row is in ${join(dir, "row.md")} alone` : `the row is in ${page}: commit it as it is. Keep each part's results under ${dir}, with its plan.json, row.md, expected differences and bodies: the row's figures are read from them`}`);
-  if (made) say(`\nPast the threshold. A draft of an issue, kept as ${join(dir, "issue.md")}; the command opens nothing:\n\n${made.title}\n\n${made.body}`);
-  const exit = dry ? (readings.every((r) => r.dry && r.complete) ? 0 : 3) : readings.some((r) => r.state === "not read") ? 3 : made ? 1 : 0;
-  return { exit, line, readings, issue: made };
+  return { readings, differ: Object.keys(expect), expected };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
