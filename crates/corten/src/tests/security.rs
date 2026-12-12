@@ -1932,6 +1932,7 @@ async fn an_area_or_an_answer_makes_the_referrer_policy_stricter_only() {
 
 paths! {
     LinesClosed = "/closed",
+    ClosedCaller = "/closed/caller",
     LinesOpen = "/open",
     LinesArea = "/walled",
     LinesWalled = "/walled/api",
@@ -2032,6 +2033,7 @@ fn lines_answer(kind: &str) -> Response {
     let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"a,b\n1,2\n"))]);
     match kind {
         "text" => "ok".into_response(),
+        "untyped-buffer" => Response::new(Body::from(crate::http::Bytes::from_static(b"\x00\xff"))),
         // A short text with another status, which a stage may come to read.
         "created" => (StatusCode::CREATED, "made").into_response(),
         "missing" => (StatusCode::NOT_FOUND, "none").into_response(),
@@ -2188,7 +2190,10 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .policy(policy)
         .dev(dev)
         .error_page(test_error_page, ())
-        .api::<LinesClosed>(|api| api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named))))
+        .api::<LinesClosed>(|api| {
+            api.route::<ClosedAnswer>(crate::Methods::reads(get(lines_named).post(|body: crate::http::Bytes| async { body })))
+                .route::<ClosedCaller>(crate::Methods::reads(get(|Caller(viewer): Caller<Viewer>| async move { viewer.0 })))
+        })
         .api::<LinesOpen>(|api| {
             api.route::<OpenAnswer>(crate::Methods::reads(get(lines_named))).allow_origin("https://partner.example")
         })
@@ -2278,7 +2283,7 @@ fn an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert() {
                 }
                 let (mut one, mut each) = (lines_answer(kind), lines_answer(kind));
                 let said = format!("{name}, {scope}: {kind}, nonce taken {taken}, the runtime's {swap}");
-                if !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller) {
+                if !applied.ready(&mut one, &lines, slot.as_ref(), csp, seen.caller, None) {
                     assert_eq!(lines_of(one.headers()), lines_of(each.headers()), "{said}: left as it was");
                     left += 1;
                     return false;
@@ -2355,6 +2360,139 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
         let ours = if document { vec![r#"csp="https://reports.example/csp""#] } else { Vec::new() };
         assert_eq!(of("reporting-endpoints"), ours, "{path}");
         assert!(of("permissions-policy").is_empty(), "{path}: the policy has no feature to deny");
+    }
+}
+
+/// Both arms use the native connection. Its head writer counts deferred policies on this
+/// test's current-thread runtime, since wire equality alone cannot prove it used them.
+#[tokio::test]
+async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
+    use super::h1::{find, statuses, undated};
+    use crate::{h1::DEFERRED, security::Policy};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let capture = async |addr, request: &str| {
+        let before = DEFERRED.get();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        (undated(&bytes), DEFERRED.get() - before)
+    };
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let post = "POST /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabc";
+    let keep10 = "GET /closed/text HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
+    let close10 = "GET /closed/relayed-bare HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    let first11 = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
+    // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
+    let caller = "GET /closed/caller HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nViewer: Pat\r\n\r\n";
+    // An upgrade the route does not take: the deferred answer passes the connection's switch
+    // check, which must keep its policy.
+    let upgrade = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
+    let ok: &[u16] = &[200];
+    let hsts_cases = [
+        ("HTTP/1.1 close", get("/closed/text"), ok, 1),
+        ("POST", post.into(), ok, 1),
+        ("buffer without Content-Type", get("/closed/untyped-buffer"), ok, 1),
+        ("buffered relay", get("/closed/relayed-bare"), ok, 1),
+        ("nested API", get("/walled/api/text"), ok, 1),
+        ("upgrade offered, not taken", upgrade.into(), ok, 1),
+        ("HTTP/1.0 close", close10.into(), ok, 1),
+        ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
+        ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
+        ("coding offer", coding.into(), ok, 0),
+        ("CORS scope", get("/open/text"), ok, 0),
+        ("HEAD", head.into(), ok, 0),
+        ("header of its own", get("/closed/no-referrer"), ok, 0),
+        ("stream", get("/closed/stream"), ok, 0),
+        ("unboxed empty body", get("/closed/nothing"), ok, 0),
+        ("buffered 201", get("/closed/created"), &[201], 0),
+        ("Caller read", caller.into(), ok, 0),
+    ];
+    for (policy, access_log, cases) in [
+        (Policy::new().hsts(), false, &hsts_cases[..]),
+        (Policy::new().hsts(), true, &[("access logging", get("/closed/text"), ok, 0)]),
+        (Policy::new().hsts().report_only(), false, &[("report-only CSP", get("/closed/text"), ok, 1)]),
+    ] {
+        let app = || lines_app(policy.clone(), false).access_log(access_log);
+        let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+        let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+        for &(name, ref request, expected_statuses, deferred) in cases {
+            let (actual, used) = capture(direct, request).await;
+            let (expected, eager_used) = capture(eager, request).await;
+            assert_eq!(used, deferred, "{name}: deferred answers");
+            assert_eq!(eager_used, 0, "{name}: the eager arm must not defer");
+            let wire = String::from_utf8_lossy(&actual);
+            assert_eq!(statuses(&wire).as_slice(), expected_statuses, "{name}: {wire}");
+            assert_eq!(actual, expected, "{name}:\n{wire}\n!=\n{}", String::from_utf8_lossy(&expected));
+            if name == "buffer without Content-Type" {
+                let head_end = find(&actual, b"\r\n\r\n").unwrap();
+                assert!(find(&actual[..head_end], b"\r\ncontent-type:").is_none());
+                assert_eq!(&actual[head_end + 4..], b"\x00\xff");
+            }
+            if name == "report-only CSP" {
+                assert!(find(&actual, b"\r\ncontent-security-policy-report-only: ").is_some(), "{name}: {wire}");
+            }
+        }
+        stop_direct.send(()).unwrap();
+        stop_eager.send(()).unwrap();
+        serve_direct.await.unwrap().unwrap();
+        serve_eager.await.unwrap().unwrap();
+    }
+}
+
+/// The private native optimization is invisible to a public router and to an outer Tower
+/// layer that reads and edits the policy. Compare every line, including its position.
+#[tokio::test]
+async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer() {
+    let app = || lines_app(crate::security::Policy::new().hsts(), false);
+    for layered in [false, true] {
+        let router = app().router();
+        let req = Request::get("/closed/text").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+        let public = router.clone().oneshot(req).await.unwrap();
+        assert!(public.body().policy().is_none());
+        assert!(public.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
+        let app = if layered {
+            app().layer(OuterFn(|req: crate::http::Request, next: Router| async move {
+                let mut res = next.oneshot(req).await.unwrap();
+                assert!(res.body().policy().is_none());
+                assert!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
+                assert!(res
+                    .headers_mut()
+                    .insert(header::REFERRER_POLICY, http::HeaderValue::from_static("no-referrer"))
+                    .is_some());
+                res
+            }))
+        } else {
+            app()
+        };
+        let (addr, stop, server) = on_the_wire(app).await;
+        let mut wire = Wire::to(addr).await;
+        for path in
+            ["/closed/text", "/walled/api/text", "/closed/nothing", "/closed/no-referrer", "/closed/no-store", "/open/text"]
+        {
+            let (_, mut expected, body) = lines_sent(&router, "GET", path, &[("host", "localhost")]).await;
+            if layered {
+                expected.iter_mut().find(|(n, _)| n == "referrer-policy").unwrap().1 = b"no-referrer".to_vec();
+            }
+            let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            let (status, head, got) = wire.ask(req.as_bytes()).await;
+            assert_eq!(status, 200, "{path}: {head}");
+            let fields: Vec<_> = head
+                .lines()
+                .skip(1)
+                .filter_map(|line| line.split_once(": "))
+                .filter(|(name, _)| !matches!(*name, "date" | "content-length"))
+                .map(|(name, value)| (name.to_owned(), value.as_bytes().to_vec()))
+                .collect();
+            assert_eq!(fields, expected, "{path}: layered {layered}");
+            assert_eq!(got.as_bytes(), body, "{path}");
+        }
+        drop(wire);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 }
 
@@ -2569,7 +2707,7 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_tagged_as_one_whose_li
                     // The answer as the pass leaves it, or none when the pass leaves it alone.
                     let one = || {
                         let mut res = lines_answer(kind);
-                        applied.ready(&mut res, &lines, slot.as_ref(), csp, caller).then_some(res)
+                        applied.ready(&mut res, &lines, slot.as_ref(), csp, caller, None).then_some(res)
                     };
                     // The same answer with each line inserted by the stages.
                     let each = || {
@@ -2638,7 +2776,7 @@ async fn a_scope_line_that_leaves_an_answer_untagged_or_is_part_of_its_tag_has_i
     let one = |kind: &str, lines: &http::HeaderMap| {
         let mut res = lines_answer(kind);
         let lines = crate::security::Lines::from(lines);
-        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false), "{kind}: given its lines in one pass");
+        assert!(applied.ready(&mut res, &lines, Some(&slot), csp, false, None), "{kind}: given its lines in one pass");
         res
     };
     // The scope's lines themselves: all an answer that brought none has.

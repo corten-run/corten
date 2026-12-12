@@ -1,5 +1,16 @@
 use super::*;
 
+/// Declining the JSON plan can still leave policy fields for the ordinary native writer.
+#[cfg(feature = "json")]
+fn staged_head(res: &crate::http::Response, head: bool, http11: bool) -> Vec<u8> {
+    use crate::h1::head::{write, Asked};
+    let crate::body::Framing::Ordinary(known, policy) = res.body().framing() else { panic!("unexpected planned JSON") };
+    let mut out = Vec::new();
+    let asked = Asked { head, http11, keep_alive: true };
+    write(&mut out, res.status(), res.version(), &mut res.headers().clone(), known, asked, policy).unwrap();
+    super::h1::undated(&out)
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_fields_reach_only_the_native_writer() {
@@ -28,26 +39,34 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
-    let eager = |res: &crate::http::Response| {
+    let eager_map = |res: &crate::http::Response| {
         assert!(res.body().json_fields().is_none());
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
     for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
-        eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
+        let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
+        let got = router.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true));
     }
     for method in ["GET", "HEAD", "POST"] {
         let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
         let expected = public.clone().oneshot(req()).await.unwrap();
-        eager(&got);
-        assert_eq!(got.status(), expected.status());
-        assert_eq!(got.headers(), expected.headers());
+        eager_map(&expected);
+        if method == "GET" {
+            assert!(got.body().policy().is_some(), "an HTTP/1.0 GET can defer policy without a JSON plan");
+        }
+        assert_eq!(staged_head(&got, method == "HEAD", false), staged_head(&expected, method == "HEAD", false));
     }
-    let refused =
-        router.clone().oneshot(request("GET").header("host", "other.example").body(Body::empty()).unwrap()).await.unwrap();
+    let wrong_host = || request("GET").header("host", "other.example").body(Body::empty()).unwrap();
+    let refused = router.clone().oneshot(wrong_host()).await.unwrap();
+    let expected = public.clone().oneshot(wrong_host()).await.unwrap();
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    eager(&refused);
+    eager_map(&expected);
+    assert_eq!(staged_head(&refused, false, true), staged_head(&expected, false, true));
     let layered = app()
         .layer(OuterFn(|req, inner: crate::Router| async move {
             let res = inner.oneshot(req).await.unwrap();
@@ -55,26 +74,50 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             res
         }))
         .build_router(true);
-    for router in [
-        layered,
-        app().middleware(Step("app", false)).build_router(true),
-        app().access_log(true).build_router(true),
+    for router in [layered, app().access_log(true).build_router(true)] {
+        eager_map(&router.oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+    }
+    fn twins<M: crate::Middleware>(app: impl Fn() -> App<M>) -> (crate::Router, crate::Router) {
+        (app().dev(false).build_router(true), app().dev(false).router())
+    }
+    for (case, (native, public)) in [
+        ("app middleware", twins(|| app().middleware(Step("app", false)))),
         // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
-        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) })))
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| {
-                api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
-            })
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
-            .build_router(true),
+        (
+            "page route",
+            twins(|| {
+                App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
+            }),
+        ),
+        (
+            "body reader",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "CORS",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "signal",
+            twins(|| {
+                App::new(Routes::new())
+                    .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
+            }),
+        ),
     ] {
-        eager(&router.clone().oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+        let req = || request("GET").body(Body::empty()).unwrap();
+        let got = native.oneshot(req()).await.unwrap();
+        let expected = public.oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{case}");
     }
 }
 
@@ -166,10 +209,13 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
         let expected = eager.clone().oneshot(request()).await.unwrap();
         assert!(got.body().json_fields().is_none(), "{method} {path} {host}");
         assert_eq!(got.status(), expected.status());
+        if method == "POST" {
+            assert!(got.body().policy().is_some(), "POST can defer policy without a JSON plan");
+        }
         if host == "elsewhere.test" {
             assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
         }
-        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{method} {path} {host}");
         assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
     }
 }

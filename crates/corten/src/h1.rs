@@ -218,6 +218,8 @@ const PIECES: u8 = 2;
 
 #[cfg(test)]
 std::thread_local! {
+    /// How many heads this thread's connections have written with compiled policy lines.
+    pub(crate) static DEFERRED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many nonempty heads this thread's connections have tried to parse.
     pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many heads of this thread's connections were refused for more empty lines before
@@ -1805,9 +1807,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
+        #[cfg(any(debug_assertions, test))]
+        let deferred = matches!(shape, crate::body::Framing::Ordinary(_, Some(_)));
+        #[cfg(any(debug_assertions, test))]
+        assert!(
+            deferred || parts.extensions.get::<crate::security::PolicyOwed>().is_none(),
+            "the answer lost its deferred security policy"
+        );
         let written = match shape {
-            crate::body::Framing::Ordinary(known) => {
-                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            crate::body::Framing::Ordinary(known, policy) => {
+                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Json(read) => {
                 read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
@@ -1815,6 +1824,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
+            #[cfg(test)]
+            if deferred {
+                DEFERRED.set(DEFERRED.get() + 1);
+            }
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
             self.cached = Some(parts.headers);

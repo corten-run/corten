@@ -161,7 +161,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         let before = PLANNED_WRITES.get();
         let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
         let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
-        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
+        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked, None).unwrap());
         assert_eq!(PLANNED_WRITES.get(), before);
         assert_eq!(undated(&got), undated(&want));
     }
@@ -193,7 +193,7 @@ async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_
         // Supply a positive body length deliberately: only the header can describe those bytes.
         let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(body.json_fields().unwrap(), 2).ok();
         let ordinary =
-            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
+            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked, None).ok();
         assert_eq!(wrote, ordinary);
         if planned {
             assert_eq!(wrote, Some((Coding::Length(0), false)));
@@ -437,6 +437,29 @@ pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
 /// [`undated`], for what a test holds as text.
 pub(super) fn dateless(got: &str) -> String {
     String::from_utf8_lossy(&undated(got.as_bytes())).into_owned()
+}
+
+#[tokio::test]
+#[should_panic(expected = "the answer lost its deferred security policy")]
+async fn the_native_writer_rejects_a_missing_deferred_policy() {
+    use crate::security::{Applied, Lines, Policy, Wire};
+    let (mut client, server) = tokio::io::duplex(4096);
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let service = tower::service_fn(|_: Request<Body>| {
+        let inner = Box::pin(async {
+            let applied = Applied::new(Policy::new(), "", &[]);
+            let lines = Lines::from(&applied.lines(&applied.csp, false));
+            let wire = Wire::of(&lines).unwrap();
+            let mut res = "original".into_response();
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+            assert!(res.body().policy().is_some());
+            *res.body_mut() = Body::from("replacement");
+            Ok::<_, std::convert::Infallible>(res)
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    let ending = AtomicBool::new(false);
+    assert!(crate::h1::serve(server, service, HTTP, None, false, &ending).await.is_none());
 }
 
 /// A `Date` is taken out of an answer's head and from nowhere else.
@@ -1050,6 +1073,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
             &mut headers,
             Known::Exactly(2),
             Asked { head: false, http11: false, keep_alive: keeps },
+            None,
         )
         .unwrap();
         assert_eq!(framing, (Coding::Length(2), true));
@@ -1071,9 +1095,16 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
             headers.append(header::CONNECTION, HeaderValue::from_static(value));
         }
         let mut bytes = Vec::new();
-        let framing =
-            head::write(&mut bytes, status, Version::HTTP_11, &mut headers, known, Asked { head, http11, keep_alive: keeps })
-                .unwrap();
+        let framing = head::write(
+            &mut bytes,
+            status,
+            Version::HTTP_11,
+            &mut headers,
+            known,
+            Asked { head, http11, keep_alive: keeps },
+            None,
+        )
+        .unwrap();
         (dateless(std::str::from_utf8(&bytes).unwrap()), framing)
     };
     let ok = StatusCode::OK;
@@ -1358,7 +1389,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
         let mut wire = Vec::new();
         let mut headers = ::http::HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
-        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
         (coded, String::from_utf8(wire).unwrap())
     };
     let (coded, wire) = encode(StatusCode::OK);
@@ -1380,7 +1411,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut headers = ::http::HeaderMap::new();
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
-                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
                 if http11 || decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();
@@ -1431,7 +1462,7 @@ fn native_head_groups_interleaved_values_by_name() {
             headers.append(name, ::http::HeaderValue::from_static(value));
         }
         let mut wire = Vec::new();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked, None);
         assert_eq!(coded.unwrap(), (Coding::Chunked, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
@@ -1468,7 +1499,7 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
     expected.extend_from_slice(b"\r\n");
     let mut wire = Vec::new();
     let asked = Asked { head: true, http11: true, keep_alive: true };
-    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked).unwrap();
+    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked, None).unwrap();
     assert_eq!(wire, expected);
 }
 
@@ -1495,7 +1526,7 @@ fn refused_native_head_rolls_back_and_empties_the_map() {
         headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
         let capacity = headers.capacity();
         let mut wire = b"before".to_vec();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked, None);
         assert!(coded.is_err(), "{fields:?}");
         assert_eq!(wire, b"before", "{fields:?}");
         assert!(headers.is_empty(), "{fields:?}");

@@ -533,6 +533,8 @@ pub(crate) struct Connections {
     pub drain: Drain,
     #[cfg(test)]
     pub(crate) reference: bool,
+    #[cfg(test)]
+    pub(crate) eager_policy: bool,
     /// Only an app with an authority-form handler needs a transport offer for CONNECT.
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
@@ -617,6 +619,8 @@ impl Default for Connections {
             drain: Drain { grace: GRACE, most: GRACE.max(DEADLINE), each: false },
             #[cfg(test)]
             reference: false,
+            #[cfg(test)]
+            eager_policy: false,
             tunnels: false,
             strict_pipelining: false,
         }
@@ -1708,6 +1712,12 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_eager_policy(mut self, eager: bool) -> Self {
+        self.connections.eager_policy = eager;
+        self
+    }
+
     /// On Corten's own HTTP/1 connection, finish writing and successfully flush each final
     /// answer to the transport before beginning the next pipelined request. Off by default,
     /// so small answers can share one write. This does not change the read-ahead limits.
@@ -2123,7 +2133,9 @@ impl<M: Middleware> App<M> {
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
-        let direct = native && self.layers.is_empty() && access.is_none();
+        // Only the private native service can finish response fields on the wire. The public
+        // router and every outer layer must receive the ordinary, complete header map.
+        let direct = native && !dev && access.is_none() && self.layers.is_empty();
         let mut router = if plain {
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct)
         } else {
@@ -2352,11 +2364,12 @@ where
     let connections = Connections { drain: app.drain(), ..app.connections };
     let finishing = app.finishing.clone();
     // Built first: a startup panic (a misplaced area) starts no task.
-    #[cfg(test)]
-    let native = !connections.reference;
     #[cfg(not(test))]
-    let native = true;
-    let router = app.build_router(native);
+    let direct = true;
+    // `test_eager_policy(true)` also disables planned JSON reads: both shortcuts use the native gate.
+    #[cfg(test)]
+    let direct = !connections.reference && !connections.eager_policy;
+    let router = app.build_router(direct);
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     let stop = async {
@@ -3618,6 +3631,7 @@ impl NotPages {
 struct At<S> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
+    wire: Option<crate::security::Wire>,
 }
 
 /// A scope with no response reader after its JSON handler. Only the private native service
@@ -3818,7 +3832,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
                 asset,
                 #[cfg(feature = "compress")]
                 given,
-            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
             #[cfg(feature = "compress")]
             let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
@@ -3839,7 +3853,10 @@ impl<S: Steps> crate::router::Stages for At<S> {
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
+        let wire = scope
+            .filter(|s| direct && s.mount.as_ref().is_some_and(|m| m.origins().is_empty()))
+            .and_then(|s| crate::security::Wire::of(&s.lines));
+        Arc::new(At { layer: layer.clone(), scope: scope.cloned(), wire })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
@@ -3993,8 +4010,16 @@ impl Secured {
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
+    async fn secure(
+        &self,
+        mut pending: Inbound<'_>,
+        route: Route,
+        accepts_coding: bool,
+        scope: Option<&Scope>,
+        wire: Option<&crate::security::Wire>,
+    ) -> Secured {
         let req = pending.get();
+        let wire = wire.filter(|_| !accepts_coding && matches!(*req.method(), http::Method::GET | http::Method::POST));
         let headers = req.headers();
         let mut origin = Origin::new(headers);
         // A request for another name (a DNS-rebound page), or one HTTP does not allow, runs
@@ -4158,7 +4183,8 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller);
+        let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
+        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller, wire);
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, nonce.as_ref(), csp, vary);
