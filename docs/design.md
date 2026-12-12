@@ -4202,7 +4202,11 @@ rules something out.
     on `18471ec1` against `7205a01c`, over a kept socket: a matching range 26,565 to 25,102
     instructions and 19 to 16 allocations a request (26,760 to 25,298 and 19 to 16 with
     middleware), an ordinary GET within two instructions at 14 allocations (seeking and latency
-    were not measured again).
+    were not measured again); 2026-12-11, in-process Callgrind and DHAT on `1fa97057f9`
+    against its main parent `d3053ab76b`: a matching If-Match range 21,651 to 19,913
+    instructions and 24 to 21 allocations a request (21,848 to 20,110 and 24 to 21 with
+    middleware), and a plain range 20,208 to 18,732 instructions and 21 to 19 allocations.
+    These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
