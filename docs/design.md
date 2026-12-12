@@ -12887,6 +12887,56 @@ rules something out.
     rounds ran no v0.3.2, whose slowest probe was 0.81 to 0.84 seconds in the others, so 64 is the
     bound kept.
 
+    A head longer than a connection's first read cost the connection more than it cost hyper's
+    ([#3187 A new client waits 9 to 14% longer under CPU-bound header floods on Corten's own connection than on hyper's](https://github.com/corten-run/corten/issues/3187)).
+    HttpArena's header floods (`cookie-flood`, `qvalue-cpu-bomb`, `range-bomb`,
+    `redos-headers`, `percent-decode-quadratic`) send heads of 6 to 12 KiB, one at a time on
+    each connection, each answered before the next. A connection's read buffer grew past what a
+    waiting connection keeps (`KEPT_READ`, 8 KiB) to hold one, so it was given up when the
+    connection next waited, and the next head began again at the first read's 2,560 bytes
+    (`FIRST`): every head was read three times, moved twice to a larger allocation and parsed by
+    `httparse` three times from its first byte, where hyper reads 8 KiB and parses once. With
+    `perf` on the host and setup above, the server process under `cookie-flood` at `fcff7788a7`
+    (two 10-second windows) used 10.1 microseconds of CPU an answered request against v0.3.2's
+    8.3, 65,000 instructions against 46,000, with three `recvfrom` calls a request against one;
+    `httparse`'s scan of header values alone took 2,084 nanoseconds a request against 917.
+    `qvalue-cpu-bomb` read the same: 10.0 and 10.4 microseconds against 8.0 and 8.1. Both builds
+    kept the server's two CPUs busy (1.93 cores) and switched context about 40 times a second, so
+    the new client waited longer behind more work for each turn an attacking connection took,
+    not behind fewer yields. Now the next head of a connection whose last head did not fit a first
+    read is offered 8 KiB (`READ`, hyper's first read), and the buffer keeps that allocation
+    while its connection waits, as a buffer that never grew past it already did; the one that grew
+    is still given up. The probe as above, three runs a build, the builds' order turned each
+    round, against `fcff7788a7` (main) and `bd6105b55c` (this change), the median wait of
+    each run's probes from 0.5 seconds into the flood to half a second before its end, then all
+    of them pooled, and the container's peak memory (`perf` of the change follows the table):
+
+    | Attack | `fcff7788a7` | `bd6105b55c` | Pooled | Peak MiB |
+    | --- | --- | --- | --- | --- |
+    | `cookie-flood` | 0.801, 0.794, 0.812 s | 0.701, 0.692, 0.715 s | 0.802 -> 0.702 s | 456 -> 683 |
+    | `qvalue-cpu-bomb` | 0.821, 0.827, 0.834 s | 0.715, 0.712, 0.696 s | 0.829 -> 0.705 s | 567 -> 793 |
+    | `range-bomb` | 0.799, 0.825, 0.858 s | 0.672, 0.703, 0.678 s | 0.825 -> 0.686 s | 457 -> 664 |
+    | `redos-headers` | 0.882, 0.936, 0.890 s | 0.836, 0.863, 0.849 s | 0.899 -> 0.841 s | 680 -> 681 |
+    | `percent-decode-quadratic` | 1.082, 1.038, 1.058 s | 0.938, 0.936, 0.913 s | 1.058 -> 0.936 s | 456 -> 664 |
+
+    In each attack every run of the change waited less than every run of main. Where both runs of
+    a round printed the attacker's count (the harness stopped six clients before they did), the
+    change answered 7 to 37% more attacking requests a second. The issue's v0.3.2 runs, on the same
+    host earlier the same day, pooled 0.704, 0.717, 0.707, 0.809 and 0.930 seconds; v0.3.2 was
+    not run again beside these, so that comparison crosses sessions. Rust builds of other work
+    were running at the start of 9 of the 30 runs (load 0.6 to 5.7), spread over both builds.
+    The peak rose by 207 to 227 MiB (7 to 8 KiB for each of the attack's 28,229 connections) in
+    four attacks and not in `redos-headers`, though a waiting connection there too now holds a
+    read buffer of 8 KiB where it held 2,560 bytes; what makes up the peak was not read. It stays
+    under v0.3.2's peaks (822, 938, 830, 1,290 and 821 MiB) and within the connection budget's
+    bound ([Choice 19](#choice-head-size)). With `perf` as above, alternating with main in the
+    same session, two windows a build an attack, `bd6105b55c` used 7.6 and 7.9 microseconds an
+    answered request under `cookie-flood` (main 10.0 and 10.5) and 7.8 and 7.9 under
+    `qvalue-cpu-bomb` (main 10.4 and 9.9), 47,700 to 48,300 and 46,400 to 47,200 instructions,
+    with 1.05 `recvfrom` calls a request, and `httparse`'s scan of header values took 943
+    nanoseconds a request against main's 2,026. By the rule, `redos-headers`, whose head is
+    longer than 8 KiB, still takes two reads and two parses, as on hyper's (not counted).
+
     Apps can bound exposure to clients that pipeline and do not read
     with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
     to its origin.
@@ -12911,6 +12961,8 @@ rules something out.
     measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
     `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
     bytes against v0.3.2 and `49712a33d6`, and at 128 and 256 bytes, as reported above);
+    measured (the header floods' new-client wait and peak memory at `bd6105b55c` against
+    `fcff7788a7`, and `perf` of `fcff7788a7` against v0.3.2 under two of them, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
@@ -12996,7 +13048,8 @@ rules something out.
     RFC 9110 9.3.6, now a closing `501` on both connections
     ([#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176));
     2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
-    flood's new-client wait above;
+    flood's new-client wait above; 2026-12-12, `bd6105b55c`: the header floods' new-client
+    wait and peak memory above;
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
