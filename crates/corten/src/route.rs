@@ -4678,7 +4678,7 @@ fn unstaged_headers(mut res: crate::response::Response, hsts: bool) -> crate::re
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     if hsts {
-        headers.insert(header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
+        strict_transport(headers);
     }
     if kept_out || cookie {
         unshared(headers, kept_out);
@@ -4687,6 +4687,14 @@ fn unstaged_headers(mut res: crate::response::Response, hsts: bool) -> crate::re
         res.extensions_mut().insert(crate::cache::Personal);
     }
     res
+}
+
+/// `Strict-Transport-Security` on an unstaged answer, out of line: an app without
+/// [`crate::security::Policy::hsts`] pays only the test of the lane's flag.
+#[cold]
+#[inline(never)]
+fn strict_transport(headers: &mut http::HeaderMap) {
+    headers.insert(http::header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
 }
 
 /// `headers` of an answer no shared cache may keep: `Cache-Control: private, no-cache`, or
