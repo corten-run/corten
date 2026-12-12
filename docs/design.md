@@ -4177,10 +4177,9 @@ rules something out.
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
     count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
-    deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, the static
-    revalidation controls in [#2858 Recover the extra instructions and allocation on static revalidation](https://github.com/corten-run/corten/issues/2858)
-    compare identity and dynamic coding with and without middleware, including whole GET and
-    range controls.
+    deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, static
+    revalidation on the runtime of `27d9f5e9e2`: identity and dynamic coding with and without
+    middleware, including whole GET and range controls.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
