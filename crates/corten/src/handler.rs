@@ -398,9 +398,8 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
 
     #[inline]
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-        // The connection empties this answer map for the next request. Once a request on
-        // this connection needed more than the first map's six slots, do not make the
-        // decoder grow that small map again on the next similarly sized request.
+        // The connection empties this answer map for the next request. Above six slots,
+        // return the ordinary reservation; the decoder can reuse it up to that capacity.
         let headers = UnstagedHeaders(req.headers().capacity() <= 6);
         self.0.call_with_headers(req, state, headers)
     }

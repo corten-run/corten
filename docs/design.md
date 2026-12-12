@@ -12262,8 +12262,11 @@ rules something out.
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
     map had at most six slots: the answer needs only its content type and two security headers.
-    Keep the ordinary reservation on wider requests so the next request of the same width
-    need not grow the map again. Staged answers still reserve for the headers the app adds.
+    A decoded capacity above six selects the ordinary reservation (`APP_HEADERS`, twelve
+    slots), even if the decoder needed more. The decoder reserves for the scanned header
+    lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
+    thirteen-field requests with the ordinary reservation. Staged answers still reserve for
+    the headers the app adds.
     In the [controlled release-candidate comparison](https://github.com/corten-run/corten/issues/2132#issuecomment-7449627314),
     removing the reservation saved 656 live requested bytes per idle socket after one unstaged
     answer, but none before a request or after a staged answer. That is not an attribution of

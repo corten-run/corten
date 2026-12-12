@@ -332,6 +332,49 @@ async fn one(client: &mut TcpStream) -> String {
     several(client, 1).await
 }
 
+#[tokio::test]
+async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_the_wire() {
+    use ::http::{HeaderName, HeaderValue};
+
+    let layer = OuterFn(|req: crate::http::Request, inner: crate::Router| async move {
+        let grow = req.uri().query() == Some("layer");
+        let mut answer = inner.oneshot(req).await.unwrap();
+        if grow {
+            let headers = answer.headers_mut();
+            let before = headers.capacity();
+            headers.append("x-layer-repeat", HeaderValue::from_static("first"));
+            for i in 0..13 {
+                headers.append(HeaderName::from_bytes(format!("x-layer-{i}").as_bytes()).unwrap(), HeaderValue::from_static("added"));
+            }
+            headers.append("x-layer-repeat", HeaderValue::from_static("second"));
+            assert!(headers.capacity() > before);
+        }
+        answer
+    });
+    let server = Served::start(App::new(super::unstaged::unstaged_url::router()).layer(layer), true).await;
+    let mut client = TcpStream::connect(server.addr).await.unwrap();
+    let wide = concat!(
+        "accept: text/plain\r\naccept-encoding: identity\r\naccept-language: en\r\ncache-control: no-cache\r\n",
+        "user-agent: test\r\nsec-fetch-mode: navigate\r\nsec-fetch-dest: document\r\n"
+    );
+    for (query, fields) in [("", ""), ("?layer", wide), ("", "")] {
+        client.write_all(format!("GET /ping{query} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\n").as_bytes()).await.unwrap();
+        let wire = one(&mut client).await;
+        assert_eq!(statuses(&wire), [200]);
+        let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert_eq!(body, "pong");
+        let added: Vec<_> = head.lines().filter(|line| line.starts_with("x-layer-")).collect();
+        let mut expected = Vec::new();
+        if !query.is_empty() {
+            expected.extend(["x-layer-repeat: first".to_owned(), "x-layer-repeat: second".to_owned()]);
+            expected.extend((0..13).map(|i| format!("x-layer-{i}: added")));
+        }
+        assert_eq!(added, expected);
+    }
+    drop(client);
+    server.stop().await;
+}
+
 /// `count` answers that say their lengths, as `client` receives them: in one read or in several,
 /// which is the server's to choose.
 pub(super) async fn several(client: &mut (impl AsyncRead + Unpin), count: usize) -> String {
