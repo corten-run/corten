@@ -357,7 +357,7 @@ async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_t
     let server = Served::start(App::new(super::unstaged::unstaged_url::router()).layer(layer), true).await;
     let wide = concat!(
         "accept: text/plain\r\naccept-encoding: identity\r\naccept-language: en\r\ncache-control: no-cache\r\n",
-        "user-agent: test\r\nsec-fetch-mode: navigate\r\nsec-fetch-dest: document\r\n"
+        "x-request-only: not-a-response-field\r\nsec-fetch-mode: navigate\r\nsec-fetch-dest: document\r\n"
     );
     for middle in ["", wide] {
         let mut client = TcpStream::connect(server.addr).await.unwrap();
@@ -368,6 +368,7 @@ async fn unstaged_recycled_map_keeps_layer_fields_and_their_repeated_values_on_t
             assert_eq!(statuses(&wire), [200]);
             let (head, body) = wire.split_once("\r\n\r\n").unwrap();
             assert_eq!(body, "pong");
+            assert!(!head.lines().any(|line| line.starts_with("x-request-only:")));
             let added: Vec<_> = head.lines().filter(|line| line.starts_with("x-layer-")).collect();
             let mut expected = Vec::new();
             if !query.is_empty() {

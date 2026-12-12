@@ -147,8 +147,8 @@ pub trait IntoResponse {
     }
 }
 
-/// Only the unstaged handler can select this conversion.
-pub struct CompactHeaders;
+/// Only an unstaged handler can select a small map or supply a cleared ordinary one.
+pub struct CompactHeaders(pub(crate) Option<Box<HeaderMap>>);
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
 /// (`[(name, value)]`, a `HeaderMap`) or extensions.
@@ -321,8 +321,15 @@ macro_rules! bodies {
             }
 
             #[inline]
-            fn into_compact_response(self, _: CompactHeaders) -> Response {
-                typed_with::<true>(Body::from(self), $content_type)
+            fn into_compact_response(self, headers: CompactHeaders) -> Response {
+                if let Some(map) = headers.0 {
+                    let mut res = Response::new(Body::from(self));
+                    *res.headers_mut() = *map;
+                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static($content_type));
+                    res
+                } else {
+                    typed_with::<true>(Body::from(self), $content_type)
+                }
             }
         }
     )*};

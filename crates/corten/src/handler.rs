@@ -374,15 +374,19 @@ impl AnswerHeaders for StandardHeaders {
     }
 }
 
-struct UnstagedHeaders(bool);
+enum UnstagedHeaders {
+    Compact,
+    Ordinary,
+    Reuse(Box<HeaderMap>),
+}
 
 impl AnswerHeaders for UnstagedHeaders {
     #[inline]
     fn convert(self, answer: impl IntoResponse) -> Response {
-        if self.0 {
-            answer.into_compact_response(CompactHeaders)
-        } else {
-            answer.into_response()
+        match self {
+            Self::Compact => answer.into_compact_response(CompactHeaders(None)),
+            Self::Ordinary => answer.into_response(),
+            Self::Reuse(map) => answer.into_compact_response(CompactHeaders(Some(map))),
         }
     }
 }
@@ -397,10 +401,19 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
     const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     #[inline]
-    fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-        // The connection empties this answer map for the next request. Above six slots,
-        // return the ordinary reservation; the decoder can reuse it up to that capacity.
-        let headers = UnstagedHeaders(req.headers().capacity() <= 6);
+    fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        // Keep narrow replies small. A URL-only handler cannot read the request headers:
+        // reuse their ordinary reservation for a plain reply, but not an oversized map.
+        // Carry only a pointer across the await; the connection gets the cleared reply map next.
+        let headers = match req.headers().capacity() {
+            0..=6 => UnstagedHeaders::Compact,
+            crate::response::APP_HEADERS if H::URL_ONLY => {
+                let mut map = std::mem::take(req.headers_mut());
+                map.clear();
+                UnstagedHeaders::Reuse(Box::new(map))
+            }
+            _ => UnstagedHeaders::Ordinary,
+        };
         self.0.call_with_headers(req, state, headers)
     }
 }

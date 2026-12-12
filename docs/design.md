@@ -12262,8 +12262,11 @@ rules something out.
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
     map had at most six slots: the answer needs only its content type and two security headers.
-    A decoded capacity above six selects the ordinary reservation (`APP_HEADERS`, twelve
-    slots), even if the decoder needed more. The decoder reserves for the scanned header
+    Above six slots the plain reply uses the ordinary reservation (`APP_HEADERS`, twelve slots).
+    When the decoded map has exactly that capacity and the handler reads only the URL or nothing,
+    clear the request fields and reuse its two backing arrays for the reply. The handler future
+    carries a box rather than the whole map. Other handlers keep their request fields, and a
+    larger decoded map is not retained for the reply. The decoder reserves for the scanned header
     lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
     thirteen-field requests with the ordinary reservation. Staged answers still reserve for
     the headers the app adds.
