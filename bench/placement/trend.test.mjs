@@ -371,9 +371,10 @@ test("the bodies a part's placements answered with are the two the check kept, e
 // its remotes' promisor values as git gives booleans; extension: extensions.partialClone; each
 // the text, or the status of a git that gave none), its tags, a ref's commit, whether the head
 // descends from a commit (under: the commits it does descend from; apart: those the checkout
-// has that it does not) and a range's log.
+// has that it does not), a range's log and the plan's branch's trend page (published: its text,
+// or null for a branch without one).
 const TAGS = "evidence/placement-kit\nv0.1.9\nv0.2.0\n";
-function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, promisor = 1, extension = 1, commits = {}, under = [EARLIER], apart = [], log = { status: 0, text: LOGTEXT }, calls = [] } = {}) {
+function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, promisor = 1, extension = 1, commits = {}, under = [EARLIER], apart = [], log = { status: 0, text: LOGTEXT }, published = BLANK, calls = [] } = {}) {
   const a = args.slice(2), ok = (stdout) => ({ status: 0, stdout, stderr: "" }), failed = (status = 1) => ({ status, stdout: "", stderr: "fatal: it failed\n" });
   if (a[1] === "--show-toplevel") return ok(`${root}\n`);
   if (a[1] === "--is-shallow-repository") return shallow.status === 0 ? ok(shallow.text) : failed(shallow.status);
@@ -381,6 +382,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
   if (a[0] === "merge-base") { assert.deepEqual([a[1], a[3]], ["--is-ancestor", HEAD]); return under.includes(a[2]) ? ok("") : failed(apart.includes(a[2]) ? 1 : 128); }
   if (a[0] === "tag") return tags === null ? failed(128) : ok(tags);
   if (a[0] === "log") { calls.push(`git log ${a.at(-1)}`); return log.status === 0 ? ok(log.text) : failed(log.status); }
+  if (a[0] === "show") { assert.equal(a[1], "refs/remotes/origin/main:./trend/README.md"); return published === null ? failed(128) : ok(published); }
   const commit = { "refs/tags/v0.2.0": BASE, "refs/remotes/origin/main": HEAD, [EARLIER]: EARLIER, ...commits }[a.at(-1).replace("^{commit}", "")];
   return commit ? ok(`${commit}\n`) : failed();
 }
@@ -703,6 +705,26 @@ test("a previous-head pilot without K or an unreadable gated report leaves the w
   assert.match(r.line, /the pilot did not size K for the gated part/);
   assert.match(r.line, /the report could not be read/);
   assert.ok(!r.calls.some((c) => c.startsWith("previous gated plain ")));
+});
+
+test("unread in one pair and flagged in the other exits 3 in both directions, keeps both readings and drafts an issue for the release flag alone", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const previous = (w, lower, more = {}) => report(w, lower, lower + 0.01, { base: EARLIER, K: K_MIN, ...more });
+  // The release past +2% on plain, the previous head not read on unstaged.
+  const past = compactCommand({ before, reports: { ...COMPACT_PASS, plain: report("plain", 0.03, 0.04, { K: K_MIN }) },
+    previousReports: { plain: previous("plain", 0), unstaged: previous("unstaged", 0, { resolution: "unresolved" }) } });
+  assert.equal(past.exit, 3, past.line);
+  assert.equal(rows(past.page)[0].reading, result("past +2.00%: `plain`", "not read: `unstaged`"));
+  assert.deepEqual([past.readings.map((w) => w.state), past.previous.readings.map((w) => w.state)], [["past", "pass"], ["pass", "not read"]]);
+  assert.equal(past.issue.title, "Trend: main costs a request at least +2.00% more cycles than v0.2.0 on plain (run of 2026-12-02)");
+  assert.equal(past.file("issue.md"), `${past.issue.title}\n\n${past.issue.body}`);
+  // The previous head flagged on unstaged, the release not read on plain: no issue, which the release flag alone drafts.
+  const flagged = compactCommand({ before, reports: { ...COMPACT_PASS, plain: report("plain", 0, 0.01, { K: K_MIN, resolution: "unresolved" }) },
+    previousReports: { plain: previous("plain", 0), unstaged: previous("unstaged", 0.006) } });
+  assert.equal(flagged.exit, 3, flagged.line);
+  assert.equal(rows(flagged.page)[0].reading, result("not read: `plain`", "release-readiness flag (above +0.50%): `unstaged`"));
+  assert.deepEqual([flagged.readings.map((w) => w.state), flagged.previous.readings.map((w) => w.state)], [["not read", "pass"], ["pass", "past"]]);
+  assert.deepEqual([flagged.issue, existsSync(join(flagged.dir, "issue.md"))], [null, false]);
 });
 
 test("the saved row is not published over a different previous row that appeared during the comparisons", () => {
@@ -1179,6 +1201,18 @@ test("refused before anything is made or run", () => {
   refused({}, "the page has no table of runs", (o) => writeFileSync(o.page, "# The trend\n"));
   refused({}, "the page already has a row of 2026-12-02: one run a date (UTC)", (o) => writeFileSync(o.page, insert(BLANK, row(at(READ, { head: EARLIER })))));
   refused({}, "the page already has a row of 2026-12-09: one run a date (UTC), each later than the page's rows", (o) => writeFileSync(o.page, insert(BLANK, row(at(READ, { date: "2026-12-09" })))));
+  // A page behind the plan's branch's: a fetch moves origin/main and not this file, so its newest
+  // row (A) would be compared though origin/main's page has a later one (B). Never run against A.
+  const A = row(at(READ, { date: "2026-11-25", head: EARLIER })), B = row(at(READ, { date: "2026-12-01", head: BASE }));
+  const behind = (o) => writeFileSync(o.page, insert(BLANK, A));
+  refused({ published: insert(insert(BLANK, A), B) }, `this page lacks the 2026-12-01 row (${BASE}) that origin/main's page has: bring the page up to origin/main first`, behind);
+  refused({ published: insert(BLANK, B) }, "this page lacks the 2026-12-01 row", behind);
+  refused({ published: insert(BLANK, row(at(READ, { date: "2026-11-25", head: BASE }))) }, `this page lacks the 2026-11-25 row (${BASE})`, behind);
+  refused({ published: null }, "origin/main has no trend page (trend/README.md) this command can read", behind);
+  refused({ published: "# Not the trend\n" }, "origin/main has no trend page", behind);
+  // A page ahead of the published one, by a row not merged yet, is not behind it.
+  writeFileSync(join(tmp, "ahead.md"), insert(insert(BLANK, A), B));
+  run({ ...quiet, dir: join(tmp, "ahead"), page: join(tmp, "ahead.md"), exec: (cmd, args) => (cmd === "git" ? git(args, { published: insert(BLANK, A) }) : { status: 1, stdout: "", stderr: "" }) });
   // The plan: one that can be read and used, said before anything is made.
   const planned = (text, word) => refused({}, word, (o) => { o.plan = join(tmp, `plan-${refusals}.json`); writeFileSync(o.plan, text); });
   planned(JSON.stringify(trend((t) => { t.threshold = 0; })), "is not a usable trend plan:\n  threshold");

@@ -3,7 +3,8 @@
 // item 2.1, Trend; docs/design.md#choice-counted-or-measured):
 //   node trend.mjs <run dir>
 // on a quiet Linux host prepared as README.md says one is for a placement run, from a full
-// (not shallow, not partial) checkout that has `main` and the release tags fetched. <run dir>
+// (not shallow, not partial) checkout that has `main` and the release tags fetched, and whose
+// trend/README.md has every row the plan's branch's copy has (refused otherwise). <run dir>
 // is a directory the command makes: an absolute path without white space, outside the checkout,
 // that is not there yet and whose parent is. The run takes hours, so start it detached and leave the host
 // alone until it ends:
@@ -465,6 +466,13 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const tag = latest(tags.split("\n")) ?? refuse("the checkout has no release tag vX.Y.Z: fetch the tags (git fetch --tags)");
   const base = commit(`refs/tags/${tag}`, `${tag} names no commit`);
   const head = commit(`refs/remotes/${t.head}`, `the checkout has no ${t.head} (refs/remotes/${t.head}): fetch it`);
+  // The previous head is the newest row of the page here, which a fetch does not update: a page
+  // lacking a row the plan's branch has would compare against an older head than was published.
+  let published = null;
+  try { published = rows(git("show", `refs/remotes/${t.head}:./trend/README.md`) ?? ""); } catch {}
+  if (!published) refuse(`${t.head} has no trend page (trend/README.md) this command can read, so this page cannot be checked against the published one`);
+  const missing = published.find((r) => !earlier.some((e) => e.date === r.date && e.head === r.head));
+  if (missing) refuse(`this page lacks the ${missing.date} row (${missing.head}) that ${t.head}'s page has: bring the page up to ${t.head} first, since the newest published row is the head a run compares against`);
   const prior = earlier[0] ?? null;
   const skipped = !prior ? "not compared: no previous row" : prior.head === head
     ? `same head as the ${prior.date} row; no previous-head comparison` : null;

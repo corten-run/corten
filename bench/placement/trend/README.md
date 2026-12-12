@@ -72,11 +72,15 @@ unresolved A/A, unreadable report or difference in the pair's answers leaves the
 workload `not read`. Thresholds use the unrounded lower bound.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
-previous-head reading since the last release was tagged through the candidate's row.
-Every required comparison must pass for all workloads, or have a recorded
-maintainer decision for each flag (with a recovery issue) or unread workload (with a reason).
-A later row never clears either, even if it names the same head. Where an older row lacks a
-required comparison, it is unread; subtracting release-relative figures does not supply it.
+previous-head reading from the row after the last `main` release's candidate row, or from the
+first row whose run completed after that release's tag, through the candidate's row. A row's
+date is when its run started: the run's recorded end decides which side of a tag it falls on,
+and a row without one is included. Every required comparison must pass for all workloads, or
+have a recorded maintainer decision for each flag (with a recovery issue) or unread workload
+(with a reason). A later row never clears either, even if it names the same head. A reading
+whose named previous row is not the one directly below it in `origin/main`'s page is unread.
+Where an older row lacks a required comparison, it is unread; subtracting release-relative
+figures does not supply it.
 
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
 them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,

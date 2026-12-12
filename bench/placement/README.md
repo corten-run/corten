@@ -354,7 +354,9 @@ hold; the command's own git calls are made with `GIT_NO_LAZY_FETCH=1`, so one th
 misjudges fails at the object it lacks), a plan that cannot be read or used or whose probe is not
 there, a page that is not the table the command writes with its rows newest first, or whose
 newest row is of today's date or a later one (a dry run, which adds none, is not refused for
-the date), and a checkout without a release tag or the plan's branch. The release pair runs first.
+the date), a checkout without a release tag or the plan's branch, and a page that lacks a row
+the plan's branch's copy of the page has (a fetch moves `origin/main` and not the page, whose
+newest row is the head a run compares against). The release pair runs first.
 The previous-head pair repeats the steps with the same probe, workloads and seeds, but with its
 own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budget an estimated
 6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
@@ -541,10 +543,11 @@ empty.
 | 4 | `trend.mjs` itself failed, or the page cannot accept the row. Before writing, the command refuses a changed previous row or one with this run's date or later. It keeps the row in `<run dir>/row.md` even when it cannot publish it. Run and publish one at a time; two writes can still race. |
 
 A run's exit status is not a release decision. At [release readiness](../../RELEASING.md#readiness-checkpoints),
-read every [trend row's](trend/README.md) previous-head reading since the last release was
-tagged through the candidate's row. Each required comparison must pass for all
-workloads or have a recorded maintainer decision for each flag (with a recovery issue) or
-unread workload (with a reason). A later row never clears either.
+read every [trend row's](trend/README.md) previous-head reading from the last `main` release
+through the candidate's row, with the interval and the check of each reading's previous row
+that page gives. Each required comparison must pass for all workloads or have a recorded
+maintainer decision for each flag (with a recovery issue) or unread workload (with a reason).
+A later row never clears either.
 
 `DRYRUN=1` makes every part a dry run: the row goes to `<run dir>/row.md` alone, marked, the
 page is left as it was and no issue is drafted, whatever a report holds. It exits 0 when every
