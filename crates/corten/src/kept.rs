@@ -1234,7 +1234,7 @@ impl<'a> Sent<'a> {
     /// (`req.mode`).
     // `TELL` is [`Asked::checked`]'s: `corten dev`'s reading is its own copy, closures and all, so
     // the one a release build runs has `Asked::of` as its only caller, and is made as it was then.
-    fn read<const TELL: bool>(headers: &'a HeaderMap, shape: Shape) -> Option<Self> {
+    fn read<const TELL: bool>(headers: &'a HeaderMap, shape: Shape, data: Option<bool>) -> Option<Self> {
         // By their names and first, since they are what most requests a page is not kept for
         // carry: a session's cookie, and the runtime's header on a navigation inside the app.
         // Each is a lookup of about 100 instructions that the pass below could make in its
@@ -1247,7 +1247,10 @@ impl<'a> Sent<'a> {
             return None;
         }
         // The rest in one pass over the headers, where each would be a lookup by its name.
-        let (mut host, mut language, mut data) = (None, None, None);
+        if data == Some(true) && shape == Shape::Page {
+            return None;
+        }
+        let (mut host, mut language, mut data) = (None, None, data);
         // Who asks, by the rule for a request's mode ([`Mode::said`]) with no `corten` header,
         // as none was found above: a browser for the document, or a data client where the route
         // answers a whole body.
@@ -1260,12 +1263,10 @@ impl<'a> Sent<'a> {
             // The first line of each, which is what a lookup gives.
             if name == header::HOST {
                 host = host.or(Some(value));
-            } else if name == header::ACCEPT {
+            } else if data.is_none() && name == header::ACCEPT {
                 // A request no kept answer stands for leaves here, as it left before the rest
                 // was read.
-                if data.is_none() {
-                    data = Some(asks(Some(value))?);
-                }
+                data = Some(asks(Some(value))?);
             } else if name == header::ACCEPT_LANGUAGE {
                 language = language.or(Some(value));
             } else if name == header::CONTENT_LENGTH
@@ -1285,8 +1286,8 @@ impl<'a> Sent<'a> {
 }
 
 impl<'a> Asked<'a> {
-    pub(crate) fn of(req: &'a Request, shape: Shape) -> Option<Self> {
-        Self::checked::<false>(req, shape).ok()
+    pub(crate) fn of(req: &'a Request, shape: Shape, data: Option<bool>) -> Option<Self> {
+        Self::checked::<false>(req, shape, data).ok()
     }
 
     /// [`Asked::of`], with, when `TELL` (`corten dev`, before the handler runs: [`Verdict`]), the
@@ -1296,7 +1297,7 @@ impl<'a> Asked<'a> {
     /// release build reads none of it: with `TELL` false every `Err` is `None`, and this is the
     /// code `of` always was.
     #[inline(always)]
-    pub(crate) fn checked<const TELL: bool>(req: &'a Request, shape: Shape) -> Result<Self, Option<Verdict>> {
+    pub(crate) fn checked<const TELL: bool>(req: &'a Request, shape: Shape, data: Option<bool>) -> Result<Self, Option<Verdict>> {
         if *req.method() != http::Method::GET {
             return Err(None);
         }
@@ -1313,7 +1314,7 @@ impl<'a> Asked<'a> {
         if (signal.is_personal() && !TELL) || signal.is_error_page() {
             return Err(None);
         }
-        let Sent { host, language, data } = Sent::read::<TELL>(req.headers(), shape).ok_or(None)?;
+        let Sent { host, language, data } = Sent::read::<TELL>(req.headers(), shape, data).ok_or(None)?;
         // In origin form: a URL that names its own host is a proxy's.
         if req.uri().authority().is_some() {
             return Err(None);
@@ -2011,14 +2012,14 @@ mod tests {
                         headers.append(sent[at].0.clone(), HeaderValue::from_bytes(line).unwrap());
                     }
                 }
-                let page = Sent::read::<false>(&headers, Shape::Page).map(|sent| (sent.host, sent.language, sent.data));
+                let page = Sent::read::<false>(&headers, Shape::Page, None).map(|sent| (sent.host, sent.language, sent.data));
                 assert_eq!(page, by_name(&headers, Shape::Page), "{headers:?}");
                 match page {
                     Some(_) => kept += 1,
                     None => left += 1,
                 }
                 // A whole body is kept for a data client too, apart, and for no one a page is not.
-                let body = Sent::read::<false>(&headers, Shape::Body).map(|sent| (sent.host, sent.language, sent.data));
+                let body = Sent::read::<false>(&headers, Shape::Body, None).map(|sent| (sent.host, sent.language, sent.data));
                 assert_eq!(body, by_name(&headers, Shape::Body), "{headers:?}");
                 assert!(page.is_none() || body == page, "{headers:?}");
                 apart += usize::from(matches!(body, Some((_, _, true))));

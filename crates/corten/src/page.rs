@@ -239,8 +239,8 @@ impl Mode {
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
-    /// `Accept` that names HTML. Nothing of the mode is decided here: `crate::kept` decides
-    /// whether a kept page can answer without this function.
+    /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
+    /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
         let (asked, accept) = Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT));
         // A browser's navigation names HTML first, so the start is looked at before the line is
@@ -1558,7 +1558,7 @@ impl<'a> Asked<'a> {
             target: &page.target,
             mode,
             fetched,
-            accept_language: req.headers().get(header::ACCEPT_LANGUAGE).cloned(),
+            accept_language: if shared.error_page_language { req.headers().get(header::ACCEPT_LANGUAGE).cloned() } else { None },
             nonce: page.nonce.as_ref(),
             signal,
             credentials: std::mem::take(&mut page.credentials),
@@ -1627,6 +1627,8 @@ impl<'a> Asked<'a> {
 /// Everything a request needs from the app: the error page, where scripts live.
 pub(crate) struct Shared {
     pub error_page: Box<ErrorPage>,
+    /// A custom error page, a layout read or the app's locales can use the original language.
+    pub error_page_language: bool,
     pub assets: Option<Arc<Assets>>,
     pub scripts_dir: String,
     /// The import map's JSON: the runtime, the app's typed events and views.
@@ -1698,6 +1700,7 @@ impl Shared {
         head_extra.hash(&mut hasher);
         Shared {
             error_page,
+            error_page_language: true,
             finishing: Arc::default(),
             assets,
             scripts_dir,

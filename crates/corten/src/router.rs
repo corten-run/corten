@@ -48,6 +48,12 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
+    /// The stages can pass the already decoded Accept mode on a direct dispatch. A new or
+    /// rewritten request starts with `call`, never with another request's decision.
+    fn call_with_accept(&self, req: Request, _: Option<bool>) -> Answering {
+        self.call(req)
+    }
+
     fn planned_or(&self, req: Request, stages: &Arc<dyn Stages>, route: &Route) -> Answering {
         stages.clone().run(req, route)
     }
@@ -196,9 +202,14 @@ struct Giving {
 
 impl Endpoint for Giving {
     #[inline]
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(crate::layout::Gives(self.gives));
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
@@ -226,13 +237,18 @@ struct Keeping<const TELL: bool> {
 impl<const TELL: bool> Endpoint for Keeping<TELL> {
     #[inline]
     fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, req: Request, data: Option<bool>) -> Answering {
         // A route none of whose bodies is kept (each too small, most often) is its handler's, as
         // it was before the app kept bodies.
         if self.unkept.as_ref().is_some_and(|route| route.leaves()) {
             return self.inner.call(req);
         }
         // Any other request (a navigation, one with a cookie, a write) is the handler's as before.
-        let Some(asked) = crate::kept::Asked::of(&req, self.shape) else { return self.inner.call(req) };
+        let Some(asked) = crate::kept::Asked::of(&req, self.shape, data) else { return self.inner.call(req) };
         if let Some(kept) = asked.find() {
             if let Some(route) = &self.unkept {
                 route.found();
@@ -317,7 +333,7 @@ impl Endpoint for Telling {
         // change (an app that keeps none, a caller read for it, its URL changed), or one for the
         // request alone, not said.
         let asked = match (self.public, &signal) {
-            (Ok(shape), Some(_)) => crate::kept::Asked::checked::<true>(&req, shape).map(|_| ()),
+            (Ok(shape), Some(_)) => crate::kept::Asked::checked::<true>(&req, shape, None).map(|_| ()),
             _ => Ok(()),
         };
         let (public, told) = (self.public, self.told.clone());
@@ -417,9 +433,13 @@ struct Posts {
 
 #[cfg(debug_assertions)]
 impl Endpoint for Posts {
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(HasPosts);
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
