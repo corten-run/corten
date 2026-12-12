@@ -12,6 +12,7 @@ const remote = "/root/corten-bench";
 const tag = "corten-bench-remote";
 const hour = 3_600_000;
 const clientHeavyProfile = "client-heavy-comparison-v1";
+const browserGroups = ["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"];
 const groups = {
   "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build"]],
   "catalog-page": ["catalog", "c-32", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
@@ -231,7 +232,10 @@ tar -xf source.tgz -C repo
 tar -xf git.tgz -C repo/.git
 rm source.tgz git.tgz
 cloud-init status --wait
-printf 'ClientAliveInterval 30\\nClientAliveCountMax 2\\n' > /etc/ssh/sshd_config.d/00-corten-bench.conf
+${browserGroups.includes(p.group) ? `# Chromium aborts in-flight requests 2 s after any host address change, and each Docker
+# container would add and remove an IPv6 link-local address. Keep new interfaces IPv4-only.
+sysctl -qw net.ipv6.conf.default.disable_ipv6=1
+` : ""}printf 'ClientAliveInterval 30\\nClientAliveCountMax 2\\n' > /etc/ssh/sshd_config.d/00-corten-bench.conf
 /usr/sbin/sshd -t
 systemctl reload ssh.service
 export DEBIAN_FRONTEND=noninteractive
@@ -270,7 +274,7 @@ ${p.group === "client-heavy" ? `npm --prefix bench/browser ci --no-audit --no-fu
 apt-get install -y -qq build-essential
 curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
 export PATH="/root/.cargo/bin:$PATH"` : ""}
-${["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"].includes(p.group)
+${browserGroups.includes(p.group)
     ? "npx --no-install playwright install --with-deps chromium" : ""}
 ${["catalog-page", "json-api"].includes(p.group) ? "node bench/catalog/fixtures.mjs" : ""}
 ${["localized-marketplace", "json-api"].includes(p.group) ? "node bench/marketplace/fixtures.mjs" : ""}

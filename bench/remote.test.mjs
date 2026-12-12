@@ -38,6 +38,10 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.equal(p.run.includes("--out"), result === "/results" || group === "hardening");
     assert.equal(p.run.includes("--build"), group !== "client-heavy");
     assert.equal(p.run.includes("--pace-api-warmup"), group === "json-api");
+    // Browser hosts keep Docker interfaces IPv4-only, before Docker creates any of them.
+    const browser = ["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"].includes(group), script = job(p);
+    assert.equal(script.includes("sysctl -qw net.ipv6.conf.default.disable_ipv6=1"), browser);
+    if (browser) assert.ok(script.indexOf("disable_ipv6") < script.indexOf("apt-get install"));
     if (group === "client-heavy") {
       assert.deepEqual(p.run.slice(3), ["--profile", "client-heavy-comparison-v1", "--out", path]);
       assert.match(job(p), /'--profile' 'client-heavy-comparison-v1'/);
