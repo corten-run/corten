@@ -82,6 +82,11 @@ normally; the browser checks the advisory range but not grid membership and does
 provide exact arrow or spin-button increments. In either case the handler's
 original `Bounds::read` must check the step and report an off-grid submission.
 Other grids keep their native hints, which may still differ from the handler's check.
+Without script, Chromium and WebKit can block an exact native grid point in one
+spelling but accept it in another. For example, both accept `3e-18` but block
+`0.0000000000000000003e1` on a grid starting at `1e-18` with step `2e-18`.
+The enhanced step controls use the parsed value when moving from such a spelling;
+they do not rewrite text on submission.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the

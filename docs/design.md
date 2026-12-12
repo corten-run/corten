@@ -8048,7 +8048,11 @@ rules something out.
     scale must also fit within 18 fractional places. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
     uses decimal arithmetic too. This guarantees room for exact grid points, not identical
     validation of arbitrary drafts: native step checks can allow a remainder the typed
-    server check refuses.
+    server check refuses, or block an equivalent spelling of a permitted point. From
+    `0.0000000000000000003e1` on the native grid starting at `1e-18` by `2e-18`,
+    Chromium and WebKit can even step backward on Arrow Up. For a noncanonical
+    entry the widget steps from the shortest spelling of the parsed number. It does
+    not search for a spelling that passes validation or change manual submissions.
 
     Else use `step="any"` and give the script the three logical grid operands separately.
     For the native range hints, bracket the midpoint to the adjacent binary64 value in

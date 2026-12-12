@@ -182,6 +182,9 @@ fn grid_bounds(min: &str, max: &str, step: &str) -> Result<Bounds<f64>, corten::
 pub(super) async fn grid(req: Req, Params(at): Params<NumberGrid<'_>>) -> HtmlResult {
     let route = NumberGrid { min: &at.min, max: &at.max, step: &at.step };
     let bounds = grid_bounds(route.min, route.max, route.step)?;
+    if !bounds.holds(bounds.min()) {
+        return Err(corten::Error::new("Cannot verify the grid minimum").with_status(StatusCode::BAD_REQUEST));
+    }
     let field = Number {
         required: true,
         value: bounds.min().into(),

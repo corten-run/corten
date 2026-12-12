@@ -81,6 +81,18 @@ export async function numberGridSweep(browser) {
         await field.press(String(key));
         await submit(js, String(key), spell(last, e, true), await field.inputValue());
       }
+      // Each key starts from the same interior draft. Check direction independently
+      // of native validity, for both fixed and exponent text on every generated grid.
+      await js.goto(url);
+      const field = js.getByLabel("Grid value", { exact: true });
+      for (const start of [spell(lo + stride, e), spell(lo + stride, e, true)]) {
+        for (const [key, sign] of /** @type {const} */ ([["ArrowUp", 1], ["PageUp", 1], ["ArrowDown", -1], ["PageDown", -1]])) {
+          await field.fill(start);
+          await field.press(key);
+          const end = await field.inputValue();
+          check(name + " " + key + " direction from " + start, !!end && sign * (Number(end) - Number(start)) >= 0, end);
+        }
+      }
       for (const value of new Set([spell(last, e), spell(last, e, true), String(Number(spell(last, e, true)))])) {
         await bare.goto(url);
         await bare.getByLabel("Grid value", { exact: true }).fill(value);
@@ -94,11 +106,43 @@ export async function numberGridSweep(browser) {
         check(name + " typed POST refuses " + kind, response.status() === 422, `${text}, HTTP ${response.status()}`);
       }
     }
+    await nativeSpelling(js, bare);
     await fallbackSweep(js, bare);
   } finally {
     await js.close();
     await bare.close();
   }
+}
+
+/** @param {import("playwright").Page} js @param {import("playwright").Page} bare */
+async function nativeSpelling(js, bare) {
+  const url = base + "/number-grid/1e-18/9e-17/2e-18";
+  const post = (/** @type {string} */ value) => bare.request.post(url, {headers: {origin: base}, form: {value}});
+  const long = "0.0000000000000000003e1";
+  for (const start of [long, "3e-18"]) {
+    check("Typed grid accepts " + start, (await post(start)).status() === 200);
+    for (const [key, expected] of [["ArrowUp", "5e-18"], ["PageUp", "2.3e-17"], ["ArrowDown", "1e-18"], ["PageDown", "1e-18"]]) {
+      await js.goto(url);
+      const field = js.getByLabel("Grid value", {exact: true});
+      await field.fill(start);
+      await field.press(key);
+      const sent = await field.inputValue();
+      if (!await field.evaluate(i => i.validity.valid)) {
+        check(start + " " + key + " reaches the handler", false, sent);
+        continue;
+      }
+      const [reply] = await Promise.all([
+        js.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+        js.getByRole("button", {name: "Submit"}).click(),
+      ]);
+      check(start + " " + key + " submits " + expected,
+        Number(sent) === Number(expected) && reply.status() === 200 && Number(await reply.text()) === Number(expected), sent);
+    }
+  }
+  check("Typed grid still refuses 2e-18", (await post("2e-18")).status() === 422);
+  const refused = await bare.goto(base + "/number-grid/1e-100/1/1");
+  check("Gallery refuses an unverifiable prefill before offering the form",
+    refused?.status() === 400 && await bare.getByRole("button", {name: "Submit"}).count() === 0);
 }
 
 /** Exercise the domain of readable values, independently enumerating exact points

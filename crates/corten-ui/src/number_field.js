@@ -86,13 +86,13 @@ export function key(event, inputs) {
   if (!pair) return;
   const [input, wide] = pair;
   // A truly unstepped field leaves the caret and arrow keys to the browser.
-  const fine = input.dataset.gridStep && input.step === "any";
-  if (input.step === "any" && !fine) return;
+  const fine = input.step === "any";
+  if (fine && !input.dataset.gridStep) return;
   let by;
   if (event.key === "PageUp") by = 10;
   else if (event.key === "PageDown") by = -10;
-  else if (fine && event.key === "ArrowUp") by = 1;
-  else if (fine && event.key === "ArrowDown") by = -1;
+  else if (!wide && event.key === "ArrowUp") by = 1;
+  else if (!wide && event.key === "ArrowDown") by = -1;
   else if (event.key === "Home" && input.min) by = -Infinity;
   else if (event.key === "End" && input.max) by = Infinity;
   else return;
@@ -162,10 +162,21 @@ function step(input, by, wide) {
   if (fine || by === Infinity) return false;
   if (by === -Infinity) input.value = input.min;
   else {
+    // Native decimal stepping can misread a long spelling even on a small grid.
+    // Step its binary64 reading, without rewriting a draft that cannot move.
+    const n = Number(before);
+    if (!wide && before && before !== String(n)) input.value = String(n);
     try {
       if (by > 0) input.stepUp(by);
       else input.stepDown(-by);
-    } catch { return false; }
+    } catch {
+      if (input.value !== before) input.value = before;
+      return false;
+    }
+    if (before && !wide && (by > 0 ? Number(input.value) <= n : Number(input.value) >= n)) {
+      input.value = before;
+      return false;
+    }
   }
   return stepped(input, before);
 }
@@ -240,8 +251,6 @@ function position(text, places = 0) {
   const truncated = BigInt(m[1] + digits.slice(0, end).padEnd(end, "0"));
   return { floor: rest && m[1] ? truncated - 1n : truncated, fraction: rest };
 }
-
-
 
 /** @param {HTMLInputElement} input @param {string} before @param {string} value */
 function select(input, before, value) {
