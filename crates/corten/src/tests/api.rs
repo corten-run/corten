@@ -56,6 +56,9 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         let got = router.clone().oneshot(req()).await.unwrap();
         let expected = public.clone().oneshot(req()).await.unwrap();
         eager_map(&expected);
+        if method == "GET" {
+            assert!(got.body().policy().is_some(), "an HTTP/1.0 GET can defer policy without a JSON plan");
+        }
         assert_eq!(staged_head(&got, method == "HEAD", false), staged_head(&expected, method == "HEAD", false));
     }
     let wrong_host = || request("GET").header("host", "other.example").body(Body::empty()).unwrap();
@@ -74,27 +77,47 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     for router in [layered, app().access_log(true).build_router(true)] {
         eager_map(&router.oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
     }
-    for router in [
-        app().middleware(Step("app", false)).build_router(true),
+    fn twins<M: crate::Middleware>(app: impl Fn() -> App<M>) -> (crate::Router, crate::Router) {
+        (app().dev(false).build_router(true), app().dev(false).router())
+    }
+    for (case, (native, public)) in [
+        ("app middleware", twins(|| app().middleware(Step("app", false)))),
         // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
-        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) })))
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| {
-                api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
-            })
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
-            .build_router(true),
+        (
+            "page route",
+            twins(|| {
+                App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
+            }),
+        ),
+        (
+            "body reader",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "CORS",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "signal",
+            twins(|| {
+                App::new(Routes::new())
+                    .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
+            }),
+        ),
     ] {
-        let res = router.oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap();
-        let head = String::from_utf8(staged_head(&res, false, true)).unwrap();
-        assert!(head.contains("\r\nx-content-type-options: nosniff\r\n"));
-        assert!(head.contains("\r\ncache-control: "));
+        let req = || request("GET").body(Body::empty()).unwrap();
+        let got = native.oneshot(req()).await.unwrap();
+        let expected = public.oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{case}");
     }
 }
 

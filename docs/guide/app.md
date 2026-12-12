@@ -1538,8 +1538,10 @@ be given those lines in one pass without looking up their names in the scope; an
 differently (one whose request took a nonce, for example), has each inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
 response head rather than first copying them into the header map. The wire order and bytes are
-the same; public routers, outer layers, access logging and `corten dev` keep the ordinary path,
-and so does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
+the same. An HTTP/1.1 GET with only `Host` to a `Json<T>` route that qualifies for the plan
+above takes that planned path and never uses this deferral. Public routers, outer layers,
+access logging and `corten dev` keep the ordinary path, and so does every answer the
+eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
 excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
 request marked personal, and an answer with any header but one `Content-Type` before the policy
 is added.

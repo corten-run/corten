@@ -2366,6 +2366,7 @@ where
     // Built first: a startup panic (a misplaced area) starts no task.
     #[cfg(not(test))]
     let direct = true;
+    // `test_eager_policy(true)` also disables planned JSON reads: both shortcuts use the native gate.
     #[cfg(test)]
     let direct = !connections.reference && !connections.eager_policy;
     let router = app.build_router(direct);
