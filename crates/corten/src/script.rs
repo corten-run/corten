@@ -3502,7 +3502,7 @@ pub mod __private {
                     .rev()
                     .filter(|r| (r.tag.is_some() || r.document) && r.into == buffer(out) && r.enclosing == current);
                 let Some(root) = pending.next() else { return };
-                if root.used || pending.next().is_some() {
+                if root.used || pending.any(|r| r.used) {
                     self.qualify(out, owner);
                 } else {
                     if root.inherited.capacity() == 0 {
@@ -3796,9 +3796,21 @@ pub mod __private {
         }
 
         pub fn finish(self, out: &mut String) {
-            ROOTS.with_borrow(|roots| {
-                let root = roots.last().unwrap();
-                let Some(tag) = root.tag.filter(|_| root.used && !root.document) else { return };
+            ROOTS.with_borrow_mut(|roots| {
+                let Some((root, parents)) = roots.split_last_mut() else { return };
+                if !root.used {
+                    // Two nested parts may both borrow the same outer scope.
+                    // Neither is a reason to qualify the other's calls. Only
+                    // a later local call in the parent could still require it.
+                    if !root.inherited.is_empty() {
+                        let same_owner = |p: &&mut Root| p.tag.is_some() && p.into == root.into && p.enclosing == root.enclosing;
+                        if let Some(parent) = parents.iter_mut().rev().find(same_owner) {
+                            parent.inherited.append(&mut root.inherited);
+                        }
+                    }
+                    return;
+                }
+                let Some(tag) = root.tag.filter(|_| !root.document) else { return };
                 // Custom Render implementations can write into a different
                 // string or replace what they have already drawn.
                 if !out.get(root.start..).is_some_and(|s| s.starts_with(tag)) {

@@ -533,7 +533,9 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         let body = TokenTree::Group(body.clone()).into();
         if scoped {
             q(
-                &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {call});"),
+                &format!(
+                    "::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {call});"
+                ),
                 &[body, literal(&scope_name)],
             )
         } else if conditional {

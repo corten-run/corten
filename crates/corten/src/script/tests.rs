@@ -514,6 +514,20 @@ mod compound_scope {
     }
 
     #[component]
+    fn ExpandedChild() -> impl Render {
+        let outer = refs();
+        html! { <article ref={outer}>{key_button!()}</article> }
+    }
+
+    #[test]
+    fn an_explicit_root_also_covers_a_call_hidden_in_a_child_macro() {
+        assert_eq!(
+            scoped("enclosing", || ExpandedChild {}.to_html()),
+            r#"<article data-scope="expanded-child" data-ref="outer"><button data-on='document.keydown:shared.run($c)'></button></article>"#
+        );
+    }
+
+    #[component]
     fn Branch(active: bool) -> impl Render {
         let run = shared::run;
         html! {
@@ -761,6 +775,29 @@ mod compound_scope {
     #[component]
     fn Changed() -> impl Patch {
         html! { <p id={Feedback} on:sl-change={shared::run(scope)}></p> }
+    }
+
+    #[component]
+    fn OuterPart(local: bool) -> impl Render {
+        html! {
+            <article>
+                <MixedPart local={false} />
+                if local { <button on:sl-change={shared::run(scope)}></button> }
+            </article>
+        }
+    }
+
+    #[test]
+    fn nested_borrowed_calls_are_qualified_only_when_a_root_intervenes() {
+        let outer = |local| scoped("tally", || OuterPart { local }.to_html());
+        assert_eq!(outer(false), "<article><div data-on='document.keydown:tally.bump($c)'></div></article>");
+        assert_eq!(
+            outer(true),
+            concat!(
+                r#"<article data-scope="outer-part"><div data-on='document.keydown:tally.bump($c/tally)/tally'></div>"#,
+                r#"<button data-on='sl-change:shared.run($c)'></button></article>"#
+            )
+        );
     }
 
     #[component]

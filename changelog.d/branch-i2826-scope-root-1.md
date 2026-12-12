@@ -1,2 +1,2 @@
-- A handler on a document, Corten or dashed event now receives its own component's root for `scope`, even inside another component. A part calling its owner's handler still uses the owner's root.
+- **Breaking:** Document, Corten and dashed events now bind `scope` to a single component root. A part passing `scope` to a rootless owner's handler must give the owner a ref or pass `target` instead.
   [#2826 A component whose only scope handler is on:document:, on:corten: or a dashed event gets no root, so scope resolves to another component's root or throws](https://github.com/corten-run/corten/issues/2826)

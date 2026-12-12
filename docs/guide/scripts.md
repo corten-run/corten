@@ -384,12 +384,17 @@ Two `OfferList`s on one page never see each other's rows (a handler a component 
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component
 can be a `<tr>` or an `<li>`.
 
-This includes `on:document:keydown`, `on:corten:error`, `on:corten:progress`,
-`on:document:corten:notice` and dashed events such as `on:sl-change`. The event can listen
-on the document and still pass the component's own element to its handler. If a conditional
-handler on one of these events is the only reason for a root, the component marks its outer
-element only when it writes that call. Give the component one outer element on every branch
-that needs it, even when the handler is on a child built in a separate `let`.
+For `on:document:keydown`, `on:corten:error`, `on:corten:progress`, `on:document:corten:notice`
+and dashed events such as `on:sl-change`, give the component one outer element in `html!` on
+each branch that needs a root. A handler can listen on the document and still take that
+element, even when its button was built in a separate `let`. A fragment whose only reason
+for a root is such a call marks the element when it writes the call. In a document, write
+the handler in the layout's markup: navigation keeps `<html>`, so it gets its marker on
+the first load even if the handler is then disabled.
+
+The component can return a macro invocation that builds the markup. If another macro
+hides the only handler inside an expression, put a ref on the component's outer element
+instead of relying on the component to see the call.
 
 A document can put `<!DOCTYPE html>` before its `<html>` root too: the declaration is not a
 second element, and the browser needs it for standards mode. Literal HTML nesting that closes
@@ -654,12 +659,18 @@ an owner's handler takes is the owner's root, so the owner needs one (a ref, a h
 whose handlers take `scope` or keep state renders inside its owner. An owner without a script
 does not compile (E0432, naming the owner's hidden handler module).
 
-Binding an owner's function to a local name does not move its `scope` to the part. A part can
-return siblings when it only borrows the owner's handler. If the same function pointer can
-instead call a handler taking the part's own `scope`, give the part a single root. Rendering
-the local call with two siblings panics rather than handing it an enclosing component's root.
-Prefer passing a view to a child over turning it into a string: `raw` inserts bytes as they
-are, without rebinding a handler to a different ancestor.
+Binding an owner's function to a local name does not move its `scope` to the part. Passing
+`scope` to a handler whose owner has no root is a build error even through a binding.
+Give the owner a ref, or pass `target` if the handler needs the element with the listener.
+A part can return siblings when it only borrows the owner's handler. If a function pointer
+can instead call a local handler, wrap the siblings in one element: without one, the local
+call still looks for the nearest root, which can belong to another component.
+
+Prefer passing a view to a child over turning it into a string. If an owner sometimes
+delegates its only root to a child, a part rendered separately (including a patch) cannot
+know which branch will contain it. It uses the nearest root unless the owner is already
+known. To cross another component's root reliably, give the owner a ref on its own element.
+`raw` inserts bytes as they are, without rebinding a handler to a different ancestor.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]
