@@ -39,7 +39,11 @@ export async function svgNavigation(browser, report = check, bundle) {
       if (from !== origin) return route.abort();
       if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
       if (path === "/hidden.js") return route.fulfill({ contentType: "text/javascript", body:
-        'const hidden = document.querySelector("#ordered a").cloneNode(true); document.querySelector("#void-child").append(hidden);' });
+        `const html = document.querySelector("#ordered a"), math = document.getElementById("owned-math");
+        document.querySelector("#void-child").append(html.cloneNode(true));
+        const ns = html.namespaceURI;
+        Object.defineProperty(html, "namespaceURI", { value: math.namespaceURI });
+        Object.defineProperty(math, "namespaceURI", { value: ns });` });
       if (path === "/namespace") return route.fulfill({ contentType: "text/html", headers: csp,
         body: `<!doctype html>${shell}<main>
           <a id="html-mark" data-corten-page data-nav href="/namespace"><!--${mark(true)}--></a>
@@ -105,7 +109,7 @@ export async function svgNavigation(browser, report = check, bundle) {
         part("label-region", `<a id="owned-label" href="/items/current" title="Read about data-nav"${ownedMark}>Label</a>`) +
         part("lookalike-region", `<a id="owned-lookalike" href="/items/current" data-nav-extra="manual"${ownedMark}>Lookalike</a>`) +
         part("xlink-region", `<svg><a id="owned-xlink" xlink:href="/items/current" data-nav${ownedMark}><text>Legacy</text></a></svg>`) +
-        part("math-region", `<math><a id="owned-math" href="/items/current" data-nav${ownedMark}>Math</a></math>`);
+        part("math-region", `<math><a id="owned-math" href="/items/current" data-nav${ownedMark}>Math</a></math><a data-nav href="/home"${mark(true)}>Home</a>`);
       const body = `<h1>${written ? "Written" : path}</h1><a id="go" href="/items/current" data-no-prefetch>Item</a><a id="alias" href="/older/current" data-no-prefetch>Alias</a>
         ${home ? '<form name="implementation"></form>' : ""}
         <form method="post" action="/write" data-patch><button>Save</button></form>
@@ -177,8 +181,13 @@ export async function svgNavigation(browser, report = check, bundle) {
           seen.commentMarked === (name === "whole write"), JSON.stringify(seen));
       };
       await remember();
+      const math = await page.locator("#math-region").elementHandle();
       await page.locator("#go").click();
       await drawn("/items/current");
+      report("a foreign anchor reporting HTML cannot hide an app mark change",
+        !!math && await math.evaluate((old) => old !== document.getElementById("math-region") && !document.querySelector("#owned-math")?.hasAttribute("aria-current")));
+      report("an HTML anchor reporting MathML retains its region and is reranked",
+        (await state()).orderedKept && await page.locator("#ordered a").first().getAttribute("aria-current") === null);
       await after("navigation", "nav", "- page page - page -");
       await remember();
       await page.getByRole("button", { name: "Save", exact: true }).click();

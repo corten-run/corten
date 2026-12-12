@@ -219,6 +219,7 @@ const childNodesOf = getter(Node.prototype, "childNodes");
 const nodeNameOf = getter(Node.prototype, "nodeName");
 const textOf = getter(Node.prototype, "textContent");
 const localNameOf = getter(elementOwn, "localName");
+const namespaceOf = getter(elementOwn, "namespaceURI");
 const outerOf = getter(elementOwn, "outerHTML");
 /** @param {Element} el @param {string} name */
 const attrOf = (el, name) => elementOwn.getAttribute.call(el, name);
@@ -1704,9 +1705,9 @@ const navNamespace = (ns) => ns === HTML_NS || ns === "http://www.w3.org/2000/sv
 /** @param {Element} link */
 const currentOf = (link) => elementOwn.getAttributeNS.call(link, null, ARIA_CURRENT);
 /** @param {Element} node */
-const managedNav = (node) => matchesOf(node, NAV) && navNamespace(node.namespaceURI);
+const managedNav = (node) => matchesOf(node, NAV) && navNamespace(namespaceOf(node));
 /** @param {Element} el */
-const markedNodes = (el) => [el, ...queryAll(el, "[aria-current]")];
+const markedNodes = (el) => [el, ...elementOwn.querySelectorAll.call(el, "[aria-current]")];
 
 /**
  * An element's markup as the server drew it, comparable between this document and a page parsed
@@ -1731,7 +1732,7 @@ function withoutNavMark(el) {
   const pieces = html.split(PAGE_MARK);
   // For one occurrence, try just one element. A value selector alone does not prove
   // the namespace of the attribute, so check it even on that path.
-  const nodes = pieces.length === 2 ? [queryOne(el, '[aria-current="page"]') ?? el] : markedNodes(el);
+  const nodes = pieces.length === 2 ? [elementOwn.querySelector.call(el, '[aria-current="page"]') ?? el] : markedNodes(el);
   // Each visible, unnamespaced page mark contributes one occurrence, in preorder.
   // Only when that accounts for all of them do we know which substrings to keep.
   let i = 0;
@@ -2281,7 +2282,7 @@ function markCurrent(kept = []) {
   let page;
   for (const link of Array.from(document.querySelectorAll(NAV))) {
     // An anchor adopted from another document can keep its original realm's prototype.
-    const ns = link.namespaceURI;
+    const ns = namespaceOf(link);
     if (!navNamespace(ns)) continue;
     const html = ns === HTML_NS;
     const named = link.getAttribute("data-nav-group");
