@@ -20,7 +20,6 @@ use http::HeaderValue;
 use http::Method;
 use http::StatusCode;
 use http::Version;
-
 #[cfg(test)]
 #[path = "upgrade_oracle.rs"]
 pub(crate) mod oracle;
