@@ -403,7 +403,7 @@ function git(args, { tags = TAGS, shallow = { status: 0, text: "false\n" }, prom
 const DIFF = `5c5\n< corten-shell: 618f77240fa962cf\n---\n> corten-shell: c21cf50c33ce3fc2\nbodies differ: 6124 and 6124 bytes, sha256 ${DIGEST.base.repeat(4)} and ${DIGEST.head.repeat(4)}\n`;
 const DIFFERS = (w) => `turns: ${w}: A and B answer differently; both servers ended and nothing accepted on either port when checked\n`;
 let made = 0;
-function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousReports = null, previousDiffer = [], real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {
+function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousReports = null, previousAnswers = {}, real = false, silent = {}, late = [], differed = {}, build = {}, sizes = {}, ended = {}, written = {}, placed = {}, short = [], undiffed = {}, piped = {}, swapped = {}, forms = {}, diffs = {}, before = null, dry = false, date = "2026-12-02", afterRun = () => {}, recompute, trendPlan, ...asked } = {}) {
   const dir = join(tmp, `run-${++made}`), page = join(tmp, `page-${made}.md`), calls = [], said = [];
   const reportDigests = new Map();
   const plan = trendPlan ? join(tmp, `plan-${made}.json`) : planFile;
@@ -453,8 +453,10 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       if (b.refused) { mkdirSync(join(work, "bin"), { recursive: true }); writeFileSync(join(work, "bin", "refused.txt"), `REFUSED: ${b.refused}\n`); }
       return out(b.status, b.text);
     }
-    const differs = (previous ? previousDiffer : differ).includes(w);
-    const mine = differs ? DIGEST.head : DIGEST.base;
+    const answer = previous ? previousAnswers[w] : undefined;
+    const differs = previous ? Boolean(answer?.diff) : differ.includes(w);
+    const mine = differs ? (answer?.digest ?? DIGEST.head) : DIGEST.base;
+    const found = previous ? (answer?.diff ?? "") : (diffs[w] ?? (differs ? DIFF : ""));
     const workload = chosen.plan.workloads.find(x => x.name === w);
     const empty = sha256("").slice(0, 16);
     const answerBody = (digest) => workload?.status === 304
@@ -463,12 +465,12 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       // The check is bounded as a placement is, and timeout's status is the step's.
       assert.ok(args[1].includes(' exec timeout -k 30 "$PLACEMENT_SECONDS" taskset -c "$CPU_DRIVER" sh "$KIT/turns.sh" '));
       if (late.includes(w)) return out(124, "");
-      if (silent[w]) return out(1, `turns: ${w}: ${silent[w]}\n`);
+      const refused = previous ? answer?.refused : silent[w];
+      if (refused) return out(1, `turns: ${w}: ${refused}\n`);
       // As turns.sh does: what it compared is under answers/ in the directory it is given, which
       // is read here from the command itself.
       const given = join(work, /turns\.sh" "\$1\/([a-z]+)" "\$W" 0 /.exec(args[1])[1], "answers");
       mkdirSync(given, { recursive: true });
-      const found = diffs[w] ?? (differs ? DIFF : "");
       const body = answerBody(mine);
       writeFileSync(join(given, "bodies.txt"), body);
       // The same answers leave an empty diff.txt (undiffed: none, or with "dir" one that cannot be read).
@@ -485,7 +487,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
         return out(piped[w].status, `${piped[w].text}${piped[w].status === 1 ? "" : sealed}`);
       }
       if (!differs) return out(0, `answers: same\n${sealed}`);
-      return differed[w] ? out(differed[w].status, `${DIFF}${differed[w].text}`) : out(4, `${DIFF}${DIFFERS(w)}${sealed}`);
+      return differed[w] ? out(differed[w].status, `${found}${differed[w].text}`) : out(4, `${found}${DIFFERS(w)}${sealed}`);
     }
     const res = join(work, "results"), leave = (text) => { mkdirSync(res, { recursive: true }); writeFileSync(join(res, "report.json"), text); };
     // A report says which plan it is of: the one this run wrote.
@@ -522,7 +524,7 @@ function command({ planFile = PLAN, reports = {}, differ = ["plain"], previousRe
       const scope = [`comparison ${c} placement ${i} workload ${w}`, `A ${A} ${digest(A)}`, `B ${B} ${digest(B)}`, `run ${runId}`, `plan ${sha256(bytes)}`, `seq ${seq}`, ""].join("\n");
       const placement = sha256(scope);
       const seal = sealPlacement(at, w, i === 2 && c !== `aa-${w}` && placed[key] ? placed[key] : answerBody(change ? mine : DIGEST.base),
-        change ? (diffs[w] ?? DIFF) : "", undefined, placement, proof, workload.status);
+        change ? found : "", undefined, placement, proof, workload.status);
       const csv = "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n1,base,10,20,10,10,1\n1,head,10,20,10,10,1\n";
       const counts = sha256(`placement-counts/v1\n${placement}\n${seal}\n${sha256(csv)}\n`);
       writeFileSync(join(at, "..", `counts-${w}.csv`), csv);
@@ -604,7 +606,7 @@ test("the run compares the newest previous row's exact head with the same plan a
     plain: report("plain", 0.005, 0.01, { base: EARLIER, K: K_MIN + 2 }),
     unstaged: report("unstaged", 0.005001, 0.01, { base: EARLIER, K: K_MIN + 3 }),
   };
-  const r = compactCommand({ before: [older, newest], previousReports, previousDiffer: ["unstaged"] });
+  const r = compactCommand({ before: [older, newest], previousReports });
   const calls = [...CHECKS("plain"), ...CHECKS("unstaged"), ...PARTS("plain"), ...PARTS("unstaged")];
   assert.deepEqual(r.calls, [...calls, ...calls.map((c) => `previous ${c}`)]);
   const release = JSON.parse(r.file("plan.json")), previous = JSON.parse(r.file(join("previous-head", "plan.json")));
@@ -613,14 +615,13 @@ test("the run compares the newest previous row's exact head with the same plan a
   assert.deepEqual({ ...previous, base: BASE, workloads: previous.workloads.map(({ expect, ...w }) => w) },
     { ...release, workloads: release.workloads.map(({ expect, ...w }) => w) });
   assert.deepEqual(release.workloads.map((w) => w.expect), ["expect-plain.txt", undefined]);
-  assert.deepEqual(previous.workloads.map((w) => w.expect), [undefined, "expect-unstaged.txt"]);
-  assert.equal(r.file(join("previous-head", "expect-unstaged.txt")), DIFF);
+  assert.deepEqual(previous.workloads.map((w) => w.expect), [undefined, undefined]);
   assert.equal(r.file(join("previous-head", "probe", "src", "main.rs")), r.file(join("probe", "src", "main.rs")));
   assert.deepEqual(r.readings.map((w) => w.state), ["pass", "pass"]);
   assert.deepEqual(r.previous.readings.map((w) => w.state), ["pass", "past"]);
   const [current, ...earlier] = rows(r.page);
   assert.deepEqual(earlier, rows(insert(insert(BLANK, older), newest)));
-  assert.ok(current.workloads.includes(`<br>Previous head (2026-11-25, ${L(EARLIER)}): \`plain\` +0.50% to +1.00%, median +0.75%, K = ${K_MIN + 2}, A/A resolved; \`unstaged\` +0.50% to +1.00%, median +0.75%, K = ${K_MIN + 3}, A/A resolved, answers differ as recorded`));
+  assert.ok(current.workloads.includes(`<br>Previous head (2026-11-25, ${L(EARLIER)}): \`plain\` +0.50% to +1.00%, median +0.75%, K = ${K_MIN + 2}, A/A resolved; \`unstaged\` +0.50% to +1.00%, median +0.75%, K = ${K_MIN + 3}, A/A resolved`));
   assert.equal(current.reading, result(PASSES, "release-readiness flag (above +0.50%): `unstaged`"));
   assert.deepEqual([r.exit, r.issue, existsSync(join(r.dir, "issue.md"))], [1, null, false]);
   assert.ok(r.file("row.md").includes(r.line));
@@ -631,6 +632,53 @@ test("same head is explicitly not compared, without planning a second pair", () 
   assert.equal(r.exit, 0);
   assert.equal(rows(r.page)[0].reading, result(PASSES, "not compared: same head"));
   assert.ok(!existsSync(join(r.dir, "previous-head")) && !r.calls.some((c) => c.startsWith("previous ")));
+});
+
+for (const [label, exit, verdict, previousReports] of [
+  ["flagged", 1, "release-readiness flag (above +0.50%): `plain`", {
+    plain: report("plain", 0.006, 0.01, { base: EARLIER }), unstaged: report("unstaged", 0, 0.01, { base: EARLIER }),
+  }],
+  ["unread", 3, "release-readiness flag (above +0.50%): `plain`; not read: `unstaged`", {
+    plain: report("plain", 0.006, 0.01, { base: EARLIER }), unstaged: COMPACT_PASS.unstaged,
+  }],
+]) {
+  test(`same-head rows carry the ${label} previous-head reading and its original date without measuring again`, () => {
+    const older = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+    const measured = compactCommand({ before: older, previousReports });
+    assert.equal(measured.exit, exit, measured.line);
+    const before = [older, measured.line];
+    for (const date of ["2026-12-09", "2026-12-16"]) {
+      const r = compactCommand({ before, date });
+      assert.equal(rows(r.page)[0].reading, result(PASSES, `not compared: same head; carried from 2026-12-02: ${verdict}`));
+      assert.equal(r.exit, exit);
+      assert.equal(r.issue, null);
+      assert.ok(!existsSync(join(r.dir, "previous-head")) && !r.calls.some((c) => c.startsWith("previous ")));
+      before.push(r.line);
+    }
+  });
+}
+
+test("different previous-head answers are not read or adopted as expectations; the release pair is unchanged", () => {
+  const before = row(at(READ, { date: "2026-11-25", head: EARLIER }));
+  const [headers, bodies] = DIFF.split(/(?=bodies differ:)/);
+  const status = "HTTP/1.1 503 Service Unavailable from B, not status 200";
+  for (const [answer, reason] of [
+    [{ diff: headers + `bodies same: 6124 bytes, sha256 ${DIGEST.base.repeat(4)}\n`, digest: DIGEST.base }, "answers differ from the previous head"],
+    [{ diff: bodies }, "answers differ from the previous head"],
+    [{ refused: status }, status],
+  ]) {
+    const r = compactCommand({ before, previousAnswers: { plain: answer } });
+    assert.equal(r.exit, 3, r.line);
+    assert.equal(rows(r.page)[0].reading, result(PASSES, "not read: `plain`"));
+    const [release, previous] = rows(r.page)[0].workloads.split("<br>Previous head");
+    assert.match(release, /answers differ as recorded/);
+    assert.ok(previous.includes(reason), previous);
+    assert.doesNotMatch(previous, /answers differ as recorded/);
+    assert.equal(JSON.parse(r.file(join("previous-head", "plan.json"))).workloads[0].expect, undefined);
+    assert.ok(!existsSync(join(r.dir, "previous-head", "expect-plain.txt")));
+    assert.ok(!r.calls.some((c) => /^previous (pilot|gated) plain /.test(c)));
+    assert.deepEqual(r.previous.readings.map((w) => w.state), ["not read", "pass"]);
+  }
 });
 
 test("an unavailable exact previous head is unread, not replaced by the release or another commit", () => {

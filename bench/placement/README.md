@@ -356,9 +356,13 @@ there, a page that is not the table the command writes with its rows newest firs
 newest row is of today's date or a later one (a dry run, which adds none, is not refused for
 the date), and a checkout without a release tag or the plan's branch. The release pair runs first.
 The previous-head pair repeats the steps with the same probe, workloads and seeds, but with its
-own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. No previous row or the
-same head is `not compared`; a missing exact previous commit is `not read`. Each step is one of
-the commands above with its output in the pair's `log/`:
+own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budget an estimated
+6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
+on top of a single-pair run of about 9.4 hours wall time. The extra estimate excludes builds,
+verification and reporting; the new pair's own pilot can size a different K. No previous row
+or the same head is `not compared`; a same-head row carries the earlier previous-head reading
+and names its original date without taking new figures. A missing exact previous commit is
+`not read`. Each step is one of the commands above with its output in the pair's `log/`:
 
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
 2. For each workload it resolves and builds a dry part and turns nothing, so a probe that does
@@ -447,7 +451,9 @@ the commands above with its output in the pair's `log/`:
    only when its bytes are exactly that form again, so a key given twice is refused; the trend reads
    the outcome, the difference and the bodies line only from files whose bytes have those
    SHA-256s, so a file put in place of one of them after the comparison leaves the workload not
-   read. The difference is kept
+   read. For the previous-head pair, a difference in status, headers after the plan's mask,
+   or body instead leaves that workload not read before its pilot; nothing is adopted as an
+   expectation. For the release pair, the difference is kept
    (`<run dir>/expect-<workload>.txt`), with the two bodies' digests
    (`<run dir>/bodies-<workload>.txt`), and the row says "answers differ as recorded". Nobody
    reviewed that difference: the run recorded it.
@@ -458,13 +464,13 @@ the commands above with its output in the pair's `log/`:
    starts and ends. It checks the post-stop handoff and verdict for every scheduled placement,
    so editing `plan/resolved.json` cannot hide missing evidence. It reads the bodies line through
    that handoff, not independently, and requires the two bodies
-   the check kept: the release's on both sides of a pilot's or an A/A's placement, the release's and
-   `main`'s in the change. `turns.sh` holds a placement of the change to the expected
+   the check kept: the pair's base on both sides of a pilot's or an A/A's placement, the pair's
+   base and `main` in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
    lengths and SHA-256s (of the one body, when the headers alone differ), so a third body of
    the same length fails it there. A pilot's or an A/A's placement has no
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
-   release's body.
+   body recorded for the pair's base.
 
    New `run-id` values start with `sealed-v1-`, and every placement records and must match that
    same ID. The answer handoff binds the plan, comparison, schedule slot, and both binary
@@ -529,9 +535,9 @@ empty.
 
 | Exit | What ended |
 | --- | --- |
-| 0 | No unread workloads or flags. No previous row or the same head skips that comparison without a reading. |
-| 1 | At least one release or previous-head flag, with no unread workloads. |
-| 3 | A workload was not read in either pair: 3 outranks 1, and the issue is still drafted if a release-relative workload is past its threshold. |
+| 0 | No unread workloads or flags, including in a carried previous-head reading. |
+| 1 | At least one release or previous-head flag (including one carried from an earlier row), with no unread workloads. |
+| 3 | An unread workload in either pair or in a carried previous-head reading: 3 outranks 1, and the issue is still drafted if a release-relative workload is past its threshold. |
 | 2 | Refused, with nothing run, nothing made and no row. |
 | 4 | `trend.mjs` itself failed, or the page cannot accept the row. Before writing, the command refuses a changed previous row or one with this run's date or later. It keeps the row in `<run dir>/row.md` even when it cannot publish it. Run and publish one at a time; two writes can still race. |
 

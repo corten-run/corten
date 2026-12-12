@@ -33,7 +33,9 @@ keeping or changing the cadence. No schedule is in effect until approved.
    head. Normally every workload in each required comparison must be read, its A/A must
    resolve, and no workload may be flagged. The release threshold is a lower bound at or above
    +2%; a previous-head lower bound strictly above +0.5% also flags the row. No previous row
-   or the same head is recorded as not compared, not as a pass. Do not infer the comparison
+   or the same head is recorded as not compared, not as a pass. A same-head row carries the
+   earlier previous-head reading, if any. Resolve any outstanding flag or unread previous-head
+   reading before release even if later rows have the same head. Do not infer the comparison
    from old release-relative rows.
    A row for another commit or tag does not qualify, except for the preparation-only allowance
    below. Keep the row and its receipts with the release record before tagging; do not advance

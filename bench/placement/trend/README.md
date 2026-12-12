@@ -25,7 +25,7 @@ release.
 | workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which that pair's own pilot sized. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. |
 | reading | `Release`: `pass` means every release comparison was read and no lower bound reached +2%; `past` names workloads whose lower bounds met or exceeded it. A +1.9% lower bound and +5% upper bound pass against the release, but do not establish that the cost is below +2%. `Previous head`: a lower bound strictly above +0.5% is a release-readiness flag. `not read` names unread workloads for either pair; the workloads cell says why. A pass against the release does not clear an unread or flagged comparison with the previous head. |
 
-"answers differ as recorded" says the pair's base and `main` answer the workload's request
+"answers differ as recorded" applies only to the release pair: its base and `main` answer the workload's request
 differently, so part of the change may be what the answer now holds and not the path to it.
 Nobody reviewed that difference. The run found it before any turn, by starting each side once,
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
@@ -66,8 +66,10 @@ since the row before it, or since the release when the draft says so, and opens 
 
 The previous-head comparison uses the same workloads, seeds and sizing rule, but its own
 pilot, A/A and receipts under `previous-head/` in the run directory. No previous row or the same
-head is recorded as `not compared`, with no figure. An unavailable previous commit, unresolved
-A/A or unread workload is `not read`. Thresholds use the unrounded lower bound. Older rows have
+head is recorded as `not compared`, with no new figure. For the same head, the row carries the
+earlier previous-head reading with the date it came from, so a flag or unread workload stays
+visible. An unavailable previous commit, unresolved A/A, or difference in the pair's answers
+leaves the affected workload `not read`. Thresholds use the unrounded lower bound. Older rows have
 only the release comparison; subtracting their figures does not give a matched comparison.
 
 A row's figures are read from the run's directory, each part's `results` as the kit leaves

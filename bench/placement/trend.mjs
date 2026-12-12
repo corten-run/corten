@@ -36,7 +36,8 @@
 //              difference found, as turns.sh reports one after both servers ended and nothing
 //              accepted on either port when checked (status 4 and its line), is kept as the workload's expected difference
 //              (<run dir>/expect-<workload>.txt) and every placement of the run must show
-//              exactly it. Nobody reviewed that difference: the run recorded it. The digests of
+//              exactly it. Nobody reviewed that difference: the run recorded it. Against the
+//              previous head, a difference instead leaves the workload not read. The digests of
 //              the two bodies are kept too (<run dir>/bodies-<workload>.txt). What the check left
 //              is read only as its handoff binds it: the handoff line turns.sh printed after that
 //              stop names answers/handoff.json by its SHA-256, which names the outcome (the same
@@ -76,7 +77,8 @@
 // the draft to one already open, is the reader's.
 // Exit 0: no unread workloads or flags; 1: a release or previous-head flag without an unread
 // workload; 3: an unread workload in either pair, whatever another read (3 outranks 1).
-// No previous row or the same head skips the second pair without a reading. 2: refused, with nothing
+// No previous row or the same head skips a new second pair. A same-head row carries the earlier
+// previous-head disposition and its exit effect. 2: refused, with nothing
 // run, nothing made and no row; anything else (4): trend.mjs itself failed, by a defect in it
 // or because the page changed while the run was made so that its row cannot be added (once the
 // parts have run, the row is in <run dir>/row.md before the page is touched).
@@ -103,6 +105,7 @@ export const REPOSITORY = "https://github.com/corten-run/corten";
 export const TABLE = ["| run | base | head | workloads: lower bound to bound, `main` against the release | reading |", "| --- | --- | --- | --- | --- |"];
 const GATE = "cycles, user and kernel";
 const PREVIOUS_THRESHOLD = 0.005;
+const PREVIOUS_CELL = "<br>Previous head: ";
 const FIELDS = ["trend", "base", "head", "seed", "threshold", "plan"];
 const HEX40 = /^[0-9a-f]{40}$/;
 const short = (commit) => commit.slice(0, 9);
@@ -219,9 +222,10 @@ export function row({ date, tag, base, head, threshold, readings, differ = [], p
   };
   let workloads = describe(readings, differ), result = verdict(threshold, readings);
   if (previous) {
-    const { prior, skipped } = previous;
+    const { prior, skipped, carried } = previous;
     if (prior) workloads += `<br>Previous head (${prior.date}, ${link(prior.head)}): ${skipped ?? describe(previous.readings, previous.differ)}`;
-    result = `Release: ${result}<br>Previous head: ${skipped ?? verdict(PREVIOUS_THRESHOLD, previous.readings, true)}`;
+    result = `Release: ${result}${PREVIOUS_CELL}${skipped ?? verdict(PREVIOUS_THRESHOLD, previous.readings, true)}`;
+    if (carried) result += `; carried from ${carried.date}: ${carried.text}`;
   }
   return `| ${date} | ${tag} ${link(base)} | ${link(head)} | ${cell(workloads)} | ${cell(result)} |`;
 }
@@ -260,6 +264,18 @@ function table(page) {
 
 /** The page's rows, newest first, each { date, tag, base, head, workloads, reading }. */
 export const rows = (page) => table(page).rows;
+
+/** Recover the original disposition, not a newer skip that repeated it. */
+function carriedPrevious(earlier, head) {
+  for (const prior of earlier) {
+    if (prior.head !== head) break;
+    const [, text] = prior.reading.split(PREVIOUS_CELL);
+    if (text?.startsWith("no rise above ")) return { date: prior.date, text, exit: 0 };
+    if (text?.startsWith("not read: ")) return { date: prior.date, text, exit: 3 };
+    if (text?.startsWith("release-readiness flag ")) return { date: prior.date, text, exit: text.includes("; not read: ") ? 3 : 1 };
+  }
+  return null;
+}
 
 /** The page with a run's row added under the table's heading, above every earlier row. */
 export function insert(page, line, prior) {
@@ -477,6 +493,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   const { readings, differ, expected } = release;
   const skipped = !prior ? "not compared: no previous row" : !hasPrevious ? "not compared: same head" : null;
   const previous = { prior, skipped };
+  if (prior?.head === head) previous.carried = carriedPrevious(earlier, head);
   if (previousAvailable) Object.assign(previous, compare({ ...inputs, dir: previousDir, base: prior.head, baseName: "previous head", previous: true }));
   else if (hasPrevious) {
     previous.readings = t.plan.workloads.map(({ name }) => reading(PREVIOUS_THRESHOLD, name, { why: "the exact previous head is not available in the checkout" }));
@@ -505,7 +522,8 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   say(`\n${TABLE.join("\n")}\n${line}\n\n${dry ? `DRY RUN: the row is in ${join(dir, "row.md")} alone` : `the row is in ${page}: commit it as it is. Keep each pair's plan, parts, expected differences and bodies under ${dir}, with row.md: the row's figures are read from them`}`);
   if (made) say(`\nPast the threshold. A draft of an issue, kept as ${join(dir, "issue.md")}; the command opens nothing:\n\n${made.title}\n\n${made.body}`);
   const all = [...readings, ...(previous.readings ?? [])];
-  const exit = dry ? (all.every((r) => r.dry && r.complete) ? 0 : 3) : all.some((r) => r.state === "not read") ? 3 : all.some((r) => r.state === "past") ? 1 : 0;
+  const currentExit = all.some((r) => r.state === "not read") ? 3 : all.some((r) => r.state === "past") ? 1 : 0;
+  const exit = dry ? (all.every((r) => r.dry && r.complete) ? 0 : 3) : Math.max(currentExit, previous.carried?.exit ?? 0);
   return { exit, line, readings, previous, issue: made };
 }
 
@@ -562,6 +580,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     const workload = t.plan.workloads.find((x) => x.name === w);
     const sealed = handoff(join(work, "compare", "answers"), log, `turns: ${w}`, [failed ? "differ" : "same"], answerProof(workload), { status: workload.status });
     if (typeof sealed === "string") { why[w] = `the two sides' answers were compared, and what the check left is not what it sealed: ${clean(sealed)}`; continue; }
+    if (previous && sealed.outcome === "differ") { why[w] = "answers differ from the previous head"; continue; }
     // diff.txt's bytes are kept as the sealed bytes, never through text, and made text only to say them.
     const diff = sealed.diff, shown = diff.toString("utf8"), b = sealed.bodies, differs = Boolean(failed);
     kept[w] = { ...b, diff: differs ? diff : null };
