@@ -243,7 +243,7 @@ workload on the earlier tree with both serving paths.
 `App::own_http1` was removed. Drop calls that passed `true`. If you passed `false` to wait
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
 upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with
-`corten::upgrade::on` for tunnels. The public body, Tower and relay interfaces are unchanged.
+`corten::upgrade::tunnel` for tunnels. The public body, Tower and relay interfaces are unchanged.
 Corten does not write response trailers or announce them with `Trailer`. It writes the
 standard status reason phrase instead of an app's custom one. If a response needs to carry
 that metadata or text, put it in a response header or in the body. Request trailers are
@@ -1344,8 +1344,8 @@ close their copies of supplied listeners. The wrapped variants run a handshake u
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
 progress get `shutdown_grace` to finish before the server drops their futures and sockets.
-Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
-sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
+Passing a custom `stop` future stops this server without starting process-wide drain.
+Give separately spawned work its own cancellation: `Server`
 neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
 App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
 Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
@@ -3342,23 +3342,20 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
             Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
-        let on = corten::upgrade::on(&mut req);
-        tokio::spawn(async move {
-            if let Ok(mut stream) = on.await {
-                tokio::select! {
-                    _ = copy_bidirectional(&mut stream, &mut peer) => {},
-                    _ = corten::draining() => {},
-                }
+        corten::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+            tokio::select! {
+                _ = copy_bidirectional(&mut stream, &mut peer) => {},
+                _ = signal.aborted() => {},
             }
-        });
-        StatusCode::OK.into_response()
+        }).into_response()
     })
 }
 ```
 
-Take the future in the handler and await it **after returning** the answer. Once the endpoint has
-admitted the request, the final status decides: if app middleware replaces a handler refusal
-with `2xx`, the tunnel commits. Corten never answers CONNECT in the browser runtime's modes,
+Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
+the final `2xx` carrying this request's acceptance. Middleware can edit the response head or move
+its empty body onto a new response. A refusal or replacing the body drops the acceptance and does
+not start the callback. Corten never answers CONNECT in the browser runtime's modes,
 regardless of `corten` or `Accept`, even if middleware changes the method before the tunnel
 handler runs. Sign-in and handler redirects send an HTTP redirect with
 `Location`, never `204` with `corten-location`.
@@ -3366,14 +3363,16 @@ Without a taker the socket is dropped, not reused for HTTP.
 A successful response has no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
 first on `Stream`, even if they look like another HTTP request. A refusal such as `407` closes
 without processing further requests on that connection (RFC 9931, section 8). The connection
-flushes the refusal before closing. A `2xx` without admission or any `101` to `CONNECT`
-becomes a closing `501`.
+flushes the refusal before closing. A `2xx` without admission or without the registered callback's acceptance,
+or any `101` to `CONNECT`, becomes a closing `501`.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select `corten::draining()` in the tunnel task for process shutdown; a request's `Signal`
-serves request work, and a protocol-switch callback already receives its own shutdown signal.
+timeout. Select the callback's `Signal` for process shutdown, as on a protocol switch. This is
+not the request's signal: the callback's signal does not abort when the HTTP response is sent.
+Tunnel signals observe process drain even if the callback has already returned. Shutdown does
+not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 

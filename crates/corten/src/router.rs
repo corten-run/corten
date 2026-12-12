@@ -1273,13 +1273,13 @@ impl Fix {
         if self.method == Asked::Connect && res.status().is_success() {
             // RFC 9110 9.3.6: a `2xx` to `CONNECT` switches the connection to a tunnel, so it has no
             // content, and a server must not send `Content-Length` or `Transfer-Encoding` in it.
-            // hyper 1.12's HTTP/1 encoder refused to send a head with either and closed the
-            // connection with no answer at all (#1915), so both go with the body, for whatever
-            // server sends it. Its other headers are left as they are.
+            // Keep the private empty acceptance: the connection binds the callback to this answer.
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::TRANSFER_ENCODING);
-            *res.body_mut() = Body::empty();
+            if res.body().tunnel_commit().is_none() {
+                *res.body_mut() = Body::empty();
+            }
             return res;
         }
         if self.method == Asked::Head {

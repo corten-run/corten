@@ -12452,6 +12452,9 @@ rules something out.
     (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
     the host and target check, before a route handler runs. Incorrect syntax or nonempty
     framing never reaches the tunnel handler.
+    A tunnel callback takes a private `Signal` just as a protocol switch does, rather than
+    requiring the app to spawn a task and subscribe to a second process shutdown API.
+    The callback's acceptance belongs to the request and must survive in the final response.
     Only the admitted request's final `2xx` hands over the socket, without HTTP content or
     framing headers. Corten proves the boundary and flushes before handing over the buffered
     suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`
@@ -12947,6 +12950,7 @@ rules something out.
     2026-12-12, `489f965307`, after the preface repairs `ed42e1bcd9` and `86cb64f7ae` and a merge of
     main, passed them again with both long differentials at 257,818 streams
     ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
+    2026-12-11, CONNECT callback admission and shutdown on `e1335ef610` ([Limit 13](#limit-protocol-switch));
     2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
     flood's new-client wait above;
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
@@ -13607,6 +13611,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
+    Each CONNECT callback has its own `Signal` state and observes process drain directly.
+    It subscribes only when the callback waits for shutdown, not simply because a tunnel
+    starts. A retained copy still sees drain after the callback returns; receiving it late
+    does not hide a drain that has already begun.
+
     Only an admitted authority-form HTTP/1.1 `App::connect` request can
     open a tunnel, and only with its final `2xx`, sent without content or framing fields
     ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's
@@ -13614,8 +13623,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
     section 8 requires. Corten flushes the refusal before closing. For a replaced `CONNECT` or invalid `101`, the access event records
     the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
-    statuses. `corten::upgrade::on` takes the admitted socket from Corten's HTTP/1.1 connection.
-    The app bounds idle tunnel work and uses `corten::draining()` to end it at process shutdown.
+    statuses. A registered CONNECT callback starts only when the final success still carries the
+    acceptance for that exact request. The app bounds idle tunnel work and uses the callback's
+    shutdown `Signal`, as on a protocol switch.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration

@@ -1075,7 +1075,7 @@ impl<M: Middleware> App<M> {
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;
-    /// [`crate::upgrade::on`] takes the future for the admitted socket.
+    /// [`crate::upgrade::tunnel`] accepts the tunnel and registers its work.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
         H: Fn(Request) -> F + Send + Sync + 'static,

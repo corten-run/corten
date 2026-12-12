@@ -1905,7 +1905,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             return Ok(());
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();
-        answer.body_mut().discard();
         use crate::response::IntoResponse;
         let refuse = |status: StatusCode, warning| {
             let response =
@@ -1914,7 +1913,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         };
         // Only the admitted authority-form endpoint can open a tunnel, and only with 2xx.
         let tunnel = status.is_success()
-            && matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel && offer.admitted());
+            && matches!(&self.switch, Some(SwitchRequest::Offered(offer))
+                if offer.tunnel && offer.selects_tunnel(answer.body().tunnel_commit()));
+        answer.body_mut().discard();
         let (failure, warning) = if connect && !tunnel {
             refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
         } else {

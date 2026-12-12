@@ -407,24 +407,26 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
     Ok(())
 }
 
-/// Takes the socket of an [`App::connect`](crate::App::connect) request. Take the future
-/// before returning the response, then await it in the tunnel task, not in the handler.
-/// A non-success response or a closed connection fails the future. The stream retains
-/// the connection permit and includes any bytes read ahead.
-/// Use [`crate::draining`] to end long-running work at shutdown.
-pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Stream>> + use<> {
-    let mut native = None;
-    #[cfg(test)]
-    let mut hyper = None;
+/// Accepts an [`App::connect`](crate::App::connect) request. Authorize its destination and port
+/// before calling this, then return the response. The connection starts `run` only if its
+/// final successful answer still carries this request's acceptance, after sending its head.
+/// Middleware can edit the head; replacing the body discards the acceptance.
+/// The stream holds the connection permit and includes bytes read ahead. Like a protocol
+/// switch, the callback gets its own [`Signal`], aborted with [`Abort::Shutdown`] at drain.
+/// A retained clone still observes drain after the callback returns.
+pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
+where
+    F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
     if matches!(req.extensions().get::<TunnelRoute>(), Some(TunnelRoute::Admitted)) {
-        if let Some(offer) = req.extensions_mut().remove::<TunnelNative>() {
-            let mut pending = offer.0 .0.pending.lock().expect("never poisoned");
+        if let Some(TunnelNative(offer)) = req.extensions_mut().remove::<TunnelNative>() {
+            let mut pending = offer.0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted(())) {
-                let (send, take) = tokio::sync::oneshot::channel();
                 *pending = Pending::Work(Box::new(move |stream| {
-                    let _ = send.send(stream);
+                    tokio::spawn(async move { run(stream, Signal::tunnel()).await });
                 }));
-                native = Some(take);
+                return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Native(offer.clone())))));
             }
         }
         #[cfg(test)]
@@ -432,41 +434,36 @@ pub fn on(req: &mut crate::http::Request) -> impl Future<Output = io::Result<Str
             let mut pending = offer.0.pending.lock().expect("never poisoned");
             if let Pending::Admitted(handle) = &mut *pending {
                 if let Some(on) = handle.take() {
-                    let (send, take) = tokio::sync::oneshot::channel();
                     *pending = Pending::Work((
                         on,
-                        Box::new(|on| {
-                            let _ = send.send(on);
+                        Box::new(move |on| {
+                            tokio::spawn(async move {
+                                let Ok(upgraded) = on.await else { return };
+                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::tunnel()).await;
+                            });
                         }),
                     ));
-                    hyper = Some(take);
+                    return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Hyper(offer.clone())))));
                 }
             }
         }
     }
-    async move {
-        if let Some(take) = native {
-            return take.await.map_err(io::Error::other);
-        }
-        #[cfg(test)]
-        if let Some(take) = hyper {
-            let on = take.await.map_err(io::Error::other)?;
-            return on.await.map(|io| Stream(StreamIo::Hyper(TokioIo::new(io)))).map_err(io::Error::other);
-        }
-        Err(io::Error::other("no CONNECT tunnel on this request"))
-    }
+    Err(Error::corten("no CONNECT tunnel on this request").with_status(StatusCode::NOT_IMPLEMENTED))
 }
 
 /// This request's offer on the own connection, which starts its work on the socket.
 #[derive(Clone)]
 pub(crate) struct Native(Arc<Offer<Start>>);
 
-/// The offer a [`Switch`] registered its work with.
+/// The offer a switch or CONNECT helper registered its work with.
 enum Registered {
     Native(Native),
     #[cfg(test)]
     Hyper(HyperRequest),
 }
+
+/// The successful answer returned by the tunnel helper, bound to its wire request.
+pub(crate) struct TunnelCommit(Registered);
 
 /// The marker a [`Switch`] adds when it is converted to a response: which request's helper
 /// registered the work, and what it selected, and nothing more. A layer that builds a fresh 101
@@ -601,8 +598,14 @@ impl Offered {
         Self { native, expects: false, tunnel: true }
     }
 
-    pub(crate) fn admitted(&self) -> bool {
-        matches!(*self.native.0.pending.lock().expect("never poisoned"), Pending::Admitted(_) | Pending::Work(_))
+    pub(crate) fn selects_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
+        match *self.native.0.pending.lock().expect("never poisoned") {
+            Pending::Admitted(_) => commit.is_none(),
+            Pending::Work(_) => {
+                matches!(commit, Some(TunnelCommit(Registered::Native(request))) if Arc::ptr_eq(&self.native.0, &request.0))
+            }
+            _ => false,
+        }
     }
 
     #[cold]

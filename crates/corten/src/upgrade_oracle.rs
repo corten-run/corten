@@ -51,14 +51,16 @@ impl HyperOffer {
     }
 
     /// Commit only the offer admitted by the endpoint for this wire request.
-    fn commit_tunnel(&self) -> bool {
-        match self.0 .0.close() {
-            Pending::Admitted(_) => true,
-            Pending::Work((on, start)) => {
+    fn commit_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
+        match (self.0 .0.close(), commit) {
+            (Pending::Admitted(_), None) => true,
+            (Pending::Work((on, start)), Some(TunnelCommit(Registered::Hyper(request))))
+                if Arc::ptr_eq(&self.0 .0, &request.0) =>
+            {
                 start(on);
                 true
             }
-            Pending::Open(_) | Pending::Closed => false,
+            _ => false,
         }
     }
 
@@ -135,7 +137,7 @@ where
 #[cold]
 pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: Version, res: &mut Response) -> bool {
     let status = res.status();
-    let switched = status.is_success() && offer.is_some_and(HyperOffer::commit_tunnel);
+    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.body().tunnel_commit()));
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
     if switched {
         res.headers_mut().remove(header::CONTENT_LENGTH);

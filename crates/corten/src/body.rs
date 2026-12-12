@@ -12,6 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
+use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -59,6 +60,10 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
     }
 
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        None
+    }
+
+    fn tunnel_commit(&self) -> Option<&TunnelCommit> {
         None
     }
 
@@ -199,6 +204,16 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
+impl Piece for Whole<false, TunnelCommit> {
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
+    }
+
+    fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        Some(&self.1)
+    }
+}
+
 impl Whole<false, crate::app::JsonFields> {
     pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
         out.json(&self.1, self.0.len() as u64)
@@ -318,6 +333,15 @@ impl Body {
 
     pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
         self.0.as_mut()?.as_mut().take_asset_match()
+    }
+
+    /// A CONNECT acceptance carries no HTTP content, only the proof for its connection.
+    pub(crate) fn tunnel(commit: TunnelCommit) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(Bytes::new(), commit))))
+    }
+
+    pub(crate) fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        self.0.as_ref()?.tunnel_commit()
     }
 
     /// A body with nothing in it.

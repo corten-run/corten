@@ -93,8 +93,9 @@ pub enum Abort {
     /// or 408 when the handler was waiting for the client to send the body (413 while a body over
     /// its limit was read past).
     Deadline,
-    /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), and the
-    /// signal of work a handler finishes ([`Signal::finish`]); a request's never does.
+    /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), the
+    /// signal of work a handler finishes ([`Signal::finish`]) and the signal a protocol switch's or
+    /// a CONNECT tunnel's callback gets; a request's never does.
     Shutdown,
 }
 
@@ -132,9 +133,20 @@ const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
 const LOCALE_INDEX: u16 = 0x7fff;
 
+/// A CONNECT signal has private state, but only process drain can abort it.
+const PROCESS_DRAIN: u8 = 5;
+
+static TUNNEL_REASON: AtomicU8 = AtomicU8::new(0);
+static TUNNEL_WAKE: Notify = Notify::const_new();
+
+pub(crate) fn drain_tunnels() {
+    TUNNEL_REASON.store(Abort::Shutdown as u8 + 1, Ordering::Release);
+    TUNNEL_WAKE.notify_waiters();
+}
+
 #[derive(Default)]
 struct Inner {
-    /// 0 while running, else an [`Abort`] + 1.
+    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] selects the tunnel notifier.
     reason: AtomicU8,
     notify: Notify,
     /// Something read who is asking ([`crate::Caller`]), so the answer is theirs alone.
@@ -485,6 +497,10 @@ impl Signal {
         (signal.clone(), Shutdown(signal))
     }
 
+    pub(crate) fn tunnel() -> Self {
+        Self(Arc::new(Inner { reason: AtomicU8::new(PROCESS_DRAIN), ..Inner::default() }))
+    }
+
     /// The app's shared state, for a request an app serves.
     pub(crate) fn shared(&self) -> Option<&Arc<crate::page::Shared>> {
         self.0.shared.as_ref()
@@ -566,12 +582,25 @@ impl Signal {
 
     /// Whether the signal has aborted: a cheap check for a loop on a blocking thread.
     pub fn is_aborted(&self) -> bool {
-        self.0.reason.load(Ordering::Acquire) != 0
+        self.abort_code() != 0
     }
 
     /// Why it aborted, or `None` while the request is running.
     pub fn reason(&self) -> Option<Abort> {
-        match self.0.reason.load(Ordering::Acquire) {
+        Self::decode_abort(self.abort_code())
+    }
+
+    fn abort_code(&self) -> u8 {
+        let code = self.0.reason.load(Ordering::Acquire);
+        if code == PROCESS_DRAIN {
+            TUNNEL_REASON.load(Ordering::Acquire)
+        } else {
+            code
+        }
+    }
+
+    fn decode_abort(code: u8) -> Option<Abort> {
+        match code {
             1 => Some(Abort::Responded),
             2 => Some(Abort::Disconnected),
             3 => Some(Abort::Deadline),
@@ -582,14 +611,19 @@ impl Signal {
 
     /// Resolves when the signal aborts (at once if it has), with the reason.
     pub async fn aborted(&self) -> Abort {
-        let mut notified = pin!(self.0.notify.notified());
+        let (reason, wake) = if self.0.reason.load(Ordering::Relaxed) == PROCESS_DRAIN {
+            (&TUNNEL_REASON, &TUNNEL_WAKE)
+        } else {
+            (&self.0.reason, &self.0.notify)
+        };
+        let mut notified = pin!(wake.notified());
         // Registered before the check, so an abort between the two still wakes this future.
         notified.as_mut().enable();
-        if let Some(reason) = self.reason() {
-            return reason;
+        if let Some(abort) = Self::decode_abort(reason.load(Ordering::Acquire)) {
+            return abort;
         }
         notified.await;
-        self.reason().unwrap_or(Abort::Responded)
+        Self::decode_abort(reason.load(Ordering::Acquire)).unwrap_or(Abort::Responded)
     }
 
     /// Runs `work` to its end even if the handler is dropped, and waits for it: what a handler

@@ -724,15 +724,14 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     let (ran, switched) = (ran.clone(), switched.clone());
                     app.connect(move |mut req: Request<Body>| {
                         ran.lock().unwrap().push("case");
-                        let on = crate::upgrade::on(&mut req);
                         let switched = switched.clone();
-                        tokio::spawn(async move {
-                            let mut io = on.await.unwrap();
+                        let mut response = crate::upgrade::tunnel(&mut req, move |mut io, _| async move {
                             switched.fetch_add(1, Relaxed);
                             io.write_all(SWITCHED).await.unwrap();
                             io.shutdown().await.unwrap();
-                        });
-                        let mut response = reply("case", Body::empty());
+                        })
+                        .unwrap();
+                        response.headers_mut().insert("x-reply-tag", http::HeaderValue::from_static("case"));
                         *response.version_mut() = version;
                         ready(response)
                     })

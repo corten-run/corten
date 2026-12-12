@@ -3185,6 +3185,115 @@ async fn a_switched_connection_after_a_step_counts_against_max_connections() {
     server.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn connect_work_uses_its_own_shutdown_signal() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn open(addr: std::net::SocketAddr, request: &[u8]) -> tokio::net::TcpStream {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        stream
+    }
+
+    // Draining is process-wide. Keep this check in an isolated test child.
+    const CHILD: &str = "CORTEN_TEST_CONNECT_DRAIN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::server::connect_work_uses_its_own_shutdown_signal"])
+                .env(CHILD, "1")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("CONNECT shutdown test child settled")
+        .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const CONNECT: &[u8] = b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n";
+    const EARLY: &[u8] = b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nx-return: yes\r\n\r\n";
+    struct Lookup(bool);
+    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+    let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
+    let app = App::new(Routes::new()).connect(move |mut req: Request<Body>| {
+        let (started, ended) = (started.clone(), ended.clone());
+        async move {
+            let deny = req.headers().contains_key("x-refuse");
+            let early = req.headers().contains_key("x-return");
+            let mut answer = crate::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+                // Caller lookups use this same typed slot. Two handoffs must not share it.
+                let value = signal.found::<Lookup>().get_or_init(|| async { Lookup(early) }).await.0;
+                started.send((deny, value, signal.reason(), signal.clone())).unwrap();
+                if early {
+                    return;
+                }
+                let reason = signal.aborted().await;
+                stream.shutdown().await.unwrap();
+                ended.send(reason).unwrap();
+            })
+            .unwrap();
+            if deny {
+                *answer.status_mut() = StatusCode::FORBIDDEN;
+            }
+            answer
+        }
+    });
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+
+    let mut refused = tokio::net::TcpStream::connect(addr).await.unwrap();
+    refused.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\nx-refuse: yes\r\n\r\n").await.unwrap();
+    let mut refusal = String::new();
+    refused.read_to_string(&mut refusal).await.unwrap();
+    assert!(refusal.starts_with("HTTP/1.1 403"), "{refusal:?}");
+
+    let mut early = open(addr, EARLY).await;
+    let (denied, value, reason, retained) = starts.recv().await.unwrap();
+    assert!(!denied, "refused CONNECT must not start");
+    assert_eq!((value, reason), (true, None));
+    assert_eq!(early.read(&mut [0]).await.unwrap(), 0, "early callback returned");
+    assert!(!retained.is_aborted(), "returning is not process drain");
+    let mut stream = open(addr, CONNECT).await;
+    let (denied, value, reason, _) = starts.recv().await.unwrap();
+    assert!(!denied, "refused CONNECT must not start");
+    assert!(!value, "separate callbacks must not share their lookup state");
+    assert_eq!(reason, None);
+
+    crate::shutdown();
+    crate::shutdown_signal().await;
+    assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
+    assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+    assert_eq!(retained.reason(), Some(crate::Abort::Shutdown), "retained tunnel signal observes drain");
+    assert!(retained.is_aborted());
+    assert_eq!(retained.aborted().await, crate::Abort::Shutdown);
+    // The test owns the server's stop future, so it can force a handoff after process drain.
+    let mut late = open(addr, CONNECT).await;
+    let (denied, value, reason, _) = starts.recv().await.unwrap();
+    assert_eq!((denied, value, reason), (false, false, Some(crate::Abort::Shutdown)));
+    assert_eq!(ends.recv().await, Some(crate::Abort::Shutdown));
+    assert_eq!(late.read(&mut [0]).await.unwrap(), 0);
+    assert!(starts.try_recv().is_err(), "only the successful CONNECT started");
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 /// A `2xx` to `CONNECT` switches the connection to a tunnel, as a `101` does, so
 /// `App::header_timeout` no longer bounds it: a tunnel carrying bytes both ways stays open past
 /// twice the timeout, and so does one where neither side sends (its idle time is the route's), and
@@ -3201,12 +3310,10 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
         let failed = failed.clone();
         async move {
             if req.headers().contains_key("x-refuse") {
-                return StatusCode::FORBIDDEN;
+                return StatusCode::FORBIDDEN.into_response();
             }
             let flood = req.headers().contains_key("x-flood");
-            let on = crate::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let Ok(mut io) = on.await else { return };
+            crate::upgrade::tunnel(&mut req, move |mut io, _| async move {
                 if flood {
                     let chunk = vec![b'x'; 64 * 1024];
                     loop {
@@ -3225,8 +3332,8 @@ async fn a_connect_tunnel_outlives_the_header_timeout_and_a_refused_connect_clos
                         Ok(_) => {}
                     }
                 }
-            });
-            StatusCode::OK
+            })
+            .unwrap()
         }
     };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
@@ -3327,9 +3434,7 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
     let tunnel = move |mut req: Request<Body>| {
         let name = said.clone();
         async move {
-            let on = crate::upgrade::on(&mut req);
-            tokio::spawn(async move {
-                let Ok(mut io) = on.await else { return };
+            let mut res = crate::upgrade::tunnel(&mut req, |mut io, _| async move {
                 let mut buf = [0u8; 64];
                 loop {
                     match io.read(&mut buf).await {
@@ -3338,8 +3443,10 @@ async fn a_tunnel_answered_with(name: http::HeaderName, value: &'static str) {
                         Ok(_) => {}
                     }
                 }
-            });
-            (StatusCode::OK, [(name, value)])
+            })
+            .unwrap();
+            res.headers_mut().insert(name, http::HeaderValue::from_static(value));
+            res
         }
     };
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
