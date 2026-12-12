@@ -566,7 +566,7 @@ impl sealed::Sealed for f64 {
 #[cold]
 fn write_f64_widget_bounds(min: f64, max: f64, step: f64, out: &mut String) {
     if !min.is_finite() || !max.is_finite() || !step.is_finite() || min > max || step <= 0.0 || native_f64_grid(min, max, step) {
-        max.write_bounds(min, step, out);
+        sealed::Sealed::write_bounds(max, min, step, out);
     } else {
         write_fine_widget_bounds(min, max, step, out);
     }
