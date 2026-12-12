@@ -20,7 +20,9 @@
 //! request is read only when that body has ended. A client that waits to be told to send
 //! (`Expect: 100-continue`) is told when the app first asks, and never once any of the answer
 //! is written. Without waiting, [`Conn::pass`] checks whether a body the app dropped ends
-//! within [`PASSED`] bytes and two pieces, so it can keep the connection. The last read
+//! within [`PASSED`] bytes and two pieces (fewer by each chunk the app was given gathered behind
+//! another, which hyper would have given it as a piece of its own), so it can keep the
+//! connection. The last read
 //! or decoder step can go past the reuse threshold. If the check does not find an end within the
 //! limits, the connection ends with that request's answer, and nothing more is parsed: while
 //! that answer waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
@@ -103,7 +105,11 @@
 //! rules, and a quiet wait after EOF or the abandoned-upload discard limit is bounded by the
 //! send timeout, or by [`QUIET`] where it is `None`. A handler the bound ends is answered 503;
 //! an answer already begun is cut. A started live feed subscription is cut on EOF when its
-//! producer waits and its output has flushed. A read error ends the connection:
+//! producer waits and its output has flushed. A client that closed the whole connection sends
+//! the same FIN, so on plain TCP on Linux a handler that waits behind a known EOF on an HTTP/1.1
+//! request, before any of its answer is written, has a `100 Continue` written ahead of it
+//! ([`Conn::probe`]): a client that has gone resets the connection when that arrives, and the
+//! reset ends the handler. A read error ends the connection:
 //! any active body read is failed first, and the app's reader polled once to see it, and nothing
 //! it answers then is written; the answers already made go out where the transport takes them
 //! without waiting.
@@ -206,10 +212,15 @@ const TURN: u32 = 16;
 /// ([`body::Decoder::ends_next`]) and the poll goes on,
 /// so a body does not cost a poll for its end. Each request answered in one poll (as many as
 /// [`TURN`]) begins its own count, as the piece handed over with it stands for the one hyper
-/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece can
-/// be one byte, a chunk of a body of one-byte chunks, and each is a turn of the app's code: so
-/// this counts pieces, not bytes. hyper gives its app one piece a poll.
-/// `docs/design.md#choice-own-http1`.
+/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece the
+/// app asks for takes in the small chunks behind its own that have arrived whole, up to
+/// [`body::GATHER`] bytes with their framing ([`body::Decoder::gather`]), and such a piece
+/// fills the count by itself: the work it costs is bounded by those bytes, and a poll gives the
+/// app no more than one of them behind the piece it takes first. So a body of small chunks that
+/// has arrived costs a poll for each [`body::GATHER`] bytes of it, not for each two chunks. A
+/// piece can still be one byte (a chunk that arrived alone, or one that is not gathered), and
+/// each is a turn of the app's code: so this counts pieces. hyper gives its app one piece a poll,
+/// of one chunk at the most. `docs/design.md#choice-own-http1`.
 const PIECES: u8 = 2;
 
 #[cfg(test)]
@@ -321,6 +332,13 @@ impl Inbox {
 
     fn data(&self) -> &[u8] {
         &self.buf
+    }
+
+    /// What is unread, to change in place: the chunks a piece gathers are moved down over their
+    /// framing here ([`body::Decoder::gather`]). The buffer holds these bytes alone, as what the
+    /// app holds of it was split off.
+    pub(crate) fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -550,11 +568,16 @@ struct Conn<I> {
     stalled: bool,
     /// A read found a clean end. Bytes already read remain available to the parser.
     eof: bool,
+    /// A `100 Continue` went out behind that end, so a client that closed altogether resets
+    /// ([`Conn::probe`]). Once a connection.
+    probed: bool,
     /// A read failed: the connection's end ([`Conn::fail_read`]). An active body reader is given
     /// the error first, and every later look reports it ([`Conn::poll_left`]).
     read_failed: bool,
-    /// Bytes still allowed after an upload was given up; never reset, as `ends` is terminal.
-    discard_left: usize,
+    /// Bytes still allowed after an upload was given up; never reset, as `ends` is terminal. At
+    /// most [`PASSED`], so it is held in 32 bits, which keeps the connection the size it was
+    /// before `probed`.
+    discard_left: u32,
     /// The bound on a quiet wait after EOF or the discard cap, and whether the runtime has a
     /// clock for the closing drain ([`Conn::start_drain`]). One field, as every connection holds
     /// it from when it is accepted.
@@ -604,11 +627,18 @@ const GO_ON: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
 /// The last read can bring more bytes than this. The threshold equals hyper's first two
 /// reads (8 KiB, then 16 KiB).
 const PASSED: usize = 8_192 + 16_384;
+const _: () = assert!(PASSED <= u32::MAX as usize);
 /// How long an answer may wait with nothing written once its client's end is known, or an
 /// abandoned upload has been read past as far as it is ([`Conn::poll_quiet`]), where
 /// [`crate::App::send_timeout`] is `None`: its default. Behind a proxy, the proxy's clean close of
 /// its connection is how its client's abort arrives, and a half-close looks the same.
 const QUIET: Duration = Duration::from_secs(60);
+/// How long after the quiet wait begins, once a known EOF's `100 Continue` probe has flushed, the
+/// connection first asks the kernel whether its client reset it, doubling after each look that
+/// finds no reset, up to the quiet bound ([`Conn::probe`]). A client that closed altogether
+/// answers the probe with a reset a round trip after it goes; one that only closed its sending
+/// side reads it.
+const RESET_CHECK: Duration = Duration::from_millis(1);
 /// The longest a closing connection waits for more of what its client sent behind the last answer.
 /// Bytes already there when the wait ends may still be read and discarded ([`Drain`]).
 const DRAIN: Duration = Duration::from_millis(50);
@@ -649,6 +679,9 @@ pin_project_lite::pin_project! {
         written: u64,
         #[pin]
         timer: tokio::time::Sleep,
+        // After a probe ([`Conn::probe`]): when to ask next whether the client reset the
+        // connection, and the wait before that look. Boxed, made only once a probe has flushed.
+        check: Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
     }
 }
 
@@ -683,9 +716,10 @@ enum Fed {
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
     /// As [`Fed::Again`], with the piece that fills the request's count for this poll
-    /// ([`PIECES`]): the caller wakes the task. A handler, or an answer that waits, is polled
-    /// again only after other tasks have run, and then takes the piece first; after the look at
-    /// the top of [`Conn::poll_body`] the answer is polled on and takes it in this poll.
+    /// ([`PIECES`]; a piece of gathered chunks fills it by itself): the caller wakes the task. A
+    /// handler, or an answer that waits, is polled again only after other tasks have run, and
+    /// then takes the piece first; after the look at the top of [`Conn::poll_body`] the answer
+    /// is polled on and takes it in this poll.
     Filled,
     /// The app asked for a piece past the request's count for this poll: nothing was read, and
     /// the caller wakes the task and lets other tasks run. This is for a count filled where the
@@ -726,8 +760,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             unflushed: false,
             stalled: false,
             eof: false,
+            probed: false,
             read_failed: false,
-            discard_left: PASSED,
+            discard_left: PASSED as u32,
             quiet: match clock {
                 true => Quiet::Idle(send_timeout.unwrap_or(QUIET)),
                 false => Quiet::Clockless,
@@ -1113,12 +1148,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             if self.discard_left == 0 {
                 return Ok(());
             }
-            match self.poll_discard_up_to(cx, self.discard_left) {
+            match self.poll_discard_up_to(cx, self.discard_left as usize) {
                 Poll::Ready(Ok(0)) => {
                     self.eof = true;
                     return Ok(());
                 }
-                Poll::Ready(Ok(count)) => self.discard_left -= count,
+                // At most what was asked for, so it fits.
+                Poll::Ready(Ok(count)) => self.discard_left -= count as u32,
                 Poll::Ready(Err(error)) => return self.end_read(error),
                 Poll::Pending => return Ok(()),
             }
@@ -1158,6 +1194,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         if timed.timer.poll(cx).is_ready() {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "corten: no answer progress past the send timeout"));
+        }
+        if self.probed {
+            if let Some(reset) = poll_reset(timed.check, bound, &self.io, cx) {
+                return Err(self.fail_read(reset));
+            }
         }
         Ok(())
     }
@@ -1272,8 +1313,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// connection ends with this request's answer, since where the next request begins is not
     /// known. A transport error also fails the read before this connection ends. [`Fed::Again`]
     /// when the one that waited is this task, [`Fed::Filled`] when that piece is the
-    /// [`PIECES`]th of this poll and more than the body's end may follow. Past that, nothing is
-    /// read or given ([`Fed::Spent`]) unless all that can come next is the body's end.
+    /// [`PIECES`]th of this poll, or gathered chunks, and more than the body's end may follow.
+    /// Past that, nothing is read or given ([`Fed::Spent`]) unless all that can come next is the
+    /// body's end.
     fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
             let Some(feed) = &self.feed else { return Fed::Nothing };
@@ -1282,9 +1324,23 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data()) {
                     return Fed::Spent;
                 }
-                match reading.decoder.step(&mut self.inbox) {
+                // The piece handed over with the request (no `cx`) is of one chunk, as the one
+                // hyper reads ahead that it stands for; a piece the app asks for gathers.
+                let mut gathered = 0;
+                let step = if cx.is_some() {
+                    reading.decoder.gather(&mut self.inbox, &mut gathered)
+                } else {
+                    reading.decoder.step(&mut self.inbox)
+                };
+                match step {
                     Step::Piece(piece) => {
-                        self.given += 1;
+                        // A piece of gathered chunks is a poll's worth of them: it fills the count.
+                        if gathered == 0 {
+                            self.given += 1;
+                        } else {
+                            self.given += PIECES;
+                            reading.gathered = reading.gathered.saturating_add(gathered);
+                        }
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
@@ -1392,7 +1448,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// chunk (or the body) is the same piece, as hyper's longer reads could have had it in one;
     /// the piece goes on while reads are cut, and one that is not ends it. hyper's pieces end
     /// where its own reads do too, which this does not follow: the bound in bytes is in their
-    /// place.
+    /// place. Each chunk the app was given behind the first of a piece that gathered
+    /// ([`body::Reading::gathered`]) is one hyper would have given it as a piece of its own: an
+    /// app that takes a set number of pieces has been given that many fewer on hyper's, which
+    /// has read that many fewer past them. So they are taken from the pieces read here, and
+    /// where none is left the connection ends with the answer; nor is any piece read here then
+    /// the one hyper read ahead, so a body found wrong in it is answered, as hyper answers it.
+    /// For an app that reads to a set number of pieces or of bytes, this never keeps a
+    /// connection hyper's closes. An app that reads
+    /// to a set number of bytes, given the same bytes in fewer pieces, can have its connection
+    /// closed where hyper's keeps it: counting a gathered piece once instead keeps connections
+    /// hyper's closes, and reads and answers requests behind them that hyper's never does.
     ///
     /// A body found wrong, or cut short by its client's end, in the piece hyper would have read
     /// ahead of the app (the first of two) ends the connection without a word in the answer:
@@ -1411,11 +1477,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn pass(&mut self, cx: &mut Context<'_>, ready: bool, took: bool) -> io::Result<bool> {
         let Some(feed) = self.feed.take() else { return Ok(false) };
         let mut reading = feed.reading();
-        let mut pieces = if ready || took || reading.expects { 1 } else { 2 };
+        // Each chunk the app was given behind the first of a piece is one hyper would have given
+        // it as a piece of its own and read past by now (the doc above).
+        let mut pieces = (if ready || took || reading.expects { 1_u32 } else { 2 }).saturating_sub(reading.gathered);
         let (ahead, within) = (pieces == 2, reading.within);
         let (mut rest, mut passed, mut quiet) = (reading.cut, 0, false);
         #[cfg(test)]
         PASSES.set((PASSES.get().0 + 1, PASSES.get().1 + usize::from(rest)));
+        if pieces == 0 {
+            drop(reading);
+            self.ends = true;
+            self.unkept = true;
+            return Ok(false);
+        }
         let ended = loop {
             let had = self.inbox.len();
             let step = reading.decoder.step(&mut self.inbox);
@@ -1696,10 +1770,51 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         // While the handler waits, everything written so far goes out: the answers before this
         // one.
+        if self.eof && !self.probed {
+            self.probe(asked.http11);
+        }
         if let Err(error) = self.send_while_waiting(cx) {
             return Poll::Ready(Err(self.gave_up(error, asked)));
         }
         Poll::Pending
+    }
+
+    /// A handler waits behind a known EOF, and none of its answer has been written. A client that
+    /// closed only its sending side may still read the answer (RFC 9112, section 9.6); one that
+    /// closed the connection, as a browser does when it aborts a fetch and a proxy does when its
+    /// own client leaves, is gone, and the same FIN is all either sends. On a plain TCP socket
+    /// on Linux, write one `100 Continue` ahead of the answer, an interim answer every HTTP/1.1
+    /// client must accept (RFC 9110, section 15.2). A peer that has closed its socket answers
+    /// that byte with a reset (RFC 1122, section 4.2.2.13), which ends the connection as any
+    /// reset does and drops the handler ([`Conn::poll_quiet`] looks); a client still reading
+    /// gets the answer behind it. Not for an HTTP/1.0 request, which may not be sent a `1xx`,
+    /// nor while the connection still holds the request's body for the app (`feed`: a body that
+    /// did not come whole with its head and has not been read to its end or given up), a switch
+    /// or tunnel, other transports (TLS takes a TCP FIN without `close_notify` for a read error
+    /// already), or a runtime with no clock to time the looks. Every answer before this one is
+    /// whole by now, and [`serve`] sends a piece too large to copy before it reads the next head,
+    /// so none is still going out here (asserted in debug builds). Were one still going out, the
+    /// probe written to `out` would be sent ahead of it, inside an earlier answer; the look at
+    /// `large` prevents that. Called while not yet probed: written once a connection.
+    #[cold]
+    #[inline(never)]
+    fn probe(&mut self, http11: bool) {
+        debug_assert!(self.large.is_none(), "a large piece goes out before the next head is read");
+        if !cfg!(target_os = "linux")
+            || !http11
+            || self.feed.is_some()
+            || self.switch.is_some()
+            || self.large.is_some()
+            || self.quiet.bound().is_none()
+        {
+            return;
+        }
+        if !(&self.io as &dyn std::any::Any).is::<crate::watch::Watched<tokio::net::TcpStream>>() {
+            return;
+        }
+        self.probed = true;
+        self.lend();
+        self.out.extend_from_slice(GO_ON);
     }
 
     /// The handler is given up while it waits. Where the quiet bound did it, the 503 goes in the
@@ -1726,7 +1841,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
-        let shape = body.body.framing();
+        let shape = if TUNNEL { crate::body::Framing::Ordinary(head::Known::Nothing) } else { body.body.framing() };
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1744,6 +1859,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             }
             crate::body::Framing::Json(read) => {
                 read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
+            }
+            crate::body::Framing::RelayedHead => {
+                head::Output { out: &mut self.out, parts: &mut parts, asked: framing }.relayed_head()
             }
         }
         .map(|(coding, last)| (coding, TUNNEL || last));
@@ -2135,7 +2253,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.feed = None;
         self.switch = None;
         self.quiet = Quiet::Idle(bound);
-        DrainLeft(Some(self.discard_left - initial))
+        DrainLeft(Some(self.discard_left as usize - initial))
     }
 
     /// A plain TCP socket is asked directly, with one non-blocking `recv` that registers no
@@ -2186,7 +2304,37 @@ fn discard_up_to<I: AsyncRead + Unpin>(io: &mut I, cx: &mut Context<'_>, limit: 
 #[cold]
 #[inline(never)]
 fn timer(bound: Duration, written: u64) -> Pin<Box<Timed>> {
-    Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound) })
+    Box::pin(Timed { bound, written, timer: tokio::time::sleep(bound), check: None })
+}
+
+/// After a probe ([`Conn::probe`]): whether the client has reset the connection, asked of the
+/// kernel [`RESET_CHECK`] after the quiet wait began (which it does only once everything written,
+/// the probe included, has flushed) and then at waits that double, up to `bound`, the quiet
+/// bound. The reset, where one came.
+#[cold]
+#[inline(never)]
+fn poll_reset<I: 'static>(
+    check: &mut Option<(Pin<Box<tokio::time::Sleep>>, Duration)>,
+    bound: Duration,
+    io: &I,
+    cx: &mut Context<'_>,
+) -> Option<io::Error> {
+    let (sleep, wait) = check.get_or_insert_with(|| (Box::pin(tokio::time::sleep(RESET_CHECK)), RESET_CHECK));
+    while sleep.as_mut().poll(cx).is_ready() {
+        if let Some(reset) = reset_of(io) {
+            return Some(reset);
+        }
+        *wait = wait.saturating_mul(2).min(bound).max(RESET_CHECK);
+        sleep.as_mut().reset(tokio::time::Instant::now().checked_add(*wait)?);
+    }
+    None
+}
+
+/// The error a reset left on a plain TCP socket (`SO_ERROR`). Linux keeps it there for a socket
+/// that has read its peer's FIN, whose reads go on returning EOF, as it does for any other.
+fn reset_of<I: 'static>(io: &I) -> Option<io::Error> {
+    let tcp = (io as &dyn std::any::Any).downcast_ref::<crate::watch::Watched<tokio::net::TcpStream>>()?;
+    tcp.io.take_error().unwrap_or_else(Some)
 }
 
 /// Whether the runtime this is called on has a clock (a time driver). On one built without it
@@ -2772,9 +2920,9 @@ mod tests {
         let task = tokio::spawn(poll_fn(move |cx| {
             let before = conn.discard_left;
             conn.poll_left(cx).unwrap();
-            assert!(before - conn.discard_left <= TURN as usize, "only a batch may be read on one poll");
+            assert!(before - conn.discard_left <= TURN, "only a batch may be read on one poll");
             if conn.eof {
-                Poll::Ready(conn.discard_left)
+                Poll::Ready(conn.discard_left as usize)
             } else {
                 Poll::Pending
             }
@@ -2797,7 +2945,7 @@ mod tests {
             }
             let mut cx = Context::from_waker(std::task::Waker::noop());
             conn.poll_left(&mut cx).unwrap();
-            assert_eq!(conn.discard_left, PASSED.saturating_sub(bytes));
+            assert_eq!(conn.discard_left as usize, PASSED.saturating_sub(bytes));
             assert_eq!(conn.eof, fin && bytes < PASSED, "an available EOF is not hidden by a positive read");
             conn.bound_wait(&mut cx, true).unwrap();
             assert!(matches!(conn.quiet, Quiet::Timed(_)));

@@ -90,12 +90,13 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
  */
 export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
+  if (callgrind?.noPageDecay) env.MALLOC_CONF += ",dirty_decay_ms:-1,muzzy_decay_ms:-1";
   delete env.HOSTS;
   delete env.PROBE_IDLE_MEMORY;
   if (hosts !== undefined) env.HOSTS = hosts;
@@ -479,7 +480,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let headResets = 0;
   const traced = split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind: { out, options } });
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind: { out, options, noPageDecay: bodyReset } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");

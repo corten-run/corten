@@ -989,6 +989,96 @@ async fn per_core_serves_one_listener_with_one_limit_and_one_shutdown() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn per_core_yields_during_ready_accepts_without_waiting_for_wrappers() {
+    use crate::app::{prepare_supplied, serve_per_core, Connections, WorkerPool};
+    use std::{
+        future::pending,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::{
+        io::{duplex, DuplexStream},
+        sync::{mpsc, oneshot},
+        time::timeout,
+    };
+
+    // More than the rejected handshake cap, with every wrapping step still pending.
+    const ARRIVALS: usize = 65;
+    struct ReadyListener {
+        accepts: Arc<AtomicUsize>,
+        wait: Option<(usize, oneshot::Receiver<()>)>,
+    }
+    impl crate::Listener for ReadyListener {
+        type Io = DuplexStream;
+        type Addr = ();
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            let accepted = self.accepts.load(Ordering::Relaxed);
+            if accepted == ARRIVALS {
+                return pending().await;
+            }
+            if self.wait.as_ref().is_some_and(|(after, _)| *after == accepted) {
+                self.wait.take().unwrap().1.await.unwrap();
+            }
+            self.accepts.fetch_add(1, Ordering::Relaxed);
+            (duplex(1).0, ())
+        }
+
+        fn local_addr(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn observe(wait_after: Option<usize>) -> Vec<usize> {
+        let pool = WorkerPool::start(1, |_| WorkerPool::runtime()).unwrap();
+        let handles = pool.handles.clone();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let (stop, stopped) = oneshot::channel();
+        let (resume, waiting) = oneshot::channel();
+        let mut resume = Some(resume);
+        let (started, mut wrapping) = mpsc::unbounded_channel();
+        let server = tokio::spawn(serve_per_core(
+            vec![ReadyListener { accepts: accepts.clone(), wait: wait_after.map(|after| (after, waiting)) }],
+            move |_| {
+                let _ = started.send(accepts.load(Ordering::Relaxed));
+                pending::<std::io::Result<(DuplexStream, ())>>()
+            },
+            App::new(Routes::new()).router(),
+            Connections { header_timeout: None, ..Connections::default() },
+            async {
+                let _ = stopped.await;
+            },
+            |_| Ok(handles),
+            prepare_supplied,
+        ));
+        let mut observed = Vec::with_capacity(ARRIVALS);
+        for i in 0..ARRIVALS {
+            observed
+                .push(timeout(PER_CORE_WAIT, wrapping.recv()).await.expect("pending wrappers do not throttle accepts").unwrap());
+            if wait_after == Some(i + 1) {
+                // The listener and wrappers share the worker. Release the accept after the waiting
+                // listener has handed the worker to all the wrappers started before the wait.
+                resume.take().unwrap().send(()).unwrap();
+            }
+        }
+        stop.send(()).unwrap();
+        timeout(PER_CORE_WAIT, server).await.unwrap().unwrap();
+        assert_eq!(wrapping.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+        observed
+    }
+
+    for (i, accepted) in observe(None).await.into_iter().enumerate() {
+        let bound = 8 * (i / 8 + 1);
+        assert!(accepted <= bound, "wrapper {i} ran after {accepted} ready accepts (bound: {bound})");
+    }
+
+    const WAIT_AFTER: usize = 3;
+    let observed = observe(Some(WAIT_AFTER)).await;
+    assert_eq!(&observed[..WAIT_AFTER], &[WAIT_AFTER; WAIT_AFTER]);
+    assert_eq!(observed[WAIT_AFTER], WAIT_AFTER + 8, "the first batch after a natural wait gets all eight accepts");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn per_core_strict_pipelining_flushes_before_the_next_handler() {
     use super::h1::{assert_every_previous_answer_flushed, mark_handler_start, PipelineIo, PipelineWrites};
     use super::h1_fuzz::Piped;
@@ -1776,26 +1866,37 @@ fn has_ipv6_loopback() -> bool {
     std::net::TcpListener::bind("[::1]:0").is_ok()
 }
 
-/// A burst of clients larger than the standard library's backlog of 128 all finish connecting
-/// before the server accepts one, on each listener `HOST` gives and on the loopback pair: none
-/// waits for its SYN to be sent again. Linux admits one more than the backlog and drops the next
-/// SYN, so with 128 the 130th connection would wait a second.
+/// A burst finishes connecting before the server accepts one, on a listener bound to an
+/// explicit host and on each of the loopback pair. Linux queues one more than the effective
+/// backlog, so this checks the largest burst the requested depth and the OS cap allow.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
-    const BURST: usize = 200;
     let somaxconn: usize = std::fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap().trim().parse().unwrap();
-    if somaxconn <= BURST {
-        eprintln!("skipped: net.core.somaxconn is {somaxconn}, which caps the backlog below the burst");
-        return;
-    }
+    let burst = somaxconn.min(1_024) + 1;
     for listeners in [crate::app::bind(Some("127.0.0.1"), 0).await.unwrap(), crate::app::bind(None, 0).await.unwrap()] {
         for listener in &listeners {
             let addr = listener.local_addr().unwrap();
-            let mut held = Vec::new();
-            for n in 1..=BURST {
-                let connected = tokio::time::timeout(Duration::from_millis(900), tokio::net::TcpStream::connect(addr)).await;
-                held.push(connected.unwrap_or_else(|_| panic!("{addr}: connection {n} waited for a resent SYN")).unwrap());
+            let wait = Duration::from_millis(900);
+            for n in 1..=burst {
+                let connected = tokio::time::timeout(wait, tokio::net::TcpStream::connect(addr))
+                    .await
+                    .unwrap_or_else(|_| panic!("{addr}: connection {n}/{burst} waited for a retransmission"))
+                    .unwrap_or_else(|error| {
+                        if error.kind() == std::io::ErrorKind::AddrNotAvailable {
+                            panic!("{addr}: ran out of client ports at connection {n}/{burst}: {error}");
+                        }
+                        panic!("{addr}: connection {n}/{burst} failed: {error}");
+                    });
+                // Closing the client sends a FIN but leaves the connection queued for accept.
+                // This doesn't need a client descriptor for every slot in the queue.
+                drop(connected);
+            }
+            for n in 1..=burst {
+                tokio::time::timeout(wait, listener.accept())
+                    .await
+                    .unwrap_or_else(|_| panic!("{addr}: connection {n} was not queued"))
+                    .unwrap();
             }
         }
     }
@@ -3965,14 +4066,17 @@ async fn finished_work_releases_what_it_holds_when_the_handler_is_dropped() {
         }
     };
 
-    // The client leaves mid-call. A clean close looks like closing only the sending side,
-    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`).
-    // The call runs until the deadline and the work still releases.
+    // The client leaves mid-call. A clean close first looks like closing only the sending side,
+    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`). On
+    // Linux the connection's probe draws the closed socket's reset and drops the call at once
+    // (`docs/design.md#own-http1-fin-probe`); elsewhere it runs until the deadline. Either way
+    // the work still releases.
     let mut left = tokio::net::TcpStream::connect(addr).await.unwrap();
     left.write_all(b"GET /left HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(left);
-    assert_eq!(wait_for("left").await, crate::Abort::Deadline);
+    let left_reason = if cfg!(target_os = "linux") { crate::Abort::Disconnected } else { crate::Abort::Deadline };
+    assert_eq!(wait_for("left").await, left_reason);
 
     // The deadline passes: the client gets 503 and the work still releases.
     let answer = raw_get(addr, "/late", "").await;

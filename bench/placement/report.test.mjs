@@ -212,14 +212,21 @@ const MAP = (align, late = ".text.crc") => [row(0x1000, 0x400, 64, ".text"), row
 let made = 0;
 const PROBE = "fn main() {}\n";
 const numbered = (edit = () => {}) => (p) => { p.R = 2; p.workloads[0].K = 5; p.workloads[0].sizedFrom = "an A/A made up for a test"; p.pilot = { K: 30, why: "made up for a test" }; edit(p); };
-function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
+function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, retryFrom = null, refused = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
   writeFileSync(join(dir, "plan.json"), JSON.stringify(plan(numbered(edit)), null, 1));
   const env = { ...process.env, ...(dry ? { DRYRUN: "1", ...dry } : {}) };
   if (!dry) delete env.DRYRUN;
-  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work, ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : [])], { encoding: "utf8", env });
+  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work,
+    ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : []), ...(retryFrom ? ["--retry-from", retryFrom] : [])], { encoding: "utf8", env });
+  if (refused) {
+    assert.equal(made_.status, 1, made_.stderr);
+    assert.match(made_.stderr, refused);
+    assert.ok(!existsSync(work));
+    return;
+  }
   assert.equal(made_.status, 0, made_.stderr);
   const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")), second = align > 16;
   cpSync(join(work, "plan"), join(res, "plan"), { recursive: true });
@@ -283,6 +290,104 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
   // The split is reported as cycles are: user and kernel move alike in these made-up counts.
   near(r.json["change-plain"].measures["cycles, user"].recorded.bound, 0.007);
   near(r.json["change-plain"].measures["instructions, user"].recorded.bound, 0);
+});
+
+const fixed = (K = "ordinary") => (p) => {
+  p.R = 4;
+  p.load = { threads: 2, connections: 64, seconds: 3 };
+  p.host.cpuModel = null;
+  delete p.pilot;
+  Object.assign(p.workloads[0], { K, reads: ["margin"], recordsSpread: false });
+  delete p.workloads[0].sizedFrom;
+};
+
+test("fixed PR classes pin K, the measured load and the +2% margin without pilot sizing", () => {
+  for (const [kind, K] of Object.entries({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 })) {
+    const p = plan(fixed(kind));
+    assert.deepEqual(problems(p), []);
+    const gated = resolve(p, "gated", "plain", { K: 5 });
+    assert.deepEqual([gated.K, gated.fixedK, gated.margin, gated.schedule.length], [K, kind, 0.02, 2 * K]);
+    assert.match(declaration(gated).join("\n"), /the margin \(\+2%, no floor\)/);
+    assert.throws(() => resolve(p, "pilot", "plain"), /no pilot/);
+    p.workloads[0].retry = true;
+    assert.deepEqual(problems(p), []);
+    const retry = resolve(p, "gated", "plain");
+    assert.deepEqual([retry.K, retry.retry, retry.margin], [Math.ceil(1.5 * K), true, 0.02]);
+    assert.match(declaration(retry).join("\n"), /predeclared retry/);
+  }
+  for (const K of ["other", "constructor", ["ordinary"]]) has(problems(plan(fixed(K))), "a fixed PR class");
+  const refuse = (edit, reason) => has(problems(plan((p) => { fixed()(p); edit(p); })), reason);
+  refuse((p) => { p.R = 3; }, "needs R = 4");
+  refuse((p) => { p.workloads[0].retry = false; }, "retry: true or absent");
+  has(problems(plan((p) => { p.workloads[0].retry = true; })), "only with a fixed PR class");
+  refuse((p) => { p.load.seconds = 2; }, "3 s turns");
+  refuse((p) => { p.host.cpuModel = "Xeon"; }, "host.cpuModel: null");
+  refuse((p) => { p.pilot = { K: 100 }; }, "no pilot");
+  refuse((p) => { p.workloads[0].sizedFrom = "another run"; }, "only with such a K");
+  refuse((p) => { p.workloads[0].balancedPhase = true; }, "balanced blocks");
+  refuse((p) => { p.workloads[0].recordsSpread = true; }, "standing spread");
+  refuse((p) => { p.workloads[0].reads = ["reduction"]; p.workloads[0].reduction = 0.01; }, "reads the margin");
+});
+
+test("fixed K reports the user equivalent, enforces both upper bounds, and fails closed on tampering", () => {
+  const edit = fixed();
+  const read = (change, touch) => report(results({ edit, change, touch }));
+  const pass = read(() => 0.015);
+  assert.deepEqual([pass.json.K, pass.json.sized, pass.json.gated.fixedK, pass.json.gated.reading], [23, null, "ordinary", "pass"]);
+  near(pass.json.gated.userEquivalent, 0.02 / 0.75);
+  assert.equal(pass.json.gated.aaDiagnostics.K, 23);
+  assert.match(pass.md, /Same-run A\/A pilot diagnostics \(not a second gate\)/);
+  for (const text of ["lag-1 autocorrelation", "Spearman's correlation", "zero inside", "Shapiro-Wilk", "Anderson-Darling"]) has([pass.md], text);
+  // A persistent A/A shift below the margin can fail the eligibility screen without vetoing a pass.
+  const screened = read((c) => c === "aa-plain" ? 0.01 : 0);
+  assert.equal(screened.json.gated.aaDiagnostics.eligible, false);
+  assert.equal(screened.json.gated.reading, "pass");
+  assert.match(pass.md, /of total cycles is \+2\.67% of base's user cycles if kernel cycles stay fixed/);
+  assert.equal(pass.json.gated.shadowCurtailment.checks.aaSwappedMargin.threshold, 0.02);
+  assert.equal(read((c) => c === "aa-plain" ? 0 : 0.021).json.gated.margin, "misses +2%");
+  for (const aa of [0.021, -0.021]) {
+    const not = read((c) => c === "aa-plain" ? aa : -0.05);
+    assert.equal(not.json.gated.reading, "not resolved");
+  }
+  const tampered = read(() => 0, (dir, put, r) => put(join("plan", "resolved.json"), JSON.stringify({ ...r, margin: 0.01 })));
+  assert.equal(tampered.exit, 2);
+  has(tampered.json.refused, "resolved.json's margin is not what plan.mjs gives");
+});
+
+test("a fixed class cannot pass with an incomplete A/A even when the change is complete", () => {
+  const r = report(results({ edit: fixed(), change: () => 0, touch: (dir) => {
+    rmSync(join(dir, "aa-plain", "p001", "placement.txt"));
+  } }));
+  assert.equal(r.exit, 1);
+  assert.deepEqual(r.json.complete, { "aa-plain": false, "change-plain": true });
+  assert.deepEqual([r.json.gated.aaBound, r.json.gated.aaBoundSwapped], [null, null]);
+  assert.equal(r.json.gated.aaDiagnostics.eligible, false);
+  assert.equal(r.json.gated.margin, "the A/A has no bound: does not pass");
+});
+
+test("a fixed-class retry requires the complete matching first run and records its report digest", () => {
+  const edit = (p) => { fixed()(p); p.workloads[0].retry = true; };
+  const unresolved = (c) => c === "aa-plain" ? 0.03 : 0;
+  results({ edit, refused: /needs its first run's results/ });
+  const pass = results({ edit: fixed() });
+  results({ edit, retryFrom: pass, refused: /A\/A must read "not resolved"/ });
+  const first = results({ edit: fixed(), change: unresolved });
+  results({ edit: (p) => { edit(p); p.workloads[0].seed++; }, retryFrom: first, refused: /match the first run's plan and inputs/ });
+  const retry = results({ edit, retryFrom: first, change: unresolved, runId: "0f8fad5b-d9cb-469f-a165-70867728950f" });
+  const replay = report(retry);
+  assert.equal(replay.exit, 0);
+  assert.match(replay.md, /K = 35 is the retry size for PR class ordinary \(class K = 23\)/);
+  const digest = spawnSync(process.execPath, [join(here, "report.mjs"), "--recompute-digest", first], { encoding: "utf8" });
+  assert.equal(digest.status, 0, digest.stderr);
+  assert.deepEqual(replay.json.gated.retryAdmission, { run: RUN, report: digest.stdout.trim() });
+  results({ edit, retryFrom: retry, refused: /A\/A must read "not resolved"/ });
+  rmSync(join(first, "change-plain", "p001", "placement.txt"));
+  results({ edit, retryFrom: first, refused: /first run must be complete/ });
+  const path = join(retry, "plan", "resolved.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  delete saved.retryAdmission;
+  writeFileSync(path, JSON.stringify(saved));
+  has(report(retry).json.refused, "no usable first report digest");
 });
 
 test("shadow curtailment waits for the late placement that can flip the margin", () => {

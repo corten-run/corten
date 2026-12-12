@@ -5,6 +5,19 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Python security refresh, 2026-12-12
+
+Django and FastAPI move to `python:3.15.3-slim`, pinned by its multi-arch index
+digest `sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d`
+(checked against Docker Hub on 2026-12-12). The 3.15.3 security release's fixes are listed in the tracking issue and are not
+re-audited here.
+The Linux/amd64 image reports `PYTHON_VERSION=3.15.3` and Debian 13.8 (trixie),
+the same distribution release as the previous pin. These were network-disabled
+version commands in the base image, not app builds or parity results. No app
+dependency lock, app source or workload changed. Future builds use the new
+input; earlier results and reservations keep the Python 3.15.2 image they
+recorded, and this update implies no speed change.
+
 ## Phoenix and OTP security refresh, 2026-12-10
 
 Both the item-page and Live Delivery apps require
@@ -553,13 +566,14 @@ results. No performance effect was measured.
 
 ## Gin Go security refresh (2026-12-09)
 
-Both Gin apps build with [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
-on the same digest-pinned Alpine 3.24 builder, and both modules select
+Both Gin apps moved to [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5)
+on the same digest-pinned Alpine 3.24 builder, and both modules selected
 [`golang.org/x/net` v0.64.0](https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.info).
-The Live app also takes the required `x/crypto` v0.60.0. The Gin framework,
-Debian runtime bases, and workload settings are unchanged. Future builds use
-the new Go standard library and module graph; earlier results retain the
-inputs they recorded. No performance effect was measured.
+The Live app also took the required `x/crypto` v0.60.0. The Gin framework,
+Debian runtime bases, and workload settings did not change. The refresh changed
+the Go standard library and module graph for subsequent builds; earlier results
+retain the inputs they recorded. No performance effect was measured.
+See the [later Alpine 3.25 builder pin](../workloads/version-refresh-go.md#alpine-325-builder-for-gin).
 
 ## Rails Puma (2026-12-09)
 
