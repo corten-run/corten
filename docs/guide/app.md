@@ -254,8 +254,8 @@ but that size: one that says another, or is not a number, is refused with none o
 sent and the connection closed. When Corten's encoder refuses a reply's head, it logs one
 warning before closing: `cannot send response head; closing connection`, followed by the reason.
 Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
-omits the target from the line. The warning does not include header values or app-supplied header
-names. A `204` is sent without a `Content-Length`.
+omits the target and writes the event as a single line. The warning does not include header values
+or app-supplied header names. A `204` is sent without a `Content-Length`.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
@@ -406,7 +406,18 @@ limits and [host checks](#host-names) apply. The details are:
    and to it a cut answer that its close ends (HTTP/1.0 without a length, or a stream with
    neither a length nor chunks) looks complete. A proxy may tell the app its client left by
    closing its upstream connection cleanly, which looks the same
-   ([Deploying](deploy.md#cortens-own-connection)). A started [live feed subscription](live-data.md#rows-feeds)
+   ([Deploying](deploy.md#cortens-own-connection)), and so does a browser that aborts a fetch.
+   So on plain TCP on Linux, a handler that waits behind a known FIN on an HTTP/1.1 request,
+   with no body left for it to read and none of its answer written, has `HTTP/1.1 100 Continue`
+   sent ahead of its answer, once a connection. Every HTTP/1.1 client must accept an interim
+   answer it did not ask for ([RFC 9110 section 15.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.2)).
+   A client that has closed its socket answers it with a reset, and the reset drops the handler
+   (`Abort::Disconnected`) about a round trip after the client left, as any reset does; a
+   client that closed only its sending side reads the `100` and then its answer. A handler that
+   answers without waiting is never probed, an HTTP/1.0 request (to which no `1xx` may go) and
+   other transports keep the bounds above, and a client that vanished without a reset, or one
+   behind a relay that takes the reset itself ([Deploying](deploy.md#cortens-own-connection)),
+   is still held to them. A started [live feed subscription](live-data.md#rows-feeds)
    returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
    server has flushed its output.
    It need not wait for the next event or keep-alive. A client that still wants events must
@@ -2152,9 +2163,15 @@ the route's work runs on and gives it to the request's own signal. A fragment re
 or `ConnectionInfo` read after an extractor took the signal away still makes the answer private.
 A `Req` the handler takes, or makes itself while it runs, can be moved to a task it spawns and
 awaits, a blocking task or a thread of its own: what it marks there is seen too, whatever its
-signal. Not seen: a bare `to_html()` in such a task, a `Req` made inside one from a request or
-parts the handler moved there with another signal, and a caller read there from those parts;
-make the `Req` and read the caller in the handler and move those instead. So a `Public` handler
+signal. So can the request or its parts as the handler was given them (also behind a middleware
+that rebuilt the request), or given a signal made with `Signal::default()` while the route's
+extractors and handler run: a `Req` made of them there, or a caller read there, is seen. Not
+seen: a bare `to_html()` in such a task, whose text carries no mark (render with the moved `Req`,
+`req.rendered`, and place what it gives), and a `Req` made or a caller read there from a request
+or parts with no signal, or with one made in that task or earlier; make the `Req` and read the
+caller in the handler and move those instead. The app's error page is watched as a route is: a
+key drawn or a caller read there through a signal one of its extractors replaced or took away
+keeps it from shared caches. So a `Public` handler
 draws its forms itself, an answer whose body may draw a key later is not `Public`, says
 `Cache-Control: private` itself and carries none of those headers ([live data](live-data.md)),
 and a per-visitor key never goes in a feed's rows, snapshot or replay.
@@ -2260,11 +2277,13 @@ could still keep the answer). A directive with a value (`private="set-cookie"`, 
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
-goes out where every reader sees it: several lines are joined into one, and beside a quoted value
-or a byte that is not text it goes out alone (its other directives dropped, so no reader can find
-anything else). A personal answer (it sets a cookie, read a caller, has the CSP nonce, draws a
-form's new submit key, or is a `Cache` answer to a request with credentials) whose header does
-not count goes out
+goes out where every reader sees it. When the rules for personal answers, partial pages or new
+submit keys do not rewrite the header, one line of unquoted text such as `no-transform, no-store`
+stays as written, and several lines of unquoted text are joined in their original order. Beside
+a quoted value or a byte that is not text, `no-store` goes out alone. An answer that sets a cookie,
+for example, sends `private, no-store` instead of `no-transform, no-store`. A personal answer (it
+sets a cookie, read a caller, has the CSP nonce, draws a form's new submit key, or is a `Cache`
+answer to a request with credentials) whose header does not count goes out
 `private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)

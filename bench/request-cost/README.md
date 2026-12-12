@@ -76,7 +76,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unsendable-head-own` | `unsendable-head`, with `App::own_http1(true)` | `GET /unsendable-head`: an unstaged route returns `Content-Length: 3` with a two-byte body | No bytes, then clean EOF |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
-| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF |
+| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF; over HTTP/1.1, a build that probes a FIN ([Choice 78](../../docs/design.md#choice-own-http1)) sends one `100 Continue` before it, which the kit accepts on either build |
 | `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
@@ -971,6 +971,11 @@ stay together on one runner; all turnover readings use the other.
    exit status. If neither attempt gives a count, the summary says `no figure` for the row
    and lists each reason under **Runs that gave no figure**. A reading is never taken again
    for its figure.
+   When `body-reset-own` refuses an unsupported syscall, the uploaded `.refused` line and
+   the verdict summary show the traced name and number, argument types and digit widths
+   without values, and the expected step. The one-based entry index counts serving-thread syscall
+   entries from the first accept in warmup and starts over after the warmup dump. The line
+   is bounded; the raw Valgrind log is not saved as evidence.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
@@ -1110,8 +1115,14 @@ red check on a pull request that has since declared `measured` stands, with its 
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required
 on `main`, so unless the maintainer bypasses it with a written reason, that pull request does
-not merge until such a run has read the line and passed. Under `measured` the figures decide
-nothing, but an ordinary head build failure still fails the job.
+not merge until such a run has read the line and passed. Under `measured`, the figures do not
+set the hosted job's status; an ordinary head build failure still fails the job. A green job
+is not a pass in review: the original counted miss remains in the description, and a cycle
+pass cannot clear it under [item 2.1](../../CONTRIBUTING.md#pull-requests). The proposed
+unaffected-case exception is not available until this kit prints a reach map. Until the fix for
+[#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
+lands, measured cycles decide a `body-reset-own` instruction row made inconclusive by the
+window span rule. This is not a waiver for a decided counted miss.
 
 **Build and reading exits.** GNU `timeout` returns 124 when it stops a command at its limit
 and 137 when it has to kill it. A command that exits 124 on its own or is killed by something

@@ -3965,14 +3965,17 @@ async fn finished_work_releases_what_it_holds_when_the_handler_is_dropped() {
         }
     };
 
-    // The client leaves mid-call. A clean close looks like closing only the sending side,
-    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`).
-    // The call runs until the deadline and the work still releases.
+    // The client leaves mid-call. A clean close first looks like closing only the sending side,
+    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`). On
+    // Linux the connection's probe draws the closed socket's reset and drops the call at once
+    // (`docs/design.md#own-http1-fin-probe`); elsewhere it runs until the deadline. Either way
+    // the work still releases.
     let mut left = tokio::net::TcpStream::connect(addr).await.unwrap();
     left.write_all(b"GET /left HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(left);
-    assert_eq!(wait_for("left").await, crate::Abort::Deadline);
+    let left_reason = if cfg!(target_os = "linux") { crate::Abort::Disconnected } else { crate::Abort::Deadline };
+    assert_eq!(wait_for("left").await, left_reason);
 
     // The deadline passes: the client gets 503 and the work still releases.
     let answer = raw_get(addr, "/late", "").await;
