@@ -738,7 +738,9 @@ JSON API's, whose cycles were 13% lower.
 
 ## Response compression
 
-The starter enables `compress`: zstd, Brotli and gzip for responses compressed per request;
+The starter enables `compress`: zstd, then gzip, then Brotli for responses compressed per request
+(a client that offers gzip and Brotli at the same weight gets gzip at level 1, which is smaller
+and cheaper than Brotli at quality 1; one that ranks Brotli higher gets it);
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
