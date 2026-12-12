@@ -13,6 +13,19 @@ test("byte snapshots require both native size counters, safe integers and a clea
   assert.equal(snapshot(7, 31), null);
 });
 
+test("impossible cumulative counters cannot cancel out across a byte window", () => {
+  const final = [19840, 119040, 158720, 0, 0, 0];
+  const row = { requests: 1000, allocations: 16000 };
+  for (const warm of [[3840, 63040, 30720, 0, 0, 0], [3840, 0, 3839, 0, 0, 0], [3840, 0, 30720, 0, 0, 1],
+    [3840, 0, 30720, 1, 17, 16]]) {
+    const window = { ...row, requestedBytes: [warm, warm, final, final] };
+    assert.equal(requestedPerRequest(window, false), "missing or invalid byte counters");
+    assert.equal(requestedSnapshot(Buffer.from(BigUint64Array.from([...warm, 0], BigInt).buffer)), null);
+  }
+  const zero = [3840, 0, 30720, 0, 0, 0], end = [19840, 0, 158720, 0, 0, 0];
+  assert.deepEqual(requestedPerRequest({ ...row, requestedBytes: [zero, zero, end, end] }, false), { requested: 0, usable: 128 });
+});
+
 test("requested and usable bytes use the same threads and two quiet dump boundaries", () => {
   const before = [41, 531, 808, 6, 79, 96], after = [61, 861, 1208, 16, 129, 176];
   const row = { requests: 10, allocations: 20, serving: { allocations: 20 }, others: { allocations: 10 },
@@ -24,7 +37,8 @@ test("requested and usable bytes use the same threads and two quiet dump boundar
     [[61, 861, 1209, 16, 129, 176], "bytes not a whole multiple"],
     [[60, 861, 1208, 16, 129, 176], "observer and profile call totals differ"],
     [[61, 530, 1208, 16, 129, 176], "counters went backwards"],
-    [[61, 861, 798, 16, 129, 176], "counters went backwards"],
+    [[61, 761, 798, 16, 129, 176], "counters went backwards"],
+    [[61, 861, 798, 16, 129, 176], "missing or invalid byte counters"],
     [[61, 861, 1128, 16, 129, 176], "invalid usable size"],
   ]) assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, last, last] }, false), why);
   for (const last of [[62, 870, 1208, 16, 129, 176], [61, 861, 1216, 16, 129, 176]]) {

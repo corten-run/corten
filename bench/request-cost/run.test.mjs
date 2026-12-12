@@ -558,6 +558,43 @@ test("manual counters continue after turnover failures and report them after the
   }
 });
 
+test("the kit lists Python for both the byte diagnostic and its Linux tests", () => {
+  const guide = readFileSync(join(kit, "README.md"), "utf8").replaceAll("\r\n", "\n");
+  for (const section of [guide.split("## Which tool")[0], guide.split("## Tests\n")[1]]) {
+    assert.match(section.replace(/\s+/g, " "), /(?:byte|allocator)[^.]*Python 3|Python 3[^.]*byte/i);
+  }
+});
+
+test("incomplete byte results refuse both comparisons without losing later windows", { skip }, async t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  const head = join(stand.directory, "head");
+  writeFileSync(head, "different");
+  for (const binary of [stand.probe, head]) writeFileSync(`${binary}.own-http1`, "with\n");
+  const answer = "a".repeat(64);
+  const bytes = { requested: 96, usable: 128 };
+  const results = {
+    get: { bytes: { requested: 96 } },
+    post: { bytes: { requested: 96, usable: 64 }, answer },
+    "get-browser": { bytes },
+    "post-absolute": { bytes, answer: "z".repeat(64) },
+    "get-10-own": { bytes: { ...bytes, requested: -1 }, answer },
+    json: { bytes: { ...bytes, usable: 128.5 }, answer },
+  };
+  writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+case "$7" in
+${Object.entries(results).map(([name, result]) => `  ${name}) echo '${JSON.stringify(result)}' ;;`).join("\n")}
+  static-range) echo '{"bytes":' ;;
+  static-stale-range) echo '${JSON.stringify({ bytes, answer })}' ;;
+esac
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, head, "3"], { env: stand.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.match(/no comparable figures/g)?.length, 14, run.stdout);
+  assert.equal(run.stdout.match(/unavailable:/g)?.length, 28);
+  assert.match(run.stdout, /\| `static-stale-range` \| 96 \| 96 \| 0 \| 128 \| 128 \| 0 \|/);
+});
+
 test("separate byte windows read the probe's counter file; their failure leaves gated output and status alone", { skip }, async t => {
   const stand = standIns();
   t.after(stand.remove);
@@ -570,7 +607,14 @@ test("separate byte windows read the probe's counter file; their failure leaves 
   const positive = report({});
   assert.equal(positive.status, 0, positive.stderr);
   const names = ["get", "post", "get-browser", "post-absolute", "get-10-own", "json", "static-range", "static-stale-range"];
-  for (const name of names) assert.ok(positive.stdout.includes(`| \`${name}\` | 96 | 96 | 0 | 128 | 128 | 0 |`), positive.stdout);
+  for (const name of names) {
+    const cells = name.startsWith("static-") ? "112 | 112 | 0 | 160 | 160 | 0" : "96 | 96 | 0 | 128 | 128 | 0";
+    assert.ok(positive.stdout.includes(`| \`${name}\` | ${cells} |`), positive.stdout);
+  }
+  const mismatch = report({ STAND_IN_OTHER_MALLOCS: "2000" });
+  assert.equal(mismatch.status, 0, mismatch.stderr);
+  assert.equal(mismatch.stdout.match(/unavailable: observer and profile call totals differ/g)?.length, 8, mismatch.stdout);
+  assert.equal(mismatch.stdout.match(/no comparable figures/g)?.length, 4);
   const fault = { STAND_IN_REFUSE_BYTE_PROBE: "1", PROBE_REQUESTED_BYTES: "must-not-be-inherited" };
   const failed = report(fault);
   assert.equal(failed.status, 0, failed.stderr);
@@ -639,6 +683,66 @@ test("the byte deadline kills a TERM-resistant helper when its window stalls", {
   assert.match(run.stdout, /\| `get` \| unavailable: window failed or timed out \| unavailable: window failed or timed out \|/);
   assert.match(run.stdout, /\| `post` \| 96 \| 128 \|/);
   assertHelperStopped(stand.helperPid);
+});
+
+test("the byte deadline also bounds a stopped Python supervisor and reaps the window before continuing", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+    env: stand.env, stdio: ["ignore", "pipe", "inherit"],
+  });
+  const ended = once(run, "close");
+  let stdout = "";
+  run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+  const children = (/** @type {number|string} */ pid) => readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim();
+  let supervisor;
+  try {
+    const started = performance.now();
+    while (!existsSync(stand.helperPid) && performance.now() - started < 5000) await sleep(10);
+    assert.ok(existsSync(stand.helperPid));
+    supervisor = children(run.pid);
+    assert.match(supervisor, /^[1-9]\d*$/);
+    const driver = children(supervisor);
+    assert.match(driver, /^[1-9]\d*$/);
+    assert.equal(children(driver), readFileSync(stand.helperPid, "utf8"));
+    process.kill(Number(supervisor), "SIGSTOP");
+    while (!stdout.includes("| `get` |") && performance.now() - started < 17_500) await sleep(50);
+    assert.match(stdout, /\| `get` \| unavailable: window failed or timed out/);
+    for (const pid of [supervisor, driver]) assert.ok(!existsSync(`/proc/${pid}`));
+    assertHelperStopped(stand.helperPid);
+    assert.deepEqual(await ended, [0, null]);
+    assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
+  } finally {
+    if (run.exitCode === null && run.signalCode === null) {
+      // Let the real subreaper clean up even if the deadline regresses.
+      if (supervisor && children(run.pid) === supervisor) process.kill(Number(supervisor), "SIGCONT");
+      run.kill("SIGTERM");
+    }
+    await ended;
+  }
+});
+
+test("an unresponsive supervisor cannot ignore byte report interruption", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
+`, { mode: 0o755 });
+  const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3"], {
+    env: stand.env, stdio: "ignore",
+  });
+  const ended = once(run, "close");
+  try {
+    const limit = performance.now() + 5000;
+    while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
+    assert.ok(existsSync(stand.helperPid));
+    const start = performance.now();
+    assert.ok(run.kill("SIGTERM"));
+    assert.deepEqual(await ended, [143, null]);
+    assert.ok(performance.now() - start < 3000);
+    assertHelperStopped(stand.helperPid);
+  } finally {
+    if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+    await ended;
+  }
 });
 
 test("interrupting the byte report kills the active group without starting another window", { skip }, async t => {

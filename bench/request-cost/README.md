@@ -17,8 +17,8 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
    or before any byte. The same run also reports resident growth; it does not decide the gate.
 
 Nothing here is part of the workspace or of `corten`. The scripts use Node's standard library
-and a POSIX shell. The report-only native syscall diagnostic runs only on Linux and also
-requires Python 3 and strace.
+and a POSIX shell. The Linux allocator byte and native syscall diagnostics both require
+Python 3. The syscall diagnostic also requires strace.
 
 ## Which tool for which number
 
@@ -826,9 +826,10 @@ with matching capabilities give one observation, not a comparison.
 
 Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU [PORT]` on Linux with Python 3 and the kit's
 probe dependencies. The job summary has its own table. Each distinct build adds eight windows,
-one attempt per case. A Python subreaper starts each window in its own process group,
-kills the group at 15 seconds or on interruption and waits for the driver and any orphaned
-helpers before returning. That is at most 240 seconds of window deadlines for a pair,
+one attempt per case. Node starts each window in its own process group with a Python
+subreaper to stop and reap the driver and orphaned helpers. At 15 seconds or on interruption
+Node cancels the window and resumes a stopped supervisor. If it has not exited within
+another 250 ms, Node kills the entire group. That is at most 244 seconds of deadlines for a pair,
 in a separate six-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 
@@ -1456,7 +1457,8 @@ checks that cancellation works while the tracer is stopped.
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |
 
 `run.test.mjs` (but its refusals of an option), `build.test.mjs` and `job.test.mjs` need Linux
-with `sh` or `bash` and `git`. The markup position check runs on any platform. The
+with `sh` or `bash` and `git`. The byte-window tests also require Python 3 as `python3`.
+The markup position check runs on any platform. The
 unreadable-checksum test needs unprivileged Linux.
 The hosted check runs on Linux. What no test covers is checked by running the kit: the probe
 itself, callgrind's own dumps, and a real build. Of the hosted job, the workflow's own steps

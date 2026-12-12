@@ -15,6 +15,24 @@ const names = ["get", "post", "get-browser", "post-absolute", "get-10-own", "jso
 const supervisor = fileURLToPath(new URL("./byte-window.py", import.meta.url));
 const sha = (/** @type {Buffer} */ bytes) => createHash("sha256").update(bytes).digest("hex");
 
+/** @param {string} file */
+function readWindow(file) {
+  const invalid = { bytes: "invalid window result" };
+  try {
+    const result = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof result?.answer !== "string" || !/^[0-9a-f]{64}$/.test(result.answer) ||
+        Object.keys(result).length !== 2) return invalid;
+    const { bytes } = result;
+    if (typeof bytes === "string") return /^[a-z ]{1,80}$/.test(bytes) ? result : invalid;
+    if (!Number.isSafeInteger(bytes?.requested) || bytes.requested < 0 ||
+        !Number.isSafeInteger(bytes.usable) || bytes.usable < 1 || bytes.usable < bytes.requested ||
+        Object.keys(bytes).length !== 2) return invalid;
+    return result;
+  } catch {
+    return invalid;
+  }
+}
+
 /** @param {string[]} args @param {string} scratch @param {AbortSignal} interrupt */
 async function measure(args, scratch, interrupt) {
   const stop = AbortSignal.any([AbortSignal.timeout(15_000), interrupt]);
@@ -32,15 +50,29 @@ async function measure(args, scratch, interrupt) {
   child.once("error", () => { failed = true; });
   // A result file leaves no inherited output pipe that could hold settlement open.
   const ended = new Promise(resolve => child.once("close", resolve));
-  const cancel = () => child.stdin.destroy();
-  child.stdin.on("error", cancel);
+  let escalation;
+  const cancel = () => {
+    if (escalation || !child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    child.stdin.destroy();
+    // Let the subreaper drain even if stopped. Do not depend on it making progress:
+    // all helpers inherit this detached child's group, from the first spawn onward.
+    child.kill("SIGCONT");
+    escalation = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try { process.kill(-child.pid, "SIGKILL"); } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }, 250);
+  };
+  child.stdin.on("error", () => { failed = true; cancel(); });
   if (stop.aborted) cancel();
   else stop.addEventListener("abort", cancel, { once: true });
   try {
     const status = await ended;
     if (stop.aborted || failed || status !== 0) return { bytes: "window failed or timed out" };
-    return JSON.parse(readFileSync(result, "utf8"));
+    return readWindow(result);
   } finally {
+    clearTimeout(escalation);
     stop.removeEventListener("abort", cancel);
   }
 }

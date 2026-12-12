@@ -3,11 +3,23 @@
 
 import { WARM } from "./figures.mjs";
 
+/** Each successful hook adds one call, possibly zero requested bytes, and positive usable space.
+ * @param {number[]} cut */
+function validCut(cut) {
+  if (!Array.isArray(cut) || cut.length !== 6 || !cut.every(n => Number.isSafeInteger(n) && n >= 0)) return false;
+  for (const i of [0, 3]) {
+    const calls = cut[i], requested = cut[i + 1], usable = cut[i + 2];
+    if (usable < requested || usable < calls || (!calls && usable)) return false;
+  }
+  return true;
+}
+
 /** Native u64s: calls/requested/usable for serving then other threads, invalid-hook flag. @param {Buffer} bytes */
 export function requestedSnapshot(bytes) {
   if (bytes.length !== 56) return null;
   const words = Array.from(new BigUint64Array(Uint8Array.from(bytes).buffer), Number);
-  return words.every(Number.isSafeInteger) && words[6] === 0 ? words.slice(0, 6) : null;
+  const cut = words.slice(0, 6);
+  return words[6] === 0 && validCut(cut) ? cut : null;
 }
 
 /** Optional evidence; never part of allocation receipt admission.
@@ -15,8 +27,7 @@ export function requestedSnapshot(bytes) {
 export function requestedPerRequest(row, all) {
   if (!Number.isSafeInteger(row?.requests) || row.requests < 1) return "no verified allocation window";
   const cuts = row.requestedBytes;
-  if (!Array.isArray(cuts) || cuts.length !== 4 || !cuts.every(cut => Array.isArray(cut) &&
-      cut.length === 6 && cut.every(n => Number.isSafeInteger(n) && n >= 0))) return "missing or invalid byte counters";
+  if (!Array.isArray(cuts) || cuts.length !== 4 || !cuts.every(validCut)) return "missing or invalid byte counters";
   let requested = 0, usable = 0;
   for (const i of all ? [0, 3] : [0]) {
     for (const k of [i, i + 1, i + 2]) {
