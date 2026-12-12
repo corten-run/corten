@@ -302,7 +302,12 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     try {
       await invoke(["git", "--no-replace-objects", "grep", "--quiet", "--fixed-strings", "-e", "--pace-api-warmup", commit,
         "--", "bench/json-api/contract.mjs"], { signal });
-    } catch { paceApiWarmup = false; }
+    } catch (error) {
+      if (error.code !== 1) throw error; // exit 1 is "no match"; anything else is a failed probe
+      paceApiWarmup = false;
+    }
+    if (!paceApiWarmup && o.extra.includes("--pace-api-warmup"))
+      throw new Error("--pace-api-warmup is not supported by the JSON API runner at the selected commit");
   }
   const p = plan({ ...o, paceApiWarmup }, commit);
   let key = o["ssh-key"] ?? process.env.DOCTL_SSH_KEY_ID;

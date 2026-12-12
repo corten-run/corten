@@ -83,7 +83,7 @@ test("JSON API paces its warmups once, and not on a runner that predates the opt
         assert.equal(bin, "git");
         if (args.includes("grep")) {
           assert.deepEqual(args.slice(-3), [sha, "--", "bench/json-api/contract.mjs"]);
-          if (!supported) throw new Error("git failed (1)");
+          if (!supported) throw Object.assign(new Error("git failed (1)"), { code: 1 });
           return "";
         }
         return sha;
@@ -92,6 +92,14 @@ test("JSON API paces its warmups once, and not on a runner that predates the opt
     log.mock.resetCalls();
     assert.equal(out.includes("--pace-api-warmup"), supported);
   }
+  const probe = (code) => async ([bin, ...args]) => {
+    if (args.includes("grep")) throw Object.assign(new Error(`git failed (${code})`), { code });
+    return sha;
+  };
+  await assert.rejects(run(options(["--group", "json-api", "--ssh-key", "42", "--dry-run"]),
+    new AbortController().signal, probe(128)), { message: "git failed (128)" });
+  await assert.rejects(run(options(["--group", "json-api", "--ssh-key", "42", "--dry-run", "--", "--pace-api-warmup"]),
+    new AbortController().signal, probe(1)), { message: /not supported by the JSON API runner/ });
 });
 
 test("explicit layout overrides, timed groups and safe passthrough", () => {
