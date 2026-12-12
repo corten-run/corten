@@ -466,6 +466,68 @@ mod handler_roots {
     use super::{shared as js, Live};
     use crate::prelude::*;
 
+    use super::shared;
+    use crate::html as markup;
+
+    macro_rules! key_button {
+        () => { markup! { <button on:document:keydown={shared::run(scope)}></button> } };
+    }
+
+    #[component]
+    fn Hidden(show: bool) -> impl Render {
+        let hidden = show.then(|| super::opaque_markup(key_button!()));
+        markup! { <article>{hidden}</article> }
+    }
+
+    #[component]
+    fn Unused() -> impl Render {
+        let _ = stringify!(on:click={js::run(scope)});
+        let _unused = key_button!();
+        html! { <span></span><i></i> }
+    }
+
+    #[test]
+    fn only_views_the_markup_can_render_contribute() {
+        assert_eq!(Hidden { show: false }.to_html(), r#"<article data-scope="hidden"></article>"#);
+        assert_eq!(Hidden { show: true }.to_html(), r#"<article data-scope="hidden"><button data-on='document.keydown:shared.run($c)'></button></article>"#);
+        assert_eq!(Unused {}.to_html(), "<span></span><i></i>");
+    }
+
+    #[component(js = super::Tally)]
+    fn ChosenPart(borrow: bool) -> impl Render {
+        let root = refs();
+        let run: fn(_) -> _ = if borrow { js::bump } else { shared::run };
+        html! { <section ref={root}><button on:sl-change={run(scope)}></button><span></span></section> }
+    }
+
+    #[component(js = super::Tally)]
+    fn BorrowedSiblings() -> impl Render {
+        html! { <button on:sl-change={(js::bump)(scope)}></button><span></span> }
+    }
+
+    #[test]
+    fn two_stable_homes_can_share_a_function_pointer() {
+        for (borrow, handler) in [(true, "tally.bump($c/tally)/tally"), (false, "shared.run($c)")] {
+            assert_eq!(
+                ChosenPart { borrow }.to_html(),
+                format!(r#"<section data-scope="chosen-part" data-ref="root"><button data-on='sl-change:{handler}'></button><span></span></section>"#)
+            );
+        }
+        assert_eq!(BorrowedSiblings {}.to_html(), "<button data-on='sl-change:tally.bump($c/tally)/tally'></button><span></span>");
+    }
+
+    #[test]
+    fn shadowing_a_script_alias_does_not_borrow_the_script() {
+        #[component(js = super::Tally)]
+        fn Shadow() -> impl Render {
+            {
+                use super::shared as js;
+                html! { <section on:click={(js::run)(scope)}></section> }
+            }
+        }
+        assert_eq!(Shadow {}.to_html(), r#"<section data-scope="shadow" data-on='click:shared.run($c)'></section>"#);
+    }
+
     #[test]
     fn compound_names_classify_roots_and_owners_like_click() {
         // Use the same component names in every expansion so only the event bytes can differ.

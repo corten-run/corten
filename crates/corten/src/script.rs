@@ -2588,7 +2588,7 @@ impl<T: Bind> Bind for Option<T> {
 )]
 pub trait Arg<P> {
     #[doc(hidden)]
-    type Scope: crate::view::__private::Roots;
+    type Scope: crate::view::__private::Arguments;
 
     #[doc(hidden)]
     fn write_arg(&self, ctx: &__private::Ctx, out: &mut String);
@@ -3329,7 +3329,7 @@ pub mod __private {
 
     /// An argument, written with the parameter type it was checked against.
     pub trait WriteArg {
-        type Scope: roots::Roots;
+        type Scope: roots::Arguments;
         fn write_arg(&self, ctx: &Ctx, out: &mut String);
     }
 
@@ -3363,7 +3363,7 @@ pub mod __private {
     /// depth (which the compiler's recursion limit bounds) grows with the logarithm of the count,
     /// and a call of twelve or fewer is the tuple it always was. A half is never empty.
     pub trait Args {
-        type Scope: roots::Roots;
+        type Scope: roots::Arguments;
 
         /// The arguments, comma-separated.
         fn write_args(&self, ctx: &Ctx, out: &mut String);
@@ -3476,7 +3476,7 @@ pub mod __private {
     }
 
     impl<A: Args, H: roots::Roots> Bind for Call<A, H> {
-        type Demand = roots::Call<A::Scope, H>;
+        type Demand = H;
 
         fn write_bind(&self, out: &mut String) {
             uses(self.module);

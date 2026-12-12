@@ -211,6 +211,7 @@ impl Module {
         home: Option<&str>,
         items: TokenStream,
     ) -> TokenStream {
+        let own = home.is_some();
         let proof = if home.is_some() { q("__Owner", &[]) } else { q("::corten::view::__private::Local", &[]) };
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
@@ -218,6 +219,7 @@ impl Module {
             None => q("::corten::script::__private::current_scope()", &[]),
         };
         let mut fns = items;
+        let mut rooted = TokenStream::new();
         for g in &self.groups {
             fns.extend(group(g, &self.file));
         }
@@ -256,30 +258,45 @@ impl Module {
                 let why = format!("{}: {}", self.file, why.join("; "));
                 fns.extend(q("#[deprecated(note = __A0)]", &[literal(&why)]));
             }
-            fns.extend(q(
+            let handler = |marker: TokenStream| q(
                 "#[doc = __A0] #[allow(non_snake_case, clippy::too_many_arguments)] #[must_use]
-                pub fn __A1<__A2>(__A3) -> ::corten::script::__private::Call<__A4, __A12> {
+                pub fn __A1<__A2>(__A3) -> ::corten::script::__private::Call<__A4,
+                    <<__A4 as ::corten::script::__private::Args>::Scope as ::corten::view::__private::Arguments>::Home<__A12>> {
                     ::corten::script::__private::Call::new(__A5, __A6, __A9, __A11, __A10, __A7, __A8)
                 }",
                 &[
                     literal(&doc),
                     TokenTree::Ident(rust_ident(&h.name, 0)).into(),
-                    generics,
-                    params,
-                    outs,
+                    generics.clone(),
+                    params.clone(),
+                    outs.clone(),
                     literal(&self.name),
                     literal(&h.name),
                     owner.clone(),
-                    args,
+                    args.clone(),
                     home.clone(),
                     q(if self.keeps { "true" } else { "false" }, &[]),
                     declared_home.clone(),
-                    proof.clone(),
+                    marker,
                 ],
-            ));
+            );
+            fns.extend(handler(proof.clone()));
+            if own {
+                rooted.extend(handler(q("__InRootedPart", &[])));
+            }
         }
         let mut out =
             q("#[doc = __A0] #[allow(dead_code, non_snake_case)]", &[literal(&format!(" The handlers in {}.", self.file))]);
+        if own {
+            fns.extend(q(
+                "#[allow(unused_imports)] use super::*;
+                #[doc(hidden)] pub mod __rooted {
+                    #[allow(unused_imports)] pub use super::*;
+                    __A0
+                }",
+                &[rooted],
+            ));
+        }
         out.extend(vis);
         out.extend(q("mod __A0", &[TokenTree::Ident(ident).into()]));
         out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fns))]);

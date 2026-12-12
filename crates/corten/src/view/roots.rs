@@ -52,10 +52,19 @@ impl Roots for Local {
     const LOCAL: bool = true;
 }
 
-pub struct Call<A, H>(Fact<(A, H)>);
-impl<A: Roots, H: Roots> Roots for Call<A, H> {
-    const LOCAL: bool = A::LOCAL && H::LOCAL;
-    const OWNER: Option<&'static str> = if A::LOCAL { H::OWNER } else { None };
+// Select the script home only for real scope arguments. In particular, the
+// result types of two calls with ordinary arguments remain interchangeable.
+pub trait Arguments {
+    type Home<H: Roots>: Roots;
+}
+impl Arguments for () {
+    type Home<H: Roots> = ();
+}
+impl Arguments for Local {
+    type Home<H: Roots> = H;
+}
+impl<L: Arguments, R: Arguments> Arguments for (L, R) {
+    type Home<H: Roots> = (L::Home<H>, R::Home<H>);
 }
 
 

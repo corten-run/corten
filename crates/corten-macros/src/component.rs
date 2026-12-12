@@ -402,9 +402,9 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             q("::core::option::Option::None", &[]),
             Some(&scope_name),
             if scoped {
-                q("pub type __Owner = ();", &[])
+                q("pub type __Owner = (); pub type __InRootedPart = ::corten::view::__private::Local;", &[])
             } else {
-                q("pub struct __Owner;
+                q("pub struct __Owner; pub type __InRootedPart = __Owner;
                    impl ::corten::view::__private::Roots for __Owner {
                        const OWNER: ::core::option::Option<&'static str> = ::core::option::Option::Some(__A0);
                    }", &[literal(&scope_name)])
@@ -416,7 +416,13 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         // The owner's handlers, through its module: Rust's visibility of it decides which
         // components can use them, and an owner without a script is an error at its name.
         let mut module = path.clone();
-        module.extend([TokenTree::Ident(js_module(owner))]);
+        let js = js_module(owner);
+        // With a permanent root on each side, selecting a borrowed or shared
+        // function at run time is safe. Only the call's encoded home differs.
+        module.extend([TokenTree::Ident(js)]);
+        if scoped {
+            module.extend(q("::__rooted", &[]));
+        }
         let mut owner_path = path.clone();
         owner_path.extend([TokenTree::Ident(owner.clone())]);
         scope.extend(q(
