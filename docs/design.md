@@ -4326,7 +4326,7 @@ rules something out.
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
     Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
-    serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.154);
+    serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
@@ -4364,8 +4364,8 @@ rules something out.
     [`TypeId::of`](https://doc.rust-lang.org/1.89.0/std/any/struct.TypeId.html#method.of), and the
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
     `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
-    2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's bytes and values (the
-    `json` tests), at `9de3c70c`.
+    2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
