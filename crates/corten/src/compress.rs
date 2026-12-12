@@ -2085,9 +2085,11 @@ mod tests {
                 headers.insert(header::HeaderName::try_from(format!("x-extra-{i}")).unwrap(), HeaderValue::from_static("x"));
             }
             headers.append(header::TRAILER, HeaderValue::from_static("x-content-digest, repr-digest-extra"));
-            for (name, declaration) in
-                [("content-digest", "Other, CONTENT-DIGEST, After"), ("repr-digest", " RePr-Digest "), ("repr-digest", "A, repr-digest , B")]
-            {
+            for (name, declaration) in [
+                ("content-digest", "Other, CONTENT-DIGEST, After"),
+                ("repr-digest", " RePr-Digest "),
+                ("repr-digest", "A, repr-digest , B"),
+            ] {
                 headers.insert(name, HeaderValue::from_static(""));
                 assert!(has_digest(&headers), "the field itself suffices, even after an unrelated Trailer");
                 headers.remove(name);
