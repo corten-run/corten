@@ -42,24 +42,25 @@ function replay(folder, s) {
 }
 async function vector(folder, change = () => {}, options = {}) {
   const s = summary(), p = participant(s);
+  const profile = options.profile ?? "matched", envProfile = profile === "matched" ? "matched" : "";
   let inspectedImage = imageInfo;
   if (options.djangoSource) {
     const source = options.djangoSource;
-    s.options = { ...s.options, profile: "matched", build: true, djangoDeployment: djangoAsgi.deployment };
+    s.options = { ...s.options, profile, build: true, djangoDeployment: djangoAsgi.deployment };
     s.inventory = ["django"]; s.apps = { django: { image: { id: image } } };
     p.Name = `/${s.runId}-django-${source}`;
     p.Config.Cmd = [...djangoAsgi.command];
     p.Config.Entrypoint = null;
-    p.Config.Env = ["PROFILE=matched", `MARKETPLACE_SOURCE=${source}`, `DJANGO_SETTINGS_MODULE=${djangoAsgi.settings}`];
+    p.Config.Env = [`PROFILE=${envProfile}`, `MARKETPLACE_SOURCE=${source}`, `DJANGO_SETTINGS_MODULE=${djangoAsgi.settings}`];
     inspectedImage = { ...imageInfo, Config: { Cmd: [...djangoAsgi.command], Entrypoint: null } };
   }
   if (options.springSource) {
     const source = options.springSource;
-    s.options = { ...s.options, profile: "matched", build: true, springDeployment: springWebflux.deployment };
+    s.options = { ...s.options, profile, build: true, springDeployment: springWebflux.deployment };
     s.inventory = ["spring"]; s.apps = { spring: { image: { id: image } } };
     p.Name = `/${s.runId}-spring-${source}`;
     p.Config.Cmd = null; p.Config.Entrypoint = [...springWebflux.entrypoint];
-    p.Config.Env = ["PROFILE=matched", `MARKETPLACE_SOURCE=${source}`];
+    p.Config.Env = [`PROFILE=${envProfile}`, `MARKETPLACE_SOURCE=${source}`];
     inspectedImage = { ...imageInfo, Config: { Cmd: null, Entrypoint: [...springWebflux.entrypoint] } };
   }
   change(p, inspectedImage); let present = false, network = true;
@@ -433,6 +434,22 @@ test("Spring WebFlux replay rejects MVC even when container and image command ag
       const s = await vector(folder, (p, image) => {
         p.Config.Entrypoint = image.Config.Entrypoint = ["java", "-jar", "app.jar"];
       }, { springSource: source });
+      assert.throws(() => replay(folder, s), /execution evidence differs/);
+    }));
+  }
+});
+
+test("default ASGI and WebFlux execution keeps the runtime profile empty", async (t) => {
+  for (const sourceKey of ["djangoSource", "springSource"]) {
+    const options = { [sourceKey]: "api", profile: "defaults" };
+    await t.test(`${sourceKey}: default profile`, () => temporary(async (folder) => {
+      const s = await vector(folder, () => {}, options);
+      assert.equal(replay(folder, s).resources, "verified");
+    }));
+    await t.test(`${sourceKey}: started under matched profile`, () => temporary(async (folder) => {
+      const s = await vector(folder, (p) => {
+        p.Config.Env[p.Config.Env.indexOf("PROFILE=")] = "PROFILE=matched";
+      }, options);
       assert.throws(() => replay(folder, s), /execution evidence differs/);
     }));
   }

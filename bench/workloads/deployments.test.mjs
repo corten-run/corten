@@ -352,7 +352,13 @@ test("Django's Granian ASGI deployment is declared only for Mixed Production and
   for (const group of groupNames) {
     const row = deploymentPlan(group).apps.find((entry) => entry.app === "django"), asgi = row?.deployments.find((entry) => entry.id === id);
     if (group !== "mixed-production") { assert.equal(asgi, undefined); continue; }
-    assert.equal(row.representative, "django-matched");
+    const defaults = row.deployments[0].configuration;
+    assert.equal(row.representative, "django-granian-asgi-defaults");
+    assert.equal(defaults.server, "Granian ASGI (HTTP auto)");
+    assert.equal(asgi.configuration.server, "Granian ASGI HTTP/1");
+    assert.equal(defaults.builds.app.args.PROFILE, "defaults-asgi");
+    assert.deepEqual(defaults.environment, { PROFILE: "", DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" });
+    assert.deepEqual(defaults.command, ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"]);
     assert.equal(asgi.qualification, "pending");
     assert.deepEqual(asgi.evidence, []);
     assert.equal(asgi.configuration.builds.app.args.PROFILE, "matched-asgi");
@@ -362,11 +368,17 @@ test("Django's Granian ASGI deployment is declared only for Mixed Production and
   }
 });
 
-test("Spring WebFlux declares the matched runtime only for dedicated Mixed Production", () => {
+test("Topcoat's Mixed deployment records the variable that enables its request deadline", () => {
+  for (const group of groupNames) {
+    const environment = deploymentPlan(group).apps.find((entry) => entry.app === "topcoat")?.deployments[0].configuration.environment;
+    if (environment) assert.equal(environment.MIXED_PRODUCTION, group === "mixed-production" ? "1" : undefined, group);
+  }
+});
+test("Spring WebFlux is the default Mixed build and keeps its separate matched deployment", () => {
   for (const group of groupNames) {
     const row = deploymentPlan(group).apps.find((entry) => entry.app === "spring");
     const webflux = row?.deployments.find((entry) => entry.id === "spring-webflux");
-    if (row) {
+    if (row && group !== "mixed-production") {
       const { configuration: mvc } = row.deployments[0];
       assert.equal(row.representative, "spring-native");
       assert.equal(mvc.profile, "framework-default");
@@ -374,6 +386,12 @@ test("Spring WebFlux declares the matched runtime only for dedicated Mixed Produ
       for (const { dockerfile } of Object.values(mvc.builds)) assert.match(dockerfile, /\/Dockerfile$/);
     }
     if (group !== "mixed-production") { assert.equal(webflux, undefined); continue; }
+    const defaults = row.deployments[0].configuration;
+    assert.equal(row.representative, "spring-webflux-defaults");
+    assert.equal(defaults.server, "Reactor Netty");
+    assert.deepEqual(defaults.command, ["java", "-jar", "marketplace-mixed.jar"]);
+    assert.equal(defaults.builds.app.dockerfile, webflux.configuration.builds.app.dockerfile);
+    assert.deepEqual(defaults.environment, { PROFILE: "" });
     assert.equal(webflux.qualification, "pending");
     assert.equal(webflux.configuration.profile, "matched");
     assert.equal(webflux.configuration.environment.PROFILE, "matched");

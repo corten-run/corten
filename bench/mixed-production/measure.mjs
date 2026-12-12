@@ -67,9 +67,9 @@ export async function measureNativeGroup(context) {
   };
   const participant = (dir, phase, name, imageId, role, paused = false) => participantEvidence({ inspect, name, imageId, role, paused,
     onReceipt: (receipt) => record(join(dir, `participant-${phase}-${role}.json`), receipt) });
-  const appArgs = (name, source, up, imageId) => ["run", "-d", "--network", network, ...cpus.app.args, "--memory", "1g", "--ulimit", "nofile=65536:65536", "-p", "127.0.0.1::8080",
+  const appArgs = (app, name, source, up, imageId) => ["run", "-d", "--network", network, ...cpus.app.args, "--memory", "1g", "--ulimit", "nofile=65536:65536", "-p", "127.0.0.1::8080",
     "-v", `${folder}:/fixtures:ro`, "-e", `MARKETPLACE_SOURCE=${source}`, "-e", "MARKETPLACE_FIXTURE_PATH=/fixtures/marketplace.json", "-e", `API_BASE=http://${up}:8080`,
-    "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`, ...env, imageId];
+    "-e", "PORT=8080", "-e", `HOSTS=${name},localhost,127.0.0.1`, ...(app === "topcoat" ? ["-e", "MIXED_PRODUCTION=1"] : []), ...env, imageId];
   async function runQualification(app, source) {
     assert.equal(summary.cleanupFailures.length, 0, "unclean native participants block qualification");
     const dir = join(root, app, source, "qualification"); mkdirSync(dir, { recursive: true });
@@ -79,7 +79,7 @@ export async function measureNativeGroup(context) {
       await own(["run", "-d", "--network", network, ...cpus.api.args, "--memory", "512m", "-p", "127.0.0.1::8080", ...mount,
         "-e", "MARKETPLACE_FIXTURE_PATH=/out/marketplace.json", nodeImage.Id, "node", "bench/marketplace/upstream.mjs"], up);
       await ready(up, "/health", probes, "upstream");
-      await own(appArgs(appName, source, up, imageId), appName); await ready(appName, "/marketplace/en-US/item_1", probes, "app");
+      await own(appArgs(app, appName, source, up, imageId), appName); await ready(appName, "/marketplace/en-US/item_1", probes, "app");
       const settings = { app, source, imageId, nativeProfile: options.profile, base: "http://127.0.0.1:8080", upstream: `http://${up}:8080`, output: outputPath(join(dir, "qualification.json")) };
       record(join(dir, "settings.json"), settings);
       const startWorker = await createAttachedParticipant({ own, docker }, worker, ["--network", `container:${appName}`, ...cpus.load.args, "--memory", "1g", "--ulimit", "nofile=65536:65536", ...mount,
@@ -117,7 +117,7 @@ export async function measureNativeGroup(context) {
       const { control } = await import("./capture.mjs");
       const port = (await inspect(up)).NetworkSettings.Ports["8080/tcp"][0].HostPort;
       const startupWire = await control(`http://127.0.0.1:${port}`, token, "startup", { mode: "normal", delayMs: 0, path: "/marketplace/records/item_1" });
-      await own(appArgs(name, source, up, imageId), name); await ready(name, "/marketplace/en-US/item_1", probes, "app", startupWire);
+      await own(appArgs(app, name, source, up, imageId), name); await ready(name, "/marketplace/en-US/item_1", probes, "app", startupWire);
       const startupObservation = await control(`http://127.0.0.1:${port}`, token, "startup");
       const seconds = stage === "calibration" ? options.calibration : options.duration;
       const settings = { plan, records, app, source, observeFindings: true, base: "http://127.0.0.1:8080", upstream: `http://${up}:8080`, readbackPath: readbacks[app] ?? "/api/alerts",
