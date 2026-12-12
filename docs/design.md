@@ -13674,8 +13674,9 @@ rules something out.
     `9a14402477`, the prototype `f8e993fc45` and `c013c3c4f4`; 2026-12-12, CloudFront's
     cache-policy documentation as it read that day, against `compress.rs` at `c013c3c4f4`;
     2026-12-12, CloudFront's Compression support section read again for which viewers it sends
-    `br,gzip` for, and the codec rounds, the sweep's cuts and the load readings read again from
-    the tag `evidence/request-gzip-rust`; 2026-12-12, the pinned digest of the 600 seeded answers
+    `br,gzip` for, against `compress.rs` at `ebbf6e5f98`; 2026-12-12, the codec rounds, the sweep's
+    cuts and the load readings read again from the tag `evidence/request-gzip-rust` (commit
+    `5d138140a0`); 2026-12-12, the pinned digest of the 600 seeded answers
     with `libdeflater` 1.27.1, against the coder at `ebbf6e5f98`.
 
 ## Rules
