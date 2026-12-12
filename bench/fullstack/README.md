@@ -688,11 +688,13 @@ aspnet-aot of the 10 that are not about pages): corten 0, aspnet-aot 0, laravel 
 nextjs 12, react-router 12, topcoat 13, drogon 14, leptos 14, rails 14, sveltekit 14, astro 15,
 django 15, spring 15, tanstack-start 15, aspnet 16, axum-maud 16, nuxt 17, gin 18.
 
-1. Only Corten and aspnet-aot send all five security headers on the JSON (a CSP,
-   `X-Content-Type-Options: nosniff`, `Referrer-Policy`, framing by `X-Frame-Options` or
-   `frame-ancestors`, `Cross-Origin-Opener-Policy`). On the page Django sends
+1. The JSON security column checks for a CSP, `X-Content-Type-Options: nosniff`, framing by
+   `X-Frame-Options` or `frame-ancestors`, and `Cross-Origin-Opener-Policy`. It does not require
+   an explicit `Referrer-Policy` on JSON: Corten's API uses the browser default unless a
+   stricter policy applies. The page column still checks `Referrer-Policy`. In conform2, only
+   Corten and aspnet-aot sent all five on JSON under that round's rules. On the page Django sent
    four (no CSP), Phoenix four (its CSP leaves scripts unrestricted), Rails three; only Corten's
-   page has a strict script CSP and a `Permissions-Policy`.
+   page had a strict script CSP and a `Permissions-Policy`.
 2. Only Corten (421) and aspnet-aot (400) refuse an unknown Host. Django would, but the bench app
    sets `ALLOWED_HOSTS = ["*"]`.
 3. With the item API hung, Corten (503 in 10.1 s) and aspnet-aot (503 in 10.1 s) answered within
