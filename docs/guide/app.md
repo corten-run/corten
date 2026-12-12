@@ -311,8 +311,12 @@ without asking. The app's usual body limits and request deadline still apply.
 Of a body that has already arrived, the connection gives the app two pieces (a piece can be one
 byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
 handler and an answer streamed from that body take together, and then lets other connections run.
-The body's end does not count. Under a flood of one-byte chunks, a new client then waits about as
-long as on hyper's connection in v0.3.2, where without the bound it waited about twice as long.
+The body's end does not count. Small chunks that have arrived together are given as one piece of
+up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
+first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
+chunk of a body from its first chunk extension or zero before a size on are given one at a time.
+Under a flood of one-byte chunks, a new client then waited no longer than on hyper's connection
+in v0.3.2 when measured, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
@@ -323,7 +327,10 @@ request deadline and any limits the reader sets, but a background task that keep
 unread after the answer can keep the connection open without a body-read deadline. When the
 app drops the reader of a body the connection has not read to its end, Corten's own connection
 keeps the connection only if, checking without waiting, it finds the end within two pieces
-and 24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+and 24 KiB, fewer by each chunk it was given gathered behind the first of a piece, as hyper's
+connection gives a chunk a piece. So it is never kept where hyper's closes; a handler that reads
+to a number of bytes, given them in fewer pieces than on hyper's, can have it closed where
+hyper's keeps it. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
 
@@ -366,7 +373,8 @@ limits and [host checks](#host-names) apply. The details are:
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
 5. A body a handler dropped before the connection read it to its end keeps the connection only if
-   the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
+   the connection, checking without waiting, finds its end within two pieces (fewer by each chunk
+   the handler was given gathered behind another) and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
    consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
    ends the connection as item 8 says).
@@ -1253,9 +1261,9 @@ let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
 corten::serve_wrapped(corten::listeners(3000).await?, move |tcp| acceptor.accept(tcp), app).await
 ```
 
-The step is held to what a connection is. It runs in the connection's own task, so a client
-that stalls in its handshake holds up no other; it counts against `App::max_connections` from
-before the TCP accept; and `App::header_timeout` runs from the accept, so a client that never
+The step runs in its connection's own task. A client waiting in its handshake does not hold up
+other connections, including with `per_core()`, except that it counts against `App::max_connections`
+from before the TCP accept. `App::header_timeout` runs from the accept, so a client that never
 sends its ClientHello, or never sends a request after the handshake, is closed at the same time.
 A step that fails closes the connection, and shutdown ends the steps in progress. A listener of
 the app's own that ran the handshake before `serve_on` saw the connection would have it outside
@@ -1354,7 +1362,10 @@ from the same TCP listening sockets: even one HTTPS listener can use all of them
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
 take turns accepting instead. If workers run out of descriptors while accepting, each can log
 one error a second per listening address. A connection's handshake, requests and the tasks its
-handlers spawn stay on its worker. The OS schedules the threads; the option
+handlers spawn stay on its worker. For each server, a worker yields after at most eight
+consecutive accepts without waiting, giving connections already on the worker a chance to run.
+Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
+for the client does not pause accepts. The OS schedules the threads; the option
 does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
 runtime you called it on.
 
@@ -1978,6 +1989,7 @@ forms become ready. A versioned file's stored Brotli or gzip tag hashes the enco
 When Corten selects the validator, a static `304` carries the same tag as the whole `200`,
 including the weak tag of a file compressed as it is sent. Corten can settle revalidation
 after middleware returns, so middleware can see a provisional `200` that is sent as a `304`.
+Forwarding a rebuilt request without all its original request extensions can also defer revalidation.
 Middleware that changes the tag depending on the response status must keep its own `200`
 and `304` validators consistent.
 `If-Match` is checked first, before `If-None-Match` or a range: `*` matches an existing file,
@@ -2565,11 +2577,13 @@ either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
 relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
 over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
-whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, with no
-deadline of its own. On a successful read, the head waits until the body ends (its trailers too),
-and the trailer frames and `Trailer` header are dropped. A body that fails while read gives an
-empty `private, no-store` answer instead. Any other request, an empty `If-None-Match` or one that
-names no tag included, gets it untagged and unread
+whose `If-None-Match` names a tag (or is `*`), `HEAD` included, and only when its exact size is at
+most 2 MiB: Corten then reads it whole first, with no deadline of its own. On a successful read,
+the head waits until the body ends (its trailers too), and the trailer frames and `Trailer` header
+are dropped. A body that fails while read, or goes on past 2 MiB after giving a smaller size,
+gives an empty `private, no-store` answer instead. Any other request, an empty `If-None-Match`,
+one that names no tag and a body over 2 MiB included, gets it untagged and unread; send your own
+`ETag` for a large body whose version you know
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)

@@ -139,7 +139,7 @@ async function running(script, args, asked = {}, { preload = true, capability, i
     const connections = existsSync(noted) ? /** @type {string[][]} */ (JSON.parse(readFileSync(noted, "utf8"))) : null;
     const started = existsSync(join(stand.directory, "started.json"));
     const startup = started ? stand.notes("started.json") : null;
-    return { ...run, port, started, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
+    return { ...run, port, started, mallocConf: startup?.MALLOC_CONF, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
   } finally {
     stand.remove();
   }
@@ -455,6 +455,21 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
   assert.equal(started.configuration, "api");
   assert.equal(started.PROBE_IDLE_MEMORY, null);
   assert.deepEqual([started.LD_PRELOAD, started.MALLOC_CONF, started.PROBE_ALLOCATOR], ["libjemalloc.so.2", "background_thread:false,tcache_max:524288", "jemalloc"]);
+});
+
+test("only counted body-reset probes disable page decay", { skip }, async (t) => {
+  const out = mkdtempSync(join(tmpdir(), "reset-answer-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const normal = "background_thread:false,tcache_max:524288";
+  for (const [name, options, expected] of [
+    ["body-reset-own", ["--reps", "1"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["body-reset-own", ["--allocations"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["body-reset-own", ["--answers", out], normal], ["reset-own", ["--allocations"], normal],
+  ]) {
+    const run = await running("count.mjs", ["--cases", name, ...options], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.mallocConf, expected);
+  }
 });
 
 test("turnover counts one opened and closed connection per request and keeps warm-up outside the window", { skip }, async () => {

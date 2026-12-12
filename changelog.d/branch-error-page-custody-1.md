@@ -1,0 +1,1 @@
+- Rebuilding the error page's request headers does less work, offsetting part of the cost of tracking its cache-sensitive reads on a 404 or 405. [#3146 An error page costs about 175 more instructions for keeping its work in custody of the request's signal](https://github.com/corten-run/corten/issues/3146)

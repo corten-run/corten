@@ -629,7 +629,7 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
 finishes its first ready turn and waits again. It holds the body byte through the same two
@@ -657,9 +657,17 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
-startup before the first accept, or shutdown after the final cut. Earlier receipts
-require their original kit.
+Only this counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
+`madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
+futex after TCP socket setup. The clock thread woke that same futex before the next accept.
+That wait is extra counted work, not an alternative spelling of the would-block accept.
+The witness still refuses it and now also refuses off-thread `madvise` or `futex` in the
+trace window, even without a serving-thread wait. The clock and its required warm and counted
+watch frees stay enabled. Earlier receipts require their original kit; do not compare
+their figures to v5 as a change in server cost.
+This is guest syscall evidence, not a trace of arbitrary userspace work, a full check of
+other threads, or a check of startup before the first accept or shutdown after the final cut.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
@@ -945,6 +953,10 @@ selects the job and is not what either probe is built with: such a change is mea
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
 
+A draft pull request is not counted: the job skips its preparation and readings, and the
+`request-cost` verdict fails with a note that the count runs once the pull request is marked
+ready for review, which starts a run of its own.
+
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
 `request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
 stay together on one runner; all turnover readings use the other.
@@ -986,8 +998,11 @@ stay together on one runner; all turnover readings use the other.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
-   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
-   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   comparison on a counted run cannot count as a completed verdict. To retry an inconclusive
+   verdict, rerun the full workflow with `gh run rerun <id>`, not `--failed` or `--job`.
+   A partial rerun can leave the build or readings in a previous attempt, and the verdict
+   does not combine artifacts across attempts. A full rerun rebuilds both probes and takes
+   both readings again. The verdict runs
    `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other
@@ -1116,8 +1131,11 @@ whether an older miss still keeps a pull request measured is read in review, by
 by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
-read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
-edit starts no run, since it would count the same commits again and so draw them again. So a
+read by the next run a push, a reopening or marking the pull request ready starts, not by a
+rerun, and an edit starts no run, since it would count the same commits again and so draw them
+again. Converting a pull request to draft and marking it ready again counts the same commits
+again too, and is held to the rule below against taking a count again for its result, as a
+reopening is. So a
 red check on a pull request that has since declared `measured` stands, with its reason in its
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required

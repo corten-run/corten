@@ -1684,9 +1684,10 @@ impl<M: Middleware> App<M> {
     /// this setting, and off Linux, connections run on the runtime that called [`serve`].
     ///
     /// This applies to [`serve_on`] and [`serve_wrapped`] too: workers accept from the same
-    /// sockets, including a single HTTPS listener. If workers cannot start, Corten warns and
-    /// serves on the calling runtime. If only the listening socket cannot be duplicated or
-    /// registered, workers take turns accepting instead. Router, kept answers, connection
+    /// sockets, including a single HTTPS listener. A worker yields after at most eight consecutive
+    /// accepts without waiting, giving its connection tasks a chance to run. If workers cannot
+    /// start, Corten warns and serves on the calling runtime. If only the listening socket cannot
+    /// be duplicated or registered, workers take turns accepting instead. Router, kept answers, connection
     /// cap, timeouts and shutdown are still one server's. App tasks stay on the caller's
     /// runtime. `tokio::spawn` in a handler stays on its worker and can outlive `serve`.
     /// Shutdown or dropping the serving future stops the TCP sockets [`serve`] opened, even
@@ -2472,7 +2473,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     let wrap = Arc::new(wrap);
     let servers = listeners
         .into_iter()
-        .map(|listener| serve_listener(listener, wrap.clone(), service.clone(), held.clone(), watch.clone()));
+        .map(|listener| serve_listener(listener, wrap.clone(), service.clone(), held.clone(), watch.clone(), false));
     let stopping = async {
         stop.await;
         let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
@@ -2556,7 +2557,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     let mut shutdown = WorkerShutdown { stopped: Some(stopped), owned };
     for (listener, worker) in ready.into_iter().zip(workers) {
         let (wrap, service, held, watch) = (wrap.clone(), service.clone(), held.clone(), watch.clone());
-        loops.spawn_on(async move { serve_listener(listener, wrap, service, held, watch).await }, worker);
+        loops.spawn_on(async move { serve_listener(listener, wrap, service, held, watch, true).await }, worker);
     }
     let stopping = async {
         stop.await;
@@ -3015,6 +3016,8 @@ impl std::task::Wake for Heard {
     }
 }
 
+const ACCEPTS_PER_TURN: usize = 8;
+
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
 /// the time it gives that connection, closes those still open then, and returns once all have
@@ -3028,6 +3031,7 @@ async fn serve_listener<L, W, F, Io, E, D, S>(
     service: S,
     held: Held,
     mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    per_core: bool,
 ) -> usize
 where
     L: Listener,
@@ -3042,20 +3046,45 @@ where
     // Each connection holds a sender; the listener is done when every one has dropped. One
     // closed because shutdown's drain ran out sends first, to be counted.
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+    let mut accepts = 0;
     loop {
-        let permit = match &held.open {
-            None => None,
-            Some(open) => tokio::select! {
-                permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
-                _ = stop.wait_for(Option::is_some) => break,
-            },
+        let next = async {
+            let permit = match &held.open {
+                None => None,
+                Some(open) => tokio::select! {
+                    permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
+                    _ = stop.wait_for(Option::is_some) => return None,
+                },
+            };
+            tokio::select! {
+                // `serve` can stop the listening socket as soon as it sends this notification.
+                biased;
+                _ = stop.wait_for(Option::is_some) => None,
+                accepted = listener.accept() => Some((permit, accepted)),
+            }
         };
-        let (io, addr) = tokio::select! {
-            // `serve` can stop the listening socket as soon as it sends this notification.
-            biased;
-            _ = stop.wait_for(Option::is_some) => break,
-            accepted = listener.accept() => accepted,
+        let next = if per_core {
+            // Leave the worker to its connection tasks before taking more ready accepts.
+            if accepts == ACCEPTS_PER_TURN {
+                tokio::task::yield_now().await;
+                accepts = 0;
+            }
+            let mut next = std::pin::pin!(next);
+            let accepted = std::future::poll_fn(|cx| {
+                let ready = next.as_mut().poll(cx);
+                // A wait for a connection permit, accept turn or socket already yields.
+                if ready.is_pending() {
+                    accepts = 0;
+                }
+                ready
+            })
+            .await;
+            accepts += 1;
+            accepted
+        } else {
+            next.await
         };
+        let Some((permit, (io, addr))) = next else { break };
         let addr: &dyn std::any::Any = &addr;
         let peer = match addr.downcast_ref::<std::net::SocketAddr>() {
             Some(addr) => Peer::Ip(addr.ip()),
