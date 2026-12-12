@@ -64,6 +64,9 @@ export function syscallWindow(trace, pid, warm, end) {
     const value = Number(result);
     if (["clone", "clone3", "fork", "vfork"].includes(name) && value > 0) {
       const child = String(value);
+      // One declaration per lifetime: a reused or root ID could otherwise let one
+      // exit stand for two lifetimes and hide a child that left no records.
+      if (declared.has(child)) refuse();
       declared.add(child);
       // A fork completed before accept cannot have inherited the socket.
       // Raw clone3 arguments, in particular, do not prove CLONE_FILES.

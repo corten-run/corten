@@ -109,6 +109,28 @@ test("a thread observed between cuts needs a successful creation, even if it run
   assert.match(await reportCase("head", "get", async () => read(missing)), /unavailable \| unavailable \|$/);
 });
 
+test("a child ID declared twice or equal to the root cannot stand for two lifetimes", async () => {
+  const trace = [
+    "17 accept4(0x3, 0, 0, 0) = 0xa",
+    "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+    "17 clone3(0x1234, 0x58) = 0x12",
+    "18 gettid() = 0x12",
+    "18 +++ exited with 0 +++",
+    "17 sendto(0xa, 0x2000, 0x40, 0, 0, 0) = 0x40",
+    "17 close(0xa) = 0",
+    "17 +++ exited with 0 +++", "",
+  ].join("\n");
+  const read = (text) => syscallWindow(text, 17, 64, 128);
+  assert.deepEqual(Object.fromEntries(read(trace)), { sendto: 1, clone3: 1, gettid: 1 });
+  // A reused ID whose second lifetime left no records, and a creation that
+  // returns the root's own ID, must both refuse rather than undercount.
+  const reused = trace.replace("18 +++ exited with 0 +++\n", "18 +++ exited with 0 +++\n17 clone3(0x1234, 0x58) = 0x12\n");
+  const root = trace.replace("17 clone3(0x1234, 0x58) = 0x12\n", "17 clone3(0x1234, 0x58) = 0x12\n17 fork() = 0x11\n");
+  for (const bad of [reused, root]) {
+    assert.match(await reportCase("head", "get", async () => read(bad)), /unavailable \| unavailable \|$/);
+  }
+});
+
 test("aborting a stopped tracer reaps it and its probe before the next case", {
   skip: process.platform !== "linux" || !existsSync("/usr/bin/python3") ||
     spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0,
