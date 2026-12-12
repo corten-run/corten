@@ -1242,8 +1242,8 @@ pub(crate) fn enforce_no_store(headers: &mut HeaderMap) {
 /// Make an answer private without dropping its storage or compression opt-out.
 pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
     let entry = headers.entry(header::CACHE_CONTROL);
-    let no_store = kept_out
-        || matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
+    let no_store =
+        kept_out || matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
     restrict_entry(entry, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
 
@@ -1365,6 +1365,24 @@ mod tests {
 
     fn seen() -> Seen {
         Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }
+    }
+
+    #[test]
+    fn making_an_answer_private_keeps_restrictions_from_every_cache_control_line() {
+        for (lines, kept_out, expected) in [
+            (&[][..], false, "private, no-cache"),
+            (&[][..], true, "private, no-store"),
+            (&["public, no-transform", "note=\"NO-STORE\""], false, "private, no-store, no-transform"),
+            (&["public", "max-age=60"], false, "private, no-cache"),
+        ] {
+            let mut headers = HeaderMap::new();
+            for &line in lines {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+            }
+            restrict_private(&mut headers, kept_out);
+            assert_eq!(headers.get_all(header::CACHE_CONTROL).iter().count(), 1);
+            assert_eq!(headers[header::CACHE_CONTROL], expected);
+        }
     }
 
     /// [`tag`] compares a `Cache-Control` line with the default before it searches the line for
