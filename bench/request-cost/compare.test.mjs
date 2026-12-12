@@ -189,6 +189,25 @@ function builds(t, edit = () => {}, nativeSides = [], bindAnswers = true) {
 }
 
 const counting = "Request path: counted\n";
+test("byte changes and refusals are visible but cannot change the counted verdict", t => {
+  const { base, head } = builds(t);
+  const report = () => compare(base, head, { description: counting });
+  const original = report();
+  const add = (dir, total) => {
+    const file = join(dir, "allocations-get.json");
+    const row = JSON.parse(readFileSync(file, "utf8"));
+    const before = [0, 0, 0, 0], after = [row.allocations, total, 0, 0];
+    writeFileSync(file, JSON.stringify({ ...row, requestedBytes: [before, before, after, after] }));
+  };
+  add(base, 64000);
+  for (const [total, cells] of [[64000, "64 | 0"], [65000, "65 | +1"], [65001, "refused: bytes not a whole multiple | no comparable figures"]]) {
+    add(head, total);
+    const result = report();
+    assert.ok(result.markdown.includes(`| \`get\` | 64 | ${cells} |`));
+    assert.deepEqual([result.status, result.holds, verdict(result.markdown)], [original.status, original.holds, verdict(original.markdown)]);
+  }
+  assert.ok(original.markdown.includes("refused: missing or invalid byte counters"));
+});
 const measuring = "Request path: measured\n";
 /** What a verdict says it read of `counting`, and of `measuring`. */
 const readCounted = "Read from the description: `Request path: counted`, at line 1.";
@@ -1298,7 +1317,7 @@ test("a change inside the budget passes as counted, and the table gives every ru
   assert.ok(markdown.includes("| after one request | 42,106,880 | 42,106,880 | 0 | 0.00% | 16,384 | 42,102,784 (42,102,784) 42,110,976 (42,110,976) 42,106,880 (42,106,880) | 42,102,784 (42,102,784) 42,110,976 (42,110,976) 42,106,880 (42,106,880) |  |"), markdown);
   assert.ok(markdown.split("\n").some((line) => line.endsWith("a rise is allowed up to the larger of base's three span and four pages.")), markdown);
   // A row a case and a row a reading, and no section for runs with no figure when all gave one.
-  assert.equal(markdown.split("\n").filter((line) => line.startsWith("| `") || /^\| (after|before) /.test(line)).length, CASES + DEEPS + CASES + READINGS);
+  assert.equal(markdown.split("\n").filter((line) => line.startsWith("| `") || /^\| (after|before) /.test(line)).length, CASES + DEEPS + CASES + CASES + READINGS);
   // Each idle run is given whole, with its before, after, growth and page size, which decide.
   const record = markdown.split("\n").filter((line) => /^(base|head), .*, run [1-3]: /.test(line));
   assert.equal(record.length, 2 * READINGS * 3, markdown);

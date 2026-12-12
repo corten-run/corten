@@ -2,6 +2,39 @@
 // allocator.
 
 import { WARM } from "./figures.mjs";
+import { endianness } from "node:os";
+
+/** Native u64s: serving calls/bytes, other calls/bytes, invalid-hook flag. @param {Buffer} bytes */
+export function requestedSnapshot(bytes) {
+  if (bytes.length !== 40) return null;
+  const words = Array.from({ length: 5 }, (_, i) => Number(endianness() === "LE" ? bytes.readBigUInt64LE(8 * i) : bytes.readBigUInt64BE(8 * i)));
+  return words.every(Number.isSafeInteger) && words.pop() === 0 ? words : null;
+}
+
+/** Optional evidence; never part of allocation receipt admission.
+ * @param {any} row an admitted allocation receipt @param {boolean} all include non-serving threads */
+export function requestedPerRequest(row, all) {
+  if (!row) return "no verified allocation window";
+  const cuts = row.requestedBytes;
+  if (!Array.isArray(cuts) || cuts.length !== 4 || !cuts.every(cut => Array.isArray(cut) &&
+      cut.length === 4 && cut.every(n => Number.isSafeInteger(n) && n >= 0))) return "missing or invalid byte counters";
+  let total = 0;
+  for (const i of all ? [0, 2] : [0]) {
+    for (const k of [i, i + 1]) {
+      if (cuts[0][k] !== cuts[1][k] || cuts[2][k] !== cuts[3][k]) return "counters moved during a dump";
+      if (cuts[2][k] < cuts[1][k]) return "counters went backwards";
+    }
+    const calls = cuts[2][i] - cuts[1][i];
+    const expected = all ? (i === 0 ? row.serving?.allocations : row.others?.allocations) : row.allocations;
+    if (calls !== expected) return "observer and profile call totals differ";
+    if (calls % row.requests !== 0) return "calls not a whole multiple";
+    const bytes = cuts[2][i + 1] - cuts[1][i + 1];
+    if (!calls && bytes) return "bytes without an allocation";
+    if (bytes % row.requests !== 0) return "bytes not a whole multiple";
+    total += bytes;
+  }
+  return Number.isSafeInteger(total) ? total / row.requests : "byte total outside safe integer range";
+}
 
 const ALLOCATES = new Set(["malloc", "calloc", "realloc", "posix_memalign", "aligned_alloc", "memalign", "mallocx", "rallocx"]);
 const FREES = new Set(["free", "sdallocx", "dallocx"]);

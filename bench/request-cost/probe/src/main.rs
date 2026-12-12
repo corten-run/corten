@@ -405,6 +405,9 @@ fn listen(
     strict: bool,
 ) -> Result<tokio::net::TcpListener, Box<dyn std::error::Error>> {
     check_allocator()?;
+    if let Some(path) = std::env::var_os("PROBE_REQUESTED_BYTES") {
+        requested_bytes::start(path);
+    }
     if std::env::var_os("PROBE_IDLE_MEMORY").is_some() {
         idle_memory::start()?;
     }
@@ -419,6 +422,8 @@ fn listen(
     eprintln!("READY {configuration} on {port} own_http1={mode}{order}");
     Ok(listener)
 }
+
+mod requested_bytes;
 
 #[corten::routes]
 mod answers {

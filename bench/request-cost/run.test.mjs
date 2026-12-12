@@ -535,6 +535,7 @@ test("turnover figures include the other threads' instructions, allocations and 
   assert.equal(calls.status, 0, calls.stderr);
   assert.deepEqual(JSON.parse(calls.stdout), {
     kind: "allocations", case: "close", depth: 1, requests: 1000, connection: "historical", allocations: 17_000, frees: 1000,
+    requestedBytes: [null, null, null, null],
     calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 1000, frees: 1000 },
     watchFrees: { warm: 240, counted: 1000 },
     watchProfiles: {

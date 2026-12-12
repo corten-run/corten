@@ -787,6 +787,24 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
 
+**Requested bytes (report only).** The allocation run also counts the sizes passed to
+jemalloc, before size-class rounding. A calloc contributes count times size; a realloc,
+including one that stays in place, contributes the full new size. Frees subtract nothing.
+This is neither retained memory nor RSS. The denominator is the allocation row's requests
+(connections for the multi-request cases). The thread scope and turnover pacing are unchanged.
+
+Only allocation runs install the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
+The client reads cumulative call and byte counters on either side of each of the two existing
+Callgrind dumps. A figure requires stable counters across each dump, agreement with the
+profile's allocation call total in each included thread group, and whole calls and bytes per
+request. A different hook ABI, missing or inconsistent counters, or unverified answer gives
+a refusal, not zero. Differences compare only matching answers; identical-probe collection
+shows one observation. Neither a byte change nor a refusal changes the verdict.
+
+The syscall traces used to check particular wire sequences are not complete, named
+per-request censuses for all cases. Such counts, the multi-worker lock comparison, and
+any new decision rule remain separate work.
+
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so
 rather than subtract calls the kit paces the counted turnover connections: batches of at most

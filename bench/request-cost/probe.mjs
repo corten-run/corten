@@ -14,7 +14,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
+import { instructions, requestedSnapshot, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
@@ -90,14 +90,16 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, deadline }) {
+export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   delete env.HOSTS;
   delete env.PROBE_IDLE_MEMORY;
+  delete env.PROBE_REQUESTED_BYTES;
+  if (byteFile) env.PROBE_REQUESTED_BYTES = byteFile;
   if (hosts !== undefined) env.HOSTS = hosts;
   delete env.PROBE_OWN_HTTP1;
   if (own) env.PROBE_OWN_HTTP1 = "1";
@@ -479,7 +481,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let headResets = 0;
   const traced = split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind: { out, options } });
+  const byteFile = allocations ? join(directory, "requested-bytes") : undefined;
+  const snapshot = () => {
+    if (!byteFile) return null;
+    try { return requestedSnapshot(readFileSync(byteFile)); } catch { return null; }
+  };
+  const cuts = [];
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
@@ -526,14 +534,18 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
+    if (byteFile) cuts.push(snapshot());
     if (bodySteps) resetTrace.warmBefore = bodySteps.cut(warmDumpStart);
     dump(1);
     if (bodySteps) resetTrace.warmAfter = bodySteps.cut(warmDumpEnd);
+    if (byteFile) cuts.push(snapshot());
     await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     if (bodyReset) resetTrace.before = statSync(trace).size;
+    if (byteFile) cuts.push(snapshot());
     dump(2);
     if (bodyReset) resetTrace.after = statSync(trace).size;
+    if (byteFile) cuts.push(snapshot());
     seconds = (performance.now() - began) / 1000;
     await connection?.finishAnswers();
   } finally {
@@ -580,7 +592,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, cuts, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

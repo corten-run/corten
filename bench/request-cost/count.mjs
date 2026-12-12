@@ -175,7 +175,7 @@ async function allocations() {
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
     const { watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads } = window;
-    const measured = { ...of("allocations", name), allocations, frees, calls, ...(wholeCalls && { serving, others }), ...(turnover && { watchFrees, watchProfiles, pace }),
+    const measured = { ...of("allocations", name), allocations, frees, calls, requestedBytes: window.cuts, ...(wholeCalls && { serving, others }), ...(turnover && { watchFrees, watchProfiles, pace }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
       ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }) };
