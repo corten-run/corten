@@ -1293,15 +1293,23 @@ fn forbids_transform(member: &[u8]) -> bool {
 }
 
 pub(crate) fn no_transform<'a>(lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
-    let mut lines = lines.peekable();
-    let opted_out = |value: &[u8]| directives(value).any(forbids_transform);
-    while let Some(line) = lines.next() {
+    let mut quotes = Quotes::default();
+    for line in lines {
+        let continued = quotes.open;
         // A line without either spelling of the f in no-transform or a quote can neither
-        // name the directive nor open a quoted continuation on the next line.
-        if *line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none() {
+        // name the directive nor open a quoted continuation on the next line, unless the
+        // previous line already opened one.
+        if !continued && (*line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none()) {
             continue;
         }
-        if opted_out(&field_value(line, &mut lines)) {
+        // The virtual ", " between lines consumes a pending escape without closing a quote.
+        quotes.escaped = false;
+        let mut members = line.as_bytes().split(|&b| quotes.separator(b, b','));
+        if continued {
+            // This member contains a quote from an earlier line, so it cannot be bare.
+            members.next();
+        }
+        if members.any(forbids_transform) {
             return true;
         }
     }
