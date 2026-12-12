@@ -389,7 +389,9 @@ async function collect(output, signal, invoke, pause) {
       !Array.isArray(host.tags) || !host.tags.includes(tag))
     throw new Error("saved droplet identity does not match the provider");
   if (!existsSync(localPath(p, ".upload/known_hosts"))) throw new Error("missing saved SSH host key");
+  // Save before overwriting results, so a failed unpack cannot leave a stale success behind.
   receipt.exitCode = receipt.endedAt = receipt.summary = null;
+  saveReceipt(p, receipt);
   const code = await download(p, receipt, transport(p, ip, true), signal, invoke, pause, true);
   saveReceipt(p, receipt);
   await retire(o, p, [id], invoke, pause);
@@ -424,7 +426,7 @@ export async function run(o, signal, invoke = command, pause = sleep) {
   mkdirSync(local("."));
   const receipt = { group: p.group, commit, size: p.size, region: p.region, name: p.name,
     context: o.context, dropletId: null, ip: null, startedAt: null, endedAt: null, exitCode: null, summary: null };
-  let id, ids = [], downloading = false;
+  let id, ids = [], downloading = false, downloaded = false;
   try {
     mkdirSync(local(".upload"), { mode: 0o700 });
     for (const args of sourceCommands(p)) await invoke(args, { signal, timeout: 15 * 60_000 });
@@ -475,6 +477,7 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     saveReceipt(p, receipt);
     const code = await download(p, receipt, wire, signal, invoke, pause);
     downloading = false;
+    downloaded = true;
     return code;
   } finally {
     if (downloading && !signal.aborted) {
@@ -482,8 +485,15 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     } else {
       if (downloading) receipt.exitCode = null; // A cancelled unpack can leave a partial results directory.
       receipt.endedAt ??= new Date().toISOString();
-      try { saveReceipt(p, receipt); }
-      finally { await retire(o, p, ids, invoke, pause); }
+      let saved = false;
+      try {
+        saveReceipt(p, receipt);
+        saved = true;
+      } finally {
+        // Keep collected results and the host until their receipt is saved.
+        if (saved || !downloaded) await retire(o, p, ids, invoke, pause);
+        else console.error(`Retry: node bench/remote.mjs --collect ${p.output}`);
+      }
     }
   }
 }

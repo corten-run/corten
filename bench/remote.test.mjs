@@ -121,7 +121,7 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
   }
 });
 
-for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "cancel unpack"]) {
+for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "save fails", "cancel unpack"]) {
   const cancel = mode === "cancel", late = mode === "late", interrupted = mode === "interrupted" || late;
   const retry = mode.endsWith(" fails"), cancelUnpack = mode === "cancel unpack";
   test(cancel ? "Ctrl-C during create waits for the ID and cleans up without starting SSH" :
@@ -162,6 +162,8 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
         if (args[0] === "-xzf") {
           assert.equal(readFileSync(resolve(repo, args[1]), "utf8"), "complete");
           writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{}");
+          // A directory in the way makes the next receipt save fail after a complete download.
+          if (!recovering && mode === "save fails") mkdirSync(resolve(output, "remote.json.tmp"));
           if (!recovering && (mode === "unpack fails" || cancelUnpack)) {
             if (cancelUnpack) controller.abort();
             throw new Error("incomplete extraction");
@@ -247,7 +249,8 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
     let result = run(options(["--group", "fullstack-browser", "--ssh-key", "42", "--context", context]),
       controller.signal, invoke, pause);
     if (retry) {
-      await assert.rejects(result, /could not download results/);
+      await assert.rejects(result, mode === "save fails" ? { code: /^E/ } : /could not download results/);
+      if (mode === "save fails") rmdirSync(resolve(output, "remote.json.tmp"));
       assert.equal(deleted, false);
       const relativeOutput = plan(options(["--group", "fullstack-browser"]), sha, at).output;
       assert.ok(errors.mock.calls.some(({ arguments: args }) => args.join(" ").includes(
@@ -338,6 +341,42 @@ test("collect refuses mismatched group or commit, and settles only a complete fo
   assert.equal(await collect(), 2); // Already cleaned up, including the SSH host key.
   assert.deepEqual(JSON.parse(readFileSync(resolve(output, "remote.json"))), receipt);
   assert.equal(calls.length, 4);
+});
+
+test("a failed collect unpack replaces an earlier saved success before touching results", async (t) => {
+  const output = mkdtempSync(resolve(repo, "remote-collect-test-"));
+  t.after(() => rmSync(output, { recursive: true }));
+  const upload = resolve(output, ".upload"), results = resolve(output, "results");
+  mkdirSync(upload);
+  mkdirSync(results);
+  writeFileSync(resolve(upload, "known_hosts"), "pinned key");
+  writeFileSync(resolve(results, "summary.json"), "{}");
+  const name = `corten-bench-json-api-${sha.slice(0, 10)}-12345678`, ip = "192.0.2.1";
+  writeFileSync(resolve(output, "remote.json"), JSON.stringify({ group: "json-api", commit: sha, name, dropletId: "7", ip,
+    context: "bench", pollUntil: Date.now() + 3_600_000, exitCode: 0, summary: "results/summary.json" }));
+  let present = true, deleted = false;
+  const collect = () => run(options(["--collect", output]), new AbortController().signal, async ([bin, ...args]) => {
+    if (bin === "doctl") {
+      if (args.includes("delete")) deleted = true;
+      if (!present) throw gone(7);
+      return JSON.stringify([{ id: 7, name, tags: ["corten-bench-remote"], status: "active",
+        networks: { v4: [{ type: "public", ip_address: ip }] } }]);
+    }
+    if (bin === "ssh" && args.at(-1).includes("then cat")) return "0 2026-12-10T01:02:03Z 2026-12-10T01:03:04Z";
+    if (bin === "scp" && args.at(-1).endsWith("/.upload/results.tgz")) writeFileSync(resolve(repo, args.at(-1)), "complete");
+    if (bin === "tar" && args[0] === "-xzf") {
+      writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{");
+      throw new Error("incomplete extraction");
+    }
+    return "";
+  }, async () => {});
+  await assert.rejects(collect(), /could not download results/);
+  assert.equal(deleted, false);
+  assert.equal(JSON.parse(readFileSync(resolve(output, "remote.json"))).exitCode, null);
+  assert.ok(existsSync(resolve(upload, "results.tgz")));
+  present = false;
+  await assert.rejects(collect(), /gone.*results.*lost/i);
+  assert.ok(existsSync(upload));
 });
 
 test("cleanup selects only old droplets with the exact tag", () => {
