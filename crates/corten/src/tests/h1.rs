@@ -393,7 +393,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
 
 #[cfg(all(feature = "json", feature = "compress"))]
 #[tokio::test]
-async fn planned_json_compression_matches_the_layered_service() {
+async fn planned_text_and_json_compression_matches_the_layered_service() {
     use crate::compress::MIN_SIZE;
     use crate::h1::head::PLANNED_WRITES;
     use std::io::Read as _;
@@ -490,6 +490,7 @@ async fn planned_json_compression_matches_the_layered_service() {
         // The custom failures are large enough to encode. Their ordinary response stages need
         // the original offer despite the plan having already recycled the request's fields.
         ("GET /api/bytes/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
+        ("GET /api/text/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
         ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\n\r\n", "503", "br"),
         ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "500", "gzip"),
         ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nAccept-Encoding: br\r\n\r\n", "200", "br"),

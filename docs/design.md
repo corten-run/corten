@@ -3509,8 +3509,8 @@ rules something out.
     Brotli answer on both, `Date` masked. The planned read layout test (x86-64 Linux, all
     features) read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
     40 for the body box payload, including 8 for its compiled-fields pointer, on both commits
-    in debug and release. `planned_json_compression_matches_the_layered_service` now also
-    compares a text route;
+    in debug and release. `planned_text_and_json_compression_matches_the_layered_service` now
+    also compares a text route;
     2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
     compares the responses with the ordinary stages and masks only `Date`;
@@ -12432,7 +12432,8 @@ rules something out.
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
     dev-dependencies for the differential gate. Comparisons below are historical measurements
     or tests of the reference, not runtime choices. The alternate writer for planned JSON and
-    text reads emits the fixed fields with the ordinary connection's length, date and close rules.
+    text reads emits the fixed fields, and with `compress` one `Content-Encoding` the response
+    added, with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
     `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
     against hyper's ordinary service and counts both native writes. Separate wire tests compare

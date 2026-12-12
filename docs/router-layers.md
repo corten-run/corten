@@ -428,9 +428,11 @@ Smallest first, each pull request reviewable and readable alone.
    1. Built in [#3134 Plan fixed text API reads at startup](https://github.com/corten-run/corten/pull/3134):
       the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The
       security and cache lines are written from the scope's encoded block to the wire, as the
-      planned JSON read does, for a request with `Host` alone or, with `compress`, exactly `Host`
-      and one `Accept-Encoding` field. That second shape negotiates per request and sends any
-      coding beside the compiled fields, using the ordinary buffered size threshold and encoder.
+      planned JSON read does, for a request with `Host` alone.
+      [#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)
+      admits a second shape for planned text and JSON reads, with `compress`: exactly `Host`
+      and one `Accept-Encoding` field. That shape negotiates per request and sends any coding
+      beside the compiled fields, using the ordinary buffered size threshold and encoder.
       This is not the "compiled API header maps" variant measured at 14 instructions more on
       `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
@@ -625,7 +627,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 4. 2026-12-11, the planned JSON read's instructions as
    [design Choice 28](design.md#choice-fixed-stages) records them (`29c84c5a16` against
    `ba8aeb9643`), and its cycle readings as its pull request records them; read, not repeated.
-   [Choice 78](design.md#choice-own-http1) records the planned text wire tests.
+   [Choice 28](design.md#choice-fixed-stages) records the planned text wire tests, with and
+   without a compression offer.
 5. 2026-12-11, the readers and their fallbacks, the `Answer` impls and `PAGE`, the app's
    error page and what it takes, `Middleware::call`, the lane, its submit-key rule and its
    header pass (which sends no `Strict-Transport-Security`), the kept answers' write count,
