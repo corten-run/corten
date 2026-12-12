@@ -32,14 +32,11 @@ class MarketplaceSource {
     private final Map<String, MarketplaceRecord> fixture;
     private final WebClient api;
     private final String base;
-    private final boolean matched;
 
     MarketplaceSource(ObjectMapper json, @Value("${API_BASE:http://localhost:8080}") String base,
             @Value("${MARKETPLACE_SOURCE:api}") String source,
-            @Value("${MARKETPLACE_FIXTURE_PATH:/fixtures/marketplace.json}") String fixturePath,
-            @Value("${PROFILE:}") String profile) {
+            @Value("${MARKETPLACE_FIXTURE_PATH:/fixtures/marketplace.json}") String fixturePath) {
         this.base = base;
-        matched = "matched".equals(profile);
         readRecord = json.readerFor(MarketplaceRecord.class);
         var strict = json.rebuild()
                 .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
@@ -78,7 +75,7 @@ class MarketplaceSource {
                         return value;
                     });
         });
-        return matched ? record.timeout(Duration.ofSeconds(10))
-                .onErrorMap(TimeoutException.class, e -> new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, null, e)) : record;
+        return record.timeout(Duration.ofSeconds(10))
+                .onErrorMap(TimeoutException.class, e -> new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, null, e));
     }
 }

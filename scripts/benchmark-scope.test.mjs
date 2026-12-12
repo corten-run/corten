@@ -1704,6 +1704,7 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
     steps: entry.steps.map(step => step.name === name ? { ...step, conclusion: "skipped" } : step) });
   for (const unproved of [respond([release]), respond([checks]),
     respond([without(checks, "Run cargo clippy --workspace --all-features --all-targets -- -D warnings"), release]),
+    respond([without(checks, "Build public Rust documentation without warnings"), release]),
     respond([skipped(checks, "Verify the matching workspace crates from their package tarballs"), release]),
     respond([checks, without(release, "Run the HTTP/1.1 differential gate at more seeds")]),
     respond([{ ...checks, conclusion: "failure" }, release]), respond([checks, { ...release, run_attempt: 2 }])]) {
@@ -2726,7 +2727,13 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   const requestCost = parse(source);
   assert.deepEqual(requestCost.on, { pull_request: prTypes });
   assert.deepEqual(requestCost.permissions, { contents: "read" });
-  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost", "requested-bytes"]);
+  assert.deepEqual(Object.keys(requestCost.jobs), ["prepare", "read", "request-cost", "requested-bytes", "syscalls"]);
+  const syscalls = requestCost.jobs.syscalls;
+  assert.deepEqual(syscalls.needs, ["prepare", "request-cost"]);
+  assert.equal(syscalls["continue-on-error"], true);
+  for (const name of ["prepare", "read", "request-cost"]) {
+    assert.doesNotMatch(JSON.stringify(requestCost.jobs[name]), /syscalls\.mjs|"syscalls"/);
+  }
   const bytes = requestCost.jobs["requested-bytes"];
   assert.deepEqual(bytes.needs, ["prepare", "request-cost"]);
   assert.equal(bytes["continue-on-error"], true);
@@ -3191,7 +3198,7 @@ test("PR and multi-commit push diffs see inputs beyond the hosted path-filter li
 const toolchainJobs = {
   "catalog.yml": { node: ["scope", "harness", "parity", "json-harness", "json-aot"], upload: ["parity", "json-aot"] },
   "benchmark-evidence.yml": { node: ["scope", "evidence-tools", "evidence", "kernel"], upload: ["evidence-tools"] },
-  "request-cost.yml": { node: ["prepare", "read", "request-cost", "requested-bytes"], upload: ["prepare", "read"] },
+  "request-cost.yml": { node: ["prepare", "read", "request-cost", "requested-bytes", "syscalls"], upload: ["prepare", "read"] },
 };
 
 test("Benchmark Evidence names its Git artifact by build inputs and attempt, and reuses it by immutable ID", () => {

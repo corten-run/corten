@@ -1537,7 +1537,7 @@ rules something out.
     including an error page. Matched-route middleware cannot surround that work. Keeping the
     router a service separately lets an app drive it from its own server or test.
     The native server alone can bypass the ordinary stage future with a startup plan for a
-    matched buffered JSON read ([Choice 28](#choice-fixed-stages)). It does not bypass the
+    matched buffered JSON or fixed text read ([Choice 28](#choice-fixed-stages)). It does not bypass the
     host check, deadline or error response. The public service and a pass-through layer keep
     the ordinary stages and real HTTP fields. `planned_json_fields_reach_only_the_native_writer`
     checks that boundary; the native and layered wire tests compare their complete replies.
@@ -2411,7 +2411,7 @@ rules something out.
     ([#763 Corten's form, route and JSON readers still require serde's Deserialize beside their own derives, and FromJson allocates every string it reads from an upstream body](https://github.com/corten-run/corten/issues/763),
     [#1042 Let FromJson generate its required Deserialize implementation](https://github.com/corten-run/corten/issues/1042)).
 
-    Stands on: platform (serde_derive 1.0.229's impl and bound inference, which
+    Stands on: platform (serde_derive 1.0.230's impl and bound inference, which
     `crates/corten/tests/derived_deserialize.rs` holds this one to by reading each of its types
     twice, with this derive and with serde's, and comparing values, errors and the names passed to
     the deserializer; and rustc reporting a cycle error (E0391) naming `SHAPE` when a `Fields`
@@ -2453,7 +2453,9 @@ rules something out.
     doctests with `--show-output`, 61 passed, one ignored); 2026-11-17, serde_derive 1.0.229's
     `check_transparent` and `check_from_and_try_from` against the `FromJson` compile errors in
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
-    against the compile errors in `crates/corten/tests/handler_message.rs`.
+    against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
+    1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -2598,15 +2600,18 @@ rules something out.
     does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
-    The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
-    future at startup. It needs a single API scope with no middleware or CORS, and readers that
+    The matched GET or HEAD method can bind its buffered `Json<T>`, `String` or `&'static str`
+    handler and stages into one future at startup. It needs a single API scope with no middleware or CORS, and readers that
     are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
     lookup establish that the request has one field, `Host`; the normal host check still applies.
-    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
-    to the writer, leaving the request's emptied header map for the next request. An explicit
-    HEAD handler is classified separately. No second path match or author option.
-    The public service, an outer layer, an access log, page tags, compression offers and error
-    responses never receive deferred fields.
+    The body carries the scope's compiled type, security, cache and, where the type can be coded,
+    `Vary` fields to the writer. The plan reuses the request's emptied header storage instead of
+    allocating a response map or cloning the compiled fields into one. HEAD uses that storage for
+    its length. An explicit HEAD handler is classified separately. No second path match or author
+    option. Forms of the answer that can bring their own headers, status or stream stay staged, as
+    do routes outside an API, where HEAD can get a page tag and failures can use an error page.
+    The public service, an outer layer, an access log, requests carrying fields beyond Host, and
+    error responses never receive deferred fields.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
@@ -2654,9 +2659,9 @@ rules something out.
     whatever order its parts are in (round 15). A page that could not be read to be kept is always
     a public answer with a positive lifetime, so it has no `NoStore` to keep: its `500` is made by
     `Error::corten`, which marks it `Unshared`. Every failure Corten makes is made through
-    `Error::corten`, `cache::unshared` or `cache::unshared_in_place_of`, and `tests::cache` holds the
-    crate's source to them and checks each exit, since rounds 10 to 12 of the review each found
-    another exit made without the mark (round 13). The source check reads each failure the source
+    `Error::corten`, `cache::unshared`, `cache::unshared_in_place_of` or `upgrade::refuse_switch`.
+    `tests::cache` holds the crate's source to them and checks each exit, since rounds 10 to 12 of
+    the review each found another exit made without the mark (round 13). The source check reads each failure the source
     makes on its own, by the statement that makes it, not the function it is in, since round 13's
     check let a failure through beside another one marked; it reads tokens, not Rust, and its
     limits are written next to it (round 14). A value bound to a name is accepted only if every use
@@ -2691,8 +2696,16 @@ rules something out.
     change them ([Choice 21](#choice-own-extractors)). Keeping those two views separate is what
     lets a handler see an edit without letting it change the outer cache or same-origin decision.
     `MatchedPath` and `Signal` remain independently available in the request's extensions;
-    the nonce slot is independent of either. The debug-only form redirect check is held by the
-    stages, not put in the request's extensions.
+    the nonce slot is independent of either. A reader whose stage context is absent answers `500`
+    and logs what is missing: the deadline stage's `Signal` with scope settings (including for a
+    body reader), the page context for `Req`, the nonce slot for `Nonce`, the trusted proxies for
+    `ClientIp`, the time zone settings for `ClientZone`, or the allowed origins and HTTPS setting
+    for a requested `Upgrade`. The 2 MiB body limit is the scope's default, not a substitute for
+    a missing signal or one with no scope settings. A request with no client address and one
+    that does not request a switch are still valid absences for the optional extractors.
+    `ClientIp::of` distinguishes a missing address from missing trusted proxy settings so a
+    middleware can refuse the latter rather than skipping a rate limit.
+    The debug-only form redirect check is held by the stages, not put in the request's extensions.
     An area's or an API's own steps (`Area::middleware`, `Api::middleware`) run right after the
     app's, for the requests at its prefix; they are boxed, since which run depends on the route, and
     an app with none pays nothing for them. What an area or API sets (its deadline, body limit, policy and middleware,
@@ -2762,8 +2775,8 @@ rules something out.
     Nor presets or flags that keep some stages and drop others, each another path to
     read and test. How a route might name the stages it goes without, as a subset of this
     one order, is designed ahead of its code in
-    [Router layers](router-layers.md); none of it is built, and this Choice
-    describes Corten until a pull request lands a step of it and rewrites this.
+    [Router layers](router-layers.md). Missing stage context now fails and fixed text reads
+    can use a startup plan, as described above; naming a subset of the stages is not built.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3109,13 +3122,34 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
-    types, the existing route-to-scope resolution and an uninterrupted path to the native
+    Stands on: reasoned (a reader cannot supply a setting its stage did not install.
+    `extractors_reject_a_router_missing_its_stages` drives a bare router with no signal and
+    with a signal without scope settings. It checks that readers that need missing context log
+    the reason and return an unshared 500, and that an optional upgrade still accepts a request
+    that offers no switch); reasoned (the native read plan uses the handler's concrete reader and
+    return types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
     JSON answer. Both depths took 9 allocations instead of 14. Callgrind, one kept connection,
     two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
     replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
+    measured (fixed text at `8b83b996a` against `083efaac0`, [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/48928971502/job/150547401533),
+    Callgrind 3.26.0 and rustc 1.100.1. The run passed as counted: `text-planned` went from 15,133
+    to 10,087 instructions per request (-5,046, -33.344%) and from 12 to 7 allocations and frees.
+    The Cookie fallback went from 15,688 to 15,723 (+35, +0.223%) with 12 allocations and frees
+    in both builds. `get`, `post` and `get-browser` each added one instruction, `get-10` added two,
+    `page` was unchanged and `page-browser` saved one. All other allocation counts were unchanged,
+    and the remaining instruction changes were between -0.127% and +0.055%. Both builds gave the
+    same wire answers in all 91 slots (69 distinct configurations), with `Date` and non-static
+    `ETag` masked. Allocator-live growth over 5,000 idle connections was unchanged in all six
+    readings: 22,621,024 bytes before any byte, 35,338,400 after one request, and 35,978,400 after
+    three browser requests, in both probe modes. The archived probe grew from 6,373,312 to
+    6,455,752 bytes (+82,440, +1.29%). The build steps took 84 and 74 seconds, single timings,
+    not a build speed claim. The request counts do not measure cycles or throughput);
+    measured (the release `staged_page_future_sizes`: 2,464 bytes for the stage, 760 for the
+    handler and 240 for the request on both revisions in the paired local check. The
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
+    confirmed those sizes on the test merge);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
@@ -3390,8 +3424,9 @@ rules something out.
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed JSON response path, its scope's
-    lines change, or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    Corten's own failure), another reader enters the fixed response path, its scope's
+    lines change, or a different answer class wins a byte-identical comparison; an app needs
+    a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -3459,7 +3494,12 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-11, reopened because a generated tag now distinguishes an answer
+    Last checked: 2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
+    `planned_text_matches_staged_wire_answers` (all features and no default features), which
+    compares the responses with the ordinary stages and masks only `Date`;
+    2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
+    covered the missing-context rule, including both forms of a missing deadline context;
+    2026-12-11, reopened because a generated tag now distinguishes an answer
     with `no-transform` from one without it. Keep the startup check:
     `a_tag_cannot_validate_across_a_change_to_the_compression_policy` compares the known
     scope and final-header paths for the same policy and for both changes of policy.
@@ -4235,7 +4275,10 @@ rules something out.
     2026-12-12, two alternating in-process Callgrind and DHAT pairs on `473774a721` against
     `fa2850c08f`: reading the decimal range bounds directly from the header bytes took the same
     matching `416` from 20,325 to 20,080 instructions (20,514 to 20,269 with middleware),
-    at 20 allocations in both. The matching `206` took 300 fewer instructions in both.
+    at 20 allocations in both. The matching `206` took 300 fewer instructions in both;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `859fcbd88c` against
+    `0eabea992c`: reusing the cache-control entry when settling the empty `416` removed
+    another 92 instructions in both configurations with allocations unchanged at 20.
     These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
@@ -4328,7 +4371,7 @@ rules something out.
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
     Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
-    serde_json do for them, some by Corten's own code: serde 1.0.229 and serde_json 1.0.154);
+    serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
@@ -4365,7 +4408,9 @@ rules something out.
     name), at `d4aca597`; 2026-11-18, Rust's static and function address rules, Rust 1.89's
     [`TypeId::of`](https://doc.rust-lang.org/1.89.0/std/any/struct.TypeId.html#method.of), and the
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
-    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`.
+    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
+    2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -8945,6 +8990,23 @@ rules something out.
     marks a page is known to carry: one added later that this code does not know is not
     replayed by mistake, the page is simply not kept.
 
+    An eligible `HEAD` dispatched to the route's `GET` handler can read that same entry
+    ([#1797 A `HEAD` for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797)).
+    The matched route records the selection before middleware; an explicit `HEAD` or a method
+    rewritten to or from `HEAD` after the route was picked does not use the entry. The router
+    drops the content after coding, so the length is that of the negotiated `GET` representation
+    (RFC 9110 section 9.3.2). An otherwise taggable `HEAD` sends a validator even for identity.
+    An older untagged `GET` cannot match it on length alone (RFC 9111 section 4.3.5);
+    tagging an unconditional identity `GET` to achieve that would pay for a validator the
+    client did not ask for. So neither filling nor reading the store changes the request's
+    tag rule, including for a data client. Only when the ordinary stages need a tag does
+    the entry hash the body. It reuses the finished validator for those same bytes and the
+    same ordered `Content-Type` and `corten-*` fields, separately by the no-transform bit.
+    Changes to those fields use the body hash but not the finished validator; another body
+    hashes its own bytes. On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
+    read the method and the layout does not start its reads). The miss never inserts an entry,
+    trains the full store's URL marks, or advances a body route's run of misses.
+
     While the store has room every such answer is kept, the first time it is made. Once it is
     full (the bytes kept within an eighth of the bound, which is the largest answer that is
     kept), keeping an answer may drop another page, and an answer is kept then only when its
@@ -9016,8 +9078,8 @@ rules something out.
     request than one made each time, a CSV in a build without `compress` 8.1% fewer and a
     PNG of 1 MiB 47.7% fewer; one of 1,024 bytes, the least kept, took the same (below).
     Once kept, a body is given to a request that accepts
-    no coding too, which gets no tag and so saves nothing by it where its handler makes
-    nothing: that request pays for asking the store. In a build with `compress` that was 1.3%
+    no coding too. In the measurements below that request got no tag, so it saved nothing
+    by the tag where its handler made nothing and paid for asking the store. In a build with `compress` that was 1.3%
     more cycles for a PNG of 8,000 bytes (1.2% fewer to 4.0% more) and 3.0% more for one of
     1,024 (0.3% fewer to 7.8% more), the means and ranges of five builds of the same code each
     run on two CPUs, the second at the 3% set for it and over it by 0.02 of a point (below). A body's size is known only once it is made, so a route whose bodies are
@@ -9175,13 +9237,11 @@ rules something out.
     (`middleware::Keyed`) and, when it has the mark, whoever put it on, marks the stages' own
     signal before any middleware sees the answer. A render made with `req.rendered` and placed
     in an answer no watch is around (text, `Json<T>`) marks only the signal of the `Req` it is
-    called on, so for a request that does not carry the stages' signal `handle` takes the one it
-    carries, or makes one for a request with none, which each of its `Req`s shares
-    (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
-    and a selected handler known to discard it without extraction. The handler watch and
-    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
-    as it comes back, in a box of its own (the box a layout read's
+    called on, so for a rebuilt request with a different signal `handle` checks that signal. A
+    request with no signal does not get substitute context: `Req` needs the context carried by its
+    stage ([Choice 28](#choice-fixed-stages)). It can still carry privacy marks separately (below),
+    and the handler watch and `Keyed` still mark what comes back. `handle` carries marks back
+    in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -9205,9 +9265,9 @@ rules something out.
     A route's own extractors and handler can do the same to the request they are given. An
     extractor of the app's own receives its parts or the whole of it
     ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
-    stages' out, and a handler that takes the whole request can make a `Req` of it with another; a
-    render through such a `Req` into text or `Json<T>` then marks a signal nobody reads, and so do
-    a caller read and a locale negotiated through it
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another
+    that carries the page context; a render through such a `Req` into text or `Json<T>` then marks
+    a signal the stages do not read directly, as do a caller read and a locale negotiated through it
     ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
     No place in the request's extensions is out of an extractor's reach, so the stages' signal is
     not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
@@ -9215,8 +9275,8 @@ rules something out.
     decides how an answer is cached also notes a mark of the thread's: a form's new submit key
     drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
     text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
-    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller`, `ClientIp`,
-    `ClientZone` or `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller` or
+    `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
     from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
     polls the route and gives the stages' signal what it finds after. A poll runs on one thread
     from start to end, so it does not matter which signal a mark went to, nor which thread a
@@ -9227,8 +9287,8 @@ rules something out.
     Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
     its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
     request's signal marks it wherever it is used. One made in a poll with another signal (by an
-    extractor of the app's own that replaced or took the request's, or by a handler of the whole
-    request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    extractor of the app's own that replaced the request's with one carrying page context, or by
+    a handler of the whole request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
     address, which `Custody` leaves on the thread for the poll (an address, never read through),
     and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
     signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
@@ -9237,30 +9297,29 @@ rules something out.
     returned reaches the answer, as one through the request's own signal does. A signal made in
     a poll (`Signal::default()`: an extractor of the app's own that puts it in the request, a
     handler that gives it to the whole request or its parts) is tied the same way when it is
-    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a request or
-    parts the handler gives it and moves to a task still mark the answer through a `Req` made, or
-    a caller read, there
+    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a caller read
+    from those parts in a task still marks the answer
     ([#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)).
-    Corten's own signals (a write's `finish`, an upgraded connection's work, the one made for a
-    rebuilt request, a task's) are made untied (`Signal::untied`), and the usual request makes
-    none in its polls, so it pays nothing for this; the `Signal` extractor's own, for a request
-    whose signal was taken away, is made with `Default` and tied. A signal made in a poll for work
-    that answers no request is tied as well, and its marks, if that work makes any before the
-    answer is settled, make the answer private: never the other way round. A request a middleware
-    rebuilt carries a signal the stages do not hold (the middleware's, or the one made for it,
-    `signal::Detached`), which the end of the chain already read for a key; it now also gives the
-    stages that signal's caller and locale marks as the route's answer comes back, in the poll in
-    custody (`Signal::carry`; a middleware that gives every request one signal it keeps would
-    carry one request's marks into later answers, which only makes them private), and a caller,
-    address, zone or connection value read with no
-    signal marks the made one if the request has it. So the request as the handler was given it,
-    moved to a task, marks the answer from there however a middleware rebuilt it. What stays
-    unseen has no link to the route, and is described here rather than refused: a bare render (`to_html()`) in a moved task, whose
-    text is placed, as the handler's watch does not see it either (above), since the text is a
-    `String`, which carries no mark, and the task's thread is not the route's poll (a `Rendered`
-    made there and placed, or `req.rendered` through a moved `Req`, carries it); and a `Req` made,
-    or a caller, address, zone or connection value read, in a moved task from a request or parts
-    with no signal, or with one made outside the route's polls (in that task, or before them).
+    A default signal is not stage context for `Req` or `Signal` ([Choice 28](#choice-fixed-stages)).
+    Corten's own signals (a write's `finish`, an upgraded connection's work, a rebuilt request's
+    privacy carrier, a task's) are made untied (`Signal::untied`), and the usual request makes
+    none in its polls, so it pays nothing for this. A signal made in a poll for work that answers
+    no request is tied as well, and its marks, if that work makes any before the answer is
+    settled, make the answer private: never the other way round. When middleware replaces the
+    request's signal, the end of the chain carries its key, caller and locale marks back to the
+    stages in the poll in custody (`Signal::carry`; a middleware that gives every request one
+    signal it keeps would carry one request's marks into later answers, which only makes them
+    private). When middleware rebuilds a request without a signal, a caller or connection value
+    read can instead mark `signal::Detached`, which carries privacy marks but supplies no stage
+    context. As before, no carrier is made for an empty set of extensions, in an app with no
+    layout reads, when the selected handler discards the request without extraction. These marks
+    reach the answer even if a handler moves the request it was given to a task. What stays
+    unseen has no link to the route: a bare render (`to_html()`) in a moved task, whose text is
+    placed, as the handler's watch does not see it either (above), since the text is a `String`,
+    which carries no mark, and the task's thread is not the route's poll (a `Rendered` made there
+    and placed, or `req.rendered` through a moved `Req`, carries it); and a caller or connection
+    read in a moved task from parts with neither a signal nor the separate carrier, or a read
+    through a replacement signal not tied to the request or carried by middleware.
     Seeing those would take a link
     Corten does not have: a second copy of the stages' signal in the request's extensions, under a
     type of Corten's own an app cannot name (one allocation more on every staged request, and
@@ -9288,8 +9347,10 @@ rules something out.
     (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
     `49712a33d` for a caller read through a replaced or removed signal, which went out
     `public, max-age=60` with the CDN headers, and shows a page that reads nothing kept shared
-    there and here; its rows for a key pass at both; it also fails there for a locale negotiated
-    in a task through a signal made in the error page's poll, behind a route and behind a write
+    there and here; its rows for a key passed at both before `Req` required stage context. An
+    error page that removes the context before taking `Req` now uses the unshared fallback.
+    The test also fails there for a locale negotiated in a task through a signal made in the
+    error page's poll, behind a route and behind a write
     refused as cross-site, whose refusal reads the marks itself). Its work is polled in
     custody of the request's signal too, by a future that wraps it in its box
     (`signal::InCustody`, made in `page::error_page_fn` with the request's signal from its
@@ -9344,9 +9405,8 @@ rules something out.
     ends or longer while the app holds a clone of it. The 26 instructions more
     on every staged request than the custody alone are the stages' address left on the thread
     for each poll and compared by each `Req`, and the look for tied signals before the answer is
-    settled. A request a middleware rebuilt without the stages' signal, to a handler that takes
-    a `Req`, ties the signal made for it (`signal::Detached`) the same way; that case was not
-    counted.
+    settled. A request rebuilt without the page context now fails to extract `Req`, rather than
+    tying a synthetic signal. That missing-context path was not counted.
 
     Tying a signal made in a poll and keeping the error page in custody (above, #3106) were
     counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
@@ -9625,6 +9685,19 @@ rules something out.
     while it is made again, one render for requests that miss together, and one copy for each
     locale rather than for each `Accept-Language` sent.
 
+    Counted for [#3200 Answer an implicit HEAD from the kept GET response](https://github.com/corten-run/corten/pull/3200)
+    with the same `router_cost` probe at base `f97c73753` and `e4e33be97`, release, all features,
+    x86-64 Linux, Rust 1.100.1, Callgrind and DHAT 3.24.0. Medians of three alternating pairs,
+    subtracting 200 requests from 1,200: an identity GET hit went from 17,779 to 17,798 instructions
+    and stayed at 22 allocations; identity HEAD went from 24,732 to 20,676 and from 29 allocations
+    to 23. With a gzip offer (page below the coding threshold) GET went from 21,333 to 20,237
+    and HEAD from 24,722 to 20,664. A plain staged GET went from 12,066 to 12,079, still 17
+    allocations. A fresh identity fill went from 29,950 to 30,024, still 37.006 allocations per
+    request, 64 fewer bytes. A data client's kept identity GET went from 18,219 to 18,237, still
+    25 allocations. Neither asks for a tag. The small increases are outside the base windows:
+    dispatch records the HEAD selection and the store checks it; the smaller fresh entry also
+    changed allocator work. These are not cycle or contention readings: HEAD now takes the store's read lock.
+
     Stands on: measured (giving back the catalog page rather than running its handler saved
     14.5% of cycles without compression and 46.3% with compression, the medians within 12
     alternating pairs for each. Both were lower in every pair; the one-sided 95% bounds were
@@ -9731,8 +9804,8 @@ rules something out.
     rule should be the route's to widen; an app's kept pictures or downloads turn its pages
     out of its store, or hold more memory than its handler's own copy of them is worth, so
     files should have a bound or a rule of their own; most requests for an app's kept files
-    name no coding (a CDN or a client that asks for none), which pay for asking the store
-    and gain no tag by it, so the rule should read how a route's files are asked for; most
+    name no coding (a CDN or a client that asks for none), and a kept hit still costs more
+    than the handler's own answer, so the rule should read how a route's files are asked for; most
     of an app's visitors carry a cookie, so its kept files are given to few of them and the
     second copy is held for little; an app's page route answers pictures or small files
     in its page's place (`PageOr`) often enough that keeping them, which the page's rule does
@@ -9779,7 +9852,12 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-11 for the route custody: the counts above, and
+    Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
+    `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
+    `e4e33be97` with the ordinary identity tag rule, with cache tests for dispatch, invalidation,
+    refusal and miss bookkeeping. At that head, `a_kept_validator_follows_the_response_out_of_middleware`
+    compares the kept answer to a fresh render after the same middleware edits;
+    2026-12-11 for the route custody: the counts above, and
     `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
     `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
     by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,
@@ -9787,13 +9865,15 @@ rules something out.
     of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
     spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
     with the signal taken away, and a locale negotiated in a spawned task, which fail at
-    `98713f30c` and pass at `116063087`; 2026-12-11 for a request moved to a task and the error
-    page: the third set of counts above, the same test's rows for a request or parts moved to a
-    spawned or blocking task with a signal made in the poll, and for a rebuilt request's caller
-    and locale read in a task, and
+    `98713f30c` and pass at `116063087`, before `ClientIp` and `ClientZone` required the scope's
+    context; 2026-12-11 for a request moved to a task and the error page: the third set of counts
+    above, the same test's rows for a request or parts moved to a spawned or blocking task with
+    a signal made in the poll, and for a rebuilt request's caller and locale read in a task, and
     `tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer`, which
-    fail at `49712a33d` and pass at `445befaa8`; 2026-12-11 for preparing the error page's head,
-    the two-round comparison above at `64215f507`; 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    fail at `49712a33d` and pass at `445befaa8`. In the current tests, the moved-task rows that
+    tie a replacement signal by hand exercise the tie machinery only, not automatic tying;
+    2026-12-11 for preparing the error page's head, the two-round comparison above at
+    `64215f507`; 2026-12-02 for the earlier rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
@@ -12349,12 +12429,14 @@ rules something out.
     HTTP/1.0 connection, and commits HTTP/1.1 switches and explicitly enabled `CONNECT` tunnels.**
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
     dev-dependencies for the differential gate. Comparisons below are historical measurements
-    or tests of the reference, not runtime choices. The alternate writer for a planned JSON
-    read emits the fixed fields with the ordinary connection's length, date and close rules.
+    or tests of the reference, not runtime choices. The alternate writer for planned JSON and
+    text reads emits the fixed fields with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
     `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
     against hyper's ordinary service and counts both native writes. Separate wire tests compare
     refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
+    The same wire comparison holds fixed text answers against a pass-through layer for
+    GET, both kinds of HEAD, failures, and the scope's header settings.
 
     The connection clears the response header map and reuses it to decode the next request.
     For a direct unstaged text or bytes answer, keep the small map when the decoded request's
@@ -13063,7 +13145,11 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-11, `df3bd18456` reproduced the different answers to whole and
+    Last checked: 2026-12-12, `8b83b996a` (fixed text): the native loopback comparison
+    `planned_text_matches_staged_wire_answers` passed with all features and without default
+    features. It compares GET, implicit and explicit HEAD, fallbacks and failures against the
+    ordinary stages, including field order and masking only `Date`;
+    2026-12-11, `df3bd18456` reproduced the different answers to whole and
     split malformed heads, body read-ahead and HTTP/2 preface cuts; 2026-12-11, `bb69f31287`
     passed those controls, and the individual differential changes are accounted for above;
     2026-12-12, `489f965307`, after the preface repairs `ed42e1bcd9` and `86cb64f7ae` and a merge of
@@ -13741,10 +13827,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
-    the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
-    designs how a route might name the stages it goes without; none of it is built, and this
-    limit holds until a pull request lands a step of it. An unstaged route has
+    takes every stage or, with `unstaged`, none. Planning a buffered JSON or fixed text read
+    changes where the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
+    designs how a route might name the stages it goes without. Missing context now fails
+    ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
+    An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
@@ -13775,9 +13862,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    Each CONNECT callback has its own `Signal` state and observes process drain directly.
-    It subscribes only when the callback waits for shutdown, not simply because a tunnel
-    starts. A retained copy still sees drain after the callback returns; receiving it late
+    Each protocol switch or CONNECT callback has its own `Signal` state and observes process drain directly.
+    It subscribes only when code waits for shutdown, not simply because a connection switches.
+    A retained copy still sees drain after the callback returns; receiving it late
     does not hide a drain that has already begun.
 
     Only an admitted authority-form HTTP/1.1 `App::connect` request can

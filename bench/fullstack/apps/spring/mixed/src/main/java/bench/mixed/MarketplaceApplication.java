@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.WebFilter;
@@ -18,6 +19,7 @@ public class MarketplaceApplication {
     }
 
     @Bean
+    @Profile("matched")
     WebFilter productionHeaders(@Value("${HOSTS:localhost,127.0.0.1}") String hosts) {
         var allowed = Arrays.stream(hosts.split(",")).map(String::strip)
                 .map(host -> host.toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());

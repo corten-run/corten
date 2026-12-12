@@ -242,6 +242,9 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The hosted Rust checks also build the public API docs with warnings denied. Run the same check
+on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
+
 ```powershell
 $checkout = Split-Path -Leaf $PWD
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
@@ -877,6 +880,8 @@ establish a general ranking.
       [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
       lands, measured cycles decide this inconclusive instruction row as before. This is not a
       waiver for a decided counted miss.
+      Requested allocator bytes and native syscall counts by name are separate, report-only
+      readings after the verdict. Neither adds a budget or changes a retry.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:

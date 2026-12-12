@@ -16,6 +16,8 @@ readme = "../../README.md"
 [[bin]]
 name = "corten"
 path = "src/main.rs"
+# The CLI is documented in the README; this target collides with the corten library's docs.
+doc = false
 
 # `cargo binstall corten-cli` downloads the binary the release workflow attaches to the GitHub
 # release (.github/workflows/release.yml names the archives) instead of compiling it.

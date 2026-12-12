@@ -476,6 +476,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
+    "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "text-planned-cookie": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Cookie: probe=1\r\n\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(

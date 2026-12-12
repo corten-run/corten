@@ -16,8 +16,9 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
 
-Nothing here is part of the workspace or of `corten`. The scripts are Node, standard library
-only, and a POSIX shell.
+Nothing here is part of the workspace or of `corten`. The scripts use Node's standard library
+and a POSIX shell. The report-only native syscall diagnostic runs only on Linux and also
+requires Python 3 and strace.
 
 ## Which tool for which number
 
@@ -62,7 +63,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
-| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
+| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
+| `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
+| `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which makes the route take the ordinary stages | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -131,8 +134,8 @@ for review; it does not measure native submission or browser work.
 **Choosing the connection.** When either build is native-only, ordinary comparisons run
 both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
 answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
-reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
-requests natively. A probe without native support cannot be paired this way. For a manual
+reading, and the verdict reports the slot and distinct-configuration totals. The other
+unsuffixed cases run their unchanged requests natively. A probe without native support cannot be paired this way. For a manual
 native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
 `--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
 files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`
@@ -243,9 +246,13 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The staged handler, which also answers
-`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
+answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
+compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
+adds a header the plan declines, counting the ordinary stages on the same route. Each adds an
+answer capture, three instruction windows and one allocation window per build, without changing
+`get` or its controls. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
@@ -817,10 +824,39 @@ deadline does not use `timeout`. That is at most 60 seconds of window deadlines 
 in a separate four-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 
-The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
-not all native kernel entries in each counted window. Do not turn an absent trace into
-zero calls. A by-name syscall count, the multi-worker lock comparison, and any new
-decision rule remain separate work.
+**Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`
+on Linux with Python 3, strace and the normal probe libraries. A separate job after the verdict takes
+one native trace per distinct build for kept depth-one `get`, `post` and `get-10-own`
+(HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
+connection without tracing the whole case matrix. It neither changes nor reads the gated
+counts or their retries. Identical binaries with matching capabilities give one observation;
+when both binaries are observed the masked answers for the case must match.
+
+The driver checks each reply on one socket. The two cuts are completed writes to the
+accepted descriptor at exactly the cumulative response bytes the client read after 240
+and 1,240 replies. For each syscall name the report subtracts the first cumulative count
+from the second and shows both the integer difference and that difference divided by 1,000.
+These are **returns** in that window, including failed calls; a call blocked across a cut
+belongs to the window in which it returns. The trace follows the native probe and its threads
+and descendants, including the clock thread, not the Node client or the tracer. It includes
+work those threads did while serving, not kernel-internal operations or vDSO calls. It
+does not measure elapsed time or untraced scheduling. The existing Valgrind guest socket
+witnesses answer a different question and cannot supply this count.
+
+Only the accepting thread supplies the byte cuts and socket close. A child forked by
+that thread before accept has a separate descriptor table: its calls count but its
+writes and closes cannot mark the socket. An ambiguous same-descriptor write or close
+refuses the trace. Every thread or process observed besides the probe itself must have
+its ID returned by a successful fork, vfork, clone or clone3. The probe and every returned
+child ID need a clean exit, even if the child ran before the parent resumed.
+
+The report requires one accepted socket, both exact byte cuts and a complete trace.
+A Linux child subreaper waits for both probe and tracer to exit successfully. On timeout
+it kills their process group and reaps the children before the next case starts.
+A zero is an observed difference, never a substitute for a missing name or trace.
+Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
+window give no figure. The gated verdict does not wait for this table or use it to decide.
+The multi-worker lock comparison and any new decision rule remain separate work.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so
@@ -1397,7 +1433,8 @@ and not of the other page size or of four bytes a connection over as few as 4,09
 
 `node --test bench/request-cost/*.test.mjs`, which `npm run check` runs file by file. No test
 runs the probe, valgrind or cargo: [`stand-in.mjs`](stand-in.mjs) and scripts on `PATH` stand in
-for them.
+for them. On Linux with strace and Python 3, a stand-in probe under a real tracer also
+checks that cancellation works while the tracer is stopped.
 
 | File | What it holds |
 | --- | --- |

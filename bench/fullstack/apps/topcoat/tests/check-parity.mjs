@@ -26,6 +26,10 @@ const upstream = createServer((req, res) => {
   const row = counts.get(id) ?? { requests: 0, cancelled: 0 };
   counts.set(id, row);
   row.requests++;
+  if (id === "delayed_default") {
+    setTimeout(() => res.writeHead(404).end(), 11_000);
+    return;
+  }
   if (id.startsWith("held_")) {
     res.on("close", () => { if (!res.writableFinished) row.cancelled++; });
     return; // Never answer or close this request from the upstream side.
@@ -285,6 +289,11 @@ try {
     const page = await get(pagePath);
     assert.equal(page.headers.get(csp), null, "the default profile still does not add a CSP");
     await page.body.cancel();
+  }, "");
+  await withApp("api", apiPort, async (get) => {
+    assert.equal((await get("/api/marketplace/delayed_default")).status, 404,
+      "ordinary defaults must return the upstream result beyond the Mixed ten-second deadline");
+    assert.equal(counts.get("delayed_default").requests, 1);
   }, "");
 } finally {
   try { await browser?.close(); }

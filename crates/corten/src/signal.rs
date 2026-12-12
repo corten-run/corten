@@ -26,7 +26,6 @@
 //! ```
 
 use std::{
-    convert::Infallible,
     pin::{pin, Pin},
     sync::{
         atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering},
@@ -101,16 +100,15 @@ pub enum Abort {
 
 /// Aborts once, when the request's work should stop, and says why ([`Abort`]). Cloning is cheap
 /// (one shared allocation per request). Take it as an extractor, `signal: Signal`, or from
-/// [`crate::Req::signal`]. Outside an [`crate::App`] (a bare router in a test) it never aborts.
+/// [`crate::Req::signal`]. The extractor rejects with a 500 without a request signal carrying
+/// the deadline stage's context; a task signal or `Signal::default()` is not a substitute.
 #[derive(Clone)]
 pub struct Signal(Arc<Inner>);
 
 impl Default for Signal {
     /// A signal of its own, which never aborts. Made where a staged route's extractors and handler
-    /// run (an extractor of the app's own that puts it in the request, a handler that gives it to
-    /// the whole request), it is tied to the request's signal like a `Req` made there with another
-    /// ([`taken`]): a request or parts the handler gives it and moves to a task of its own still mark
-    /// the answer through a `Req` or a caller read made there (#3106).
+    /// run, it is tied to the request's signal: a request or parts the handler gives it
+    /// and moves to a task still mark the answer through a caller read made there (#3106).
     #[inline]
     fn default() -> Self {
         let signal = Signal::untied();
@@ -119,12 +117,8 @@ impl Default for Signal {
     }
 }
 
-/// The signal of a request a middleware passed on to the route without one (rebuilt without the
-/// first one's extensions), made where the app's middleware ends (`middleware::handle`) and put
-/// beside the request's extensions rather than as its `Signal`, which is still missing for what
-/// reads that. Each [`crate::Req`] of the request takes it in place of a signal of its own, so a
-/// render one makes ([`crate::Req::rendered`]) marks the signal the end of the chain reads as
-/// the answer comes back.
+/// Carries privacy marks from a rebuilt request with no `Signal` back to the middleware chain.
+/// It is not stage context and cannot satisfy an extractor that needs the request's signal.
 #[derive(Clone)]
 pub(crate) struct Detached(pub(crate) Signal);
 
@@ -133,20 +127,24 @@ const CHOSEN: u16 = 0x8000;
 /// [`Inner::locale`]: the index plus one.
 const LOCALE_INDEX: u16 = 0x7fff;
 
-/// A CONNECT signal has private state, but only process drain can abort it.
+/// A handed-off connection has private signal state, but only process drain can abort it.
 const PROCESS_DRAIN: u8 = 5;
 
-static TUNNEL_REASON: AtomicU8 = AtomicU8::new(0);
-static TUNNEL_WAKE: Notify = Notify::const_new();
+static DRAIN_REASON: AtomicU8 = AtomicU8::new(0);
+static DRAIN_WAKE: Notify = Notify::const_new();
 
-pub(crate) fn drain_tunnels() {
-    TUNNEL_REASON.store(Abort::Shutdown as u8 + 1, Ordering::Release);
-    TUNNEL_WAKE.notify_waiters();
+pub(crate) fn drain() {
+    DRAIN_REASON.store(Abort::Shutdown as u8 + 1, Ordering::Release);
+    DRAIN_WAKE.notify_waiters();
+}
+
+pub(crate) fn draining() -> impl std::future::Future<Output = Abort> {
+    Signal::wait(&DRAIN_REASON, &DRAIN_WAKE)
 }
 
 #[derive(Default)]
 struct Inner {
-    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] selects the tunnel notifier.
+    /// 0 while running, else an [`Abort`] + 1; [`PROCESS_DRAIN`] selects the process notifier.
     reason: AtomicU8,
     notify: Notify,
     /// Something read who is asking ([`crate::Caller`]), so the answer is theirs alone.
@@ -272,12 +270,10 @@ pub(crate) fn saw_key() {
     saw(SAW_KEY);
 }
 
-/// Something read who is asking with no signal to mark ([`crate::Caller`], [`crate::ClientIp`],
-/// [`crate::ClientZone`], [`crate::ConnectionInfo`] after an extractor of the app's own took the
-/// request's away): noted on this thread ([`SEEN`]), so the answer is still private. A request a
-/// middleware rebuilt without one still carries the signal made for its `Req`s ([`Detached`]),
-/// which the end of the chain reads as the answer comes back, so that one is marked too, and the
-/// read reaches the answer from a task the handler moved the request to (#3106).
+/// A [`crate::Caller`] or [`crate::ConnectionInfo`] read with no signal to mark: noted on this
+/// thread ([`SEEN`]), so the answer is still private. If middleware rebuilt the request without
+/// a signal, mark its separate carrier ([`Detached`]) instead, so the read reaches the answer
+/// even from a task the handler moved the request to (#3106).
 #[cold]
 #[inline(never)]
 pub(crate) fn saw_personal(extensions: &http::Extensions) {
@@ -288,8 +284,8 @@ pub(crate) fn saw_personal(extensions: &http::Extensions) {
 }
 
 /// A `Req` was made of a request whose signal is `signal`. In a poll in custody ([`Custody`]), one
-/// that is not the stages' (an extractor of the app's own replaced or took it, or the handler made
-/// the `Req` itself of the whole request with another) is tied to theirs as the poll ends, so what
+/// carrying the scope's context but not the stages' own (an extractor of the app's own replaced
+/// it, or the handler made the `Req` from the whole request with another) is tied to theirs as the poll ends, so what
 /// marks it later, where the handler moved the `Req` (a task it spawned and awaited, a blocking
 /// task), reaches them before they settle the answer ([`Signal::gather`]).
 #[inline]
@@ -437,10 +433,13 @@ impl Signal {
         Signal(Arc::default())
     }
 
-    /// A signal with a body limit and nothing else, for a test of a reader.
+    /// A staged context with the given limit for a reader tested outside `App`.
     #[cfg(test)]
     pub(crate) fn with_body_limit(limit: usize) -> Signal {
-        Signal(Arc::new(Inner { body_limit: limit ^ crate::extract::BODY_LIMIT, ..Inner::default() }))
+        use crate::page::{default_error_page, error_page_fn, Shared};
+        static SHARED: std::sync::LazyLock<Arc<Shared>> =
+            std::sync::LazyLock::new(|| Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new())));
+        Signal::for_app(SHARED.clone(), limit)
     }
 
     /// A request's signal in an app that learns its visitors' zones, with the one the browser
@@ -497,8 +496,14 @@ impl Signal {
         (signal.clone(), Shutdown(signal))
     }
 
-    pub(crate) fn tunnel() -> Self {
+    pub(crate) fn handoff() -> Self {
         Self(Arc::new(Inner { reason: AtomicU8::new(PROCESS_DRAIN), ..Inner::default() }))
+    }
+
+    /// The deadline stage's signal, not a task's or a caller-supplied default.
+    #[inline]
+    pub(crate) fn staged(extensions: &http::Extensions) -> Option<&Self> {
+        extensions.get::<Self>().filter(|signal| signal.shared().is_some())
     }
 
     /// The app's shared state, for a request an app serves.
@@ -593,7 +598,7 @@ impl Signal {
     fn abort_code(&self) -> u8 {
         let code = self.0.reason.load(Ordering::Acquire);
         if code == PROCESS_DRAIN {
-            TUNNEL_REASON.load(Ordering::Acquire)
+            DRAIN_REASON.load(Ordering::Acquire)
         } else {
             code
         }
@@ -612,10 +617,14 @@ impl Signal {
     /// Resolves when the signal aborts (at once if it has), with the reason.
     pub async fn aborted(&self) -> Abort {
         let (reason, wake) = if self.0.reason.load(Ordering::Relaxed) == PROCESS_DRAIN {
-            (&TUNNEL_REASON, &TUNNEL_WAKE)
+            (&DRAIN_REASON, &DRAIN_WAKE)
         } else {
             (&self.0.reason, &self.0.notify)
         };
+        Self::wait(reason, wake).await
+    }
+
+    async fn wait(reason: &AtomicU8, wake: &Notify) -> Abort {
         let mut notified = pin!(wake.notified());
         // Registered before the check, so an abort between the two still wakes this future.
         notified.as_mut().enable();
@@ -1045,10 +1054,14 @@ impl std::fmt::Debug for Signal {
 
 impl<S: Send + Sync> FromRequestParts<S> for Signal {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<Signal>().cloned().unwrap_or_default())
+        Signal::staged(&parts.extensions).cloned().ok_or_else(|| {
+            crate::response::IntoResponse::into_response(crate::Error::corten(
+                "corten::Signal: missing the deadline stage's signal",
+            ))
+        })
     }
 }
 

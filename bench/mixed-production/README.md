@@ -183,7 +183,7 @@ Install the root tooling dependencies first (`npm ci`). Docker runs the browser 
 Playwright image from the root manifest. Tool images are resolved/pulled and their IDs saved.
 
 ```sh
-# Automatically build each selected native application using its existing Dockerfile.
+# Automatically build and check each selected native application without timing.
 node bench/mixed-production/run.mjs w1 --build
 
 # Reuse the existing cb-marketplace-<app> images, saving their resolved IDs/build labels.
@@ -210,8 +210,11 @@ tests deliberately construct invalid oracle inputs; those are not app captures e
 
 `--build` uses unique run-owned image tags, the current checkout and each app's existing build
 context. Corten uses `bench/marketplace/corten/Dockerfile`; the others use
-`bench/fullstack/apps/<app>/Dockerfile`. These benchmark apps are outside the Rust workspace
-and keep their existing specialized image builds. Build output, commit and dirty state are
+`bench/fullstack/apps/<app>/Dockerfile`, except that Mixed's Spring WebFlux deployment uses
+its existing `Dockerfile.mixed`. Fresh `defaults` builds select WebFlux for Spring and Granian
+ASGI for Django. They do not select the `matched` profile. Image reuse and explicit
+`--build-ref` retain their existing deployment selection. These benchmark apps are outside
+the Rust workspace and keep their existing specialized image builds. Build output, commit and dirty state are
 saved. Build failures do not drop candidates. The runner removes its built image tags after
 capture and never replaces the shared marketplace tags. Default/reused images may be stale:
 their labels and IDs are evidence of what actually ran, not proof they match the checkout.
@@ -317,6 +320,16 @@ include native redirect work, not preparation/readback. Cancellation explicitly 
 HTTP request only after the upstream has observed the app's fetch. The injector never destroys
 held work to manufacture a cancellation counter. A client abort with a still-running upstream
 fails parity, even if cleanup later removes the app container.
+
+The default Spring Mixed deployment ties its WebClient body read to the WebFlux
+request subscription and maps its ten-second upstream deadline to HTTP 504.
+Django's async Mixed view awaits HTTPX inside Django's ASGI request task, so a
+disconnect cancels the read, and its whole-read deadline still returns HTTP 504
+for a page. Topcoat's ten-second request layer drops the handler and its upstream
+read and answers HTTP 503 in both Mixed profiles. The Mixed runner sets
+`MIXED_PRODUCTION=1` for Topcoat; ordinary defaults keep no request layer. The default profile does not gain
+Topcoat's matched-only headers. These changes do not replace the separate Spring
+MVC or Django WSGI deployments used by other workloads.
 
 ## Evidence And Gates
 

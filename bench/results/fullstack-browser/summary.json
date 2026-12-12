@@ -2,10 +2,10 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "fullstack-browser",
-    "commit": "ac299f4fc886d8e12647da8fa54fef367fa46f9d",
+    "commit": "d3053ab76bf9c493b4275f8283052487fa230dbf",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-11T13:28:06Z",
+    "startedAt": "2026-12-12T04:59:42Z",
     "exitCode": 1
   },
   "data": {
@@ -55,15 +55,20 @@
       },
       {
         "app": "rails",
-        "captured": 23,
+        "captured": 22,
         "unsupported": 0,
-        "failed": 1,
+        "failed": 2,
         "other": 0,
         "total": 24,
         "passed": false,
         "findings": [
           {
-            "key": "fixture-en-US-mobile-js",
+            "key": "fixture-fr-FR-mobile-js",
+            "outcome": "failed",
+            "finding": "Failed or unfinished requests at initial navigation."
+          },
+          {
+            "key": "api-de-DE-mobile-js",
             "outcome": "failed",
             "finding": "Failed or unfinished requests at initial navigation."
           }

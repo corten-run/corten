@@ -147,9 +147,9 @@ pub trait IntoResponse {
         self.into_response()
     }
 
-    /// Only the native buffered JSON method binds fixed fields to its answer.
+    /// Only a planned native read binds fixed fields to its answer.
     #[doc(hidden)]
-    fn __json_read(self, _: crate::app::JsonOutput) -> Response
+    fn __planned_read(self, _: crate::app::ReadOutput) -> Response
     where
         Self: Sized,
     {
@@ -318,8 +318,14 @@ pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 const OCTETS: &str = "application/octet-stream";
 
 macro_rules! bodies {
-    ($content_type:expr => $($ty:ty),*) => {$(
+    ($content_type:expr => $($ty:ty $(=> $planned:ident)?),*) => {$(
         impl IntoResponse for $ty {
+            $(
+                #[inline]
+                fn __planned_read(self, $planned: crate::app::ReadOutput) -> Response {
+                    $planned.finish(self)
+                }
+            )?
             #[inline]
             fn uses_compact_headers() -> bool {
                 true
@@ -349,7 +355,7 @@ macro_rules! bodies {
         }
     )*};
 }
-bodies!(TEXT => &'static str, String, Box<str>, Cow<'static, str>);
+bodies!(TEXT => &'static str => planned, String => planned, Box<str>, Cow<'static, str>);
 bodies!(OCTETS => Bytes, Vec<u8>, &'static [u8], Box<[u8]>, Cow<'static, [u8]>);
 
 impl IntoResponse for BytesMut {
