@@ -555,13 +555,20 @@ impl sealed::Sealed for f64 {
         // Common hundredths (including whole and quarter steps) need no decimal formatter
         // for the proof. The reconstructed coefficients fit with the same spare digits.
         let cents = |n: f64| ((n.abs() * 100.0 + 0.5) as i64) as f64 / 100.0 == n.abs();
-        if (min > -1e11 && self < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(self))
-            || native_f64_grid(min, self, step)
-        {
+        if min > -1e11 && self < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(self) {
             self.write_bounds(min, step, out);
         } else {
-            write_fine_widget_bounds(min, self, step, out);
+            write_f64_widget_bounds(min, self, step, out);
         }
+    }
+}
+
+#[cold]
+fn write_f64_widget_bounds(min: f64, max: f64, step: f64, out: &mut String) {
+    if !min.is_finite() || !max.is_finite() || !step.is_finite() || min > max || step <= 0.0 || native_f64_grid(min, max, step) {
+        max.write_bounds(min, step, out);
+    } else {
+        write_fine_widget_bounds(min, max, step, out);
     }
 }
 
@@ -573,10 +580,7 @@ fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
         return false;
     };
     let e = min.exponent.min(step.exponent).min(0);
-    if e < -(NATIVE_DECIMAL_PLACES as i32)
-        || max.exponent < -(NATIVE_DECIMAL_PLACES as i32)
-        || max.digits.unsigned_abs() >= 1_000_000_000_000_000_000
-    {
+    if e < -(NATIVE_DECIMAL_PLACES as i32) || max.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
         return false;
     }
     let (Some(lo), Some(hi), Some(gap)) = (min.at(e), max.floor_at(e), step.at(e)) else { return false };
@@ -1283,6 +1287,17 @@ mod tests {
         assert!(!native_f64_grid(0.0, 0.01, 2.9e-17)); // Scale fits, coefficient doesn't.
         assert!(!native_f64_grid(0.0, 1e-9, 2.9e-18)); // Coefficient fits, scale doesn't.
         assert!(!native_f64_grid(-0.001, 0.01, 2.9e-17));
+    }
+
+    #[test]
+    fn a_malformed_widget_grid_keeps_the_original_advisory_hints() {
+        for bounds in [Bounds::new(0.0, f64::INFINITY), Bounds::new(1.0, 0.0), Bounds::new(0.0, 1.0).step(0.0)] {
+            let mut ordinary = String::new();
+            let mut widget = String::new();
+            bounds.render_attrs(&mut ordinary);
+            bounds.number_field_hints().render_attrs(&mut widget);
+            assert_eq!(widget, ordinary);
+        }
     }
 
     #[test]
