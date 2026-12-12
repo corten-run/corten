@@ -1,6 +1,6 @@
 //! The second half of a view's shape. All the values in this module are type witnesses;
 //! none carries an argument, borrows a captured variable or inspects a rendered string.
-use super::{Document, Part, Render, __private::PatchShape};
+use super::{Part, Render, __private::PatchShape};
 use std::marker::PhantomData;
 
 pub type Fact<T> = PhantomData<fn() -> T>;
@@ -75,6 +75,10 @@ impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: Roots> Known for supe
     type Proof = S;
 }
 
+impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: Roots> Known for super::DocHtml<F> {
+    type Proof = S;
+}
+
 impl<T: Known + ?Sized> Known for &T { type Proof = T::Proof; }
 impl<T: Known> Known for Option<T> { type Proof = T::Proof; }
 impl<T: Known> Known for Vec<T> { type Proof = T::Proof; }
@@ -136,14 +140,13 @@ impl<C: Component> Roots for PartOf<C> {
     const OWNER: Option<&'static str> = C::DEMAND;
 }
 
-pub const fn part_of<'a, T: 'a, V: Render>(_: fn(&'a T) -> V) -> Option<&'static str> {
-    const fn part<R: Roots>(_: fn() -> R) -> Option<&'static str> {
-        R::OWNER
-    }
-    part(V::__roots)
+pub const fn part_of<'a, C: 'a, R: Roots>(_: Writer<'a, C, R>) -> Option<&'static str> {
+    R::OWNER
 }
 
-const fn required<C: Component, R: Roots>(_: fn() -> R) -> bool {
+type Writer<'a, C, R> = fn(&'a C, &mut String, Option<&'static str>, Part) -> R;
+
+const fn required<C: Component, R: Roots>() -> bool {
     let mut needed = C::FIXED || R::LOCAL;
     if let Some(owner) = R::OWNER {
         if C::SCRIPT && same(owner, C::NAME) {
@@ -159,22 +162,14 @@ const fn required<C: Component, R: Roots>(_: fn() -> R) -> bool {
 // Decide before constructing the view: a child may capture the current scope, and the
 // opening tag is written before any handler is evaluated.
 #[inline]
-pub fn draw<C: Component, V: Render>(
-    make: impl FnOnce() -> V, out: &mut String, write: impl FnOnce(V, &mut String, Option<&'static str>),
+pub fn draw<'a, C: Component, R: Roots>(
+    component: &'a C, out: &mut String, part: Part, write: Writer<'a, C, R>,
 ) {
-    if const { required::<C, _>(V::__roots) } {
-        crate::script::__private::scoped_into(C::NAME, out, |out| write(make(), out, Some(C::NAME)));
+    if const { required::<C, R>() } {
+        crate::script::__private::scoped_into(C::NAME, out, |out| {
+            write(component, out, Some(C::NAME), part);
+        });
     } else {
-        write(make(), out, None);
+        write(component, out, None, part);
     }
-}
-
-#[inline]
-pub fn markup<V: Render>(view: V, out: &mut String, root: Option<&'static str>) {
-    view.__render_into(out, root);
-}
-
-#[inline]
-pub fn document<V: Document>(view: V, out: &mut String, root: Option<&'static str>, part: Part) {
-    view.__render_part_into(out, part, root);
 }

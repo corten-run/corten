@@ -514,18 +514,29 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         out.extend(items);
         return Ok(out);
     }
-    // Keep the body in one place. Its opaque result preserves the shape through
-    // helpers without exposing the closure type or evaluating the body twice.
-    let kind = if returns_doc { "Document" } else if returns_patch { "Patch" } else { "Render" };
+    // Render in the same block as local bindings that the view may borrow. Only a
+    // proof, not the view or any of its arguments, crosses the function boundary.
+    let mut setup: Vec<_> = body.stream().into_iter().collect();
+    let at = setup.iter().rposition(|t| is_punct(Some(t), ';')).map_or(0, |i| i + 1);
+    let tail = stream(setup.split_off(at));
+    scope.extend(setup);
+    let write = if returns_doc {
+        q("::corten::view::Document::__render_part_into(&__view, __out, __part, __root);", &[])
+    } else {
+        q("::corten::view::Render::__render_into(&__view, __out, __root);", &[])
+    };
     let flag = |yes| q(if yes { "true" } else { "false" }, &[]);
     out.extend(q(
         &format!("#[automatically_derived] impl __A0 __A1 __A2 __A3 {{
             #[inline]
-            fn __corten_view(&self) -> impl ::corten::view::{kind} + '_ {{
+            fn __corten_view(&self, __out: &mut ::std::string::String, __root: ::core::option::Option<&'static str>, __part: ::corten::view::Part) -> impl ::corten::view::__private::Roots + '_ {{
                 #[allow(unused_imports)]
-                use ::corten::view::__private::{{ParamCopy as _, ParamRef as _}};
+                use ::corten::view::__private::{{ParamCopy as _, ParamRef as _, ChildDemand as _}};
                 __A4
-                {{ __A5 __A6 }}
+                __A5
+                let __view = {{ __A6 }};
+                __A12
+                ::corten::view::__private::ty(&__view).__demand()
             }}
         }}
         #[automatically_derived] impl __A0 ::corten::view::__private::Component for __A1 __A2 __A3 {{
@@ -536,8 +547,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             __A11
         }}"),
         &[impl_generics.clone(), TokenTree::Ident(name.clone()).into(), type_generics.clone(), stream(where_clause.clone()),
-          lets, scope, TokenTree::Group(body).into(), literal(&scope_name), flag(scoped), flag(script.is_some()), flag(js_owner.is_some()),
-          if js_owner.is_some() { q("const DEMAND: ::core::option::Option<&'static str> = ::corten::view::__private::part_of(Self::__corten_view);", &[]) } else { TokenStream::new() }],
+          lets, scope, tail, literal(&scope_name), flag(scoped), flag(script.is_some()), flag(js_owner.is_some()),
+          if js_owner.is_some() { q("const DEMAND: ::core::option::Option<&'static str> = ::corten::view::__private::part_of(Self::__corten_view);", &[]) } else { TokenStream::new() }, write],
     ));
     if js_owner.is_none() {
         out.extend(q(
@@ -564,8 +575,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         let render_part = q(
             "fn render_part(&self, __corten_component_out: &mut ::std::string::String, __corten_part: ::corten::view::Part) {
                 const { ::corten::view::__private::independent::<Self>() }
-                ::corten::view::__private::draw::<Self, _>(|| self.__corten_view(), __corten_component_out,
-                    |view, out, root| ::corten::view::__private::document(view, out, root, __corten_part));
+                ::corten::view::__private::draw(self, __corten_component_out, __corten_part, Self::__corten_view);
                 __A0
             }",
             std::slice::from_ref(&used),
@@ -596,8 +606,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             self.__render_into(__corten_component_out, ::core::option::Option::None);
         }
         fn __render_into(&self, __corten_component_out: &mut ::std::string::String, _: ::core::option::Option<&'static str>) {
-            ::corten::view::__private::draw::<Self, _>(|| self.__corten_view(), __corten_component_out,
-                ::corten::view::__private::markup);
+            ::corten::view::__private::draw(self, __corten_component_out, ::corten::view::Part::Full, Self::__corten_view);
             __A0
         }",
         &[used, requirements],
