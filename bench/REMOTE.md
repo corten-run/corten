@@ -6,6 +6,7 @@ From a checkout with Node, Git, tar, doctl, SSH and SCP:
 git fetch origin
 node bench/remote.mjs --group json-api --dry-run
 node bench/remote.mjs --group fullstack-browser --ssh-key 123 -- --apps nextjs
+node bench/remote.mjs --collect <output-dir>
 node bench/remote.mjs --cleanup --age-hours 24 --dry-run
 ```
 
@@ -58,16 +59,30 @@ stop responding. This applies to connections accepted after the reload, not
 to those already open during startup. A disconnection during polling does not
 stop the job. The host packs its results into one archive, which is copied
 back and unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
-A failed copy is retried once before cleanup.
+A failed copy is retried once.
+
+If the launcher dies after dispatching the job, pass its directory under
+`bench/results-remote/` to `--collect` once the old launcher is no longer running.
+Keep the directory's `remote.json` and `.upload/`: the receipt saves the exact
+droplet ID and doctl context at creation and records the public IP once known.
+Collection checks the saved ID, name and IP against the provider and reuses the
+saved SSH host key. It never starts a job. It polls up to the original deadline
+and checks once even if that deadline has already passed, so a finished host
+can still be collected. After copying the log and results and saving the
+receipt, it deletes the exact droplet and confirms its absence. If it cannot
+read a terminal status or copy the files, it leaves the host for another try
+or manual recovery.
+
 `remote.json` records the runner's exit code; Client Heavy's runner exits 2
 even on a pass, so read each group's own verifier for the verdict. A failure may leave only partial results or a
-log; an unobserved exit has a null exit code. Ctrl-C requests cleanup, not
+log; an unobserved exit has a null exit code. On the launcher, Ctrl-C requests cleanup, not
 collection. If create is not acknowledged, the launcher checks the exact name
 for three minutes and deletes every match it finds. Cleanup retries DELETE by
 exact ID until GET returns an exact-ID 404 or the deadline passes. If the list
 stays unavailable or deletion cannot be verified, use the printed command with
-the same doctl context to check by hand. A killed launcher or an unreachable
-provider can still leave a droplet behind: preview
+the same doctl context to check by hand. If the launcher died before it saved
+the ID or started the job, collection may not be possible. For unattended
+droplets that cannot be collected, preview
 `--cleanup --age-hours 24 --dry-run` to see the commands (it makes no API calls).
 Without dry-run, cleanup deletes all matching tagged droplets older than the
 cutoff, even if they are still running. Use a cutoff older than any active job.
