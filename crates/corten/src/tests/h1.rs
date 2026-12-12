@@ -4316,12 +4316,12 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     own.stop().await;
 }
 
-/// A client whose heads are a few KiB, longer than a connection's first read and shorter than
-/// hyper's, sends them one at a time: after the first, each is read and parsed once, in a read
+/// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
+/// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
 /// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
 /// reads, two moves and three parses from its first byte.)
 #[tokio::test]
-async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
+async fn repeated_cookie_heads_are_parsed_once_after_the_first_read_grows() {
     use crate::h1::{FIRST, HELD, KEPT_READ, MOVED, PARSED};
     let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
     let mut client = TcpStream::connect(own.addr).await.unwrap();
@@ -4342,11 +4342,52 @@ async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
     own.stop().await;
 }
 
-/// The room a long head's next read is offered lasts while the heads stay long: through a
-/// pipeline of them and a body that grew the buffer. Its allocation is given up whenever the
-/// connection waits, as a grown one is, so a waiting connection holds none; and after a head that
-/// fits a first read, the next read is a first read again, as for a connection that never sent a
-/// long head.
+/// A head can exceed the first read without growing past what an empty wait keeps. The next
+/// head starts in the space left by the first, even when that means another read and move.
+#[tokio::test]
+async fn intermediate_heads_reuse_space_left_in_the_first_read_buffer() {
+    use crate::h1::{Inbox, FIRST, MOVED};
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 3_000];
+    for (room, reads) in [(0, [FIRST, 440]), (5_888 - head.len(), [2_888, 112])] {
+        assert_eq!(inbox.room(), room);
+        let mut sent = &head[..];
+        MOVED.set((0, 0));
+        for expected in reads {
+            let read = std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+            assert_eq!(read, expected);
+        }
+        assert_eq!(MOVED.get(), (1, reads[0]));
+        assert_eq!(&inbox.take_head(head.len())[..], &head);
+        inbox.settle();
+    }
+}
+
+#[tokio::test]
+async fn one_byte_after_a_long_head_keeps_the_larger_first_read_while_waiting() {
+    use crate::h1::{Inbox, FIRST};
+    async fn paused_room(mut inbox: Inbox) -> usize {
+        let mut next = &b"G"[..];
+        assert_eq!(std::future::poll_fn(|cx| inbox.poll_fill(&mut next, cx, usize::MAX)).await.unwrap(), 1);
+        inbox.settle();
+        inbox.room()
+    }
+    assert_eq!(paused_room(Inbox::new()).await, FIRST);
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 6_500];
+    let mut sent = &head[..];
+    while !sent.is_empty() {
+        std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+    }
+    drop(inbox.take_head(head.len()));
+    inbox.settle();
+    assert_eq!(inbox.room(), 0);
+    assert_eq!(paused_room(inbox).await, 8_192);
+}
+
+/// Once a buffer grows past what an empty wait keeps, the larger first read lasts while the
+/// heads stay long, through a pipeline of them and a body that grew the buffer. An empty wait
+/// releases the allocation; a wait partway through the next head does not.
 #[tokio::test]
 async fn the_read_room_after_a_long_head_lasts_while_the_heads_stay_long() {
     use crate::h1::{Inbox, FIRST};

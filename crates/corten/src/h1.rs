@@ -280,17 +280,15 @@ std::thread_local! {
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
-/// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
-/// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
-/// whose allocation may be more than [`KEPT_READ`] is given up when the connection waits for a
-/// request with nothing unread ([`Inbox::settle`]). Where it grew for a head longer than a first
-/// read, the next head is offered [`READ`] bytes, as hyper's first read is, and not [`FIRST`]:
-/// a client whose heads are a few KiB long is then read a head at a time, and each is parsed
-/// once, as hyper reads and parses them, where from [`FIRST`] bytes each head took three reads,
-/// two moves to a larger allocation and three parses, each from its first byte. The allocation
-/// made for that room is given up when the connection waits, as a grown one is, so a waiting
-/// connection whose last head was long holds no read buffer, as before. The room lasts while the
-/// heads stay longer than a first read: after one that fits it, the next read is a first read.
+/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes.
+/// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
+/// [`KEPT_READ`] or one started at [`READ`] after a long head. On that reset the next read starts
+/// at [`READ`] if the last head exceeded [`FIRST`], otherwise [`FIRST`], subject to the head limit.
+/// A head that fits and arrives together can then be read and parsed once. Without a reset the
+/// next head can start in the room left by the last, even if the last exceeded [`FIRST`].
+///
+/// With part of a head unread the connection keeps the buffer: even one byte after a reset to
+/// [`READ`] can hold 8,192 bytes of capacity instead of 2,560 until more input or close.
 pub(crate) struct Inbox {
     buf: BytesMut,
     /// How much room the next read is offered.
@@ -331,9 +329,8 @@ impl Inbox {
         }
     }
 
-    /// The connection begins to wait for a request: if nothing is unread, a buffer that grew is
-    /// given up, and so is one made for the read after a long head. The next read is then offered
-    /// what a connection's first is, or [`READ`] where the last head did not fit that.
+    /// With nothing unread, give up an allocation larger than [`KEPT_READ`] or one started at
+    /// [`READ`] after a long head. Only when giving it up do we reset the next read's size.
     pub(crate) fn settle(&mut self) {
         if self.buf.is_empty() && (self.grown || self.raised) {
             let raised = self.long_head;

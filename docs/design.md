@@ -12991,12 +12991,21 @@ rules something out.
     the new client waited longer behind more work for each turn an attacking connection took,
     not behind fewer yields.
 
-    Now the read after a head longer than a first read is offered 8 KiB (`READ`, hyper's first
-    read), so a head up to that length is read and parsed once. The allocation made for it is
-    given up when the connection waits, as a grown one is: a waiting connection whose last head
-    was long holds no read buffer, as before, and each such head costs one 8 KiB allocation where
-    it cost three of growing size and two copies. After a head that fits a first read, the next
-    read is a first read again. The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,
+    When the connection waits with nothing unread, it gives up an allocation larger than
+    `KEPT_READ` or one started at 8 KiB after a long head. Only on that reset does the last
+    head choose the next read's size: 8 KiB (`READ`, hyper's first read) if longer than
+    `FIRST`, otherwise `FIRST`, subject to the head limit. A head that fits and arrives together
+    can then be read and parsed once. A head longer than `FIRST` need not cause a reset: from
+    a fresh buffer, a 3,000-byte head grows the allocation to 5,888 bytes, leaving 2,888 for
+    the next. Another 3,000-byte head still takes two reads and a move.
+
+    An empty wait after a 6,500-byte head holds no read buffer. If just `G` arrives next and
+    the client pauses, the buffer stays allocated: 8,192 bytes of capacity instead of 2,560
+    on the old path, 5,632 more per connection until more input or close (including a head
+    timeout, if enabled). This is buffer capacity, not an allocator or peak-memory reading.
+    The idle readings below are for completed requests, not that pause.
+
+    The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,
     which gave the room up after a short head) kept that allocation while the connection waited;
     under a run of long heads the two do the same. Request-cost's idle reading (allocator live
     bytes over 5,000 connections, three runs a build), with a case added locally for it of three
@@ -13012,8 +13021,8 @@ rules something out.
     connection waits with no read buffer after the short head where base keeps its 2,560 bytes,
     until its next request. The local case counted 24,520 instructions and 14 allocations a
     request against base's 35,051 and 16 (the first version: 24,218 and 12), with the same
-    answers. By the rule, a head longer than 8 KiB (`redos-headers`) still takes two reads and
-    two parses, as on hyper's (not counted).
+    answers. Even with the larger first read, a head longer than 8 KiB (`redos-headers`) still
+    needs at least two reads (not counted).
 
     The header floods on the host and setup above, against main `0eabea992c` and a second image
     of the same binary (a same-run A/A), each round's three builds in a rotating order, one run a
