@@ -4605,9 +4605,10 @@ fn written_checked<R: Route + ?Sized>() {
 /// ([`Watched`]), and an answer whose handler drew one is shared with no cache either. In an app
 /// whose policy says [`crate::security::Policy::hsts`] (`HSTS`, fixed when the app is built, so a
 /// lane without it tests nothing), every answer it sends, the host check's refusal and a panic's
-/// `500` included, carries `Strict-Transport-Security`, as a staged answer does. Under an API's prefix a failure after the host check is the API's JSON, as every failure there is. It
-/// wraps the handler's boxed future in one box of its own ([`laned`]); only a failure under an API
-/// boxes the JSON it writes.
+/// `500` included, carries `Strict-Transport-Security`, as a staged answer does. Under an API's
+/// prefix a failure after the host check is the API's JSON, as every failure there is. It wraps
+/// the handler's boxed future in one box of its own ([`laned`]); only a failure under an API boxes
+/// the JSON it writes.
 pub(crate) struct Lane<const HSTS: bool> {
     pub(crate) hosts: crate::security::HostCheck,
     /// Under an API's prefix: how the API writes a failure, and whether the app runs under
@@ -4637,10 +4638,7 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
-            if HSTS {
-                strict_transport(res.headers_mut());
-            }
-            return Box::pin(std::future::ready(unstaged_headers(res)));
+            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
         }
         Box::pin(laned(self, route.call(req)))
     }
@@ -4664,18 +4662,13 @@ where
         }
     })
     .await;
-    let mut res = polled.unwrap_or_else(|| {
+    let res = polled.unwrap_or_else(|| {
         crate::cache::unshared(crate::response::IntoResponse::into_response((
             http::StatusCode::INTERNAL_SERVER_ERROR,
             "Internal Server Error",
         )))
     });
-    // A lane without it has no step here: a flag read for each answer cost the kit's `unstaged`
-    // cases, which set no `hsts`, 19 to 27 instructions a request (counted).
-    if HSTS {
-        strict_transport(res.headers_mut());
-    }
-    let res = unstaged_headers(res);
+    let res = unstaged_headers::<HSTS>(res);
     match &lane.json {
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
             crate::api::json_failure(res, *dev, shape.as_ref())
@@ -4684,12 +4677,13 @@ where
     }
 }
 
-/// `res` with `nosniff`, `sandbox`, and no shared caching when it sets a cookie or is a
+/// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says
+/// [`crate::security::Policy::hsts`] (`HSTS`), and no shared caching when it sets a cookie or is a
 /// [`crate::NoStore`] answer (a relayed upstream's caching headers included). One that sets a
 /// cookie is marked [`crate::cache::Personal`] too, as a staged answer that sets one is: a staged
 /// middleware of another Corten app that relays it inline and takes the cookie off still settles it
 /// as one visitor's.
-fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Response {
+fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response) -> crate::response::Response {
     use http::header;
     use http::HeaderValue;
     let kept_out = crate::cache::Typed::is_no_store(&res);
@@ -4697,6 +4691,12 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
     let headers = res.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    // A const, so a lane without it has no step for it: a flag read for each answer, or a step in
+    // `laned` itself, cost the kit's `unstaged` cases, which set no `hsts`, 19 to 27 instructions a
+    // request (counted).
+    if HSTS {
+        headers.insert(header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
+    }
     if kept_out || cookie {
         unshared(headers, kept_out);
     }
@@ -4704,12 +4704,6 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
         res.extensions_mut().insert(crate::cache::Personal);
     }
     res
-}
-
-/// `Strict-Transport-Security` on an unstaged answer of an app whose policy says
-/// [`crate::security::Policy::hsts`].
-fn strict_transport(headers: &mut http::HeaderMap) {
-    headers.insert(http::header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
 }
 
 /// `headers` of an answer no shared cache may keep: `Cache-Control: private, no-cache`, or
