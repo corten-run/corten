@@ -1241,12 +1241,18 @@ pub(crate) fn enforce_no_store(headers: &mut HeaderMap) {
 
 /// Make an answer private without dropping its storage or compression opt-out.
 pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
-    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+    let entry = headers.entry(header::CACHE_CONTROL);
+    let no_store = kept_out
+        || matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
+    restrict_entry(entry, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
 
-fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
-    match headers.entry(header::CACHE_CONTROL) {
+fn restrict(headers: &mut HeaderMap, policy: (HeaderValue, HeaderValue)) {
+    restrict_entry(headers.entry(header::CACHE_CONTROL), policy);
+}
+
+fn restrict_entry(entry: header::Entry<'_, HeaderValue>, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
+    match entry {
         header::Entry::Vacant(entry) => {
             entry.insert(ordinary);
         }
