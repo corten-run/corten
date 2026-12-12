@@ -187,6 +187,61 @@
 //! assert!(html.contains(r#"<span data-scope="quantity"><input value="2" data-on='input:cart_line.enable(@save)'>"#), "{html}");
 //! ```
 //!
+//! A component defined inside another component has its own root. Its handler does not
+//! require the enclosing component to have a single root:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component]
+//! fn Pair() -> impl Render {
+//!     #[component(js)]
+//!     fn CartLine() -> impl Render {
+//!         let line = refs();
+//!         html! { <li ref={line} on:document:keydown={js::remove(scope)}></li> }
+//!     }
+//!     html! { <p></p><ul><CartLine /></ul> }
+//! }
+//!
+//! assert_eq!(Pair {}.to_html(), concat!(
+//!     r#"<p></p><ul><li data-scope="cart-line" data-ref="line" "#,
+//!     r#"data-on='document.keydown:cart_line.remove($c)'></li></ul>"#,
+//! ));
+//! ```
+//!
+//! Nor does it require the owner of a part's script to have a root:
+//!
+//! ```
+//! use corten::prelude::*;
+//! # #[corten::script::event]
+//! # pub struct RowToggled {
+//! #     pub id: String,
+//! #     pub selected: bool,
+//! # }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><Stock /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Stock() -> impl Render {
+//!     #[component(js)]
+//!     fn StockGrid() -> impl Render {
+//!         let grid = refs();
+//!         html! { <div ref={grid} on:document:keydown={js::clear(scope)}></div> }
+//!     }
+//!     html! { <StockGrid /> }
+//! }
+//!
+//! # fn main() {
+//! assert_eq!(CartLine {}.to_html(), concat!(
+//!     r#"<li><div data-scope="stock-grid" data-ref="grid" "#,
+//!     r#"data-on='document.keydown:stock_grid.clear($c)'></div></li>"#,
+//! ));
+//! # }
+//! ```
+//!
 //! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
 //! ref, a handler that takes `scope`, or a script that keeps state); a part whose owner has none
 //! does not compile, and says so:

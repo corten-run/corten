@@ -466,6 +466,72 @@ mod handler_roots {
     use super::{shared as js, Live};
     use crate::prelude::*;
 
+    #[test]
+    fn a_click_inside_a_nested_component_does_not_require_one_root_on_the_pair() {
+        #[component]
+        fn Pair() -> impl Render {
+            #[corten::component]
+            /// A nested component with its own handler.
+            pub(crate) fn CartLine() -> impl Render {
+                html! { <li on:click={js::run(scope)}></li> }
+            }
+            html! { <p></p><ul><CartLine /></ul> }
+        }
+
+        assert_eq!(Pair {}.to_html(), r#"<p></p><ul><li data-scope="cart-line" data-on='click:shared.run($c)'></li></ul>"#);
+    }
+
+    #[test]
+    fn quoted_handlers_count_toward_the_root_like_a_quoted_click() {
+        #[component]
+        fn Click() -> impl Render {
+            let _ = stringify!(on:click={js::remove(scope)});
+            html! { <div></div> }
+        }
+        #[component]
+        fn Document() -> impl Render {
+            let _ = stringify!(on:document:keydown={js::remove(scope)});
+            html! { <div></div> }
+        }
+        #[component]
+        fn ErrorEvent() -> impl Render {
+            let _ = stringify!(on:corten:error={js::remove(scope)});
+            html! { <div></div> }
+        }
+        #[component]
+        fn Dashed() -> impl Render {
+            let _ = stringify!(on:x-y={js::remove(scope)});
+            html! { <div></div> }
+        }
+
+        assert_eq!(Click {}.to_html(), r#"<div data-scope="click"></div>"#);
+        assert_eq!(Document {}.to_html(), r#"<div data-scope="document"></div>"#);
+        assert_eq!(ErrorEvent {}.to_html(), r#"<div data-scope="error-event"></div>"#);
+        assert_eq!(Dashed {}.to_html(), r#"<div data-scope="dashed"></div>"#);
+    }
+
+    #[test]
+    fn a_helper_after_a_nested_component_still_counts_even_with_an_html_alias() {
+        use crate::html as markup;
+
+        #[component]
+        fn Outer() -> impl Render {
+            #[component]
+            fn Child() -> impl Render {
+                html! { <span></span> }
+            }
+            fn button() -> impl Render {
+                markup! { <button on:click={js::run(scope)}></button> }
+            }
+            html! { <section><Child />{button()}</section> }
+        }
+
+        assert_eq!(
+            Outer {}.to_html(),
+            r#"<section data-scope="outer"><span></span><button data-on='click:shared.run($c)'></button></section>"#
+        );
+    }
+
     #[component]
     fn DocumentKey() -> impl Render {
         html! { <div on:document:keydown={js::run(scope)}></div> }

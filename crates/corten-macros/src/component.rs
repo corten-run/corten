@@ -782,13 +782,71 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
     Ok(name)
 }
 
+/// A nested component checks its own handlers, including which script a part borrows.
+/// Only skip a function with the component attribute, not helpers or macro arguments.
+fn nested_component_end(tokens: &[TokenTree], start: usize) -> Option<usize> {
+    let TokenTree::Group(attr) = tokens.get(start + 1)? else { return None };
+    if attr.delimiter() != Delimiter::Bracket {
+        return None;
+    }
+    let mut path: Vec<_> = attr.stream().into_iter().collect();
+    if matches!(path.last(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) {
+        path.pop();
+    }
+    if !is_ident(path.pop().as_ref(), "component") {
+        return None;
+    }
+    let prefix = if is_punct(path.first(), ':') && is_punct(path.get(1), ':') { &path[2..] } else { &path[..] };
+    if !(path.is_empty() || (prefix.len() == 3 && is_ident(prefix.first(), "corten") && owner_path(prefix))) {
+        return None;
+    }
+    let mut i = start + 2;
+    while is_punct(tokens.get(i), '#')
+        && matches!(tokens.get(i + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket)
+    {
+        i += 2;
+    }
+    if is_ident(tokens.get(i), "pub") {
+        i += 1;
+        if matches!(tokens.get(i), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis) {
+            i += 1;
+        }
+    }
+    if !is_ident(tokens.get(i), "fn") || !matches!(tokens.get(i + 1), Some(TokenTree::Ident(_))) {
+        return None;
+    }
+    // A braced const argument in the signature is not the body.
+    let mut depth = 0;
+    let mut params = false;
+    for (j, token) in tokens.iter().enumerate().skip(i + 2) {
+        match token {
+            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
+            TokenTree::Punct(p) if p.as_char() == '>' && !is_punct(tokens.get(j - 1), '-') => depth -= 1,
+            TokenTree::Punct(p) if p.as_char() == ';' => return None,
+            TokenTree::Group(g) if depth == 0 && g.delimiter() == Delimiter::Parenthesis => params = true,
+            TokenTree::Group(g) if depth == 0 && g.delimiter() == Delimiter::Brace && !is_punct(tokens.get(j - 1), '!') => {
+                return params.then_some(j + 1);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// True when a handler in the markup (`on:click={js::close(scope)}`) takes the keyword `scope`.
 /// A variable, field or call that happens to be named `scope` elsewhere does not count. `js`:
 /// only the calls through `js::` (`Some(true)`), only the others (`Some(false)`), or any.
 fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(on) if on.to_string() == "on" && is_punct(tokens.get(i + 1), ':') => {
+    let mut i = 0;
+    while i < tokens.len() {
+        if is_punct(tokens.get(i), '#') {
+            if let Some(end) = nested_component_end(&tokens, i) {
+                i = end;
+                continue;
+            }
+        }
+        if is_ident(tokens.get(i), "on") && is_punct(tokens.get(i + 1), ':') {
             let end = crate::html::attr_name_end(&tokens, i);
             let handler = if end == i + 3 {
                 // Keep the existing single-identifier check.
@@ -797,15 +855,23 @@ fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
                 // Don't pick up a new suffix of an attribute like data-on:x-y.
                 i == 0 || !matches!(&tokens[i - 1], TokenTree::Punct(p) if matches!(p.as_char(), '-' | ':'))
             };
-            handler
+            if handler
                 && is_punct(tokens.get(end), '=')
                 && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
                     if crate::html::passes_keyword(value.stream(), "scope")
                         && js.is_none_or(|js| js == through_js(&value.stream())))
+            {
+                return true;
+            }
         }
-        TokenTree::Group(g) => handlers_take_scope(&g.stream(), js),
-        _ => false,
-    })
+        if let TokenTree::Group(g) = &tokens[i] {
+            if handlers_take_scope(&g.stream(), js) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 /// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.

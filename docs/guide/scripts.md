@@ -378,8 +378,16 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 ## Components and their roots
 
 A component with refs, a handler that takes `scope`, or a script that imports `keep` has one root
-element. The same rule applies to every `on:` name: `on:document:keydown`, `on:corten:error`,
+element. For handlers written directly in the component's markup, the name after `on:` can be
+one identifier or several joined by `-` or `:`. So `on:document:keydown`, `on:corten:error`,
 `on:corten:progress`, `on:document:corten:notice` and `on:sl-change` work like `on:click`.
+Handlers in a nested `#[component]` function count toward that component's root, not the
+enclosing function's.
+
+The check runs before other macros expand. Even a quoted handler such as
+`stringify!(on:click={js::remove(scope)})` counts: it can require a single root or, in a
+part calling its owner's handler, a root on the owner. Use a string literal for an example.
+
 The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
