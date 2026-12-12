@@ -383,22 +383,23 @@ async fn an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_sa
     let rebound = [("host", "rebound.attacker.example")];
     let not_a_host = [("host", "user@localhost")];
     let cross_site = [("origin", "https://attacker.example"), ("sec-fetch-site", "cross-site")];
-    let cases: [(&str, &str, &[(&str, &str)], StatusCode); 14] = [
-        ("GET", "/ping", &[], StatusCode::OK),
-        ("HEAD", "/ping", &[], StatusCode::OK),
-        ("GET", "/cookie", &[], StatusCode::OK),
-        ("GET", "/ping", &rebound, StatusCode::MISDIRECTED_REQUEST),
-        ("PUT", "/ping", &rebound, StatusCode::MISDIRECTED_REQUEST),
-        ("GET", "/ping", &not_a_host, StatusCode::BAD_REQUEST),
-        ("OPTIONS", "/ping", &[], StatusCode::METHOD_NOT_ALLOWED),
-        ("PUT", "/ping", &[], StatusCode::NOT_IMPLEMENTED),
-        ("GET", "/feeds/new", &[], StatusCode::NOT_FOUND),
-        ("GET", "/raw/seven", &[], StatusCode::BAD_REQUEST),
-        ("GET", "/boom", &[], StatusCode::INTERNAL_SERVER_ERROR),
+    let none: &[(&str, &str)] = &[];
+    let cases = [
+        ("GET", "/ping", none, StatusCode::OK),
+        ("HEAD", "/ping", none, StatusCode::OK),
+        ("GET", "/cookie", none, StatusCode::OK),
+        ("GET", "/ping", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+        ("PUT", "/ping", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+        ("GET", "/ping", &not_a_host[..], StatusCode::BAD_REQUEST),
+        ("OPTIONS", "/ping", none, StatusCode::METHOD_NOT_ALLOWED),
+        ("PUT", "/ping", none, StatusCode::NOT_IMPLEMENTED),
+        ("GET", "/feeds/new", none, StatusCode::NOT_FOUND),
+        ("GET", "/raw/seven", none, StatusCode::BAD_REQUEST),
+        ("GET", "/boom", none, StatusCode::INTERNAL_SERVER_ERROR),
         // The stages' own, beside it.
-        ("GET", "/page", &rebound, StatusCode::MISDIRECTED_REQUEST),
-        ("GET", "/page", &not_a_host, StatusCode::BAD_REQUEST),
-        ("POST", "/page", &cross_site, StatusCode::FORBIDDEN),
+        ("GET", "/page", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+        ("GET", "/page", &not_a_host[..], StatusCode::BAD_REQUEST),
+        ("POST", "/page", &cross_site[..], StatusCode::FORBIDDEN),
     ];
     for hsts in [false, true] {
         let policy = if hsts { crate::security::Policy::new().hsts() } else { crate::security::Policy::new() };

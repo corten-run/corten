@@ -3501,7 +3501,7 @@ rules something out.
     `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
     case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's
     `unstaged` and `get` cases (which set no `hsts`) counted against `9a14402477` in
-    [its pull request](https://github.com/corten-run/corten/pulls?q=head%3Asec%2Ffloor-hsts);
+    [#3219 Send Strict-Transport-Security on unstaged answers and the floor's refusals](https://github.com/corten-run/corten/pull/3219);
     2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
     compares the responses with the ordinary stages and masks only `Date`;

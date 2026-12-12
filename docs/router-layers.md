@@ -418,7 +418,7 @@ Smallest first, each pull request reviewable and readable alone.
    instructions on `get`, where the body limit lookup already existed, and none on `unstaged`,
    whose handlers cannot take these readers. `Body` and `Violations` add a signal lookup rather
    than changing an existing one; see the pull request for the candidate's readings.
-2. Built in PRLINK:
+2. Built in [#3219 Send Strict-Transport-Security on unstaged answers and the floor's refusals](https://github.com/corten-run/corten/pull/3219):
    the floor's `Strict-Transport-Security`. An `unstaged` answer, and the floor's own
    refusals, carry it in an app whose `Policy` says `hsts`
    ([Choice 28](design.md#choice-fixed-stages)). A security fix to a default, so it landed on
@@ -634,3 +634,6 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    browser was probed for this page.
 6. 2026-12-11, HttpArena's `scripts/validate.sh`, its Standard rules and its request files,
    read at `http-arena/HttpArena@dad3e5792d`.
+7. 2026-12-12, step 2: the lane's header pass sends `Strict-Transport-Security` under `hsts`,
+   tested by `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so`
+   against `9a14402477`, with the kit's counts in its pull request.
