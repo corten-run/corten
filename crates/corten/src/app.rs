@@ -3666,8 +3666,12 @@ impl ReadOutput {
     #[inline(never)]
     fn prepare(req: &mut Request, fields: ReadFields) -> Self {
         let mut output = Self(Response::new(fields));
-        std::mem::swap(req.headers_mut(), output.0.headers_mut());
-        output.0.headers_mut().clear();
+        // The connection decodes its next request in this map. Keep no more room than a staged
+        // answer's own map starts with: a larger decoded map goes with the request.
+        if req.headers().capacity() <= crate::response::APP_HEADERS {
+            std::mem::swap(req.headers_mut(), output.0.headers_mut());
+            output.0.headers_mut().clear();
+        }
         output
     }
 
@@ -3873,8 +3877,8 @@ impl PlannedRead {
         }
         // No reader gets a signal and the answer cannot stream; nobody can observe one.
         // The same deadline still polls the handler, which is dropped on cancellation.
-        // A URL-only reader needs none of the admitted fields. Give their storage back to the
-        // connection in the reply instead of allocating and later clearing another map.
+        // A URL-only reader needs none of the admitted fields. Give their storage, up to a staged
+        // answer's room, back to the connection in the reply instead of allocating another map.
         let output = ReadOutput::prepare(&mut req, self.fields.clone());
         let target = page::RequestTarget::of(&req);
         let mut held = Some(req);
@@ -3926,21 +3930,80 @@ const _: fn() = || {
     <Inbound<'_> as UniqueIfMoveOnly<_>>::check();
 };
 
+/// The coding offer a stage future holds, by its stages' kind. The planned stages read a
+/// multi-field request's offer before the plan, so a supported coding declines it unread, and
+/// hand that reading to their future. The ordinary stages hold nothing, so their future keeps
+/// its size, and negotiate inside it.
+struct Offer<const PLANNED: bool>;
+
+trait Offered {
+    type Held: Copy + Send + 'static;
+    /// The offer, read before the plan.
+    fn read(req: &Request) -> Self::Held;
+    /// Whether the offer names a coding the planned writer cannot apply.
+    fn coded(held: Self::Held) -> bool;
+    /// The offer the ordinary stages answer with.
+    #[cfg(feature = "compress")]
+    fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
+}
+
+impl Offered for Offer<false> {
+    type Held = ();
+    #[inline(always)]
+    fn read(_: &Request) {}
+    #[inline(always)]
+    fn coded((): ()) -> bool {
+        false
+    }
+    #[cfg(feature = "compress")]
+    #[inline(always)]
+    fn coding((): (), req: &Request) -> crate::compress::Accepts {
+        crate::compress::negotiate(req.headers())
+    }
+}
+
+#[cfg(feature = "compress")]
+impl Offered for Offer<true> {
+    type Held = Option<crate::compress::Accepts>;
+    #[inline(always)]
+    fn read(req: &Request) -> Self::Held {
+        (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
+    }
+    #[inline(always)]
+    fn coded(held: Self::Held) -> bool {
+        held.is_some_and(crate::compress::Accepts::any)
+    }
+    #[inline(always)]
+    fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
+        held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
+    }
+}
+
+/// Without compression there is no offer to read.
+#[cfg(not(feature = "compress"))]
+impl Offered for Offer<true> {
+    type Held = ();
+    #[inline(always)]
+    fn read(_: &Request) {}
+    #[inline(always)]
+    fn coded((): ()) -> bool {
+        false
+    }
+}
+
 /// The stages around each staged route, as the router runs them: one boxed future per request,
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
-impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
+impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED>
+where
+    Offer<PLANNED>: Offered,
+{
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         // Another field may offer a coding. Negotiate it once: a supported coding declines the
         // plan before any field is read, and the ordinary stages reuse the offer.
-        #[cfg(feature = "compress")]
-        let offered = (PLANNED && req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()));
+        let offered = <Offer<PLANNED> as Offered>::read(&req);
         let route = if PLANNED {
-            #[cfg(feature = "compress")]
-            let coded = offered.is_some_and(crate::compress::Accepts::any);
-            #[cfg(not(feature = "compress"))]
-            let coded = false;
-            match route.planned(&req, coded) {
+            match route.planned(&req, <Offer<PLANNED> as Offered>::coded(offered)) {
                 Ok(answer) => return answer(req),
                 // Use this same stage Arc on a declined read, not a second Arc around it.
                 Err(ordinary) => ordinary.unwrap_or(route),
@@ -3955,10 +4018,7 @@ impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress")]
-            let coding = match offered {
-                Some(coding) if PLANNED => coding,
-                _ => crate::compress::negotiate(pending.get().headers()),
-            };
+            let coding = <Offer<PLANNED> as Offered>::coding(offered, pending.get());
             #[cfg(feature = "compress")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress"))]

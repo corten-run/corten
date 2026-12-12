@@ -78,6 +78,50 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     }
 }
 
+/// The connection decodes its next request in the answer's map, so a planned answer gives back
+/// the request's map only up to a staged answer's starting room.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
+    let router = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+        .build_router(true);
+    let wide = [
+        "user-agent",
+        "accept-language",
+        "cache-control",
+        "pragma",
+        "referer",
+        "priority",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "x-forwarded-for",
+    ];
+    for (names, kept) in [(&wide[..2], true), (&wide[..], false)] {
+        let mut req = Request::builder().uri("/api/slow").header(header::HOST, "localhost");
+        for name in names {
+            req = req.header(*name, "1");
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let room = req.headers().capacity();
+        assert_eq!(room <= crate::response::APP_HEADERS, kept, "{room} slots");
+        let got = router.clone().oneshot(req).await.unwrap();
+        assert!(got.body().read_fields().is_some(), "{} fields", names.len() + 1);
+        assert!(got.headers().is_empty());
+        if kept {
+            assert_eq!(got.headers().capacity(), room, "the request's map is reused");
+        } else {
+            assert_eq!(got.headers().capacity(), 0, "a map with {room} slots went with the request");
+        }
+    }
+}
+
 #[cfg(all(feature = "json", feature = "compress"))]
 #[tokio::test]
 async fn planned_json_refuses_coding_offers_without_changing_negotiation() {

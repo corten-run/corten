@@ -426,7 +426,20 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
-    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]) {
+    // More admitted names than a staged answer's map has room for: the reply leaves that map with
+    // the request, and the next request on the connection is decoded in a new one.
+    let wide = concat!(
+        "User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\nCache-Control: no-cache\r\n",
+        "Pragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n",
+        "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: \"Chromium\"\r\n",
+        "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
+    );
+    let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let wide = [
+        ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
+        ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+    ];
+    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]).chain(wide) {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
