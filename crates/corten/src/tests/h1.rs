@@ -4196,6 +4196,28 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     own.stop().await;
 }
 
+/// A client whose heads are a few KiB, longer than a connection's first read and shorter than
+/// hyper's, sends them one at a time: after the first, each is read and parsed once, in a read
+/// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
+/// reads, two moves and three parses from its first byte.)
+#[tokio::test]
+async fn heads_longer_than_a_first_read_are_each_parsed_once_after_the_first() {
+    use crate::h1::{FIRST, KEPT_READ, MOVED, PARSED};
+    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let long = format!("GET / HTTP/1.1\r\n{HOST}cookie: {}\r\n\r\n", "a=1; ".repeat(1_300));
+    assert!((3 * FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    client.write_all(long.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    PARSED.set(0);
+    MOVED.set((0, 0));
+    for _ in 0..8 {
+        client.write_all(long.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+    }
+    assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
+    own.stop().await;
+}
 /// A read buffer that grew is freed when its connection waits for a request, however little of
 /// its room is left behind what was taken of it: a waiting connection keeps none whose
 /// allocation is larger than the bound. Input of every length up to 1.3 MB, read as fast as the
