@@ -158,7 +158,7 @@ async fn planned_text_matches_staged_wire_answers() {
             true,
         )
         .await;
-        // One offer is planned when compression is built in; this body is too short to encode.
+        // An offer is planned when compression is built in; this body is too short to encode.
         let offered = usize::from(cfg!(feature = "compress"));
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
@@ -180,7 +180,8 @@ async fn planned_text_matches_staged_wire_answers() {
             ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
             ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
             ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
-            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
             ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
