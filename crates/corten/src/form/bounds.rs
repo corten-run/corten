@@ -1083,7 +1083,11 @@ impl Decimal {
             text.text().parse::<f64>().ok()
         };
         // The shortest cap spelling may sit just below a point that rounds back to it.
-        if read(last.checked_add(self.digits)?) == Some(max) { Some(max) } else { read(last) }
+        if read(last.checked_add(self.digits)?) == Some(max) {
+            Some(max)
+        } else {
+            read(last)
+        }
     }
 
     // Native origins and steps scale up exactly. A cap can have finer places;

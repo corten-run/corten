@@ -72,10 +72,16 @@ pub(super) async fn page(req: Req) -> HtmlResult {
         value: 0.0.into(),
         ..Number::new(FineStepId, f.fine, FINE, "Lower fine-grid value", "Raise fine-grid value")
     };
-    let rounded = Number { value: 0.0.into(), ..Number::new(RoundedCapId, f.rounded, ROUNDED_CAP, "Lower rounded cap", "Raise rounded cap") };
+    let rounded = Number {
+        value: 0.0.into(),
+        ..Number::new(RoundedCapId, f.rounded, ROUNDED_CAP, "Lower rounded cap", "Raise rounded cap")
+    };
     let below = Number { value: 0.0.into(), ..Number::new(BelowCapId, f.below, BELOW_CAP, "Lower below cap", "Raise below cap") };
     let walk = Number { value: 0.0.into(), ..Number::new(WalkId, f.walk, WALK, "Previous fine step", "Next fine step") };
-    let native = Number { value: 0.0.into(), ..Number::new(NativeTinyId, f.native, NATIVE, "Lower native tiny value", "Raise native tiny value") };
+    let native = Number {
+        value: 0.0.into(),
+        ..Number::new(NativeTinyId, f.native, NATIVE, "Lower native tiny value", "Raise native tiny value")
+    };
     req.page(html! {
         <!DOCTYPE html>
         <html lang="en">
@@ -125,9 +131,17 @@ pub(super) async fn submit(Form(values): Form<Values>) -> Result<String, corten:
         NATIVE.read(&values.native),
     );
     match submitted {
-        (Some(copies), Some(serial), Some(volume), Some(near), Some(fine), Some(rounded), Some(below), Some(walk), Some(native)) => {
-            Ok(format!("{copies} {serial} {volume} {near} {fine} {rounded} {below} {walk} {native}"))
-        }
+        (
+            Some(copies),
+            Some(serial),
+            Some(volume),
+            Some(near),
+            Some(fine),
+            Some(rounded),
+            Some(below),
+            Some(walk),
+            Some(native),
+        ) => Ok(format!("{copies} {serial} {volume} {near} {fine} {rounded} {below} {walk} {native}")),
         _ => Err(corten::Error::new("Not on the step grid").with_status(StatusCode::UNPROCESSABLE_ENTITY)),
     }
 }
