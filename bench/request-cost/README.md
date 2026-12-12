@@ -811,10 +811,10 @@ with matching capabilities give one observation, not a comparison.
 
 Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU` on Linux with the kit's usual dependencies and
 GNU timeout. The job summary has its own table. Each distinct build adds just two windows,
-with one attempt per case, 15 seconds each plus one second to kill its process group. That is
-at most 64 seconds of window deadlines for a pair, in a separate four-minute job including
-setup. No gated collector installs the hook, reads this table, waits for it, or spends any of
-its retry or time budget on it.
+with one attempt per case. At 15 seconds GNU timeout sends SIGKILL to the window's process
+group, including Valgrind and the dump helper. That is at most 60 seconds of window deadlines
+for a pair, in a separate four-minute job including setup. No gated collector installs the
+hook, reads this table, waits for it, or spends any of its retry or time budget on it.
 
 The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
 not all native kernel entries in each counted window. Do not turn an absent trace into

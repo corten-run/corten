@@ -139,7 +139,7 @@ async function running(script, args, asked = {}, { preload = true, capability, i
     const connections = existsSync(noted) ? /** @type {string[][]} */ (JSON.parse(readFileSync(noted, "utf8"))) : null;
     const started = existsSync(join(stand.directory, "started.json"));
     const startup = started ? stand.notes("started.json") : null;
-    return { ...run, port, started, mallocConf: startup?.MALLOC_CONF, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
+    return { ...run, port, started, mallocConf: startup?.MALLOC_CONF, observer: startup?.PROBE_IDLE_MEMORY ?? null, byteObserver: startup?.byteObserver ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
   } finally {
     stand.remove();
   }
@@ -561,8 +561,54 @@ test("separate byte windows read the probe's counter file; their failure leaves 
     const plain = await running("count.mjs", options, env);
     const checked = await running("count.mjs", options, { ...env, ...fault });
     assert.equal(plain.status, bad ? 1 : 0, plain.stderr);
+    assert.equal(checked.byteObserver, false, "the allocation window requested the byte hook");
     assert.deepEqual([checked.status, checked.stdout, checked.stderr], [plain.status, plain.stdout, plain.stderr]);
     if (!bad) assert.ok(!Object.hasOwn(JSON.parse(checked.stdout), "requestedBytes"));
+  }
+  const instruction = await running("count.mjs", ["--reps", "1", "--json", "--cases", "get"], fault);
+  assert.equal(instruction.byteObserver, false, "the instruction window requested the byte hook");
+  assert.equal(instruction.status, 0, instruction.stderr);
+  assert.equal(instruction.stderr, "");
+  const { kind, counts, windows: [{ seconds, ...window }] } = JSON.parse(instruction.stdout);
+  assert.equal(kind, "instructions");
+  assert.deepEqual(counts, [1001]);
+  assert.deepEqual(window, { instructions: 1_000_600, others: 243, threads: 1 });
+  assert.ok(seconds > 0);
+});
+
+test("the byte deadline kills a TERM-resistant helper when its window stalls", { skip }, async t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  writeFileSync(`${stand.probe}.own-http1`, "with\n");
+  // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails.
+  writeFileSync(join(stand.directory, "taskset"), `#!/bin/sh
+if mkdir "$STAND_IN/first" 2>/dev/null; then
+  exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
+fi
+shift 2
+exec "$@"
+`);
+  writeFileSync(join(stand.directory, "term-resistant.mjs"), `
+import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+setTimeout(() => process.exit(0), 30_000);
+writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
+`);
+  const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+    env: { ...stand.env, FIXTURE_NODE: process.execPath }, encoding: "utf8", timeout: 25_000,
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /\| `get` \| refused: window failed or timed out \|/);
+  assert.match(run.stdout, /\| `post` \| 96 \|/);
+  const pid = readFileSync(join(stand.directory, "helper-pid"), "utf8");
+  assert.match(pid, /^[1-9]\d*$/);
+  // An orphan may still be visible as a zombie while the OS reaps it.
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    assert.match(stat, /^\d+ \(.*\) [ZX] /, "the helper survived the byte window deadline");
+  } catch (error) {
+    if ((/** @type {NodeJS.ErrnoException} */ (error)).code !== "ENOENT") throw error;
   }
 });
 

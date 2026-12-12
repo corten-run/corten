@@ -86,13 +86,13 @@ function serve() {
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
   const byteFile = process.env.PROBE_REQUESTED_BYTES;
-  if (byteFile && process.env.STAND_IN_REFUSE_BYTE_PROBE) process.exit(1);
   const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
     join(/** @type {string} */ (state), "started.json"),
-    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null }),
+    JSON.stringify({ options, binary: rest.length === 3 ? rest[0] : null, port, configuration, LD_PRELOAD: process.env.LD_PRELOAD, MALLOC_CONF: process.env.MALLOC_CONF, PROBE_ALLOCATOR: process.env.PROBE_ALLOCATOR, HOSTS: process.env.HOSTS ?? null, PROBE_OWN_HTTP1: process.env.PROBE_OWN_HTTP1 ?? null, PROBE_ACCESS_LOG: process.env.PROBE_ACCESS_LOG ?? null, PROBE_IDLE_MEMORY: process.env.PROBE_IDLE_MEMORY ?? null, byteObserver: Boolean(byteFile) }),
   );
+  if (byteFile && process.env.STAND_IN_REFUSE_BYTE_PROBE) process.exit(1);
   // As the probe built without its own-http1 feature refuses the switch. It does not
   // recognize the feature-gated fin-reply mode at all.
   if (process.env.STAND_IN_NO_OWN && configuration === "fin-reply") {

@@ -39,8 +39,9 @@ if (mode === "--window") {
     const rows = (single ? [head] : [base, head]).map(binary => {
       const scratch = mkdtempSync(join(tmpdir(), "request-cost-bytes-"));
       try {
-        // GNU timeout bounds the process group, including Valgrind and the dump helper.
-        const run = spawnSync("timeout", ["-k", "1", "15", process.execPath, fileURLToPath(import.meta.url),
+        // GNU timeout signals its whole group. Kill it at once: the worker could exit on TERM
+        // before a later kill reaches Valgrind or the dump helper.
+        const run = spawnSync("timeout", ["--signal=KILL", "15", process.execPath, fileURLToPath(import.meta.url),
           "--window", binary, name, cpu, port, scratch, native ? "native" : "historical"], { encoding: "utf8" });
         if (run.status !== 0) return { bytes: "window failed or timed out" };
         return JSON.parse(run.stdout);
