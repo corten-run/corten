@@ -1704,6 +1704,7 @@ test("Catalog selector reuse needs an audited selector diff and both Rust jobs' 
     steps: entry.steps.map(step => step.name === name ? { ...step, conclusion: "skipped" } : step) });
   for (const unproved of [respond([release]), respond([checks]),
     respond([without(checks, "Run cargo clippy --workspace --all-features --all-targets -- -D warnings"), release]),
+    respond([without(checks, "Build public Rust documentation without warnings"), release]),
     respond([skipped(checks, "Verify the matching workspace crates from their package tarballs"), release]),
     respond([checks, without(release, "Run the HTTP/1.1 differential gate at more seeds")]),
     respond([{ ...checks, conclusion: "failure" }, release]), respond([checks, { ...release, run_attempt: 2 }])]) {

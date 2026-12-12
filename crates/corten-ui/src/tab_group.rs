@@ -3,7 +3,7 @@ use corten::{prelude::*, view::Id};
 use crate::state;
 use corten::Href;
 
-/// One tab of a [`TabGroup`].
+/// One tab of a [`struct@TabGroup`].
 pub struct Tab<'a, L: Render> {
     /// What the tab shows: text, or a view with text in it. Every tab of a group has one label
     /// type; labels of different types (a message with arguments beside one without) are each a

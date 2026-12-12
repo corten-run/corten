@@ -5,7 +5,7 @@ use corten::{
     view::{Attrs, Id},
 };
 
-/// One option of a [`ComboBox`]: a value of the type the form's field reads, its label, and
+/// One option of a [`struct@ComboBox`]: a value of the type the form's field reads, its label, and
 /// other words that find it.
 ///
 /// The value is written as its `Display`, as a route writes a field, and with the same contract:
@@ -51,7 +51,7 @@ impl<'a, V> Choice<'a, V> {
 
 impl<'a, V: Copy, S> Choice<'a, V, S> {
     /// The same option, also found by `terms`: `&str`s, `String`s, or any `AsRef<str>` a
-    /// [`ComboBox`] writes.
+    /// [`struct@ComboBox`] writes.
     pub const fn terms<T>(self, terms: &'a [T]) -> Choice<'a, V, T> {
         Choice { value: self.value, label: self.label, terms }
     }

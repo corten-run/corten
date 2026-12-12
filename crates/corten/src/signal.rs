@@ -107,7 +107,7 @@ pub struct Signal(Arc<Inner>);
 
 impl Default for Signal {
     /// A signal of its own, which never aborts. Made where a staged route's extractors and handler
-    /// run, it is tied to the request's signal ([`taken`]): a request or parts the handler gives it
+    /// run, it is tied to the request's signal: a request or parts the handler gives it
     /// and moves to a task still mark the answer through a caller read made there (#3106).
     #[inline]
     fn default() -> Self {

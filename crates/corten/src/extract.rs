@@ -378,8 +378,7 @@ impl std::fmt::Display for BodyRejection {
 
 impl std::error::Error for BodyRejection {}
 
-/// Corten's refusal of the request's body, never shared wherever it is answered
-/// ([`crate::cache::Unshared`]).
+/// Corten's refusal of the request's body, never shared wherever it is answered.
 impl crate::http::IntoResponse for BodyRejection {
     #[inline]
     fn may_share() -> crate::answer::sealed::MayShare {
