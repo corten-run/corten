@@ -1,0 +1,551 @@
+{
+ "runs": 20000,
+ "seed": 2150,
+ "noChange": {
+  "16 pairs": {
+   "page, own loads": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "page, 20% slow": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "page, 30% slow": {
+    "95th percentile": 9,
+    "99th percentile": 13,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "page, 40% slow": {
+    "95th percentile": 10,
+    "99th percentile": 14,
+    "least margin for at most 5%": 10,
+    "that over sqrt(pairs)": "2.50"
+   },
+   "page, 50% slow": {
+    "95th percentile": 9,
+    "99th percentile": 13,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "page, 60% slow": {
+    "95th percentile": 9,
+    "99th percentile": 13,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "page, 70% slow": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "page, 80% slow": {
+    "95th percentile": 10,
+    "99th percentile": 13,
+    "least margin for at most 5%": 10,
+    "that over sqrt(pairs)": "2.50"
+   },
+   "json, own loads": {
+    "95th percentile": 9,
+    "99th percentile": 13,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "json, 20% slow": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "json, 30% slow": {
+    "95th percentile": 10,
+    "99th percentile": 13,
+    "least margin for at most 5%": 10,
+    "that over sqrt(pairs)": "2.50"
+   },
+   "json, 40% slow": {
+    "95th percentile": 10,
+    "99th percentile": 14,
+    "least margin for at most 5%": 10,
+    "that over sqrt(pairs)": "2.50"
+   },
+   "json, 50% slow": {
+    "95th percentile": 9,
+    "99th percentile": 13,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "json, 60% slow": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "json, 70% slow": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "json, 80% slow": {
+    "95th percentile": 9,
+    "99th percentile": 12,
+    "least margin for at most 5%": 9,
+    "that over sqrt(pairs)": "2.25"
+   },
+   "least margin for at most 5% at every share": 10
+  },
+  "30 pairs": {
+   "page, own loads": {
+    "95th percentile": 12,
+    "99th percentile": 17,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "page, 20% slow": {
+    "95th percentile": 12,
+    "99th percentile": 17,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "page, 30% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "page, 40% slow": {
+    "95th percentile": 13,
+    "99th percentile": 19,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "page, 50% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "page, 60% slow": {
+    "95th percentile": 12,
+    "99th percentile": 18,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "page, 70% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "page, 80% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "json, own loads": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "json, 20% slow": {
+    "95th percentile": 12,
+    "99th percentile": 17,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "json, 30% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "json, 40% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "json, 50% slow": {
+    "95th percentile": 13,
+    "99th percentile": 18,
+    "least margin for at most 5%": 13,
+    "that over sqrt(pairs)": "2.37"
+   },
+   "json, 60% slow": {
+    "95th percentile": 12,
+    "99th percentile": 17,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "json, 70% slow": {
+    "95th percentile": 12,
+    "99th percentile": 17,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "json, 80% slow": {
+    "95th percentile": 12,
+    "99th percentile": 18,
+    "least margin for at most 5%": 12,
+    "that over sqrt(pairs)": "2.19"
+   },
+   "least margin for at most 5% at every share": 13
+  },
+  "100 pairs": {
+   "page, own loads": {
+    "95th percentile": 22,
+    "99th percentile": 31,
+    "least margin for at most 5%": 22,
+    "that over sqrt(pairs)": "2.20"
+   },
+   "page, 20% slow": {
+    "95th percentile": 22,
+    "99th percentile": 31,
+    "least margin for at most 5%": 22,
+    "that over sqrt(pairs)": "2.20"
+   },
+   "page, 30% slow": {
+    "95th percentile": 24,
+    "99th percentile": 34,
+    "least margin for at most 5%": 24,
+    "that over sqrt(pairs)": "2.40"
+   },
+   "page, 40% slow": {
+    "95th percentile": 24,
+    "99th percentile": 34,
+    "least margin for at most 5%": 24,
+    "that over sqrt(pairs)": "2.40"
+   },
+   "page, 50% slow": {
+    "95th percentile": 23,
+    "99th percentile": 32,
+    "least margin for at most 5%": 23,
+    "that over sqrt(pairs)": "2.30"
+   },
+   "page, 60% slow": {
+    "95th percentile": 23,
+    "99th percentile": 32,
+    "least margin for at most 5%": 23,
+    "that over sqrt(pairs)": "2.30"
+   },
+   "page, 70% slow": {
+    "95th percentile": 23,
+    "99th percentile": 32,
+    "least margin for at most 5%": 23,
+    "that over sqrt(pairs)": "2.30"
+   },
+   "page, 80% slow": {
+    "95th percentile": 24,
+    "99th percentile": 33,
+    "least margin for at most 5%": 24,
+    "that over sqrt(pairs)": "2.40"
+   },
+   "json, own loads": {
+    "95th percentile": 23,
+    "99th percentile": 33,
+    "least margin for at most 5%": 23,
+    "that over sqrt(pairs)": "2.30"
+   },
+   "json, 20% slow": {
+    "95th percentile": 22,
+    "99th percentile": 30,
+    "least margin for at most 5%": 22,
+    "that over sqrt(pairs)": "2.20"
+   },
+   "json, 30% slow": {
+    "95th percentile": 24,
+    "99th percentile": 34,
+    "least margin for at most 5%": 24,
+    "that over sqrt(pairs)": "2.40"
+   },
+   "json, 40% slow": {
+    "95th percentile": 24,
+    "99th percentile": 34,
+    "least margin for at most 5%": 24,
+    "that over sqrt(pairs)": "2.40"
+   },
+   "json, 50% slow": {
+    "95th percentile": 23,
+    "99th percentile": 32,
+    "least margin for at most 5%": 23,
+    "that over sqrt(pairs)": "2.30"
+   },
+   "json, 60% slow": {
+    "95th percentile": 22,
+    "99th percentile": 31,
+    "least margin for at most 5%": 22,
+    "that over sqrt(pairs)": "2.20"
+   },
+   "json, 70% slow": {
+    "95th percentile": 22,
+    "99th percentile": 31,
+    "least margin for at most 5%": 22,
+    "that over sqrt(pairs)": "2.20"
+   },
+   "json, 80% slow": {
+    "95th percentile": 23,
+    "99th percentile": 32,
+    "least margin for at most 5%": 23,
+    "that over sqrt(pairs)": "2.30"
+   },
+   "least margin for at most 5% at every share": 24
+  }
+ },
+ "margin": {
+  "rule": "refer when the excess is more than ceil(2.5 sqrt(pairs)) slow loads",
+  "16 pairs": 10,
+  "30 pairs": 14,
+  "100 pairs": 25
+ },
+ "referred": {
+  "16 pairs, margin 10": {
+   "page, own loads": {
+    "no change": "2.4%",
+    "slow share +10 points": "11.8%",
+    "slow share +20 points": "29.8%"
+   },
+   "page, 20% slow": {
+    "no change": "2.6%",
+    "slow share +10 points": "11.9%",
+    "slow share +20 points": "29.3%"
+   },
+   "page, 30% slow": {
+    "no change": "3.6%",
+    "slow share +10 points": "11.3%",
+    "slow share +20 points": "22.9%"
+   },
+   "page, 40% slow": {
+    "no change": "3.5%",
+    "slow share +10 points": "8.6%",
+    "slow share +20 points": "15.0%"
+   },
+   "page, 50% slow": {
+    "no change": "3.2%",
+    "slow share +10 points": "5.9%",
+    "slow share +20 points": "7.7%"
+   },
+   "page, 60% slow": {
+    "no change": "2.8%",
+    "slow share +10 points": "3.6%",
+    "slow share +20 points": "2.8%"
+   },
+   "page, 70% slow": {
+    "no change": "2.7%",
+    "slow share +10 points": "2.3%",
+    "slow share +20 points": "1.0%"
+   },
+   "page, 80% slow": {
+    "no change": "3.4%",
+    "slow share +10 points": "1.5%"
+   },
+   "json, own loads": {
+    "no change": "3.3%",
+    "slow share +10 points": "11.2%",
+    "slow share +20 points": "25.1%"
+   },
+   "json, 20% slow": {
+    "no change": "2.5%",
+    "slow share +10 points": "11.5%",
+    "slow share +20 points": "29.1%"
+   },
+   "json, 30% slow": {
+    "no change": "3.5%",
+    "slow share +10 points": "11.3%",
+    "slow share +20 points": "23.5%"
+   },
+   "json, 40% slow": {
+    "no change": "3.3%",
+    "slow share +10 points": "9.3%",
+    "slow share +20 points": "16.2%"
+   },
+   "json, 50% slow": {
+    "no change": "3.0%",
+    "slow share +10 points": "6.3%",
+    "slow share +20 points": "8.9%"
+   },
+   "json, 60% slow": {
+    "no change": "2.5%",
+    "slow share +10 points": "3.8%",
+    "slow share +20 points": "3.9%"
+   },
+   "json, 70% slow": {
+    "no change": "2.4%",
+    "slow share +10 points": "2.4%",
+    "slow share +20 points": "1.3%"
+   },
+   "json, 80% slow": {
+    "no change": "2.8%",
+    "slow share +10 points": "1.5%"
+   }
+  },
+  "30 pairs, margin 14": {
+   "page, own loads": {
+    "no change": "2.2%",
+    "slow share +10 points": "17.6%",
+    "slow share +20 points": "48.0%"
+   },
+   "page, 20% slow": {
+    "no change": "2.5%",
+    "slow share +10 points": "17.6%",
+    "slow share +20 points": "47.2%"
+   },
+   "page, 30% slow": {
+    "no change": "3.2%",
+    "slow share +10 points": "15.2%",
+    "slow share +20 points": "35.6%"
+   },
+   "page, 40% slow": {
+    "no change": "3.4%",
+    "slow share +10 points": "11.5%",
+    "slow share +20 points": "22.6%"
+   },
+   "page, 50% slow": {
+    "no change": "3.1%",
+    "slow share +10 points": "7.6%",
+    "slow share +20 points": "10.4%"
+   },
+   "page, 60% slow": {
+    "no change": "2.7%",
+    "slow share +10 points": "3.9%",
+    "slow share +20 points": "3.0%"
+   },
+   "page, 70% slow": {
+    "no change": "2.6%",
+    "slow share +10 points": "2.0%",
+    "slow share +20 points": "0.6%"
+   },
+   "page, 80% slow": {
+    "no change": "3.1%",
+    "slow share +10 points": "0.9%"
+   },
+   "json, own loads": {
+    "no change": "3.1%",
+    "slow share +10 points": "16.3%",
+    "slow share +20 points": "39.7%"
+   },
+   "json, 20% slow": {
+    "no change": "2.5%",
+    "slow share +10 points": "17.7%",
+    "slow share +20 points": "47.6%"
+   },
+   "json, 30% slow": {
+    "no change": "3.3%",
+    "slow share +10 points": "16.1%",
+    "slow share +20 points": "37.5%"
+   },
+   "json, 40% slow": {
+    "no change": "3.2%",
+    "slow share +10 points": "12.1%",
+    "slow share +20 points": "24.9%"
+   },
+   "json, 50% slow": {
+    "no change": "2.8%",
+    "slow share +10 points": "7.9%",
+    "slow share +20 points": "13.0%"
+   },
+   "json, 60% slow": {
+    "no change": "2.3%",
+    "slow share +10 points": "4.3%",
+    "slow share +20 points": "4.5%"
+   },
+   "json, 70% slow": {
+    "no change": "2.5%",
+    "slow share +10 points": "2.2%",
+    "slow share +20 points": "1.0%"
+   },
+   "json, 80% slow": {
+    "no change": "2.5%",
+    "slow share +10 points": "1.4%"
+   }
+  },
+  "100 pairs, margin 25": {
+   "page, own loads": {
+    "no change": "2.9%",
+    "slow share +10 points": "48.9%",
+    "slow share +20 points": "94.0%"
+   },
+   "page, 20% slow": {
+    "no change": "3.1%",
+    "slow share +10 points": "48.4%",
+    "slow share +20 points": "93.6%"
+   },
+   "page, 30% slow": {
+    "no change": "3.9%",
+    "slow share +10 points": "39.6%",
+    "slow share +20 points": "82.2%"
+   },
+   "page, 40% slow": {
+    "no change": "3.8%",
+    "slow share +10 points": "27.8%",
+    "slow share +20 points": "58.4%"
+   },
+   "page, 50% slow": {
+    "no change": "3.4%",
+    "slow share +10 points": "15.3%",
+    "slow share +20 points": "24.2%"
+   },
+   "page, 60% slow": {
+    "no change": "3.1%",
+    "slow share +10 points": "5.9%",
+    "slow share +20 points": "3.7%"
+   },
+   "page, 70% slow": {
+    "no change": "3.1%",
+    "slow share +10 points": "1.7%",
+    "slow share +20 points": "0.2%"
+   },
+   "page, 80% slow": {
+    "no change": "4.0%",
+    "slow share +10 points": "0.5%"
+   },
+   "json, own loads": {
+    "no change": "3.7%",
+    "slow share +10 points": "42.9%",
+    "slow share +20 points": "87.8%"
+   },
+   "json, 20% slow": {
+    "no change": "2.8%",
+    "slow share +10 points": "48.3%",
+    "slow share +20 points": "94.3%"
+   },
+   "json, 30% slow": {
+    "no change": "3.9%",
+    "slow share +10 points": "40.3%",
+    "slow share +20 points": "84.5%"
+   },
+   "json, 40% slow": {
+    "no change": "3.9%",
+    "slow share +10 points": "30.1%",
+    "slow share +20 points": "64.1%"
+   },
+   "json, 50% slow": {
+    "no change": "3.5%",
+    "slow share +10 points": "17.5%",
+    "slow share +20 points": "33.4%"
+   },
+   "json, 60% slow": {
+    "no change": "2.8%",
+    "slow share +10 points": "7.7%",
+    "slow share +20 points": "7.7%"
+   },
+   "json, 70% slow": {
+    "no change": "2.6%",
+    "slow share +10 points": "2.3%",
+    "slow share +20 points": "0.6%"
+   },
+   "json, 80% slow": {
+    "no change": "3.2%",
+    "slow share +10 points": "0.8%"
+   }
+  }
+ }
+}
