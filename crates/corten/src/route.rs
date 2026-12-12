@@ -4603,28 +4603,41 @@ fn written_checked<R: Route + ?Sized>() {
 /// is logged with the route's path and answered `500`, as a staged one is, rather than dropping
 /// the connection. A handler whose answer may be `Public` is watched for a form's new submit key
 /// ([`Watched`]), and an answer whose handler drew one is shared with no cache either. In an app
-/// whose policy says [`crate::security::Policy::hsts`], every answer it sends, the host check's
-/// refusal and a panic's `500` included, carries `Strict-Transport-Security`, as a staged answer
-/// does. Under an API's prefix a failure after the host check is the API's JSON, as every failure there is. It
+/// whose policy says [`crate::security::Policy::hsts`] (`HSTS`, fixed when the app is built, so a
+/// lane without it tests nothing), every answer it sends, the host check's refusal and a panic's
+/// `500` included, carries `Strict-Transport-Security`, as a staged answer does. Under an API's prefix a failure after the host check is the API's JSON, as every failure there is. It
 /// wraps the handler's boxed future in one box of its own ([`laned`]); only a failure under an API
 /// boxes the JSON it writes.
-pub(crate) struct Lane {
+pub(crate) struct Lane<const HSTS: bool> {
     pub(crate) hosts: crate::security::HostCheck,
     /// Under an API's prefix: how the API writes a failure, and whether the app runs under
     /// `corten dev`, where a 5xx's detail is shown.
     pub(crate) json: Option<(Option<crate::api::ErrorShape>, bool)>,
     /// The route's path as written, for the log of a panic.
     pub(crate) written: &'static str,
-    /// The app's policy says [`crate::security::Policy::hsts`].
-    pub(crate) hsts: bool,
 }
 
-impl crate::router::Stages for Lane {
+/// The lane of an unstaged route: one that adds `Strict-Transport-Security` when `hsts` (the app's
+/// policy says [`crate::security::Policy::hsts`]), and one that has no step for it when not.
+pub(crate) fn lane(
+    hosts: crate::security::HostCheck,
+    json: Option<(Option<crate::api::ErrorShape>, bool)>,
+    written: &'static str,
+    hsts: bool,
+) -> std::sync::Arc<dyn crate::router::Stages> {
+    if hsts {
+        std::sync::Arc::new(Lane::<true> { hosts, json, written })
+    } else {
+        std::sync::Arc::new(Lane::<false> { hosts, json, written })
+    }
+}
+
+impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     #[inline]
     fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
-            if self.hsts {
+            if HSTS {
                 strict_transport(res.headers_mut());
             }
             return Box::pin(std::future::ready(unstaged_headers(res)));
@@ -4635,7 +4648,7 @@ impl crate::router::Stages for Lane {
 
 /// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
 /// panics, and under an API's prefix a failure as the API's JSON.
-async fn laned<F>(lane: std::sync::Arc<Lane>, answering: F) -> crate::response::Response
+async fn laned<F, const HSTS: bool>(lane: std::sync::Arc<Lane<HSTS>>, answering: F) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
 {
@@ -4657,10 +4670,9 @@ where
             "Internal Server Error",
         )))
     });
-    // Added in place, before the lines every unstaged answer gets: passed to `unstaged_headers`
-    // instead, the flag made the answer be copied into a new slot for the call (27 instructions
-    // a request on the kit's `unstaged` case, counted, though it sets no `hsts`).
-    if lane.hsts {
+    // A lane without it has no step here: a flag read for each answer cost the kit's `unstaged`
+    // cases, which set no `hsts`, 19 to 27 instructions a request (counted).
+    if HSTS {
         strict_transport(res.headers_mut());
     }
     let res = unstaged_headers(res);
@@ -4694,10 +4706,8 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
     res
 }
 
-/// `Strict-Transport-Security` on an unstaged answer (the lane's [`Lane::hsts`]), out of line: an
-/// app without [`crate::security::Policy::hsts`] pays only the test of the lane's flag.
-#[cold]
-#[inline(never)]
+/// `Strict-Transport-Security` on an unstaged answer of an app whose policy says
+/// [`crate::security::Policy::hsts`].
 fn strict_transport(headers: &mut http::HeaderMap) {
     headers.insert(http::header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
 }
