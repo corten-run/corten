@@ -85,6 +85,17 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
+    /// After a complete head was taken, hyper skips unread line endings and checks for a
+    /// buffered HTTP/2 preface before writing a refusal. It does not wait for any more bytes.
+    pub(super) fn after_taken_head(self, unread: &[u8]) -> Self {
+        let lines = unread.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
+        if unread[lines..].starts_with(H2_PREFACE) {
+            Self::Http2
+        } else {
+            self
+        }
+    }
+
     pub fn status(self) -> Option<StatusCode> {
         Some(match self {
             Refusal::Bad => StatusCode::BAD_REQUEST,

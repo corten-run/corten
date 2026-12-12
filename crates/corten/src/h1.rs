@@ -862,7 +862,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
+        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
+            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -2233,8 +2234,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.poll_discard_up_to(cx, 1)
     }
 
-    /// Answers the refusal after any earlier answers, then closes. Only a recognized HTTP/2
-    /// preface omits the HTTP/1 status; bytes behind a refused head cannot suppress its answer.
+    /// Answers the refusal after any earlier answers, then closes. A recognized HTTP/2
+    /// preface omits the status, whether it was the head or was buffered behind a taken head.
     async fn refuse(&mut self, refusal: Refusal) -> DrainLeft {
         if let Some(status) = refusal.status() {
             self.write_last(status, self.http11, &mut HeaderMap::new());

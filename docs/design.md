@@ -12481,6 +12481,10 @@ rules something out.
     Both close. The existing long-method and empty-line refusals still apply.
     Only a complete HTTP/2 client preface within the budget closes silently; an exact partial
     match waits under the existing head deadline and a differing byte rules it out.
+    At cuts after 12, 18 or 23 bytes hyper already answers 400; Corten waits so that
+    splitting the same preface across reads does not change its silent close.
+    If a complete head has already been taken and its fields are refused, both connections
+    close silently when the unread bytes after any line endings begin with the full preface.
 
     In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
     refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
