@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 
 pub type Fact<T> = PhantomData<fn() -> T>;
 
-pub trait Roots: 'static {
+pub trait Roots {
     const ONE: bool = false;
     const LOCAL: bool = false;
     const OWNER: Option<&'static str> = None;
@@ -58,27 +58,52 @@ impl<A: Roots, H: Roots> Roots for Call<A, H> {
     const OWNER: Option<&'static str> = if A::LOCAL { H::OWNER } else { None };
 }
 
-pub fn call<A: Roots, H: Roots>(_: fn() -> A) -> impl Roots {
-    Call::<A, H>(PhantomData)
-}
 
 pub fn note<T: Roots>(_: &Fact<T>, _: T) {}
 
 pub struct Type<T: ?Sized>(PhantomData<fn(&T)>);
 pub fn ty<T: ?Sized>(_: &T) -> Type<T> { Type(PhantomData) }
 
-pub trait ChildDemand { fn __demand(self) -> impl Roots; }
+pub trait Known { type Proof: Roots; }
+
+impl<T: Known> Type<T> {
+    pub fn __demand(self) -> Fact<T::Proof> { PhantomData }
+    pub fn __lent(self) -> Fact<T::Proof> { PhantomData }
+}
+
+impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: Roots> Known for super::Html<F> {
+    type Proof = S;
+}
+
+impl<T: Known + ?Sized> Known for &T { type Proof = T::Proof; }
+impl<T: Known> Known for Option<T> { type Proof = T::Proof; }
+impl<T: Known> Known for Vec<T> { type Proof = T::Proof; }
+macro_rules! text {
+    ($($t:ty),*) => { $(impl Known for $t { type Proof = (); })* }
+}
+text!(str, String, bool, char, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64, ());
+
+pub trait ChildDemand {
+    fn __demand(self) -> impl Roots;
+    fn __lent(self);
+}
 impl<T: Render> ChildDemand for Type<T> {
     fn __demand(self) -> impl Roots { T::__roots() }
+    fn __lent(self) {
+        const { check_lent(T::__roots) }
+    }
 }
-pub trait TextDemand { fn __demand(&self); }
-impl<T: ?Sized> TextDemand for Type<T> { fn __demand(&self) {} }
+const fn check_lent<R: Roots>(_: fn() -> R) {
+    assert!(!R::LOCAL && R::OWNER.is_none(), "this lent view hides a scope requirement: build it before the surrounding html! or give its script owner a ref");
+}
+pub trait TextDemand { fn __demand(&self); fn __lent(&self); }
+impl<T: ?Sized> TextDemand for Type<T> { fn __demand(&self) {} fn __lent(&self) {} }
 
 pub struct Shape<P, D, const ONE: bool>(pub P, pub D);
 impl<P: PatchShape, D, const ONE: bool> PatchShape for Shape<P, D, ONE> {
     const CHECK_WHOLE: () = P::CHECK_WHOLE;
 }
-impl<P: 'static, D: Roots, const ONE: bool> Roots for Shape<P, D, ONE> {
+impl<P, D: Roots, const ONE: bool> Roots for Shape<P, D, ONE> {
     const ONE: bool = ONE;
     const LOCAL: bool = D::LOCAL;
     const OWNER: Option<&'static str> = D::OWNER;

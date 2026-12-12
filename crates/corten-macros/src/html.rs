@@ -2574,10 +2574,22 @@ impl Gen {
         Some(var)
     }
 
+    fn expression(&self, expr: &TokenStream, var: &str) -> TokenStream {
+        fn borrows(expr: TokenStream) -> bool {
+            expr.into_iter().any(|t| match t {
+                TokenTree::Group(g) => borrows(g.stream()),
+                TokenTree::Punct(p) => p.as_char() == '&',
+                _ => false,
+            })
+        }
+        let method = if borrows(expr.clone()) { "__lent" } else { "__demand" };
+        self.record(q(&format!("::corten::view::__private::ty({var}).{method}()"), &[]))
+    }
+
     fn record(&self, expr: TokenStream) -> TokenStream {
         match self.fact() {
             Some(var) => q("::corten::view::__private::note(&__A0, __A1);", &[var, expr]),
-            None => q("__A0;", &[expr]),
+            None => TokenStream::new(),
         }
     }
 
@@ -2786,12 +2798,12 @@ impl Gen {
                     let name = slots.name();
                     self.code(q(
                         "let __A1 = {
-                            let __corten_part = &(__A0);
+                            match &(__A0) { __corten_part => {
                             __A2
                             (&::corten::view::__private::Wrap(__corten_part)).__render(__OUT);
                             (&::corten::view::__private::Proof(__corten_part)).__shape()
-                        };",
-                        &[expr.clone(), name.clone(), self.record(q("::corten::view::__private::ty(__corten_part).__demand()", &[]))],
+                        } } };",
+                        &[expr.clone(), name.clone(), self.expression(expr, "__corten_part")],
                     ));
                     shapes.push(name);
                 }
@@ -2800,11 +2812,11 @@ impl Gen {
                     let name = slots.name();
                     self.code(q(
                         "let __A1 = {
-                            let __corten_part = __A0;
+                            match __A0 { __corten_part => {
                             __A2
                             ::corten::view::Render::__render_into(&__corten_part, __OUT, ::core::option::Option::None);
                             (&::corten::view::__private::Proof(&__corten_part)).__shape()
-                        };",
+                        } } };",
                         &[built, name.clone(), self.record(q("::corten::view::__private::ty(&__corten_part).__demand()", &[]))],
                     ));
                     shapes.push(name);
@@ -3122,8 +3134,8 @@ impl Gen {
             Node::Text(text) => self.text.push_str(&escape(text)),
             Node::Markup(markup) => self.text.push_str(markup),
             Node::Expr(expr) => {
-                let record = self.record(q("::corten::view::__private::ty(__value).__demand()", &[]));
-                self.code(q("{ let __value = &(__A0); __A1 (&::corten::view::__private::Wrap(__value)).__render(__OUT); }", &[expr.clone(), record]))
+                let record = self.expression(expr, "__value");
+                self.code(q("match &(__A0) { __value => { __A1 (&::corten::view::__private::Wrap(__value)).__render(__OUT); } }", &[expr.clone(), record]))
             }
             Node::Let(tokens) => self.code(tokens.clone()),
             Node::Element { name, attrs, children } => {
@@ -3176,7 +3188,7 @@ impl Gen {
             Node::Component { path, props, children } => {
                 let built = self.component(path, props, children, false);
                 let record = self.record(q("::corten::view::__private::ty(&__value).__demand()", &[]));
-                self.code(q("{ let __value = __A0; __A1 ::corten::view::Render::__render_into(&__value, __OUT, ::core::option::Option::None); }", &[built, record]));
+                self.code(q("match __A0 { __value => { __A1 ::corten::view::Render::__render_into(&__value, __OUT, ::core::option::Option::None); } }", &[built, record]));
             }
             Node::Block { head, bodies, arms } => {
                 if *arms {

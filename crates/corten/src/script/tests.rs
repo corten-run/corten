@@ -512,12 +512,12 @@ mod handler_roots {
         }
 
         let click = render!(on:click);
-        assert!(click[0].starts_with(r#"<section data-scope="outer"><form data-scope="child""#));
+        assert!(click[0].starts_with(r#"<section><form data-scope="child""#));
         assert!(!click[1].contains("data-scope"));
         for part in &click[2..5] {
-            assert!(part.contains("data-scope"));
+            assert_eq!(part, &click[1]);
         }
-        assert_eq!(click[5], r#"<div data-scope="quoted"></div>"#);
+        assert_eq!(click[5], r#"<div></div>"#);
         for (event, actual) in [
             ("document.keydown", render!(on:document:keydown)),
             ("corten:error", render!(on:corten:error)),
@@ -633,7 +633,7 @@ mod handler_roots {
         }
 
         let click = render!(data-on:click);
-        assert_eq!(click, r#"<div data-scope="attribute" data-on:click="value"></div>"#);
+        assert_eq!(click, r#"<div data-on:click="value"></div>"#);
         assert_eq!(render!(data-on:x-y), click.replace("click", "x-y"));
         assert_eq!(render!(data-on:1), r#"<div data-on:1="value"></div>"#);
     }

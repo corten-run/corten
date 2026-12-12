@@ -2535,7 +2535,7 @@ pub fn refs<T: __private::Refs>() -> T {
 /// take one as a prop with the type [`Handler`].
 pub trait Bind {
     #[doc(hidden)]
-    fn __roots() -> impl crate::view::__private::Roots where Self: Sized {}
+    type Demand: crate::view::__private::Roots where Self: Sized;
 
     #[doc(hidden)]
     fn write_bind(&self, out: &mut String);
@@ -2551,12 +2551,13 @@ pub trait Bind {
 pub type Handler<'a> = &'a dyn Bind;
 
 impl<T: Bind> Bind for &T {
-    fn __roots() -> impl crate::view::__private::Roots { T::__roots() }
+    type Demand = T::Demand;
     fn write_bind(&self, out: &mut String) { (**self).write_bind(out) }
     fn present(&self) -> bool { (**self).present() }
 }
 
 impl Bind for Handler<'_> {
+    type Demand = ();
     fn write_bind(&self, out: &mut String) {
         (**self).write_bind(out)
     }
@@ -2566,7 +2567,7 @@ impl Bind for Handler<'_> {
 }
 
 impl<T: Bind> Bind for Option<T> {
-    fn __roots() -> impl crate::view::__private::Roots { T::__roots() }
+    type Demand = T::Demand;
     fn write_bind(&self, out: &mut String) {
         if let Some(bind) = self {
             bind.write_bind(out)
@@ -2587,7 +2588,7 @@ impl<T: Bind> Bind for Option<T> {
 )]
 pub trait Arg<P> {
     #[doc(hidden)]
-    fn __scope() -> impl crate::view::__private::Roots where Self: Sized {}
+    type Scope: crate::view::__private::Roots;
 
     #[doc(hidden)]
     fn write_arg(&self, ctx: &__private::Ctx, out: &mut String);
@@ -3305,8 +3306,8 @@ pub mod __private {
     use crate::view::__private as roots;
 
     #[inline(always)]
-    pub fn binding<B: Bind>(_: &B) -> impl roots::Roots + use<B> {
-        roots::of(B::__roots)
+    pub fn binding<B: Bind>(_: &B) -> roots::Fact<B::Demand> {
+        PhantomData
     }
 
     /// A form on the page has an `on:corten:progress` handler, so the page loads the upload module.
@@ -3328,7 +3329,7 @@ pub mod __private {
 
     /// An argument, written with the parameter type it was checked against.
     pub trait WriteArg {
-        fn scope() -> impl roots::Roots;
+        type Scope: roots::Roots;
         fn write_arg(&self, ctx: &Ctx, out: &mut String);
     }
 
@@ -3343,7 +3344,8 @@ pub mod __private {
     }
 
     impl<A: Arg<P>, P> WriteArg for Typed<A, P> {
-        fn scope() -> impl roots::Roots { A::__scope() }
+        type Scope = ();
+        type Scope = A::Scope;
         #[inline]
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             self.0.write_arg(ctx, out)
@@ -3362,7 +3364,7 @@ pub mod __private {
     /// depth (which the compiler's recursion limit bounds) grows with the logarithm of the count,
     /// and a call of twelve or fewer is the tuple it always was. A half is never empty.
     pub trait Args {
-        fn scope() -> impl roots::Roots;
+        type Scope: roots::Roots;
 
         /// The arguments, comma-separated.
         fn write_args(&self, ctx: &Ctx, out: &mut String);
@@ -3379,7 +3381,7 @@ pub mod __private {
     pub struct Both<L, R>(pub L, pub R);
 
     impl<L: Args, R: Args> Args for Both<L, R> {
-        fn scope() -> impl roots::Roots { (L::scope(), R::scope()) }
+        type Scope = (L::Scope, R::Scope);
         #[inline]
         fn write_args(&self, ctx: &Ctx, out: &mut String) {
             self.0.write_args(ctx, out);
@@ -3389,10 +3391,10 @@ pub mod __private {
 
     macro_rules! args {
         (@scope) => { () };
-        (@scope $head:ident $($tail:ident)*) => { ($head::scope(), args!(@scope $($tail)*)) };
+        (@scope $head:ident $($tail:ident)*) => { ($head::Scope, args!(@scope $($tail)*)) };
         ($(($($name:ident),*)),*) => {$(
             impl<$($name: WriteArg),*> Args for ($($name,)*) {
-                fn scope() -> impl roots::Roots { args!(@scope $($name)*) }
+                type Scope = args!(@scope $($name)*);
                 #[allow(non_snake_case, unused_variables, unused_assignments, unused_mut)]
                 fn write_args(&self, ctx: &Ctx, out: &mut String) {
                     let ($($name,)*) = self;
@@ -3475,7 +3477,7 @@ pub mod __private {
     }
 
     impl<A: Args, H: roots::Roots> Bind for Call<A, H> {
-        fn __roots() -> impl roots::Roots { roots::call::<_, H>(A::scope) }
+        type Demand = roots::Call<A::Scope, H>;
 
         fn write_bind(&self, out: &mut String) {
             uses(self.module);
@@ -3819,6 +3821,7 @@ pub mod __private {
     impl<E> EventParam<E> for ts::Any {}
 
     impl<T, V, W, K, P: RefParam<T, V, W, K>, const EXPORTED: bool> Arg<P> for Ref<T, V, W, K, EXPORTED> {
+        type Scope = ();
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str(P::SIGIL);
             qualified(out, self.scope, ctx.current);
@@ -3826,6 +3829,7 @@ pub mod __private {
         }
     }
     impl<T, P: OneParam<T>> Arg<P> for Closest<T> {
+        type Scope = ();
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push('^');
             qualified(out, self.0.scope, ctx.current);
@@ -3833,12 +3837,13 @@ pub mod __private {
         }
     }
     impl<T, P: OneParam<T>> Arg<P> for TargetKw<T> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$t");
         }
     }
     impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
-        fn __scope() -> impl roots::Roots { roots::Local }
+        type Scope = roots::Local;
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
@@ -3851,16 +3856,19 @@ pub mod __private {
         }
     }
     impl<E, P: EventParam<E>> Arg<P> for EventKw<E> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$e");
         }
     }
     impl Arg<ts::AbortSignal> for SignalKw {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$s");
         }
     }
     impl Arg<ts::Any> for SignalKw {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$s");
         }
@@ -3895,6 +3903,7 @@ pub mod __private {
 
     /// `~i"weight"`: the field's name as posted (`rules[1].kind` in a row), as a JSON string.
     impl<T, Pl: crate::form::Place, P: ControlParam> Arg<P> for crate::form::FieldName<T, Pl> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             // The runtime finds the control with a module of its own, which this page now loads.
             uses(FIELD_MODULE);
@@ -4033,6 +4042,7 @@ pub mod __private {
     macro_rules! values {
         ($p:ty, |$v:ident, $out:ident| $write:expr; $($t:ty),*) => {$(
             impl Arg<$p> for $t {
+                type Scope = ();
                 #[inline]
                 fn write_arg(&self, _: &Ctx, $out: &mut String) {
                     let $v: &$t = self;
@@ -4040,12 +4050,14 @@ pub mod __private {
                 }
             }
             impl Arg<$p> for &$t {
+                type Scope = ();
                 #[inline]
                 fn write_arg(&self, ctx: &Ctx, out: &mut String) {
                     Arg::<$p>::write_arg(*self, ctx, out)
                 }
             }
             impl Arg<$p> for &&$t {
+                type Scope = ();
                 #[inline]
                 fn write_arg(&self, ctx: &Ctx, out: &mut String) {
                     Arg::<$p>::write_arg(**self, ctx, out)
@@ -4085,31 +4097,37 @@ pub mod __private {
 
     /// A list of strings, `string[]`: `values={&["above", "below"]}`, a `Vec<String>`.
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for &[S] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for &&[S] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>, const N: usize> Arg<ts::Array<ts::String>> for [S; N] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>, const N: usize> Arg<ts::Array<ts::String>> for &[S; N] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(*self, out)
         }
     }
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for Vec<S> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for &Vec<S> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
@@ -4119,26 +4137,31 @@ pub mod __private {
 
     /// Element ids, `ElementId[]`: `[ElementId::of(&SalesId)]`, a `Vec` of them.
     impl<const N: usize> Arg<ts::Array<ts::ElementId>> for [super::ElementId; N] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl<const N: usize> Arg<ts::Array<ts::ElementId>> for &[super::ElementId; N] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl Arg<ts::Array<ts::ElementId>> for &[super::ElementId] {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl Arg<ts::Array<ts::ElementId>> for Vec<super::ElementId> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl Arg<ts::Array<ts::ElementId>> for &Vec<super::ElementId> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
@@ -4146,12 +4169,14 @@ pub mod __private {
 
     /// A message for the script to fill in: its text and argument names, made when the crate compiled.
     impl<const ARGS: u64> Arg<ts::Message<ARGS>> for crate::i18n::Template<ARGS> {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             self.write_wire(out);
         }
     }
 
     impl<R: crate::Route> Arg<ts::String> for R {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             let mut url = String::new();
             self.write_href(&mut url, false);
@@ -4161,6 +4186,7 @@ pub mod __private {
 
     /// A feed's route, for a parameter that names its rows: written as its URL, as a `string` is.
     impl<R: crate::Route + crate::route::__private::FeedRows<T>, T> Arg<ts::FeedUrl<T>> for R {
+        type Scope = ();
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             <R as Arg<ts::String>>::write_arg(self, ctx, out)
         }
@@ -4169,6 +4195,7 @@ pub mod __private {
     /// A screen's route, for a parameter that names its data: written as its URL, as a `string`
     /// is.
     impl<R: crate::Route + crate::route::__private::ScreenData<T>, T> Arg<ts::ScreenUrl<T>> for R {
+        type Scope = ();
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             <R as Arg<ts::String>>::write_arg(self, ctx, out)
         }
@@ -4177,12 +4204,14 @@ pub mod __private {
     /// A value of the Rust type a generated declaration was made from, as JSON.
     #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> Arg<ts::Generated<T>> for T {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_attr(&self.to_json(), out);
         }
     }
     #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> Arg<ts::Generated<T>> for &T {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_attr(&self.to_json(), out);
         }
@@ -4191,6 +4220,7 @@ pub mod __private {
     /// Any `ToJson` value, as JSON, for a parameter typed `unknown`, which the script narrows.
     #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> Arg<ts::Any> for T {
+        type Scope = ();
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_attr(&self.to_json(), out);
         }

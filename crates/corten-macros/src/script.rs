@@ -339,7 +339,7 @@ fn group(g: &ArgGroup, file: &str) -> TokenStream {
         bounded.extend(q("__A0: ::corten::script::Arg<__A1>,", &[ty.clone(), path.clone()]));
         plain.extend(q("__A0,", std::slice::from_ref(&ty)));
         fields.extend(q("pub __A0: __A1,", &[ident.clone(), ty.clone()]));
-        scopes = q("((<__A0 as ::corten::script::Arg<__A1>>::__scope()), __A2)", &[ty.clone(), path.clone(), scopes]);
+        scopes = q("(<__A0 as ::corten::script::Arg<__A1>>::Scope, __A2)", &[ty.clone(), path.clone(), scopes]);
         writes.extend(q(
             "::corten::script::__private::group_field::<__A0, __A1>(__A2, __A3, &self.__A4, ctx, out);",
             &[ty, path, q(if i == 0 { "true" } else { "false" }, &[]), literal(field), ident],
@@ -351,7 +351,7 @@ fn group(g: &ArgGroup, file: &str) -> TokenStream {
         "#[doc = __A0] #[derive(Clone, Copy)] pub struct __A1<__A2> { __A3 }
         #[doc(hidden)] pub enum __A4 {}
         impl<__A2> ::corten::script::Arg<__A4> for __A1<__A5> {
-            fn __scope() -> impl ::corten::view::__private::Roots { __A7 }
+            type Scope = __A7;
             fn write_arg(&self, ctx: &::corten::script::__private::Ctx, out: &mut ::std::string::String) {
                 out.push('{');
                 __A6

@@ -537,6 +537,14 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         &[impl_generics.clone(), TokenTree::Ident(name.clone()).into(), type_generics.clone(), stream(where_clause.clone()),
           lets, scope, TokenTree::Group(body).into(), literal(&scope_name), flag(scoped), flag(script.is_some()), flag(js_owner.is_some())],
     ));
+    if js_owner.is_none() {
+        out.extend(q(
+            "#[automatically_derived] impl __A0 ::corten::view::__private::Known for __A1 __A2 __A3 {
+                type Proof = ();
+            }",
+            &[impl_generics.clone(), TokenTree::Ident(name.clone()).into(), type_generics.clone(), stream(where_clause.clone())],
+        ));
+    }
     if returns_patch {
         for path in ["::corten::view::__private::PatchSealed", "::corten::view::Patch"] {
             out.extend(q(
