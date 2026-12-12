@@ -305,7 +305,7 @@ function saveReceipt(p, receipt) {
   renameSync(`${path}.tmp`, path);
 }
 
-async function download(p, receipt, wire, signal, invoke, pause, requireStatus = false) {
+async function download(p, receipt, wire, signal, invoke, pause, requireStatus = false, beforeOverwrite = () => {}) {
   // On recovery the deadline may have passed while the finished host was unattended.
   do {
     let status;
@@ -329,6 +329,7 @@ async function download(p, receipt, wire, signal, invoke, pause, requireStatus =
 
   const noStatus = "wall-clock limit passed without a remote exit status";
   if (requireStatus && receipt.exitCode === null) throw new Error(noStatus);
+  beforeOverwrite();
   receipt.endedAt ??= new Date().toISOString();
   const errors = [];
   const copy = async (args, timeout) => {
@@ -389,10 +390,11 @@ async function collect(output, signal, invoke, pause) {
       !Array.isArray(host.tags) || !host.tags.includes(tag))
     throw new Error("saved droplet identity does not match the provider");
   if (!existsSync(localPath(p, ".upload/known_hosts"))) throw new Error("missing saved SSH host key");
-  // Save before overwriting results, so a failed unpack cannot leave a stale success behind.
   receipt.exitCode = receipt.endedAt = receipt.summary = null;
-  saveReceipt(p, receipt);
-  const code = await download(p, receipt, transport(p, ip, true), signal, invoke, pause, true);
+  // Once the host reports a status, mark the saved receipt incomplete before overwriting any results,
+  // so a failed unpack cannot leave a stale success behind.
+  const incomplete = () => saveReceipt(p, { ...receipt, exitCode: null, endedAt: null, summary: null });
+  const code = await download(p, receipt, transport(p, ip, true), signal, invoke, pause, true, incomplete);
   saveReceipt(p, receipt);
   await retire(o, p, [id], invoke, pause);
   return code;

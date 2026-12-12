@@ -343,7 +343,7 @@ test("collect refuses mismatched group or commit, and settles only a complete fo
   assert.equal(calls.length, 4);
 });
 
-test("a failed collect unpack replaces an earlier saved success before touching results", async (t) => {
+test("collect keeps an earlier saved success until a status arrives, then a failed unpack replaces it", async (t) => {
   const output = mkdtempSync(resolve(repo, "remote-collect-test-"));
   t.after(() => rmSync(output, { recursive: true }));
   const upload = resolve(output, ".upload"), results = resolve(output, "results");
@@ -353,8 +353,8 @@ test("a failed collect unpack replaces an earlier saved success before touching 
   writeFileSync(resolve(results, "summary.json"), "{}");
   const name = `corten-bench-json-api-${sha.slice(0, 10)}-12345678`, ip = "192.0.2.1";
   writeFileSync(resolve(output, "remote.json"), JSON.stringify({ group: "json-api", commit: sha, name, dropletId: "7", ip,
-    context: "bench", pollUntil: Date.now() + 3_600_000, exitCode: 0, summary: "results/summary.json" }));
-  let present = true, deleted = false;
+    context: "bench", pollUntil: Date.now() - 1, exitCode: 0, summary: "results/summary.json" }));
+  let present = true, deleted = false, reachable = false;
   const collect = () => run(options(["--collect", output]), new AbortController().signal, async ([bin, ...args]) => {
     if (bin === "doctl") {
       if (args.includes("delete")) deleted = true;
@@ -362,14 +362,21 @@ test("a failed collect unpack replaces an earlier saved success before touching 
       return JSON.stringify([{ id: 7, name, tags: ["corten-bench-remote"], status: "active",
         networks: { v4: [{ type: "public", ip_address: ip }] } }]);
     }
-    if (bin === "ssh" && args.at(-1).includes("then cat")) return "0 2026-12-10T01:02:03Z 2026-12-10T01:03:04Z";
+    if (bin === "ssh" && args.at(-1).includes("then cat")) {
+      if (!reachable) throw Object.assign(new Error("disconnected"), { code: 255 });
+      return "0 2026-12-10T01:02:03Z 2026-12-10T01:03:04Z";
+    }
     if (bin === "scp" && args.at(-1).endsWith("/.upload/results.tgz")) writeFileSync(resolve(repo, args.at(-1)), "complete");
     if (bin === "tar" && args[0] === "-xzf") {
       writeFileSync(resolve(repo, args.at(-1), "summary.json"), "{");
       throw new Error("incomplete extraction");
     }
     return "";
-  }, async () => {});
+  }, async () => assert.fail("an expired collector checks status once"));
+  await assert.rejects(collect(), /wall-clock limit/);
+  assert.equal(JSON.parse(readFileSync(resolve(output, "remote.json"))).exitCode, 0);
+  assert.equal(readFileSync(resolve(results, "summary.json"), "utf8"), "{}");
+  reachable = true;
   await assert.rejects(collect(), /could not download results/);
   assert.equal(deleted, false);
   assert.equal(JSON.parse(readFileSync(resolve(output, "remote.json"))).exitCode, null);
