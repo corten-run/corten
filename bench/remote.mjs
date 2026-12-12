@@ -232,8 +232,8 @@ tar -xf source.tgz -C repo
 tar -xf git.tgz -C repo/.git
 rm source.tgz git.tgz
 cloud-init status --wait
-${browserGroups.includes(p.group) ? `# Chromium aborts in-flight requests 2 s after any host address change, and each Docker
-# container would add and remove an IPv6 link-local address. Keep new interfaces IPv4-only.
+${browserGroups.includes(p.group) ? `# Each Docker container would add and remove an IPv6 link-local address on the host, and a
+# host address change can make Chromium abort in-flight requests about 2 s later. Keep new interfaces IPv4-only.
 sysctl -qw net.ipv6.conf.default.disable_ipv6=1
 ` : ""}printf 'ClientAliveInterval 30\\nClientAliveCountMax 2\\n' > /etc/ssh/sshd_config.d/00-corten-bench.conf
 /usr/sbin/sshd -t

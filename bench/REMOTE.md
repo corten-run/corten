@@ -59,9 +59,9 @@ stop responding. This applies to connections accepted after the reload, not
 to those already open during startup. Before installing Docker, Fullstack Browser,
 Live Delivery, Recoverable Live and Client Heavy hosts set
 `net.ipv6.conf.default.disable_ipv6=1`, so container network interfaces get no
-IPv6 link-local address. Chromium treats each such address change as a network
-change and aborts requests in flight two seconds later, which failed Rails
-initial loads ([#3202](https://github.com/corten-run/corten/issues/3202)). The host's
+IPv6 link-local address. Removing a container deletes its address, and Chromium
+can treat that as a network change and abort requests in flight about two
+seconds later, which failed Rails initial loads ([#3202](https://github.com/corten-run/corten/issues/3202)). The host's
 existing interfaces keep IPv6. A disconnection during polling does not
 stop the job. The host packs its results into one archive, which is copied
 back and unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
