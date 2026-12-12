@@ -414,6 +414,7 @@ pub(crate) fn build(
         *body = Some(Said { framing, expects, switches: may_switch });
     }
     let (mut parts, ()) = http::Request::new(()).into_parts();
+    parts.extensions = spare_extensions();
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
@@ -442,6 +443,30 @@ fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::r
     } else {
         None
     };
+}
+
+std::thread_local! {
+    /// An empty extension map whose table a request's extractors gave back, for the next request
+    /// read on this thread: the router puts the route it matched in every routed request's map,
+    /// and a map made for each request is two allocations and a table filled from nothing.
+    static SPARE_EXTENSIONS: std::cell::Cell<http::Extensions> = const { std::cell::Cell::new(http::Extensions::new()) };
+}
+
+/// The thread's spare extension map, or a new one, which allocates nothing until it is used.
+#[inline]
+pub(crate) fn spare_extensions() -> http::Extensions {
+    SPARE_EXTENSIONS.try_with(std::cell::Cell::take).unwrap_or_default()
+}
+
+/// Gives back a request's extension map once nothing reads it, emptied, for the next request read
+/// on this thread. Only a map that holds a few entries, so the table kept stays small.
+#[inline]
+pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
+    if extensions.is_empty() || extensions.len() > 3 {
+        return;
+    }
+    extensions.clear();
+    let _ = SPARE_EXTENSIONS.try_with(|spare| spare.set(extensions));
 }
 
 #[cfg(test)]
