@@ -240,6 +240,21 @@
 //! }
 //! ```
 //!
+//! A handler on a component without a root still accepts a generic element argument:
+//!
+//! ```
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     fn remove<A: corten::script::Arg<el::HTMLElement>>(arg: A) -> impl corten::script::Bind {
+//!         js::remove(arg)
+//!     }
+//!     html! { <button on:click={remove(target)}>"Remove"</button> }
+//! }
+//! assert_eq!(CartLine {}.to_html(), "<button data-on='click:cart_line.remove($t)'>Remove</button>");
+//! ```
+//!
 //! The owner has a script, or `js = Owner` does not compile:
 //!
 //! ```compile_fail,E0432

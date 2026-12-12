@@ -429,6 +429,8 @@ fn opaque_markup(view: impl Render) -> impl Render {
 mod compound_scope {
     use super::*;
     use crate::html as markup;
+    use crate::router::{get, Table};
+    use crate::{App, Local, Mode, Req};
 
     #[component]
     fn DocumentKey() -> impl Render {
@@ -492,6 +494,39 @@ mod compound_scope {
         assert_eq!(DashedEvent {}.to_html(), r#"<div data-scope="dashed-event" data-on='sl-change:shared.run($c)'></div>"#);
     }
 
+    macro_rules! key_button {
+        () => {
+            html! { <button on:document:keydown={shared::run(scope)}></button> }
+        };
+    }
+
+    #[component]
+    fn Expanded() -> impl Render {
+        key_button!()
+    }
+
+    #[test]
+    fn expanded_handler() {
+        assert_eq!(
+            scoped("enclosing", || Expanded {}.to_html()),
+            r#"<button data-scope="expanded" data-on='document.keydown:shared.run($c)'></button>"#
+        );
+    }
+
+    #[component]
+    fn Branch(active: bool) -> impl Render {
+        let run = shared::run;
+        html! {
+            if active { <button on:sl-change={run(scope)}></button> } else { <span></span> }
+        }
+    }
+
+    #[test]
+    fn a_single_root_in_each_branch() {
+        assert_eq!(Branch { active: false }.to_html(), "<span></span>");
+        assert_eq!(Branch { active: true }.to_html(), r#"<button data-scope="branch" data-on='sl-change:shared.run($c)'></button>"#);
+    }
+
     #[component]
     fn SeparateChild(active: bool) -> impl Render {
         let child = active.then(|| markup! { <button on:sl-change={shared::run(scope)}></button> });
@@ -535,10 +570,14 @@ mod compound_scope {
     }
 
     #[component(js)]
-    fn CompoundOwner(delegates_root: bool) -> impl Render {
+    fn CompoundOwner(delegates_root: bool, inline: bool) -> impl Render {
         let view: Box<dyn Render> = if delegates_root {
-            let part = scoped("other", || CompoundPart {}.to_html());
-            Box::new(markup! { <OpaqueScopeChild>{crate::raw(part)}</OpaqueScopeChild> })
+            if inline {
+                Box::new(markup! { <OpaqueScopeChild><CompoundPart /></OpaqueScopeChild> })
+            } else {
+                let part = scoped("other", || CompoundPart {}.to_html());
+                Box::new(markup! { <OpaqueScopeChild>{crate::raw(part)}</OpaqueScopeChild> })
+            }
         } else {
             Box::new(
                 markup! { <main on:document:keydown={js::activate(scope)}><OpaqueScopeChild><CompoundPart /></OpaqueScopeChild></main> },
@@ -556,7 +595,7 @@ mod compound_scope {
     #[test]
     fn borrowed_script_keeps_its_owner_across_another_root() {
         assert_eq!(
-            CompoundOwner { delegates_root: false }.to_html(),
+            CompoundOwner { delegates_root: false, inline: true }.to_html(),
             concat!(
                 r#"<main data-scope="compound-owner" data-on='document.keydown:compound_owner.activate($c)'>"#,
                 r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
@@ -568,7 +607,18 @@ mod compound_scope {
     #[test]
     fn deferred_part_in_its_owners_only_root_has_no_phantom_ancestor() {
         assert_eq!(
-            CompoundOwner { delegates_root: true }.to_html(),
+            CompoundOwner { delegates_root: true, inline: false }.to_html(),
+            concat!(
+                r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+                r#"<button data-on='sl-change:compound_owner.activate($c)'></button></section>"#
+            )
+        );
+    }
+
+    #[test]
+    fn inline_part_in_its_owners_only_root_has_no_phantom_ancestor() {
+        assert_eq!(
+            CompoundOwner { delegates_root: true, inline: true }.to_html(),
             concat!(
                 r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
                 r#"<button data-on='sl-change:compound_owner.activate($c)'></button></section>"#
@@ -599,10 +649,10 @@ mod compound_scope {
     }
 
     #[test]
-    fn the_same_two_siblings_cannot_silently_borrow_the_outer_root_for_a_local_call() {
-        assert!(
-            std::panic::catch_unwind(|| scoped("tally", || ChosenPart { borrow: false }.to_html())).is_err(),
-            "the local call has no single root; it must not render a handler targeting tally"
+    fn the_same_two_siblings_do_not_panic_for_a_local_call() {
+        assert_eq!(
+            scoped("tally", || ChosenPart { borrow: false }.to_html()),
+            r#"<button data-on='sl-change:shared.run($c)'></button><span></span>"#
         );
     }
 
@@ -700,15 +750,15 @@ mod compound_scope {
     }
 
     #[component]
-    fn Keys() -> impl Document {
+    fn Keys<'a>(title: &'a str, active: bool) -> impl Document {
         html! {
             <!DOCTYPE html>
             <html>
                 <head>
-                    <title>"Keys"</title>
+                    <title>{title}</title>
                     <Corten />
                 </head>
-                <body><main><p on:document:keydown={shared::run(scope)}></p></main></body>
+                <body><main>if active { <p on:document:keydown={shared::run(scope)}></p> }</main></body>
             </html>
         }
     }
@@ -716,11 +766,100 @@ mod compound_scope {
     #[test]
     fn patch_and_document_keep_their_existing_shape() {
         assert_eq!(Changed {}.to_html(), r#"<p data-scope="changed" id="feedback" data-on='sl-change:shared.run($c)'></p>"#);
-        let page = Keys {}.to_html();
+        let page = Keys { title: "Keys", active: true }.to_html();
         assert!(page.starts_with(r#"<!DOCTYPE html><html data-scope="keys">"#), "{page}");
         let mut swap = String::new();
-        Keys {}.render_part(&mut swap, crate::view::Part::Swap);
+        Keys { title: "Keys", active: true }.render_part(&mut swap, crate::view::Part::Swap);
         assert_eq!(swap, r#"<title>Keys</title><p data-on='document.keydown:shared.run($c)'></p>"#);
+    }
+
+    fn key_pages() -> crate::testing::Client {
+        fn page(req: Req, title: &str, active: bool) -> HtmlResult {
+            req.page(Keys { title, active })
+        }
+        let routes = Table::new()
+            .route("/off", get(|req: Req| async move { page(req, "Off", false) }))
+            .route("/ascii", get(|req: Req| async move { page(req, "Keys", true) }))
+            .route("/unicode", get(|req: Req| async move { page(req, "\u{1f310}\u{1f310}\u{1f310}", true) }));
+        App::new(Routes::from(routes)).components(&[shared::COMPONENT]).test()
+    }
+
+    #[tokio::test]
+    async fn full_document_inserts_the_runtime_after_the_complete_title() {
+        for (path, title) in [("/ascii", "Keys"), ("/unicode", "\u{1f310}\u{1f310}\u{1f310}")] {
+            let answer = key_pages().get(&Local::parse(path).unwrap()).await;
+            assert_eq!(answer.status(), http::StatusCode::OK);
+            let expected = format!(r#"<!DOCTYPE html><html data-scope="keys"><head><title>{title}</title><meta name="corten-scripts""#);
+            assert!(answer.text().starts_with(&expected), "{}", answer.text());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_swap_can_enable_the_only_handler_under_the_retained_document_root() {
+        let app = key_pages();
+        let full = app.get(&Local::parse("/off").unwrap()).await;
+        let swap = app.get(&Local::parse("/ascii").unwrap()).mode(Mode::Navigation).await;
+        assert_eq!(full.status(), http::StatusCode::OK);
+        assert_eq!(swap.status(), http::StatusCode::OK);
+        let shell = swap.headers()["corten-shell"].to_str().unwrap();
+        assert!(full.text().contains(&format!(r#"name="corten-shell" content="{shell}""#)));
+        assert!(full.text().contains(r#"<html data-scope="keys">"#));
+        assert!(!full.text().contains("shared.run("));
+        assert!(swap.text().contains(r#"<p data-on='document.keydown:shared.run($c)'></p>"#));
+        assert!(!swap.text().contains("<html"));
+    }
+
+    #[component(js)]
+    fn CartLine(children: impl Render, own: bool) -> impl Render {
+        let view: Box<dyn Render + '_> = if own {
+            Box::new(html! { <article on:sl-change={js::remove(scope)}>{children}</article> })
+        } else {
+            Box::new(html! { <OpaqueScopeChild>{children}</OpaqueScopeChild> })
+        };
+        view
+    }
+
+    #[component(js = CartLine)]
+    fn CartPart() -> impl Patch {
+        html! { <button id={Feedback} on:document:keydown={js::remove(scope)}></button> }
+    }
+
+    #[tokio::test]
+    async fn rendered_and_patch_or_keep_a_delegated_parts_nearest_root() {
+        use crate::tests::TestPage;
+        async fn page(req: Req) -> HtmlResult {
+            req.patch_or(CartPart {}, || async {
+                req.test_page("Cart", CartLine { children: req.rendered(CartPart {}), own: false })
+            })
+            .await
+        }
+        let routes = Table::new().route("/cart", get(page));
+        let app = App::new(Routes::from(routes)).components(&[CartLine]).test();
+        let path = Local::parse("/cart").unwrap();
+        let full = app.get(&path).await;
+        let patch = app.get(&path).mode(Mode::Action).await;
+        let button = r#"<button id="feedback" data-on='document.keydown:cart_line.remove($c)'></button>"#;
+        assert_eq!(patch.text(), button);
+        assert!(full.text().contains(&format!(r#"<section data-scope="opaque-scope-child" data-ref="child">{button}</section>"#)));
+        assert!(!full.text().contains(r#"data-scope="cart-line""#));
+    }
+
+    #[component]
+    fn MarkupLet() -> impl Render {
+        html! {
+            <article>
+                let item = html! { <button on:document:keydown={shared::run(scope)}></button> };
+                {item}
+            </article>
+        }
+    }
+
+    #[test]
+    fn markup_let_keeps_the_components_root() {
+        assert_eq!(
+            scoped("enclosing", || MarkupLet {}.to_html()),
+            r#"<article data-scope="markup-let"><button data-on='document.keydown:shared.run($c)'></button></article>"#
+        );
     }
 
     #[component]
