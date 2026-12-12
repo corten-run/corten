@@ -93,8 +93,9 @@ pub enum Abort {
     /// or 408 when the handler was waiting for the client to send the body (413 while a body over
     /// its limit was read past).
     Deadline,
-    /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), and the
-    /// signal of work a handler finishes ([`Signal::finish`]); a request's never does.
+    /// The app is shutting down: the reason a task's signal aborts ([`crate::App::task`]), the
+    /// signal of work a handler finishes ([`Signal::finish`]) and the signal a protocol switch's or
+    /// a CONNECT tunnel's callback gets; a request's never does.
     Shutdown,
 }
 
