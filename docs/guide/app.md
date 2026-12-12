@@ -2379,6 +2379,13 @@ coding's bytes are made once and stay with the page. On the catalog benchmark's 
 and 46.3% fewer where each answer is, at the medians of 12 paired rounds
 ([design Choice 70](../design.md#choice-kept-pages) has the rounds and what they did not resolve).
 
+A `HEAD` that uses the route's `GET` handler can use the same kept answer, under the same
+request rules. Its handler does not run on a hit. The normal stages give it the same headers as
+the kept `GET`, including the negotiated coding and its length, and send no content.
+On a miss (including after a write drops the entry), the handler sees `HEAD` as before.
+Its answer does not fill the store, leave a mark that the URL was asked for, or count toward a
+body route's run of misses. A route with an explicit `HEAD` handler always uses that handler.
+
 What makes it safe is the rule above, checked when the app compiles: a `Public` handler takes
 only inputs that cannot tell who is asking. A page is kept when each of them is one of Corten's
 own for a page (`Params`, `Form`, `State`, `Req`, `Signal`, `Method`, `Uri`), as Corten fills
@@ -2398,7 +2405,7 @@ else a page could differ by, and the answer nothing made for one request:
 | | Kept and given again | The handler answers |
 |---|---|---|
 | the handler | takes only Corten's own inputs for a page | takes an extractor of the app's own |
-| the request | a `GET` for the whole document, at the URL the router matched | anything the runtime asks for (a navigation's swap, a page fetched whole: a `corten` header), a data client's JSON from a page route, a `HEAD`, a request with a body, a notice sent back, a stream resumed (`Last-Event-ID`), one whose URI a middleware changed or whose target names its host (a proxy's form) |
+| the request | a `GET` for the whole document, at the URL the router matched; a `HEAD` using its handler can read but not fill the store | anything the runtime asks for (a navigation's swap, a page fetched whole: a `corten` header), a data client's JSON from a page route, a request with a body, a notice sent back, a stream resumed (`Last-Event-ID`), one whose URI a middleware changed or whose target names its host (a proxy's form) |
 | who asks | no `Cookie` (the time zone's alone does not count: a `Public` page is written in UTC), no `Authorization`, no caller read by a middleware | any other cookie, `Authorization`, a caller read |
 | the answer | a `200` page of a known size, with a lifetime | an error, a redirect, a stream, a lifetime of zero, a page larger than an eighth of the bound, the first answer for a URL once the kept pages are within an eighth of the bound |
 | what it carries | | more than 1,024 distinct header names as the route's stages leave it (before the app's middleware and outer stages see the answer, so a name they add or remove does not count), a `Set-Cookie`, the request's nonce, a form's new submit key (drawn by the handler itself: one a bare `to_html()` draws in a task it spawned, a blocking task or a thread of its own is not seen; one `req.rendered` or a page's render draws is seen on any thread), a `Vary` of the app's own |
@@ -2528,8 +2535,9 @@ handler reads it with `req.t()` or `req.lang()`), with, outside
 an API (whose answers are not tagged), the tag's hash made once, and each coding's bytes where the
 app compresses it. What it saves is the handler with what it
 reads, the writing of the JSON, the hash and the compression, and once kept it is given to a
-request that accepts no coding as well. That request gets no tag, so where its handler makes
-nothing a kept body costs it more than the handler would: in a build with `compress`, 1.3% more
+request that accepts no coding as well. Before a kept `GET` got the same tag as a `HEAD`, the
+untagged request could cost more than its handler where the handler makes nothing:
+in a build with `compress`, 1.3% more
 cycles for a file of 8,000 bytes and 3.0% more for one of 1,024 at the mean of five builds of the
 same code on two CPUs, and up to 7.8% more in one of the ten. A smaller body is its handler's for every request: the hash a kept body saves grows
 with its size, and the instructions asking for it costs do not
@@ -2588,9 +2596,9 @@ stored header the `304` leaves out: a copy that came with a notice must not stan
 answer without one. The
 tag costs about 3 instructions a byte of a page (2.5 of a file), and a `304` saves the compression
 and the body. A `GET` that does not explicitly accept a non-identity coding and sends no
-`If-None-Match` (a benchmark, `curl`) is not sent a tag: the hash would cost about a third of the
-render. A CDN that fetches pages without asking for a coding therefore gets no tag to revalidate
-them, and a proxy in front of the app must pass the browser's `Accept-Encoding` on
+`If-None-Match` (a benchmark, `curl`) gets no tag from a freshly made answer: the hash would cost
+about a third of the render. A kept answer gets the same tag on `GET` and `HEAD` even without a
+coding. A proxy in front of the app must pass the browser's `Accept-Encoding` on
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable

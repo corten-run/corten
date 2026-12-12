@@ -5217,6 +5217,156 @@ fn kept_routes(runs: &Runs) -> Table {
         .route("/saved", crate::router::post(|req: Req| async move { req.redirect::<ForOne>(&Root) }))
 }
 
+/// A kept answer is the same representation on the wire for GET and HEAD. In particular, the
+/// length HEAD sends is the length after negotiation, and the validator is not HEAD-only.
+#[tokio::test]
+async fn a_kept_page_head_has_its_get_headers_and_no_content() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let runs = Runs::default();
+    let app = App::new(Routes::from(kept_routes(&runs)));
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let ask = |method, offer, status| async move {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let extra = if method == "POST" { "Sec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n" } else { "" };
+        let request =
+            format!("{method} / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: {offer}\r\n{extra}\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let mut fields = [httparse::EMPTY_HEADER; 64];
+        let mut res = httparse::Response::new(&mut fields);
+        let end = res.parse(&wire).unwrap().unwrap();
+        assert_eq!(res.code, Some(status));
+        let mut headers = HeaderMap::new();
+        for field in res.headers {
+            let name = header::HeaderName::from_bytes(field.name.as_bytes()).unwrap();
+            headers.append(name, HeaderValue::from_bytes(field.value).unwrap());
+        }
+        (headers, wire.len() - end)
+    };
+
+    for invalidate in [false, true] {
+        if invalidate {
+            ask("POST", "identity", 204).await;
+        }
+        let before = runs.count();
+        let (miss, length) = ask("HEAD", "identity", 200).await;
+        assert!(!miss.contains_key(header::AGE) && length == 0);
+        assert_eq!(runs.count(), before + 1, "a HEAD miss ran the handler");
+        assert!(!ask("GET", "identity", 200).await.0.contains_key(header::AGE), "a HEAD miss did not fill the store");
+        for offer in ["identity", "gzip", "br", "zstd"] {
+            let (mut get, length) = ask("GET", offer, 200).await;
+            let (mut head, head_length) = ask("HEAD", offer, 200).await;
+            assert_eq!(runs.count(), before + 2, "{offer}: a kept HEAD skipped the handler");
+            assert_eq!(head_length, 0, "{offer}");
+            assert_eq!(head[header::CONTENT_LENGTH], length.to_string(), "{offer}");
+            assert!(get.contains_key(header::ETAG), "{offer}: a HEAD must not freshen an old untagged copy");
+            assert_eq!(
+                head.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()),
+                (cfg!(feature = "compress") && offer != "identity").then_some(offer)
+            );
+            assert!(head.remove(header::AGE).is_some() && get.remove(header::AGE).is_some());
+            head.remove(header::DATE);
+            get.remove(header::DATE);
+            assert_eq!(head, get, "{offer}");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn kept_head_only_reuses_the_handler_dispatch_selected_for_get() {
+    struct Rewrite;
+    impl crate::Middleware for Rewrite {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            match (req.uri().path(), req.method().as_str()) {
+                ("/fallback", "OPTIONS") => *req.method_mut() = http::Method::HEAD,
+                ("/explicit", "HEAD") => *req.method_mut() = http::Method::GET,
+                _ => {}
+            }
+            next.run(req).await
+        }
+    }
+
+    let page_with = |text: &'static str| {
+        move |req: Req| async move { Public::new(Duration::from_secs(60), req.test_page_for("Option", html! { <p>{text}</p> })) }
+    };
+    let routes = Table::new()
+        .route("/fallback", crate::route::get(page_with("get")).options(page_with("options")).0)
+        .route("/explicit", crate::route::get(page_with("get")).head(page_with("head")).0)
+        .route("/own", crate::route::get(page_with("get")).head(page_with("head")).0)
+        .route("/private", get(|req: Req| async move { NoStore(req.test_page("Private", html! { <p>"Private"</p> })) }));
+    let router = App::new(Routes::from(routes)).middleware(Rewrite).router();
+    // A HEAD rewritten to GET must not populate the store with an explicit HEAD handler's body.
+    let (_, cold, _) = fetch(&router, "HEAD", "/explicit", &[]).await;
+    assert!(!cold.contains_key(header::AGE));
+    for path in ["/explicit", "/fallback", "/own"] {
+        let (_, made, body) = fetch(&router, "GET", path, &[]).await;
+        assert!(!made.contains_key(header::AGE));
+        assert!(String::from_utf8_lossy(&body).contains("<p>get</p>"));
+    }
+    let (_, headers, body) = fetch(&router, "OPTIONS", "/fallback", &[]).await;
+    assert!(!headers.contains_key(header::AGE) && String::from_utf8_lossy(&body).contains("<p>options</p>"));
+    assert!(fetch(&router, "HEAD", "/fallback", &[]).await.1.contains_key(header::AGE));
+    for path in ["/explicit", "/own"] {
+        let (_, head, body) = fetch(&router, "HEAD", path, &[]).await;
+        assert!(!head.contains_key(header::AGE) && body.is_empty(), "{path}");
+    }
+    for method in ["GET", "HEAD", "HEAD"] {
+        let (_, headers, _) = fetch(&router, method, "/private", &[]).await;
+        assert!(!headers.contains_key(header::AGE) && !headers.contains_key(header::ETAG));
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    }
+}
+
+#[tokio::test]
+async fn a_kept_head_miss_does_not_train_the_store_or_body_route() {
+    let full = || async {
+        let router = App::new(Routes::from(kept_routes(&Runs::default()))).kept_answers(64 << 10).router();
+        for n in 0..100 {
+            let at = format!("/?fill={n}");
+            fetch(&router, "GET", &at, &[]).await;
+            if !fetch(&router, "GET", &at, &[]).await.1.contains_key(header::AGE) {
+                return router;
+            }
+        }
+        panic!("the store never filled");
+    };
+    let (headed, alone) = (full().await, full().await);
+    let mut refused = 0;
+    for n in 0..8 {
+        let at = format!("/?fresh={n}");
+        assert!(!fetch(&headed, "HEAD", &at, &[]).await.1.contains_key(header::AGE));
+        let mut hits = [false; 2];
+        for (router, hit) in [&headed, &alone].into_iter().zip(&mut hits) {
+            fetch(router, "GET", &at, &[]).await;
+            *hit = fetch(router, "GET", &at, &[]).await.1.contains_key(header::AGE);
+        }
+        assert_eq!(hits[0], hits[1], "{at}: HEAD left a mark");
+        refused += usize::from(!hits[1]);
+    }
+    assert_ne!(refused, 0, "the control must refuse at least one first GET");
+
+    let route = crate::route::get(|uri: http::Uri| async move {
+        let size = if uri.query() == Some("large") { 2048 } else { 8 };
+        Public::new(Duration::from_secs(60), "x".repeat(size))
+    });
+    let router = App::new(Routes::from(Table::new().route("/", route.0))).router();
+    crate::kept::Unkept::leaves_next(255);
+    for method in std::iter::repeat_n("GET", 63).chain(["HEAD"]) {
+        assert!(!fetch(&router, method, "/", &[]).await.1.contains_key(header::AGE));
+    }
+    assert!(!fetch(&router, "GET", "/?large", &[]).await.1.contains_key(header::AGE));
+    assert!(fetch(&router, "GET", "/?large", &[]).await.1.contains_key(header::AGE), "HEAD did not advance the miss run");
+}
+
 /// A `Public` page's whole document is made once for its lifetime: the next request that shows
 /// nothing about who asks gets the same answer with its age, and the handler does not run. A
 /// request the page could differ for is the handler's, and does not take the kept one's place.
@@ -5224,12 +5374,13 @@ fn kept_routes(runs: &Runs) -> Table {
 async fn a_public_page_is_kept_and_given_again_in_its_handler_s_place() {
     let runs = Runs::default();
     let router = App::new(Routes::from(kept_routes(&runs))).router();
-    let (status, first, body) = fetch(&router, "GET", "/", &[]).await;
+    let named = [("if-none-match", "\"different\"")];
+    let (status, first, body) = fetch(&router, "GET", "/", &named).await;
     assert_eq!((status, runs.count()), (StatusCode::OK, 1));
     assert!(!first.contains_key(header::AGE), "the handler's own answer: {first:?}");
     assert_eq!(first[header::CACHE_CONTROL], "public, max-age=60");
 
-    let (status, mut again, same) = fetch(&router, "GET", "/", &[]).await;
+    let (status, mut again, same) = fetch(&router, "GET", "/", &named).await;
     assert_eq!((status, runs.count()), (StatusCode::OK, 1), "the kept page, not the handler");
     // Line for line, in the order the handler's answer was written in.
     let lines = |headers: &http::HeaderMap| {
@@ -5257,16 +5408,20 @@ async fn a_public_page_is_kept_and_given_again_in_its_handler_s_place() {
         ("content-length", "0"),
         ("transfer-encoding", "chunked"),
     ] {
-        let (_, headers, _) = fetch(&router, "GET", "/", &[asked]).await;
-        ran += 1;
-        assert_eq!(runs.count(), ran, "{asked:?}");
-        assert!(!headers.contains_key(header::AGE), "{asked:?}");
+        for method in ["GET", "HEAD"] {
+            let (_, headers, _) = fetch(&router, method, "/", &[asked]).await;
+            ran += 1;
+            assert_eq!(runs.count(), ran, "{method} {asked:?}");
+            assert!(!headers.contains_key(header::AGE), "{method} {asked:?}");
+            if matches!(asked.0, "cookie" | "authorization") {
+                assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+            }
+        }
     }
     let (_, headers, _) = fetch(&router, "HEAD", "/", &[]).await;
-    assert!(runs.count() == ran + 1 && !headers.contains_key(header::AGE), "a HEAD is the handler's");
-    ran += 1;
-    for _ in 0..2 {
-        let (status, headers, _) = fetch(&router, "GET", "http://localhost/", &[]).await;
+    assert!(runs.count() == ran && headers.contains_key(header::AGE), "a HEAD is kept");
+    for method in ["GET", "HEAD"] {
+        let (status, headers, _) = fetch(&router, method, "http://localhost/", &[]).await;
         ran += 1;
         assert!(status == StatusCode::OK && runs.count() == ran, "a URL that names its host is a proxy's");
         assert!(!headers.contains_key(header::AGE), "{headers:?}");
@@ -5485,6 +5640,59 @@ async fn a_kept_page_still_passes_every_middleware() {
     assert!(none.is_empty() && headers["x-request"] == "3", "{headers:?}");
 }
 
+/// Compare an unconditional hit to the ordinary tag stage (a nonmatching condition).
+/// The entry survives all these middleware edits; neither its cached tag nor its public
+/// cache policy may overwrite the answer this particular request would have been given.
+#[tokio::test]
+async fn a_kept_validator_follows_the_response_out_of_middleware() {
+    struct Edit;
+    impl crate::Middleware for Edit {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let edit = req.headers().get("x-edit").cloned();
+            let mut res = next.run(req).await;
+            match edit.as_ref().map(HeaderValue::as_bytes) {
+                Some(b"body") => *res.body_mut() = Body::from("different body"),
+                Some(b"field") => {
+                    res.headers_mut().append("corten-shell", HeaderValue::from_static("changed"));
+                }
+                Some(b"type") => {
+                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                }
+                Some(b"private") => {
+                    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("test=1"));
+                }
+                Some(b"no-store") => {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                }
+                Some(b"no-transform") => {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
+                }
+                Some(b"mark") => crate::cache::unrepeatable(&mut res),
+                _ => {}
+            }
+            res
+        }
+    }
+    let runs = Runs::default();
+    let router = App::new(Routes::from(kept_routes(&runs))).middleware(Edit).router();
+    let (_, filled, _) = fetch(&router, "GET", "/", &[]).await;
+    let original = &filled[header::ETAG];
+    for edit in ["none", "body", "field", "type", "private", "no-store", "no-transform", "mark", "none"] {
+        let (status, mut hit, body) = fetch(&router, "GET", "/", &[("x-edit", edit)]).await;
+        let (other, mut ordinary, bytes) = fetch(&router, "GET", "/", &[("x-edit", edit), ("if-none-match", "\"other\"")]).await;
+        assert!(hit.remove(header::AGE).is_some() && ordinary.remove(header::AGE).is_some());
+        assert_eq!((status, &hit, body), (other, &ordinary, bytes), "{edit}");
+        match edit {
+            "none" => assert_eq!(&hit[header::ETAG], original),
+            "body" | "field" | "type" => assert_ne!(&hit[header::ETAG], original),
+            "private" => assert_eq!(hit[header::CACHE_CONTROL], "private, no-cache"),
+            "no-store" | "mark" => assert!(!hit.contains_key(header::ETAG)),
+            _ => {}
+        }
+    }
+    assert_eq!(runs.count(), 1);
+}
+
 /// A kept page's tag and its bytes in every coding are those the handler's own answer has in an
 /// app that keeps none: only who makes them, and how often, differs.
 #[tokio::test]
@@ -5497,7 +5705,6 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
         let (_, made, body) = fetch(&none, "GET", "/", &asked).await;
         let (_, mut given, same) = fetch(&kept, "GET", "/", &asked).await;
         given.remove(header::AGE);
-        assert_eq!(given, made, "{coding}");
         assert!(same == body, "{coding}: the same bytes");
         // Not made again for the next request: the very bytes the first one was sent, which is
         // how the stages after the handler know the kept page's hash and coded forms are theirs.
@@ -5507,12 +5714,15 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
         assert_ne!(each.as_ptr(), body.as_ptr(), "{coding}: an app that keeps none makes them each time");
         #[cfg(feature = "compress")]
         assert_eq!(given.get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap()), (coding != "identity").then_some(coding));
-        // A request that asks for no coding and names no tag gets none (`request_tags`).
-        assert_eq!(given.contains_key(header::ETAG), coding != "identity", "{coding}");
-        if let Some(tag) = given.get(header::ETAG) {
-            let asked = [("accept-encoding", coding), ("if-none-match", tag.to_str().unwrap())];
-            assert_eq!(fetch(&kept, "GET", "/", &asked).await.0, StatusCode::NOT_MODIFIED, "{coding}");
+        // An identity GET hit has its HEAD's validator, but the handler's own GET still does not.
+        let tag = given.get(header::ETAG).cloned().expect("the kept answer's tag");
+        if coding == "identity" {
+            assert!(!made.contains_key(header::ETAG));
+            given.remove(header::ETAG);
         }
+        assert_eq!(given, made, "{coding}");
+        let asked = [("accept-encoding", coding), ("if-none-match", tag.to_str().unwrap())];
+        assert_eq!(fetch(&kept, "GET", "/", &asked).await.0, StatusCode::NOT_MODIFIED, "{coding}");
     }
     assert_eq!((runs.count(), each.count()), (1, 14), "one render for all of them");
 }
@@ -5704,6 +5914,9 @@ async fn a_kept_page_from_any_with_gives_merged_beside_a_write_is_kept_and_dropp
     assert_eq!(status, StatusCode::OK);
     assert!(headers.contains_key(header::AGE), "kept: {headers:?}");
     assert_eq!(COUNTER_RUNS.load(Ordering::Relaxed), 1);
+    let (status, headers, body) = fetch(&router, "HEAD", "/counter", &[]).await;
+    assert!(status == StatusCode::OK && headers.contains_key(header::AGE) && body.is_empty());
+    assert_eq!(COUNTER_RUNS.load(Ordering::Relaxed), 1, "the shared any handler is not called again");
     let (status, _, body) = fetch(&router, "POST", "/counter", &[("sec-fetch-site", "same-origin")]).await;
     assert_eq!((status, &body[..]), (StatusCode::OK, &b"store=true counted=true"[..]));
     let (_, headers, _) = fetch(&router, "GET", "/counter", &[]).await;
@@ -7350,9 +7563,16 @@ async fn a_localized_head_and_its_304_name_accept_language() {
     let tag = got[header::ETAG].to_str().unwrap().to_string();
     let (status, head, body) = fetch(&router, "HEAD", "/", &[french]).await;
     assert_eq!((status, body.len()), (StatusCode::OK, 0), "{head:?}");
-    let (status, revalidated, body) = fetch(&router, "GET", "/", &[french, ("if-none-match", &tag)]).await;
+    let named = [french, ("if-none-match", &tag)];
+    let (status, revalidated, body) = fetch(&router, "HEAD", "/", &named).await;
     assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{revalidated:?}");
     assert!(revalidated.contains_key(header::AGE), "revalidated against the kept copy: {revalidated:?}");
+    assert_eq!(head[header::ETAG], tag);
+    assert!(head.contains_key(header::AGE));
+    let (status, mut same, body) = fetch(&router, "GET", "/", &named).await;
+    assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+    same.insert(header::AGE, revalidated[header::AGE].clone());
+    assert_eq!(same, revalidated);
     for (case, headers) in [("GET", &got), ("HEAD", &head), ("304", &revalidated)] {
         names_once(headers, &["corten", "accept", "accept-language"], case);
     }
@@ -7441,9 +7661,14 @@ async fn a_later_vary_line_after_the_page_s_own_survives_and_is_not_kept() {
         }
     };
     let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
-    for ran in [1, 2] {
-        let (status, headers, body) = fetch(&router, "GET", "/", &[("accept-language", "fr")]).await;
-        assert!(status == StatusCode::OK && String::from_utf8_lossy(&body).contains("Annonces"), "{headers:?}");
+    for (ran, method) in [(1, "GET"), (2, "HEAD"), (3, "GET")] {
+        let (status, headers, body) = fetch(&router, method, "/", &[("accept-language", "fr")]).await;
+        assert_eq!(status, StatusCode::OK);
+        if method == "GET" {
+            assert!(String::from_utf8_lossy(&body).contains("Annonces"), "{headers:?}");
+        } else {
+            assert!(body.is_empty());
+        }
         assert_eq!((runs.count(), headers.contains_key(header::AGE)), (ran, false), "{headers:?}");
         let had: Vec<_> = headers.get_all(header::VARY).iter().map(|line| line.to_str().unwrap()).collect();
         assert_eq!(&had[..2], ["corten, accept, accept-language", "X-Tenant"], "run {ran}");
@@ -7911,11 +8136,11 @@ async fn a_public_json_or_text_answer_is_kept_and_given_again() {
         assert!(runs.count() == ran && !headers.contains_key(header::AGE), "{asked:?}");
     }
     let (_, headers, _) = fetch(&router, "HEAD", "/items", &[]).await;
-    assert!(runs.count() == ran + 1 && !headers.contains_key(header::AGE), "a HEAD is the handler's");
+    assert!(runs.count() == ran && headers.contains_key(header::AGE), "a HEAD is kept");
     assert!(fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
     // The time zone's cookie says where the visitor is, not who, and a `Public` answer is in UTC.
     let zone = [("cookie", "corten-zone=America/Chicago")];
-    assert!(fetch(&router, "GET", "/items", &zone).await.1.contains_key(header::AGE) && runs.count() == ran + 1);
+    assert!(fetch(&router, "GET", "/items", &zone).await.1.contains_key(header::AGE) && runs.count() == ran);
     assert!(fetch(&router, "GET", "/items?page=2", &[]).await.1.get(header::AGE).is_none(), "another query is another answer");
 
     // A write to the path drops every copy kept there.
@@ -8154,21 +8379,21 @@ async fn a_file_is_kept_from_1024_bytes() {
         fetch(&bounded, "GET", path, &[]).await;
         assert_eq!(fetch(&bounded, "GET", path, &[]).await.1.contains_key(header::AGE), kept, "{path}");
     }
-    // A kept file is a kept answer in every other way: its tag answers `304`, a `HEAD` is its
-    // handler's, and a write to its path drops it.
+    // A kept file is a kept answer in every other way: its tag answers `304`, it answers a
+    // `HEAD`, and a write to its path drops it.
     {
         let named = [("accept-encoding", "gzip"), ("if-none-match", cards[header::ETAG].to_str().unwrap())];
         let before = runs.count();
         let (status, unchanged, body) = fetch(&router, "GET", "/cards.csv", &named).await;
         assert_eq!((status, body.len(), runs.count() - before), (StatusCode::NOT_MODIFIED, 0, 0), "{unchanged:?}");
         let (status, head, _) = fetch(&router, "HEAD", "/cards.csv", &[]).await;
-        assert_eq!((status, head.contains_key(header::AGE), runs.count() - before), (StatusCode::OK, false, 1));
+        assert_eq!((status, head.contains_key(header::AGE), runs.count() - before), (StatusCode::OK, true, 0));
         let (status, ..) = fetch(&router, "POST", "/cards.csv", &[("sec-fetch-site", "same-origin")]).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, made, _) = fetch(&router, "GET", "/cards.csv", &[]).await;
-        assert_eq!((made.contains_key(header::AGE), runs.count() - before), (false, 2), "made again after the write");
+        assert_eq!((made.contains_key(header::AGE), runs.count() - before), (false, 1), "made again after the write");
         let (_, kept, _) = fetch(&router, "GET", "/cards.csv", &[]).await;
-        assert_eq!((kept.contains_key(header::AGE), runs.count() - before), (true, 2), "and kept again");
+        assert_eq!((kept.contains_key(header::AGE), runs.count() - before), (true, 1), "and kept again");
     }
 }
 

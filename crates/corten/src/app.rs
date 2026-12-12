@@ -4190,9 +4190,35 @@ impl<S: Steps> Layer<S> {
         if foreign {
             res.headers_mut().insert(header::ALLOW, http::HeaderValue::from_static(""));
         }
-        // An answer that brings none of its scope's lines is given them all in one pass; any
-        // other has each inserted.
+        // An answer given its scope's lines in one pass carries no kept cache mark.
         let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller);
+        // Compare the handler's lines before security adds its own. A conditional request
+        // needs the ordinary tag stage's match, not just the stored header value.
+        let kept = if !ready
+            && self.shared.kept.is_some()
+            && !own
+            && mount.is_none()
+            && matches!(page.target.method, http::Method::GET | http::Method::HEAD)
+        {
+            res.extensions().get::<crate::kept::Kept>()
+        } else {
+            None
+        };
+        let tag_kept = kept.is_some();
+        let public_tag = kept.and_then(|kept| {
+            if has.as_ref().is_none_or(Vec::is_empty)
+                && !personal
+                && !caller
+                && !drew_key
+                && mode == Mode::Document
+                && !fetched
+                && scope.beside_a_tag.holds()
+            {
+                kept.public_tag(&res)
+            } else {
+                None
+            }
+        });
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -4215,7 +4241,12 @@ impl<S: Steps> Layer<S> {
         }
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
-        if !ready {
+        let public_tag = public_tag.filter(|_| !nonced);
+        let tagged = public_tag.is_some();
+        if let Some(tag) = public_tag {
+            res.headers_mut().append(header::VARY, http::HeaderValue::from_static("cookie"));
+            res.headers_mut().insert(header::ETAG, tag);
+        } else if !ready {
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key);
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
@@ -4229,13 +4260,15 @@ impl<S: Steps> Layer<S> {
         #[cfg(feature = "compress")]
         let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
-        if !nonced {
-            if let Some(has) = has {
+        if !nonced && !tagged {
+            // A HEAD needs a validator so it cannot freshen a stale same-length GET (RFC 9111
+            // 4.3.5). Give a kept GET the same validator, even without a coding offer.
+            if let Some(has) = has.as_deref().or(tag_kept.then_some(&[])) {
                 #[cfg(feature = "compress")]
                 {
                     given = None;
                 }
-                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag)).await;
+                res = cache::tag(res, has, ready.then_some(&scope.beside_a_tag)).await;
             }
         }
         // CORS adds no line that blocks coding.

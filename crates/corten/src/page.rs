@@ -1481,7 +1481,7 @@ pub(crate) struct Credentials {
 
 /// Saved before dispatch for the panic/deadline log, error page and dev cache warning.
 pub(crate) struct RequestTarget {
-    method: http::Method,
+    pub method: http::Method,
     pub uri: Uri,
 }
 

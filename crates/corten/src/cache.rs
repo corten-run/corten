@@ -859,7 +859,7 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
 
 /// The key a page's tag is made with ([`tag`]): random for each process, so nobody outside it can
 /// make two bodies share a tag.
-static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
+pub(crate) static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
 
 /// Marks `res` as an answer that drew a form's new submit key ([`Unrepeatable`]), where the mark
 /// is not on it already: a second insert into a full map would grow it. The stages call it too
@@ -1061,10 +1061,26 @@ impl BesideATag {
         BesideATag(beside.then(|| cfg!(feature = "compress") && no_transform(lines.get_all(header::CACHE_CONTROL).iter())))
     }
 
-    #[cfg(test)]
     pub(crate) fn holds(self) -> bool {
         self.0.is_some()
     }
+}
+
+/// For these kept handler lines, security only adds unrelated fields, and settling an
+/// anonymous document only appends Vary: cookie. Other answers take both ordinary stages.
+pub(crate) fn public_tag(headers: &HeaderMap, hashed: &std::hash::DefaultHasher) -> Option<HeaderValue> {
+    if headers.keys().any(|n| {
+        !counts(n) && n != header::CACHE_CONTROL && n != header::VARY && n != header::CONTENT_LANGUAGE && n != header::AGE
+    }) || untagged(headers)
+    {
+        return None;
+    }
+    let mut control = headers.get_all(header::CACHE_CONTROL).iter();
+    if says(control.next()?.as_bytes()).private || control.next().is_some() {
+        return None;
+    }
+    let opted_out = cfg!(feature = "compress") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
+    Some(HeaderValue::from_bytes(&tagged(hashed.clone(), headers, false, opted_out)).expect("hex is a header value"))
 }
 
 /// The tag from `hasher`, which has read the body with its length

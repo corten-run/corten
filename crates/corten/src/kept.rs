@@ -5,6 +5,8 @@
 //! whole document its handler made for a `GET` that tells nothing about who is asking, and for
 //! that lifetime (`s-maxage` where the answer has one, else `max-age`, RFC 9111 section 4.2.1)
 //! gives it to the next such request in the handler's place, with an `Age`.
+//! A HEAD dispatched to the GET handler may read that entry, but on a miss it neither keeps
+//! the answer nor records demand for the URL.
 //!
 //! While the store has room every such answer is kept. Once it is full, keeping an answer may
 //! drop another page, so an answer is kept then only when its URL was asked for before, as far
@@ -842,8 +844,8 @@ pub(crate) struct Entry {
     cache: crate::cache::Typed,
     style: Option<crate::security::StyleBlock>,
     body: Bytes,
-    /// The tag's hasher once it has read the body ([`crate::cache::tag`]).
-    hashed: OnceLock<DefaultHasher>,
+    /// Allocated only for a tagged answer; the entry itself stays in its 448-byte class.
+    tags: OnceLock<Box<Tags>>,
     /// The body in each coding, once a request asked for it.
     #[cfg(feature = "compress")]
     coded: [OnceLock<Bytes>; 3],
@@ -859,7 +861,51 @@ pub(crate) struct Entry {
 #[derive(Clone)]
 pub(crate) struct Kept(Arc<Entry>);
 
+struct Tags {
+    body: DefaultHasher,
+    public: OnceLock<Option<HeaderValue>>,
+}
+
+fn body_hash<S: BuildHasher<Hasher = DefaultHasher>>(body: &Bytes, key: &S) -> DefaultHasher {
+    let mut hasher = key.build_hasher();
+    // The length first, so no body and headers read as another body and fewer headers.
+    hasher.write_usize(body.len());
+    hasher.write(body);
+    hasher
+}
+
+impl Entry {
+    fn has_body(&self, bytes: &Bytes) -> bool {
+        self.body.as_ptr() == bytes.as_ptr() && self.body.len() == bytes.len()
+    }
+
+    fn tags<S: BuildHasher<Hasher = DefaultHasher>>(&self, key: &S) -> &Tags {
+        self.tags.get_or_init(|| Box::new(Tags { body: body_hash(&self.body, key), public: OnceLock::new() }))
+    }
+}
+
 impl Kept {
+    /// Only reuse the finished validator on the original representation. A middleware may
+    /// change the body, add a field or mark, or reorder the lines included in the hash.
+    pub(crate) fn public_tag(&self, res: &Response) -> Option<HeaderValue> {
+        if res.status() != StatusCode::OK || res.extensions().len() != 1 {
+            return None;
+        }
+        let bytes = res.body().held()?;
+        let entry = &self.0;
+        if !entry.has_body(bytes) {
+            return None;
+        }
+        let headers = res.headers();
+        if headers.len() != entry.head.len() + 1
+            || !headers.iter().filter(|(n, _)| *n != header::AGE).eq(entry.head.iter().map(|(n, v)| (n, v)))
+        {
+            return None;
+        }
+        let tags = entry.tags(&*crate::cache::TAG_KEY);
+        tags.public.get_or_init(|| crate::cache::public_tag(headers, &tags.body)).clone()
+    }
+
     /// The cache's mark of the kept answer these are the extensions of, which its handler's
     /// answer carried as an extension of its own (`crate::cache::Typed`).
     pub(crate) fn typed(extensions: &http::Extensions) -> Option<crate::cache::Typed> {
@@ -868,7 +914,7 @@ impl Kept {
 
     fn of<'a>(extensions: &'a http::Extensions, body: &Bytes) -> Option<&'a Entry> {
         let Kept(entry) = extensions.get::<Kept>()?;
-        (entry.body.as_ptr() == body.as_ptr() && entry.body.len() == body.len()).then_some(&**entry)
+        entry.has_body(body).then_some(&**entry)
     }
 
     /// The tag's hasher with `body` read, which `start` makes: kept with the answer `body` is
@@ -878,16 +924,9 @@ impl Kept {
         body: &Bytes,
         key: &S,
     ) -> DefaultHasher {
-        let start = || {
-            let mut hasher = key.build_hasher();
-            // Its length first, so no body and headers read as another body and fewer headers.
-            hasher.write_usize(body.len());
-            hasher.write(body);
-            hasher
-        };
         match Kept::of(extensions, body) {
-            Some(entry) => entry.hashed.get_or_init(start).clone(),
-            None => start(),
+            Some(entry) => entry.tags(key).body.clone(),
+            None => body_hash(body, key),
         }
     }
 
@@ -1201,9 +1240,9 @@ impl Answers {
     }
 }
 
-/// A request a kept answer can stand for: a `GET` that shows nothing about who is asking, for
-/// the whole document where the route answers a page, read as the handler would see it (after
-/// the app's middleware).
+/// A request a kept answer can stand for: a `GET` (or a `HEAD` using its handler) that shows
+/// nothing about who is asking, for the whole document where the route answers a page, read
+/// as the handler would see it after the app's middleware.
 pub(crate) struct Asked<'a> {
     answers: &'a Answers,
     signal: &'a crate::Signal,
@@ -1298,9 +1337,11 @@ impl<'a> Asked<'a> {
     /// code `of` always was.
     #[inline(always)]
     pub(crate) fn checked<const TELL: bool>(req: &'a Request, shape: Shape, data: Option<bool>) -> Result<Self, Option<Verdict>> {
-        if *req.method() != http::Method::GET {
-            return Err(None);
-        }
+        let head = match *req.method() {
+            http::Method::GET => false,
+            http::Method::HEAD if !TELL => true,
+            _ => return Err(None),
+        };
         let signal = req.extensions().get::<crate::Signal>().ok_or(None)?;
         let answers = signal.shared().and_then(|shared| shared.kept.as_ref());
         // An app that keeps no answers asks nothing more. Under `corten dev` that is said, below,
@@ -1330,9 +1371,12 @@ impl<'a> Asked<'a> {
         // The URL the router matched: a route's parameters are read from the path as it was then
         // ([`crate::router::MatchedPath`]), so after a middleware changed the URI, the one the
         // handler sees no longer names the page it makes.
-        let matched = req.extensions().get::<crate::router::MatchedPath>();
-        if matched.is_none_or(|matched| matched.matched() != at) {
-            return Err(if TELL && matched.is_some() { Some(Verdict::Rewritten) } else { None });
+        let matched = req.extensions().get::<crate::router::MatchedPath>().ok_or(None)?;
+        if !matched.keeps_method(head) {
+            return Err(None);
+        }
+        if matched.matched() != at {
+            return Err(if TELL { Some(Verdict::Rewritten) } else { None });
         }
         let hash = answers.0.keys.hash_one(at.as_str());
         Ok(Asked { answers, signal, at, hash, host, language, data })
@@ -1565,7 +1609,7 @@ impl Missed {
             cache,
             style,
             body: body.clone(),
-            hashed: OnceLock::new(),
+            tags: OnceLock::new(),
             #[cfg(feature = "compress")]
             coded: Default::default(),
             used: AtomicBool::new(false),
@@ -2059,7 +2103,7 @@ mod tests {
             cache: crate::cache::Typed::for_test(),
             style: None,
             body: Bytes::from(vec![b'x'; body]),
-            hashed: OnceLock::new(),
+            tags: OnceLock::new(),
             #[cfg(feature = "compress")]
             coded: Default::default(),
             used: AtomicBool::new(false),
@@ -2545,9 +2589,9 @@ mod tests {
         let key = std::hash::RandomState::new();
         let hash = |body: &Bytes| Kept::hashed(&extensions, body, &key).finish();
         let copy = Bytes::copy_from_slice(&kept.body);
-        assert!(kept.hashed.get().is_none());
+        assert!(kept.tags.get().is_none());
         assert_eq!(hash(&copy), hash(&kept.body), "the same bytes, the same hash, kept or not");
-        assert!(kept.hashed.get().is_some(), "kept for the next tag");
+        assert!(kept.tags.get().is_some(), "kept for the next tag");
         assert_eq!(hash(&kept.body), hash(&copy));
         let other = Bytes::from_static(b"another body");
         assert_ne!(hash(&other), hash(&kept.body), "a body a middleware put in its place");
