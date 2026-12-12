@@ -261,7 +261,7 @@ impl<T: Numeric, S: Spacing<T>> Bounds<T, S> {
     /// last reachable maximum and leave the step check to the handler.
     #[doc(hidden)]
     #[inline]
-    pub fn number_field_hints(&self) -> impl Attrs + crate::view::__private::Writes {
+    pub fn number_field_hints(&self) -> impl Attrs + crate::view::__private::Writes + use<'_, T, S> {
         NumberFieldHints { bounds: self }
     }
 
@@ -326,7 +326,7 @@ struct NumberFieldHints<'a, T, S> {
 impl<T: Numeric, S: Spacing<T>> Attrs for NumberFieldHints<'_, T, S> {
     #[inline]
     fn render_attrs(&self, out: &mut String) {
-        if let Some((step, max)) = S::fine_widget_grid(self.bounds) {
+        if let Some((step, max)) = <S as Spacing<T>>::fine_widget_grid(self.bounds) {
             out.push_str(r#" min="0""#);
             number_attr(" max", max, out);
             out.push_str(r#" step="any""#);
