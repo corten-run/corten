@@ -8,9 +8,10 @@
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
 //! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. Corten's own gzip 1
-//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) is both smaller and cheaper than
-//! brotli 1 up to 16 KiB (2,310 bytes in 12.5 µs against 2,473 in 20.2 on a 9,804-byte item page,
-//! one thread's CPU time), and brotli's longer window wins on longer bodies that repeat
+//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) is smaller than brotli 1 up to
+//! 16 KiB, and on the bodies of 4 to 10 KB measured cheaper than brotli's stock writer (2,310
+//! bytes in 12.5 µs against 2,473 in 20.2 on a 9,804-byte item page, one thread's CPU time; the
+//! kept scratch below was not timed), and brotli's longer window wins on longer bodies that repeat
 //! (`docs/design.md#choice-request-gzip-first`). brotli's other fast levels cost more: 2 adds
 //! 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds 745,000 for 2,492.
 //! The runtime and [`crate::assets`] files never change, so they are compressed once, at brotli 11
