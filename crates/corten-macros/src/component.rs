@@ -528,6 +528,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     scope.extend(setup);
     let write = if returns_doc {
         q("::corten::view::Document::__render_part_into(&__view, __out, __part, __root);", &[])
+    } else if returns_patch {
+        q("::corten::view::__private::patch_into(&__view, __out, __root);", &[])
     } else {
         q("::corten::view::Render::__render_into(&__view, __out, __root);", &[])
     };

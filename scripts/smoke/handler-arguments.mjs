@@ -33,6 +33,13 @@ export async function opaqueHandlerScope(browser) {
     check("a document key handler acts on its own root, not the surrounding component",
       (await child.locator('[data-scope="document-key"][title="Shared handler ran"]').count()) === 1 &&
       (await child.getAttribute("title")) === null);
+    const borrowed = child.getByRole("button", { name: "Check borrowed scope" });
+    await borrowed.click();
+    await page.locator('[title="Borrowed handler ran"]').waitFor({ timeout: 5000 });
+    check("a borrowed handler sees its owner across the child root, not a sibling or the child",
+      (await parent.getAttribute("title")) === "Borrowed handler ran" &&
+      (await parents.nth(0).getAttribute("title")) === null &&
+      (await child.getAttribute("title")) === null && (await borrowed.getAttribute("title")) === null);
   } finally {
     await page.close();
   }

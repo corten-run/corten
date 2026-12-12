@@ -834,9 +834,18 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     }
 }
 
+macro_rules! key_button {
+    () => { html! { <button type="button" on:document:keydown={shared_ref_scope::run(scope)}>"Document key"</button> } };
+}
+
 #[component]
 fn DocumentKey() -> impl Render {
-    html! { <span on:document:keydown={shared_ref_scope::run(scope)}></span> }
+    html! { <span>{key_button!()}</span> }
+}
+
+#[component(js = SharedRefsPage)]
+fn OwnerButton() -> impl Render {
+    html! { <button type="button" on:click={(js::mark_owner)(scope)}>"Check borrowed scope"</button><i></i> }
 }
 
 #[component]
@@ -846,6 +855,7 @@ fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Rende
         <div ref={boundary}>
             <input aria-label="Check shared handler scope" on:change={on_change}>
             <DocumentKey />
+            <OwnerButton />
             {children}
         </div>
     }

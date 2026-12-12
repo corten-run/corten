@@ -187,9 +187,9 @@
 //! assert!(html.contains(r#"<span data-scope="quantity"><input value="2" data-on='input:cart_line.enable(@save)'>"#), "{html}");
 //! ```
 //!
-//! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
-//! ref, a handler that takes `scope`, or a script that keeps state); a part whose owner has none
-//! does not compile, and says so:
+//! A handler of the owner's that takes `scope` gets the owner's root. The part can
+//! supply the reason the owner needs that root when they render together. To render
+//! the part separately, give its owner a permanent root with a ref or `keep`:
 //!
 //! ```
 //! use corten::prelude::*;
@@ -209,6 +209,8 @@
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
 //! ```
 //!
+//! Rendering this part alone would lose the only evidence that the owner needs a root:
+//!
 //! ```compile_fail,E0080
 //! use corten::prelude::*;
 //!
@@ -221,6 +223,7 @@
 //! fn RemoveButton() -> impl Render {
 //!     html! { <button type="button" on:click={js::remove(scope)}>"Remove"</button> }
 //! }
+//! RemoveButton {}.to_html();
 //! ```
 //!
 //! The same check applies to a document handler:
@@ -237,6 +240,7 @@
 //! fn RemoveButton() -> impl Render {
 //!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
 //! }
+//! RemoveButton {}.to_html();
 //! ```
 //!
 //! Passing the handler through a macro after a `:` still requires the owner's root:
@@ -257,6 +261,7 @@
 //! fn RemoveButton() -> impl Render {
 //!     control!(("Remove"): on:document:keydown={js::remove(scope)})
 //! }
+//! RemoveButton {}.to_html();
 //! ```
 //!
 //! ```compile_fail,E0080
@@ -275,6 +280,7 @@
 //! fn RemoveButton() -> impl Render {
 //!     control!(("Remove"): on:corten-x={js::remove(scope)})
 //! }
+//! RemoveButton {}.to_html();
 //! ```
 //!
 //! ```compile_fail,E0080
@@ -293,12 +299,12 @@
 //! fn RemoveButton() -> impl Render {
 //!     control!(("Remove"): on:my-event={js::remove(scope)})
 //! }
+//! RemoveButton {}.to_html();
 //! ```
 //!
-//! The scan sees even a nested component's direct `js::` call in the part. Define the
-//! component outside the part to keep its handlers out of the owner's check:
+//! A nested component supplies its own root, even in a part:
 //!
-//! ```compile_fail,E0080
+//! ```
 //! use corten::prelude::*;
 //! # #[corten::script::event]
 //! # pub struct RowToggled {
@@ -320,6 +326,56 @@
 //!     }
 //!     html! { <StockGrid /> }
 //! }
+//! assert!(CartLine {}.to_html().starts_with(r#"<li><div data-scope="stock-grid""#));
+//! ```
+//!
+//! No element owns both siblings. This also holds when a macro supplies the handler:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "script/shared.js");
+//! macro_rules! button {
+//!     () => { html! { <button on:document:keydown={shared::run(scope)}></button> } };
+//! }
+//! #[component]
+//! fn Pair() -> impl Render {
+//!     html! { {button!()}<i></i> }
+//! }
+//! Pair {}.to_html();
+//! ```
+//!
+//! A function pointer cannot erase which root a call needs. Give the owner and the
+//! part a ref each to make both homes unconditional, or select between two bindings:
+//!
+//! ```compile_fail,E0308
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "script/shared.js");
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     let line = refs();
+//!     html! { <li ref={line}></li> }
+//! }
+//! #[component(js = CartLine)]
+//! fn ChosenPart(borrow: bool) -> impl Render {
+//!     let run: fn(_) -> _ = if borrow { js::remove } else { shared::run };
+//!     html! { <button on:sl-change={run(scope)}></button><span></span> }
+//! }
+//! ChosenPart { borrow: false }.to_html();
+//! ```
+//!
+//! An unrelated component cannot supply the named root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! #[component(js)]
+//! fn CartLine() -> impl Render { html! { <li></li> } }
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button on:click={(js::remove)(scope)}></button> }
+//! }
+//! #[component]
+//! fn Unrelated() -> impl Render { html! { <div><RemoveButton /></div> } }
+//! Unrelated {}.to_html();
 //! ```
 //!
 //! The owner has a script, or `js = Owner` does not compile:

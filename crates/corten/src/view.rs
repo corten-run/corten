@@ -445,6 +445,7 @@ use std::{
 ///         <div>"Outside the root"</div>
 ///     }
 /// }
+/// BadDocument {}.to_html();
 /// ```
 ///
 /// Three kinds of markup a browser parses differently from how it is written do not compile, where
@@ -2832,6 +2833,11 @@ pub mod __private {
     #[inline(always)]
     pub fn render_patch<T: super::Patch + ?Sized>(view: &T, out: &mut String) {
         view.render(out)
+    }
+
+    #[inline(always)]
+    pub fn patch_into<T: super::Patch + ?Sized>(view: &T, out: &mut String, root: Option<&'static str>) {
+        view.__render_into(out, root)
     }
 
     /// `html!` that is `let`s and then one component: built when it renders, as any view is, so
