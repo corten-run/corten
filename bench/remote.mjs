@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -26,12 +26,14 @@ const groups = {
 };
 const usage = `Usage: node bench/remote.mjs --group <name> [--size <slug>] [--region <slug>]
        [--commit <ref>] [--ssh-key <id>] [--context <name>] [--dry-run] [-- <runner args>]
+       node bench/remote.mjs --collect <output-dir>
        node bench/remote.mjs --cleanup --age-hours <hours> [--context <name>] [--dry-run]
 Groups: ${Object.keys(groups).join(", ")}`;
 
 const quote = (s) => "'" + String(s).replaceAll("'", "'\\''") + "'";
 const shell = (args) => args.map(quote).join(" ");
 const show = (args) => console.log(shell(args));
+const resultPath = (dir, nested) => nested ? `${remote}/repo/bench/${dir}/${nested}` : `${remote}/results`;
 export function command([bin, ...args], { timeout = 90_000, signal, detached } = {}) {
   const limit = AbortSignal.timeout(timeout);
   return new Promise((resolve, reject) => {
@@ -52,13 +54,16 @@ export function command([bin, ...args], { timeout = 90_000, signal, detached } =
 export function options(argv) {
   const separator = argv.indexOf("--");
   const extra = separator < 0 ? [] : argv.slice(separator + 1);
-  const strings = ["group", "size", "region", "commit", "ssh-key", "context", "age-hours"];
+  const strings = ["group", "size", "region", "commit", "ssh-key", "context", "age-hours", "collect"];
   const flags = ["cleanup", "dry-run", "help"];
   const { values: o } = parseArgs({ args: separator < 0 ? argv : argv.slice(0, separator),
     options: Object.fromEntries([...strings.map((key) => [key, { type: "string" }]),
       ...flags.map((key) => [key, { type: "boolean" }])]) });
   if (o.help) return o;
-  if (o.cleanup) {
+  if (o.collect !== undefined) {
+    if (!o.collect || separator !== -1 || Object.keys(o).length !== 1) throw new Error(usage);
+    return o;
+  } else if (o.cleanup) {
     if (separator !== -1 || ["group", "size", "region", "commit", "ssh-key"].some((key) => o[key] !== undefined)
         || !(Number(o["age-hours"]) > 0) || !Number.isFinite(Number(o["age-hours"]) * hour))
       throw new Error("--cleanup requires a positive --age-hours and no runner options");
@@ -90,7 +95,7 @@ export function plan(o, commit, now = new Date(), suffix = randomBytes(4).toStri
   const short = commit.slice(0, 10);
   const name = `corten-bench-${o.group}-${short}-${suffix}`;
   const output = `bench/results-remote/${now.toISOString().replaceAll(":", "").replace(".", "-")}-${o.group}-${short}`;
-  const result = nested ? `${remote}/repo/bench/${dir}/${nested}` : `${remote}/results`;
+  const result = resultPath(dir, nested);
   let env = [];
   if (o.group === "json-api") {
     env = ["JSON_API_APP_CPUS=1", "JSON_API_API_CPUS=2-3", "JSON_API_LOAD_CPUS=4-7"];
@@ -273,11 +278,12 @@ exec ${shell(p.run)}
 `;
 }
 
-export function transport(p, ip) {
+export function transport(p, ip, pinned = false) {
   const login = `root@${ip}`, dir = `${p.output}/.upload`;
   const flags = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ControlPath=none",
     "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-    "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${dir}/known_hosts`];
+    "-o", `StrictHostKeyChecking=${pinned ? "yes" : "accept-new"}`, "-o", `UserKnownHostsFile=${dir}/known_hosts`,
+    ...(pinned ? ["-o", "GlobalKnownHostsFile=none"] : [])];
   const ssh = (script) => ["ssh", ...flags, login, script];
   const scp = (...args) => ["scp", ...flags, ...args];
   return {
@@ -293,7 +299,112 @@ export function transport(p, ip) {
   };
 }
 
+const publicIp = (host) => host?.networks?.v4?.find((n) => n.type === "public")?.ip_address;
+const localPath = (p, path) => resolve(repo, p.output, path);
+
+function saveReceipt(p, receipt) {
+  const path = localPath(p, "remote.json");
+  writeFileSync(`${path}.tmp`, JSON.stringify(receipt, null, 2) + "\n", { flush: true });
+  renameSync(`${path}.tmp`, path);
+}
+
+async function download(p, receipt, wire, signal, invoke, pause, requireStatus = false, beforeOverwrite = () => {}) {
+  // On recovery the deadline may have passed while the finished host was unattended.
+  do {
+    let status;
+    try { status = await invoke(wire.status, { signal, timeout: 20_000 }); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (error.code !== 255 && !error.timedOut) throw error;
+    }
+    if (status && status !== "running") {
+      const [code, start, end] = /^([0-9]{1,3}) (\S+) (\S+)$/.exec(status)?.slice(1) ?? [];
+      if (!code || Number(code) > 255 || ![start, end].every((date) => Number.isFinite(Date.parse(date))))
+        throw new Error("invalid remote exit status");
+      receipt.exitCode = Number(code);
+      receipt.startedAt = start;
+      receipt.endedAt = end;
+      break;
+    }
+    if (Date.now() >= receipt.pollUntil) break;
+    await pause(30_000, undefined, { signal });
+  } while (Date.now() < receipt.pollUntil);
+
+  const noStatus = "wall-clock limit passed without a remote exit status";
+  if (requireStatus && receipt.exitCode === null) throw new Error(noStatus);
+  beforeOverwrite();
+  receipt.endedAt ??= new Date().toISOString();
+  const errors = [];
+  const copy = async (args, timeout) => {
+    try { await invoke(args, { signal, timeout }); }
+    catch {
+      await pause(5_000, undefined, { signal });
+      await invoke(args, { signal, timeout });
+    }
+  };
+  try { await copy(wire.log, 120_000); }
+  catch { errors.push("could not download log"); }
+  try {
+    await invoke(wire.pack, { signal, timeout: 30 * 60_000 });
+    await copy(wire.results, 30 * 60_000);
+    mkdirSync(localPath(p, "results"), { recursive: true });
+    await invoke(wire.unpack, { signal, timeout: 30 * 60_000 });
+  } catch { errors.push("could not download results"); }
+  if (existsSync(localPath(p, `results/${p.summary}`))) receipt.summary = `results/${p.summary}`;
+  if (errors.length) throw new Error(errors.join("; "));
+  if (receipt.exitCode === null) throw new Error(noStatus);
+  return receipt.exitCode;
+}
+
+async function retire(o, p, ids, invoke, pause) {
+  try {
+    await destroyAll(o, ids, invoke, pause);
+    rmSync(localPath(p, ".upload"), { recursive: true, force: true });
+  } finally {
+    console.log(`Output: ${p.output}`);
+  }
+}
+
+async function collect(output, signal, invoke, pause) {
+  const relativeOutput = relative(repo, resolve(output)).split(sep).join("/");
+  if (isAbsolute(relativeOutput)) throw new Error("--collect requires an output directory on the checkout's drive");
+  const receipt = JSON.parse(readFileSync(resolve(repo, relativeOutput, "remote.json"), "utf8"));
+  const { group, commit, context, dropletId: id, ip, name, pollUntil } = receipt ?? {};
+  if (!Object.hasOwn(groups, group) || typeof commit !== "string" || !/^[a-f0-9]{40}$/.test(commit) ||
+      typeof context !== "string" || !context || typeof id !== "string" || !validId(id) ||
+      typeof name !== "string" || !isIPv4(ip ?? "") || !Number.isSafeInteger(pollUntil)) {
+    throw new Error("remote.json does not identify a started run");
+  }
+  if (!new RegExp(`^corten-bench-${group}-${commit.slice(0, 10)}-[a-f0-9]{8}$`).test(name))
+    throw new Error("saved droplet name does not match the receipt group and commit");
+  const [dir, , , , nested, summary] = groups[group];
+  const p = { output: `./${relativeOutput}`, result: resultPath(dir, nested), summary };
+  const o = { context };
+  let host;
+  try { [host] = JSON.parse(await invoke(get(o, id), { signal })); }
+  catch (error) {
+    if (!notFound(error, id)) throw error;
+    if (!Number.isInteger(receipt.exitCode) || !statSync(localPath(p, "results"), { throwIfNoEntry: false })?.isDirectory())
+      throw new Error(`Droplet ${id} is gone and the results are lost`);
+    await retire(o, p, [], invoke, pause);
+    return receipt.exitCode;
+  }
+  if (String(host?.id) !== id || host.name !== name || publicIp(host) !== ip ||
+      !Array.isArray(host.tags) || !host.tags.includes(tag))
+    throw new Error("saved droplet identity does not match the provider");
+  if (!existsSync(localPath(p, ".upload/known_hosts"))) throw new Error("missing saved SSH host key");
+  receipt.exitCode = receipt.endedAt = receipt.summary = null;
+  // Once the host reports a status, mark the saved receipt incomplete before overwriting any results,
+  // so a failed unpack cannot leave a stale success behind.
+  const incomplete = () => saveReceipt(p, { ...receipt, exitCode: null, endedAt: null, summary: null });
+  const code = await download(p, receipt, transport(p, ip, true), signal, invoke, pause, true, incomplete);
+  saveReceipt(p, receipt);
+  await retire(o, p, [id], invoke, pause);
+  return code;
+}
+
 export async function run(o, signal, invoke = command, pause = sleep) {
+  if (o.collect !== undefined) return collect(o.collect, signal, invoke, pause);
   const read = async (args, opts) => JSON.parse(await invoke(args, opts));
   const commit = await invoke(["git", "--no-replace-objects", "rev-parse", "--verify", "--end-of-options",
     `${o.commit ?? "origin/main"}^{commit}`], { signal });
@@ -327,12 +438,12 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     if (available.length !== 1 || !validId(available[0].id)) throw new Error("Specify --ssh-key (account must have exactly one key to autodetect)");
     key = String(available[0].id);
   }
-  const upload = `${p.output}/.upload`;
-  const local = (name) => resolve(repo, p.output, name);
+  const local = (name) => localPath(p, name);
   mkdirSync(resolve(repo, "bench/results-remote"), { recursive: true });
   mkdirSync(local("."));
-  const receipt = { group: p.group, commit, size: p.size, region: p.region, name: p.name, startedAt: null, endedAt: null, exitCode: null, summary: null };
-  let id, ids = [];
+  const receipt = { group: p.group, commit, size: p.size, region: p.region, name: p.name,
+    context: o.context, dropletId: null, ip: null, startedAt: null, endedAt: null, exitCode: null, summary: null };
+  let id, ids = [], downloading = false, downloaded = false;
   try {
     mkdirSync(local(".upload"), { mode: 0o700 });
     for (const args of sourceCommands(p)) await invoke(args, { signal, timeout: 15 * 60_000 });
@@ -344,19 +455,26 @@ export async function run(o, signal, invoke = command, pause = sleep) {
       if (created?.name !== p.name || !validId(created.id)) throw new Error("create returned no matching ID");
       id = String(created.id);
       ids = [id];
+      const ip = publicIp(created);
+      if (isIPv4(ip ?? "")) receipt.ip = ip;
     } catch {
       ids = await findLateCreates(o, p.name, invoke, pause);
       if (ids.length === 1) receipt.dropletId = ids[0];
       throw new Error(`create not acknowledged for ${p.name}; cleaning up any matching droplets`);
     }
     receipt.dropletId = id;
+    saveReceipt(p, receipt);
     console.log(`Created droplet ${id} (${p.name})`);
     let wire;
     for (let i = 0; i < 30; i++) {
       signal.throwIfAborted();
       const [host] = await read(get(o, id), { signal });
-      const ip = host?.networks?.v4?.find((n) => n.type === "public")?.ip_address;
+      const ip = publicIp(host);
       if (String(host?.id) === id && host.status === "active" && isIPv4(ip ?? "")) {
+        if (receipt.ip !== ip) {
+          receipt.ip = ip;
+          saveReceipt(p, receipt);
+        }
         wire = transport(p, ip);
         try { await invoke(wire.ready, { signal, timeout: 15_000 }); break; }
         catch (error) { if (error.code !== 255 && !error.timedOut) throw error; }
@@ -367,55 +485,32 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     if (!wire) throw new Error("droplet did not become reachable over SSH");
     await invoke(wire.upload, { signal, timeout: 15 * 60_000 });
     receipt.startedAt = new Date().toISOString();
+    // Save before SSH can dispatch the detached job. After acknowledgment keep the original poll budget.
+    receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 60_000;
+    saveReceipt(p, receipt);
     await invoke(wire.start, { signal });
-    const deadline = Date.now() + p.hours * hour + 60_000;
-    while (Date.now() < deadline) {
-      let status;
-      try { status = await invoke(wire.status, { signal, timeout: 20_000 }); }
-      catch (error) {
-        signal.throwIfAborted();
-        if (error.code !== 255 && !error.timedOut) throw error;
-      }
-      if (status && status !== "running") {
-        const [code, start, end] = /^([0-9]{1,3}) (\S+) (\S+)$/.exec(status)?.slice(1) ?? [];
-        if (!code || Number(code) > 255 || ![start, end].every((date) => Number.isFinite(Date.parse(date))))
-          throw new Error("invalid remote exit status");
-        receipt.exitCode = Number(code);
-        receipt.startedAt = start;
-        receipt.endedAt = end;
-        break;
-      }
-      await pause(30_000, undefined, { signal });
-    }
-    receipt.endedAt ??= new Date().toISOString();
-    const errors = [];
-    const copy = async (args, timeout) => {
-      try { await invoke(args, { signal, timeout }); }
-      catch {
-        await pause(5_000, undefined, { signal });
-        await invoke(args, { signal, timeout });
-      }
-    };
-    try { await copy(wire.log, 120_000); }
-    catch { errors.push("could not download log"); }
-    try {
-      await invoke(wire.pack, { signal, timeout: 30 * 60_000 });
-      await copy(wire.results, 30 * 60_000);
-      mkdirSync(local("results"));
-      await invoke(wire.unpack, { signal, timeout: 30 * 60_000 });
-    } catch { errors.push("could not download results"); }
-    if (existsSync(local(`results/${p.summary}`))) receipt.summary = `results/${p.summary}`;
-    if (errors.length) throw new Error(errors.join("; "));
-    if (receipt.exitCode === null) throw new Error("wall-clock limit passed without a remote exit status");
-    return receipt.exitCode;
+    downloading = true;
+    receipt.pollUntil = Date.now() + p.hours * hour + 60_000;
+    saveReceipt(p, receipt);
+    const code = await download(p, receipt, wire, signal, invoke, pause);
+    downloading = false;
+    downloaded = true;
+    return code;
   } finally {
-    try {
-      await destroyAll(o, ids, invoke, pause);
-    } finally {
+    if (downloading && !signal.aborted) {
+      console.error(`Retry: node bench/remote.mjs --collect ${p.output}`);
+    } else {
+      if (downloading) receipt.exitCode = null; // A cancelled unpack can leave a partial results directory.
       receipt.endedAt ??= new Date().toISOString();
-      writeFileSync(local("remote.json"), JSON.stringify(receipt, null, 2) + "\n");
-      rmSync(resolve(repo, upload), { recursive: true, force: true });
-      console.log(`Output: ${p.output}`);
+      let saved = false;
+      try {
+        saveReceipt(p, receipt);
+        saved = true;
+      } finally {
+        // Keep collected results and the host until their receipt is saved.
+        if (saved || !downloaded) await retire(o, p, ids, invoke, pause);
+        else console.error(`Retry: node bench/remote.mjs --collect ${p.output}`);
+      }
     }
   }
 }
