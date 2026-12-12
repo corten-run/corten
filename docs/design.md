@@ -4237,7 +4237,10 @@ rules something out.
     2026-12-12, two alternating in-process Callgrind and DHAT pairs on `473774a721` against
     `fa2850c08f`: reading the decimal range bounds directly from the header bytes took the same
     matching `416` from 20,325 to 20,080 instructions (20,514 to 20,269 with middleware),
-    at 20 allocations in both. The matching `206` took 300 fewer instructions in both.
+    at 20 allocations in both. The matching `206` took 300 fewer instructions in both;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `859fcbd88c` against
+    `0eabea992c`: reusing the cache-control entry when settling the empty `416` removed
+    another 92 instructions in both configurations with allocations unchanged at 20.
     These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
