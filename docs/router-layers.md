@@ -428,7 +428,7 @@ Smallest first, each pull request reviewable and readable alone.
    1. Built in [#3134 Plan fixed text API reads at startup](https://github.com/corten-run/corten/pull/3134):
       the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The
       security and cache lines are written from the scope's encoded block to the wire, as the
-      planned JSON read does, for a request whose fields the plan admits; Choice 28 lists them.
+      planned JSON read does, for a request whose fields the plan admits, which that Choice lists.
       This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):

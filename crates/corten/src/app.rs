@@ -3907,39 +3907,34 @@ const _: fn() = || {
 /// every request (`Next`) on top of the future.
 impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        let route = if PLANNED {
-            // Another field may offer a coding. Negotiate it once for both paths.
+        if !PLANNED {
             #[cfg(feature = "compress")]
-            if req.headers().len() != 1 {
-                return self.offered(req, route);
-            }
-            match route.planned(&req, false) {
-                Ok(answer) => return answer(req),
-                // Use this same stage Arc on a declined read, not a second Arc around it.
-                Err(ordinary) => ordinary.unwrap_or(route),
-            }
-        } else {
-            route
-        };
+            return self.answer(req, route, crate::compress::negotiate);
+            #[cfg(not(feature = "compress"))]
+            return self.answer(req, route);
+        }
+        // Another field may offer a coding. Negotiate it once: a supported coding declines the
+        // plan before any other field is read, and the ordinary stages reuse the offer.
         #[cfg(feature = "compress")]
-        return self.answer(req, route, crate::compress::negotiate);
+        let offered = (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()));
+        #[cfg(feature = "compress")]
+        let coded = offered.is_some_and(crate::compress::Accepts::any);
+        #[cfg(not(feature = "compress"))]
+        let coded = false;
+        let route = match route.planned(&req, coded) {
+            Ok(answer) => return answer(req),
+            // Use this same stage Arc on a declined read, not a second Arc around it.
+            Err(ordinary) => ordinary.unwrap_or(route),
+        };
+        // One instance of the stage future serves every declined read in a planned scope.
+        #[cfg(feature = "compress")]
+        return self.answer(req, route, move |headers| offered.unwrap_or_else(|| crate::compress::negotiate(headers)));
         #[cfg(not(feature = "compress"))]
         self.answer(req, route)
     }
 }
 
 impl<S: Steps, const PLANNED: bool> At<S, PLANNED> {
-    /// A supported coding declines the plan before any other field is read, and the
-    /// ordinary stages reuse the offer instead of negotiating it again.
-    #[cfg(feature = "compress")]
-    fn offered(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
-        let coding = crate::compress::negotiate(req.headers());
-        match route.planned(&req, coding.any()) {
-            Ok(answer) => answer(req),
-            Err(ordinary) => self.answer(req, ordinary.unwrap_or(route), move |_| coding),
-        }
-    }
-
     // Inline at each caller so an ordinary request is not moved through another frame.
     #[inline(always)]
     fn answer(
