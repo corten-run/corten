@@ -2631,8 +2631,15 @@ rules something out.
     declined read hands it to the ordinary stages, not through a second lookup; only the planned
     stages hold it, so the ordinary stages' future keeps its size. An admitted read takes the
     winning coding from it, and admission does not read the `Accept-Encoding` values again. A
-    request with `Host` alone negotiates nothing. The field names are read next, once each in
-    order, before the method and version, and the read stops at the first name outside the list.
+    request with `Host` alone negotiates nothing. When the offer names a supported coding, the
+    names are first compared by tag with `Cookie` alone, which a browser read sends by itself,
+    and one declines the read without the scan below, as the plan declined every such offer
+    before it took compressed reads; a request that offers no coding, as from curl, skips that
+    pass, and `Authorization` declines in the scan. Hashed lookups of `Cookie` and
+    `Authorization` cost an admitted Node `fetch` read about 250 instructions, and a tag pass
+    for both cost the declined browser read 30 more than one for `Cookie` (measured, below).
+    The field names are read next, once each in order, before the method and version, and the
+    read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
     `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
     before any value lookup.
@@ -3577,7 +3584,22 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, compressed planned reads merged with the admitted client fields, the
+    Last checked: 2026-12-12, the browser read declined after its coding offer, counted by the
+    new `json-read-browser-cookie` row (the Firefox head with a trailing `Cookie`): at
+    `18839765a9` against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
+    native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same way) took it
+    from 21,653 to 21,735 instructions a request (+82, +0.38%) with 12 allocations on both. Before
+    the `Cookie` pass it took 21,921 (+268, +1.24%), reading every admitted name first, where
+    the base declines a coded offer unread; with hashed lookups of `Cookie` and `Authorization`,
+    21,764, and with a tag pass for both, 21,767. The other rows moved as before: Node `fetch`
+    18,248 to 14,660, Firefox `fetch` 21,156 to 17,723 and `read()` 21,172 to 17,788 (12
+    allocations to 7), `json-compressed-own` 179,011 to 174,496 (19 to 14), the identity head
+    17,983 to 17,829, the planned rows without an offer up by 21 to 45 (at most +0.40%, curl's
+    head), the Cookie and `X-Api-Key` fallbacks by one, and `get`, `unstaged`, `pipeline` and
+    `page-browser` by at most one. All 17 captured answers matched byte for byte with `Date`
+    masked. The planned read layout test read 1,736 bytes for the stage future and 128 for the
+    handler's, and now holds them, as `staged_page_future_sizes` does, within a request of that;
+    2026-12-12, compressed planned reads merged with the admitted client fields, the
     planned stages' one negotiation also giving an admitted read its coding: at `6f1eb2c8b5`
     against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1, native HTTP/1.1,
     depth 1, three windows of 1,000, both builds counted the same way) took Node `fetch`'s head
