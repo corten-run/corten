@@ -62,7 +62,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
-| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
+| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
+| `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
+| `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which makes the route take the ordinary stages | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -131,8 +133,8 @@ for review; it does not measure native submission or browser work.
 **Choosing the connection.** When either build is native-only, ordinary comparisons run
 both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
 answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
-reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
-requests natively. A probe without native support cannot be paired this way. For a manual
+reading, and the verdict reports the slot and distinct-configuration totals. The other
+unsuffixed cases run their unchanged requests natively. A probe without native support cannot be paired this way. For a manual
 native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
 `--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
 files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`
@@ -243,9 +245,13 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The staged handler, which also answers
-`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
+answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
+compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
+adds a header the plan declines, counting the ordinary stages on the same route. Each adds an
+answer capture, three instruction windows and one allocation window per build, without changing
+`get` or its controls. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a

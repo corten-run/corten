@@ -1537,7 +1537,7 @@ rules something out.
     including an error page. Matched-route middleware cannot surround that work. Keeping the
     router a service separately lets an app drive it from its own server or test.
     The native server alone can bypass the ordinary stage future with a startup plan for a
-    matched buffered JSON read ([Choice 28](#choice-fixed-stages)). It does not bypass the
+    matched buffered JSON or fixed text read ([Choice 28](#choice-fixed-stages)). It does not bypass the
     host check, deadline or error response. The public service and a pass-through layer keep
     the ordinary stages and real HTTP fields. `planned_json_fields_reach_only_the_native_writer`
     checks that boundary; the native and layered wire tests compare their complete replies.
@@ -2587,15 +2587,18 @@ rules something out.
     does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
-    The matched GET or HEAD method can bind its buffered `Json<T>` handler and stages into one
-    future at startup. It needs a single API scope with no middleware or CORS, and readers that
+    The matched GET or HEAD method can bind its buffered `Json<T>`, `String` or `&'static str`
+    handler and stages into one future at startup. It needs a single API scope with no middleware or CORS, and readers that
     are all Corten's `Params` (or none). On HTTP/1.1 the parser's field count and a `Host`
     lookup establish that the request has one field, `Host`; the normal host check still applies.
-    The JSON body carries the scope's compiled type, security, cache and compression `Vary` fields
-    to the writer, leaving the request's emptied header map for the next request. An explicit
-    HEAD handler is classified separately. No second path match or author option.
-    The public service, an outer layer, an access log, page tags, compression offers and error
-    responses never receive deferred fields.
+    The body carries the scope's compiled type, security, cache and, where the type can be coded,
+    `Vary` fields to the writer. The plan reuses the request's emptied header storage instead of
+    allocating a response map or cloning the compiled fields into one. HEAD uses that storage for
+    its length. An explicit HEAD handler is classified separately. No second path match or author
+    option. Forms of the answer that can bring their own headers, status or stream stay staged, as
+    do routes outside an API, where HEAD can get a page tag and failures can use an error page.
+    The public service, an outer layer, an access log, requests carrying fields beyond Host, and
+    error responses never receive deferred fields.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
@@ -2749,8 +2752,8 @@ rules something out.
     Nor presets or flags that keep some stages and drop others, each another path to
     read and test. How a route might name the stages it goes without, as a subset of this
     one order, is designed ahead of its code in
-    [Router layers](router-layers.md); none of it is built, and this Choice
-    describes Corten until a pull request lands a step of it and rewrites this.
+    [Router layers](router-layers.md); its text read optimization is above, and a route
+    still cannot name an individual stage.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3096,7 +3099,7 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: reasoned (the JSON read plan uses the handler's concrete reader and return
+    Stands on: reasoned (the native read plan uses the handler's concrete reader and return
     types, the existing route-to-scope resolution and an uninterrupted path to the native
     writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
     instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
@@ -3377,8 +3380,9 @@ rules something out.
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed JSON response path, its scope's
-    lines change, or a different answer class wins a byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
+    Corten's own failure), another reader enters the fixed response path, its scope's
+    lines change, or a different answer class wins a byte-identical comparison; an app needs
+    a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -12286,12 +12290,14 @@ rules something out.
     HTTP/1.0 connection, and commits HTTP/1.1 switches and explicitly enabled `CONNECT` tunnels.**
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
     dev-dependencies for the differential gate. Comparisons below are historical measurements
-    or tests of the reference, not runtime choices. The alternate writer for a planned JSON
-    read emits the fixed fields with the ordinary connection's length, date and close rules.
+    or tests of the reference, not runtime choices. The alternate writer for planned JSON and
+    text reads emits the fixed fields with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
     `json` feature the HTTP/1.1 differential compares a planned GET and HEAD on one connection
     against hyper's ordinary service and counts both native writes. Separate wire tests compare
     refusals, mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
+    The same wire comparison holds fixed text answers against a pass-through layer for
+    GET, both kinds of HEAD, failures, and the scope's header settings.
 
     On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
     at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces
@@ -13355,10 +13361,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage or, with `unstaged`, none. Planning a buffered JSON read changes where
-    the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
-    designs how a route might name the stages it goes without; none of it is built, and this
-    limit holds until a pull request lands a step of it. An unstaged route has
+    takes every stage or, with `unstaged`, none. Planning a buffered JSON or fixed text read
+    changes where the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
+    designs how a route might name the stages it goes without; routes cannot name them yet. An unstaged route has
     no same-origin check, deadline, middleware,
     error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check

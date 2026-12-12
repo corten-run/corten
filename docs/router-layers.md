@@ -2,7 +2,9 @@
 
 [Back to the README](../README.md)
 
-A design ahead of its code. Nothing on this page is built. [docs/design.md](design.md) records
+A design ahead of its code. The planned text read is recorded in
+[Choice 28](design.md#choice-fixed-stages); the other steps are still designs.
+[docs/design.md](design.md) records
 what Corten does, and has no Choice that is decided and not built, so this design is kept here
 until it is: each step [below](#the-order-it-is-built-in) lands on its own reading, moves the
 text it makes true into a Choice in the house form (and rewrites
@@ -92,7 +94,7 @@ no route runs an order that no other route runs, which is what
 path to read and test"): the paths to test are each layer present and absent, not every
 permutation. A line resolved at startup is written from the scope's encoded block only where
 nothing after the layer can read or change the answer's `HeaderMap` (no middleware in the scope
-and no layer around the app, as the planned JSON read decides today); elsewhere it is inserted
+and no layer around the app, as the planned native reads decide today); elsewhere it is inserted
 into the map as now.
 
 ## Naming a stack
@@ -327,7 +329,7 @@ shorter, not how much each change saved. So:
    shows every kit case that takes the shape lower by more than
    [design Choice 76](design.md#choice-counted-or-measured)'s budget and no other case over
    it, with the binary's size and the build's time recorded beside it, and a cycle reading
-   before any claim of speed. The planned JSON read is the one such shape on `main`: 11,763
+   before any claim of speed. The planned JSON read was the first such shape: 11,763
    instructions in place of 17,119 and 9 allocations in place of 14 (measured, in
    [design Choice 28](design.md#choice-fixed-stages)), and 11.1% fewer cycles a request on
    its `core` workload
@@ -427,14 +429,15 @@ Smallest first, each pull request reviewable and readable alone.
    insert (estimated), on answers that lacked it, a correctness cost recorded as
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
-   1. The planned read for text and byte answers: the security and cache lines written from
+   1. Built: the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The security and cache lines are written from
       the scope's encoded block to the wire for a request that carries only `Host`, as the
       planned JSON read does. This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
       that one cloned a compiled `HeaderMap` for every answer and then grew it to insert
       `Vary`; this one makes no map on the planned path and leaves every other request on
-      today's ordered lines.
+      today's ordered lines. Planned byte answers wait until an app needs them; this step adds
+      no new `Answer` type.
    2. No `Signal` made where no reader takes one and the answer cannot stream.
    3. A write's plan for buffered readers.
    4. Compression decided at startup for an answer type that can never be coded (an empty
@@ -448,14 +451,15 @@ Smallest first, each pull request reviewable and readable alone.
    Values 1 and 6: the default path gets cheaper with no new concept. Tests: the planned and
    the ordinary path held equal for each answer class, as the JSON read's parity test does,
    and the security, cache and cancellation suites. Reading: counted for no regression, with
-   answers byte-identical; cycles for a claim of speed. Estimated benefit of item 1: the
-   kit's staged `get` costs 5,032 instructions and two allocations more than `unstaged` at
-   `c6d973c068` (measured), an upper bound for a text read since the staged handler also takes
-   a body; the JSON read took 5,356 of its 17,119 (measured). Cost: a planned path for each
-   answer class, kept equal by its test, and binary size (0.83% for the JSON read, measured in
-   its pull request).
+   answers byte-identical; cycles for a claim of speed. The two historical rows do not isolate
+   the benefit: staged `get` costs 5,032 instructions and two allocations more than `unstaged`
+   at `c6d973c068` (measured), but its handler also takes a body. The kit uses `text-planned`
+   to measure item 1 and `text-planned-cookie` to measure its declined path. The JSON read took
+   5,356 of its 17,119 instructions (measured). Cost: a planned path for each answer class,
+   kept equal by its test, and larger probes: 0.83% for JSON in its pull request and 1.17% for
+   text at `5d305f092a` against `68decebf5d` (measured).
 4. One stack value. `App` builds each route's plan as one value with a slot a layer;
-   `unstaged`'s lane is that value with every slot empty and the planned JSON read one shape
+   `unstaged`'s lane is that value with every slot empty and planned JSON and text reads shapes
    of it. No surface. Values 6: the default is built from the pieces. Tests: every kit case's
    answer byte-identical; `router::tests::staged_page_future_sizes`. Reading: counted, every
    case inside the budget (0.5%: about 53 instructions on `unstaged` and 78 on `get` as
@@ -571,7 +575,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    ([their report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)).
 3. Measured: the planned JSON read's instructions in
    [design Choice 28](design.md#choice-fixed-stages) and its cycles in its pull request,
-   linked above.
+   linked above. The planned text read uses the same writer and is held against the ordinary
+   stages by its own wire tests ([Choice 78](design.md#choice-own-http1)).
 4. Platform: a browser sends `Sec-Fetch-Site`, or `Origin`, on a cross-site write, as
    `Policy::same_origin` documents (read there, not probed for this page); HttpArena validates
    the lines named above and defines Standard as quoted.
@@ -600,7 +605,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 3. An API served alone needs the app's health paths, or a page.
 4. HttpArena says the composition is not Standard (the entry keeps the default stages), or
    changes what Standard allows or what its validation reads.
-5. A counted reading shows a stack shape other than the JSON read that pays typed.
+5. A counted reading shows another stack shape that pays typed, or an app needs planned byte answers.
 6. A reader or an answer type is added: its row, or its place on no list, is decided with it.
 7. An app's extractor that implements a word's trait is found reading what the stage
    protects, which says the documented obligation is not enough and the traits should close.
@@ -620,6 +625,7 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 4. 2026-12-11, the planned JSON read's instructions as
    [design Choice 28](design.md#choice-fixed-stages) records them (`29c84c5a16` against
    `ba8aeb9643`), and its cycle readings as its pull request records them; read, not repeated.
+   [Choice 78](design.md#choice-own-http1) records the planned text wire tests.
 5. 2026-12-11, the readers and their fallbacks, the `Answer` impls and `PAGE`, the app's
    error page and what it takes, `Middleware::call`, the lane, its submit-key rule and its
    header pass (which sends no `Strict-Transport-Security`), the kept answers' write count,

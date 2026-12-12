@@ -81,6 +81,126 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
     (String::from_utf8_lossy(&got).into_owned(), closed)
 }
 
+/// Freeze only Date, not the order or spelling of any other wire field, or the raw body.
+#[tokio::test]
+async fn planned_text_matches_staged_wire_answers() {
+    use crate::h1::head::PLANNED_WRITES;
+    use crate::security::{Policy, Referrer};
+    paths! {
+        PlannedArea = "/planned",
+        PlannedApi = "/planned/api",
+        ExplicitHead = "/planned/api/explicit-head",
+        WithState = "/planned/api/with-state",
+        Fallible = "/planned/api/fallible",
+        Unstored = "/planned/api/no-store",
+        PlannedEmpty = "/planned/api/empty",
+        PlannedWithBody = "/planned/api/with-body",
+    }
+    #[derive(crate::Route)]
+    #[route("/planned/api/text/{id}")]
+    struct TypedText {
+        id: u32,
+    }
+    async fn typed_text(crate::Params(at): crate::Params<TypedText>) -> String {
+        match at.id {
+            0 => std::future::pending().await,
+            1 => panic!("planned text failed"),
+            id => id.to_string(),
+        }
+    }
+    let policy = || Policy::new().host("localhost");
+    let reports = crate::http::Uri::from_static("https://example.test/csp");
+    for (policy, inherit) in [
+        (policy(), false),
+        (policy().hsts(), false),
+        (policy().report_only().report_to(&reports), false),
+        (policy().allow_popups().referrer(Referrer::SameOrigin), false),
+        (policy().hsts().report_only().allow_popups(), true),
+    ] {
+        let app = || {
+            // POST is known to the app, but not to the planned GET route.
+            let outside = crate::route::get(|| async { "outside" }).__merge(crate::route::post(|| async { "outside" }));
+            let routes = Table::new().route("/outside", outside.0);
+            let app = App::new(Routes::from(routes)).dev(false).policy(policy.clone());
+            let app = if inherit {
+                app.area::<PlannedArea>(|area| {
+                    area.policy(|sources| sources.referrer(Referrer::NoReferrer).frame_ancestors("https://example.test"))
+                })
+            } else {
+                app
+            };
+            app.api::<PlannedApi>(|api| {
+                let api = api
+                    .deadline(Duration::ZERO)
+                    .body_limit(0)
+                    .route::<TypedText>(crate::route::get(typed_text))
+                    .route::<ExplicitHead>(
+                        crate::route::get(|| async { "the GET" }).__merge(crate::route::head(|| async { "separate head" })),
+                    )
+                    .route::<PlannedEmpty>(crate::route::get(|| async { "" }))
+                    .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }))
+                    .route::<WithState>(crate::route::get(|_: crate::extract::State<()>| async { "app state" }))
+                    .route::<Fallible>(crate::route::get(|| async { Ok::<String, crate::Error>(String::from("fallible")) }))
+                    .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(String::from("no store")) }));
+                #[cfg(feature = "json")]
+                let api = if inherit { api.errors(|status, _| status.as_u16().to_string()) } else { api };
+                api
+            })
+        };
+        let native = Served::start(app(), true).await;
+        let eager = Served::start(
+            app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        for (method, suffix, host, extra, status, count, expected_body) in [
+            ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
+            ("POST", "text/7", "localhost", "", 405, 0, None),
+            ("GET", "explicit-head", "localhost", "", 200, 1, Some(&b"the GET"[..])),
+            ("HEAD", "explicit-head", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "empty", "localhost", "", 200, 1, Some(&b""[..])),
+            ("HEAD", "empty", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "text/0", "localhost", "", 503, 0, None),
+            ("GET", "text/1", "localhost", "", 500, 0, None),
+            ("GET", "text/x", "localhost", "", 400, 0, None),
+            ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
+            ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
+            ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
+            ("GET", "fallible", "localhost", "", 200, 0, Some(&b"fallible"[..])),
+            ("GET", "no-store", "localhost", "", 200, 0, Some(&b"no store"[..])),
+            ("GET", "/outside", "localhost", "", 200, 0, Some(&b"outside"[..])),
+        ] {
+            let path = if suffix.starts_with('/') { suffix.to_owned() } else { format!("/planned/api/{suffix}") };
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+            let mut replies = Vec::new();
+            for (server, expected_writes) in [(&native, count), (&eager, 0)] {
+                let before = PLANNED_WRITES.get();
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
+                client.shutdown().await.unwrap();
+                let mut reply = Vec::new();
+                tokio::time::timeout(SOON, client.read_to_end(&mut reply)).await.unwrap().unwrap();
+                assert_eq!(PLANNED_WRITES.get() - before, expected_writes, "{request:?}");
+                assert!(reply.starts_with(format!("HTTP/1.1 {status} ").as_bytes()), "{request:?}: {reply:?}");
+                if let Some(expected_body) = expected_body {
+                    let cut = find(&reply, b"\r\n\r\n").unwrap();
+                    assert_eq!(&reply[cut + 4..], expected_body, "{request:?}");
+                }
+                replies.push(undated(&reply));
+            }
+            assert_eq!(replies[0], replies[1], "{request:?}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
 /// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
 /// The next GET must retain its own framing and no recycled request fields.
 #[cfg(feature = "json")]
@@ -145,7 +265,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         };
         let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
         let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
-        let fields = body.json_fields().expect("fixture used the planned handler");
+        let fields = body.read_fields().expect("fixture used the planned handler");
         for parts in [&mut actual, &mut expected] {
             parts.status = status;
             parts.version = version;
@@ -159,7 +279,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
         let (mut got, mut want) = (Vec::new(), Vec::new());
         let before = PLANNED_WRITES.get();
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(fields, if is_head { 0 } else { 2 }).unwrap();
         let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
         assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
         assert_eq!(PLANNED_WRITES.get(), before);
@@ -191,7 +311,7 @@ async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_
         let (mut got, mut want) = (Vec::new(), Vec::new());
         let before = PLANNED_WRITES.get();
         // Supply a positive body length deliberately: only the header can describe those bytes.
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(body.json_fields().unwrap(), 2).ok();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(body.read_fields().unwrap(), 2).ok();
         let ordinary =
             head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
         assert_eq!(wrote, ordinary);

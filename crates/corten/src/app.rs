@@ -3607,50 +3607,49 @@ impl NotPages {
 
 /// The app's stages for the routes of one scope, given to each of their entries; with none, for
 /// a request that finds its scope by its path ([`Scopes::at`]).
-struct At<S> {
+struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
 }
 
-/// A scope with no response reader after its JSON handler. Only the private native service
+/// A scope and answer type with no response reader after the handler. Only the private native service
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct JsonFields(Arc<CompiledJson>);
+pub(crate) struct ReadFields(Arc<CompiledRead>);
 
-struct CompiledJson {
+struct CompiledRead {
     encoded: Box<[u8]>,
     headers: http::HeaderMap,
 }
 
 /// Private output of a matched read. The parsed map stays in an HTTP message throughout.
 #[doc(hidden)]
-pub struct JsonOutput(Response<JsonFields>);
+pub struct ReadOutput(Response<ReadFields>);
 
-impl JsonOutput {
+impl ReadOutput {
     #[inline(never)]
-    fn prepare(req: &mut Request, fields: JsonFields) -> Self {
+    fn prepare(req: &mut Request, fields: ReadFields) -> Self {
         let mut output = Self(Response::new(fields));
         std::mem::swap(req.headers_mut(), output.0.headers_mut());
         output.0.headers_mut().clear();
         output
     }
 
-    #[cfg(feature = "json")]
-    pub(crate) fn finish(self, bytes: bytes::Bytes) -> Response {
-        self.0.map(|fields| crate::http::Body::planned_json(bytes, fields))
+    pub(crate) fn finish(self, bytes: impl Into<bytes::Bytes>) -> Response {
+        self.0.map(|fields| crate::http::Body::planned_read(bytes.into(), fields))
     }
 }
 
-impl JsonFields {
-    fn new(lines: &crate::security::Lines) -> Option<Self> {
+impl ReadFields {
+    fn new(lines: &crate::security::Lines, content_type: &'static str) -> Option<Self> {
         let mut fields = http::HeaderMap::new();
-        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(crate::api::JSON));
+        fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(content_type));
         for (name, value) in lines.iter() {
             fields.append(name.clone(), value.clone());
         }
         #[cfg(feature = "compress")]
-        if crate::compress::varies(crate::api::JSON, &fields) {
+        if crate::compress::varies(content_type, &fields) {
             crate::compress::vary(&mut fields);
         }
         let mut bytes = Vec::new();
@@ -3674,7 +3673,7 @@ impl JsonFields {
             bytes.extend_from_slice(value.as_bytes());
             bytes.extend_from_slice(b"\r\n");
         }
-        Some(Self(Arc::new(CompiledJson { encoded: bytes.into(), headers: fields })))
+        Some(Self(Arc::new(CompiledRead { encoded: bytes.into(), headers: fields })))
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -3689,21 +3688,52 @@ impl JsonFields {
     }
 }
 
-pub(crate) struct JsonRead {
-    fields: JsonFields,
+/// The read plans offered to the methods in one scope, used only at startup.
+#[derive(Clone)]
+pub(crate) struct ReadPlans {
+    #[cfg(feature = "json")]
+    json: Arc<PlannedRead>,
+    text: Arc<PlannedRead>,
+    pub(crate) stages: Arc<dyn crate::router::Stages>,
+}
+
+impl ReadPlans {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Self> {
+        let mount = scope.mount.as_ref()?;
+        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
+            return None;
+        }
+        let plan = |content_type| PlannedRead::new(layer, scope, content_type);
+        Some(Self {
+            #[cfg(feature = "json")]
+            json: plan(crate::api::JSON)?,
+            text: plan(crate::response::TEXT)?,
+            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()) }),
+        })
+    }
+
+    pub(crate) fn for_answer(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedRead>> {
+        use crate::answer::sealed::Read;
+        match kind {
+            Read::Ordinary => None,
+            #[cfg(feature = "json")]
+            Read::Json => Some(&self.json),
+            Read::Text => Some(&self.text),
+        }
+    }
+}
+
+pub(crate) struct PlannedRead {
+    fields: ReadFields,
     host: crate::security::HostCheck,
     bounds: bool,
     scope: Arc<Scope>,
     failure: Box<dyn Fn(Response) -> crate::router::Answering + Send + Sync>,
 }
 
-impl JsonRead {
-    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Arc<Self>> {
-        let mount = scope.mount.as_ref()?;
-        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
-            return None;
-        }
-        let fields = JsonFields::new(&scope.lines)?;
+impl PlannedRead {
+    fn new<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, content_type: &'static str) -> Option<Arc<Self>> {
+        let fields = ReadFields::new(&scope.lines, content_type)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res| {
@@ -3735,7 +3765,7 @@ impl JsonRead {
     pub(crate) async fn run<F: Future<Output = Response>>(
         &self,
         mut req: Request,
-        handler: impl FnOnce(Request, JsonOutput) -> F,
+        handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
         let deadline = self.scope.deadline;
         if self.bounds {
@@ -3745,7 +3775,7 @@ impl JsonRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
-        let output = JsonOutput::prepare(&mut req, self.fields.clone());
+        let output = ReadOutput::prepare(&mut req, self.fields.clone());
         let mut held = Some(req);
         let res =
             page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
@@ -3753,6 +3783,7 @@ impl JsonRead {
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
+        debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
         res
     }
 }
@@ -3792,8 +3823,17 @@ const _: fn() = || {
 /// The stages around each staged route, as the router runs them: one boxed future per request,
 /// beside the handler's own. Not axum's `from_fn`, which boxes the rest of the stack again for
 /// every request (`Next`) on top of the future.
-impl<S: Steps> crate::router::Stages for At<S> {
+impl<S: Steps, const PLANNED: bool> crate::router::Stages for At<S, PLANNED> {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
+        let route = if PLANNED {
+            match route.planned(&req) {
+                Ok(answer) => return answer(req),
+                // Use this same stage Arc on a declined read, not a second Arc around it.
+                Err(ordinary) => ordinary.unwrap_or(route),
+            }
+        } else {
+            route
+        };
         let route = route.clone();
         // Capture the slot directly instead of moving a captured request into it.
         let mut held = Some(req);
@@ -3810,7 +3850,7 @@ impl<S: Steps> crate::router::Stages for At<S> {
                 asset,
                 #[cfg(feature = "compress")]
                 given,
-            } = self.layer.secure(pending, route, accepts_coding, self.scope.as_deref()).await;
+            } = self.layer.secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref()).await;
             #[cfg(feature = "compress")]
             let res = crate::compress::finish(res, coding, asset, given);
             #[cfg(not(feature = "compress"))]
@@ -3831,21 +3871,21 @@ impl<S: Steps> crate::router::Stages for At<S> {
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
     let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
-        Arc::new(At { layer: layer.clone(), scope: scope.cloned() })
+        Arc::new(At::<S, false> { layer: layer.clone(), scope: scope.cloned() })
     };
     // One for each scope, which all its routes share.
     let scopes = &layer.scopes;
     let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope)), direct.then(|| JsonRead::for_scope(&layer, scope)).flatten()))
+        .map(|scope| (scope, at(Some(scope)), direct.then(|| ReadPlans::for_scope(&layer, scope)).flatten()))
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
     let connect = connect.map(|route| (route, at(Some(&scopes.app))));
     Router::new(table, connect, Some(at(None)), |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
-        let plan = plan.as_ref().filter(|p| p.scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
+        let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
         Some((stages.clone(), plan.cloned()))
     })
 }
@@ -3985,7 +4025,14 @@ impl Secured {
 impl<S: Steps> Layer<S> {
     /// The security policy around the request: the host and same-origin checks first, the
     /// headers last.
-    async fn secure(&self, mut pending: Inbound<'_>, route: Route, accepts_coding: bool, scope: Option<&Scope>) -> Secured {
+    // Keep one security future per stage dispatcher so each can inline its only call.
+    async fn secure<const PLANNED: bool>(
+        &self,
+        mut pending: Inbound<'_>,
+        route: Route,
+        accepts_coding: bool,
+        scope: Option<&Scope>,
+    ) -> Secured {
         let req = pending.get();
         let headers = req.headers();
         let mut origin = Origin::new(headers);
@@ -4119,7 +4166,7 @@ impl<S: Steps> Layer<S> {
         let steps = self.steps.scope(scope);
         let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
-        let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
+        let res = page::render_errors::<S, PLANNED>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
         drop(ends);
         // What a `Req` the route made with another signal was marked with, by work its handler
         // moved it to, reaches the stages' signal before it is read below.
