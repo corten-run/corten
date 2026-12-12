@@ -4447,7 +4447,7 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
     let headers = res.headers_mut();
     if !marks.no_store && kept.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()))
     {
-        headers.insert(header::CACHE_CONTROL, crate::cache::NO_STORE);
+        crate::cache::enforce_no_store(headers);
     }
     // Allocates only for a failure that varied on something.
     let vary: Vec<HeaderValue> = kept.get_all(header::VARY).iter().cloned().collect();
