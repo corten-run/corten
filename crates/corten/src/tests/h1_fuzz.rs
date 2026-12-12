@@ -2536,7 +2536,8 @@ enum SwitchDifference {
 }
 
 impl SwitchDifference {
-    /// `replay`: hyper's outcome for the same writes over a wide pipe, where one was taken.
+    /// `replay`: hyper's outcome over a wide pipe, where one was taken. For a cut of
+    /// the other status the input may be sent in pieces no larger than the original pipe.
     /// `long_and_malformed`: independent evidence about the head refused in the replay.
     /// A cut is of the first class where the replay holds it exact: the replay sent whole what
     /// the cut began (a cut before the status code can begin either status), and differs from
@@ -4194,12 +4195,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (255_977, 1_841, [232, 8, 59, 300, 0, 26, 0, 3, 960, 0, 253], 30, 1, 0),
+                (255_943, 1_875, [268, 8, 59, 298, 0, 26, 0, 3, 960, 0, 253], 30, 3, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (256_008, 1_810, [232, 8, 59, 269, 0, 26, 0, 3, 960, 0, 253], 35, 1, 0),
+                (255_974, 1_844, [268, 8, 59, 267, 0, 26, 0, 3, 960, 0, 253], 35, 3, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -4426,7 +4427,7 @@ async fn a_stream_longer_than_cortens_first_read_begins_one_answer_more_there() 
 /// part way and closes behind, where Corten's reads it whole and answers the requests behind it
 /// as hyper's answers them alone (the tenth).
 ///
-/// Heads the gate's last request carries past the limit over a 64-byte pipe are answered alike:
+/// Well-formed head prefixes the gate's last request carries past the limit over a 64-byte pipe are answered alike:
 /// both connections send the same 431 and close while that request is still going out, which the
 /// gate's capture now keeps ([`exchange_capturing`]). Before it did, hyper's was read as silent
 /// and open, and the first class held these streams by a replay over a wide pipe; one of them
@@ -4442,8 +4443,6 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         (4_402_042_081, 26_829),
         (4_404_084_143, 20_637),
         (4_404_362_606, 8_423),
-        (6_101_454_330, 16_977),
-        (6_101_607_416, 13_891),
         // Both connections now refuse a CONNECT outside the registered endpoint.
         (8_800_333_435, 7_918),
         (8_803_000_859, 19_185),
@@ -4460,7 +4459,10 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
         assert_eq!((found.same, found.listed), (1, 0), "seed {seed}, stream {index} is answered alike");
     }
     let streams = [
+        // The final parse detects bad syntax inside the budget even on an unfinished head.
         (77_777_777, 33_789, LIMIT_OR_GRAMMAR),
+        (6_101_454_330, 16_977, LIMIT_OR_GRAMMAR),
+        (6_101_607_416, 13_891, LIMIT_OR_GRAMMAR),
         (600_613, 12_353, BOTH_FRAMINGS),
         (23, 32_636, BOTH_FRAMINGS),
         (20_261_203, 8_379, BOTH_FRAMINGS),
@@ -6343,6 +6345,32 @@ async fn a_431_sent_before_its_head_reached_the_limit_is_not_listed() {
         .await;
         assert!(evidence, "hyper_is_long={hyper_is_long}");
         assert_eq!(judge(hyper, own, evidence, None), Verdict::Listed(LIMIT_OR_GRAMMAR));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_split_input_replay_cannot_supply_a_cut_431s_original_first_write() {
+    let index = 15_791;
+    let stream = stream(SEED, index, &bases());
+    let hyper = serve_io::<ObservedIo>(app(), false, limit(index));
+    let own = serve_io::<ObservedIo>(app(), true, limit(index));
+    let wide_hyper = serve(false, 1 << 20);
+    let mut cut = observed_exchange(&hyper, &stream).await;
+    let whole = observed_exchange(&own, &stream).await;
+    for witnessed in [true, false] {
+        if !witnessed {
+            // Keep the original submitted bytes, the cut, and both independent replays.
+            for (_, accepted) in &mut cut.wire.writes {
+                *accepted = 0;
+            }
+        }
+        let got = judged(&stream, (&hyper, &wide_hyper, Some(&own)), &cut, &whole, None).await;
+        if witnessed {
+            assert_eq!(got.verdict, Verdict::Listed(LIMIT_OR_GRAMMAR));
+            assert_eq!(got.replayed_limits, 1);
+        } else {
+            assert!(matches!(got.verdict, Verdict::Unlisted(_)), "{:?}", got.verdict);
+        }
     }
 }
 

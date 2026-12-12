@@ -12476,8 +12476,9 @@ rules something out.
     For the serving connection, parse errors are decided from at most the configured head
     limit, even when a previous body's read brought more. A head still unfinished at the
     limit gets a final parse even without a blank line: a malformed header within the prefix
-    gets 400 (RFC 9112 section 2.2); an otherwise unfinished header gets 431 (RFC 9110
-    section 5.4). Both close. The existing long-method and empty-line refusals still apply.
+    gets 400 ([RFC 9112 section 2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2));
+    an otherwise unfinished header gets 431 ([RFC 9110 section 5.4](https://www.rfc-editor.org/rfc/rfc9110#section-5.4)).
+    Both close. The existing long-method and empty-line refusals still apply.
     Only a complete HTTP/2 client preface within the budget closes silently; an exact partial
     match waits under the existing head deadline and a differing byte rules it out.
 
@@ -12491,6 +12492,36 @@ rules something out.
     `later_input_cannot_justify_the_start_of_a_431` control checks these cases, including a
     cut after a Date-bearing reply
     ([#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
+
+    At seed 20261124, comparing `512ced34aa` with `bb69f31287`, the same stream numbers
+    moved in both feature builds. The following accounts for every change to a listed stream:
+
+    - **Both now send 400.** The final parse found the in-budget error that Corten had
+      answered with 431. These 37 leave the head-limit class: 15233, 19819, 40509, 41461,
+      61865, 62183, 69815, 73851, 74825, 104641, 111259, 114323, 126495, 135879, 136333,
+      138179, 142925, 146991, 149719, 165119, 171109, 173551, 178639, 188375, 198937,
+      207249, 207687, 210685, 216965, 217189, 223935, 225095, 225581, 232045, 234595,
+      241167 and 256797.
+    - **Corten now sends 400; hyper still sends 431.** These 70 were alike and enter the
+      head-limit class for the same in-budget final parse: 15477, 18427, 27713, 33483, 35749,
+      36245, 37541, 38525, 43889, 45983, 48463, 50971, 53529, 61975, 73153, 74891, 80577,
+      84125, 85389, 85855, 88539, 89299, 93655, 99533, 100683, 102915, 103167, 107643,
+      117205, 118363, 126769, 127043, 128633, 147287, 149767, 149779, 153099, 155869,
+      156215, 157781, 158987, 159999, 161483, 168169, 175661, 176055, 177491, 178107,
+      190335, 194139, 194365, 194399, 197191, 205415, 205653, 210087, 211307, 212617,
+      216907, 220591, 225191, 230235, 238633, 238817, 241483, 243573, 243653, 248971,
+      252923 and 253329. Three separately pinned (seed, stream) controls change from alike
+      to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
+    - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
+      class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
+    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
+      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+      the cut-refusal class to the head-limit class. Widening the pipe for replay also
+      changed hyper's status to 400. Sending the same bytes in pieces no larger than the
+      original pipe, with room for the full reply, recovers its 431. Both original and replay
+      must have reached the limit at the first write, close, and match the original cut.
+      Stream 28203 moves the other way: hyper's cut 400 now matches Corten's full 400,
+      so it no longer needs a replay of unlike statuses.
 
     The HTTP/1.0 token difference is listed only on the final answer to a whole request that
     both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
@@ -12742,8 +12773,9 @@ rules something out.
     hyper's connection.
 
     Last checked: 2026-12-11, `df3bd18456` reproduced the different answers to whole and
-    split malformed heads, body read-ahead and HTTP/2
-    preface cuts ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
+    split malformed heads, body read-ahead and HTTP/2 preface cuts; 2026-12-11, `bb69f31287`
+    passed those controls, and the individual differential changes are accounted for above
+    ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
     2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
     by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
     with `Disconnected` within the test's 2-second bound, whether the close came before or after
