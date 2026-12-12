@@ -12057,8 +12057,13 @@ rules something out.
     deadline need not still be waiting when the poll returns). Until then those deadlines make
     their own, as before; where the connection's runtime has no clock the connection makes
     none, and its later deadlines go on trying to make their own. A deadline that borrows the
-    connection's timer sets it to its own time (`Sleep::reset`, a compare-and-swap with no lock
-    while the timer is still set and the new time is not earlier). When that deadline is
+    connection's timer leaves it set when it fires no later than the deadline's own time, and
+    otherwise sets it to that time (`Sleep::reset`); a fire before the deadline's own time sets
+    it again, to that time, so a connection whose requests follow one another resets it about
+    once a deadline's length rather than once a request (2026-12-12: about 100 fewer
+    instructions a request in a local measurement, this Choice's figures above not rerun). A
+    deadline polled again by the waker it registered, while the timer has not fired, does not
+    register again. When that deadline is
     dropped, it returns the timer if its own connection is the one being polled and the
     thread's place for a timer is still there, without clearing it if it is still set;
     otherwise it drops the timer, and later deadlines cannot borrow it. A timer the connection
