@@ -90,10 +90,13 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, syscallLog?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, deadline }) {
-  const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
+export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, syscallLog, deadline }) {
+  // -D keeps the probe our direct child for the existing stop/deadline. Raw arguments
+  // give the reader descriptor numbers and byte counts, not request or response text.
+  const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] :
+    syscallLog ? ["strace", "-D", "-f", "-q", "--kill-on-exit", "-e", "raw=all", "-e", "signal=none", "-o", syscallLog] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   if (callgrind?.noPageDecay) env.MALLOC_CONF += ",dirty_decay_ms:-1,muzzy_decay_ms:-1";

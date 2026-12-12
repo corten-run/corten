@@ -823,10 +823,29 @@ deadline does not use `timeout`. That is at most 60 seconds of window deadlines 
 in a separate four-minute job including setup. No gated collector installs the hook, reads
 this table, waits for it, or spends any of its retry or time budget on it.
 
-The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
-not all native kernel entries in each counted window. Do not turn an absent trace into
-zero calls. A by-name syscall count, the multi-worker lock comparison, and any new
-decision rule remain separate work.
+**Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`
+on Linux with strace and the normal probe libraries. A separate job after the verdict takes
+one native trace per distinct build for kept depth-one `get`, `post` and `get-10-own`
+(HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
+connection without tracing the whole case matrix. It neither changes nor reads the gated
+counts or their retries. Identical binaries with matching capabilities give one observation.
+
+The driver checks each reply on one socket. The two cuts are completed writes to the
+accepted descriptor at exactly the cumulative response bytes the client read after 240
+and 1,240 replies. For each syscall name the report subtracts the first cumulative count
+from the second and shows both the integer difference and that difference divided by 1,000.
+These are **returns** in that window, including failed calls; a call blocked across a cut
+belongs to the window in which it returns. The trace follows the native probe and its threads
+and descendants, including the clock thread, not the Node client or the tracer. It includes
+work those threads did while serving, not kernel-internal operations or vDSO calls. It
+does not measure elapsed time or untraced scheduling. The existing Valgrind guest socket
+witnesses answer a different question and cannot supply this count.
+
+The report requires one accepted socket, both exact byte cuts, socket close and a complete
+trace. A zero is an observed difference, never a substitute for a missing name or trace.
+Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
+window give no figure. The gated verdict does not wait for this table or use it to decide.
+The multi-worker lock comparison and any new decision rule remain separate work.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so

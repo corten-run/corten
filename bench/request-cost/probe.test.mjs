@@ -19,6 +19,34 @@ import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
+import { reportCase, syscallWindow } from "./syscalls.mjs";
+
+test("native syscall totals subtract warm calls and count completed calls on all threads", async () => {
+  const trace = [
+    "17 accept4(0x3, 0, 0, 0) = 0xa",
+    "17 epoll_ctl(0x4, 0x1, 0xa, 0x1234) = 0",
+    "18 clock_nanosleep(0x1, 0, 0, 0 <unfinished ...>",
+    "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+    "17 recvfrom(0xa, 0x1234, 0xa00, 0, 0, 0) = -1 EAGAIN (Resource temporarily unavailable)",
+    "18 <... clock_nanosleep resumed>) = 0",
+    "17 writev(0xa, 0x2000, 0x2) = 0x10",
+    "17 sendto(0xa, 0x2000, 0x30, 0, 0, 0) = 0x30",
+    "17 close(0xa) = 0",
+    "18 +++ exited with 0 +++",
+    "17 +++ exited with 0 +++", "",
+  ].join("\n");
+  const read = (text) => syscallWindow(text, 17, 64, 128);
+  assert.deepEqual(Object.fromEntries(read(trace)), { epoll_ctl: 0, sendto: 1, recvfrom: 1, clock_nanosleep: 1, writev: 1 });
+  const report = await reportCase("head", "get", async () => read(trace));
+  assert.match(report, /epoll_ctl \| 0 \| 0 \|/);
+  assert.match(report, /Total\*\* \| 4 \| 0\.004 \|/);
+  for (const bad of ["", trace.trimEnd(), trace.replace("17 recvfrom", "bad 17 recvfrom"),
+    trace.replace("clock_nanosleep resumed", "futex resumed"), trace.replace("= 0x30\n", "= 0x31\n"),
+    trace.replace("17 close(0xa)", "17 close(0xb)"), trace.replace("17 +++ exited with 0 +++\n", "")]) {
+    assert.match(await reportCase("head", "get", async () => read(bad)), /unavailable \| unavailable \|$/);
+  }
+  assert.match(await reportCase("head", "get", async () => { throw new Error("strace not installed"); }), /unavailable/);
+});
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
   const atCap = abandonedUpload(8123, true);
