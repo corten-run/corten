@@ -1364,13 +1364,14 @@ fn byte_range(value: &[u8], len: usize) -> Option<Result<std::ops::Range<usize>,
     let (first, last) = (bounds.next()?, bounds.next()?);
     // Each bound is decimal digits only; a comma (another range) fails here too.
     fn number(digits: &[u8]) -> Option<u64> {
-        if digits.is_empty() {
-            return None;
+        let mut n = 0u64;
+        for &b in digits {
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            n = n.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
         }
-        digits.iter().try_fold(0u64, |n, &b| {
-            let digit = b.wrapping_sub(b'0');
-            if digit > 9 { None } else { n.checked_mul(10)?.checked_add(u64::from(digit)) }
-        })
+        (!digits.is_empty()).then_some(n)
     }
     let len64 = len as u64;
     let (start, end) = if first.is_empty() {
