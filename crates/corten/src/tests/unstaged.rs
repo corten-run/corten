@@ -150,6 +150,7 @@ async fn unstaged_relayed_no_store() -> NoStore<crate::Relay> {
     ] {
         headers.insert(http::HeaderName::from_static(name), http::HeaderValue::from_static(value));
     }
+    headers.append(http::header::CACHE_CONTROL, http::HeaderValue::from_static("NO-TRANSFORM"));
     NoStore(crate::Relay::new(StatusCode::OK, headers, Body::from("once")))
 }
 
@@ -158,6 +159,7 @@ async fn unstaged_shared_cookie() -> crate::response::Response {
     crate::response::Response::builder()
         .header("set-cookie", "id=fresh")
         .header("cache-control", "public, max-age=60")
+        .header("cache-control", "no-transform")
         .header("cdn-cache-control", "max-age=600")
         .header("vercel-cdn-cache-control", "max-age=600")
         .header("surrogate-control", "max-age=600")
@@ -250,7 +252,7 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     assert_eq!(headers["cache-control"], "private, no-cache");
     // Whatever caching it says, a CDN's own header too, and `no-store` where it says one.
     let (_, headers, _) = call_with(router.clone(), "GET", "/shared-cookie", None, None).await;
-    assert_eq!(headers["cache-control"], "private, no-cache");
+    assert_eq!(headers["cache-control"], "private, no-cache, no-transform");
     // Any `*cache-control`, as before, besides the names Corten lists that do not end so.
     for cdn in [
         "cdn-cache-control",
@@ -273,7 +275,7 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     // first that the upstream sent (any `*cache-control` too): a CDN would obey them over it.
     let (status, headers, body) = call_with(router.clone(), "GET", "/relayed-no-store", None, None).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "once"));
-    assert_eq!(headers["cache-control"], "private, no-store");
+    assert_eq!(headers["cache-control"], "private, no-store, no-transform");
     for cdn in [
         "cdn-cache-control",
         "cloudflare-cdn-cache-control",

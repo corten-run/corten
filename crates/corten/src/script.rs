@@ -2390,7 +2390,7 @@ macro_rules! ref_values {
             type Kind = $kind;
             #[inline]
             fn write_value(&self, out: &mut String) {
-                Arg::<$kind>::write_arg(self, &__private::Ctx { current: None, home: None }, out)
+                Arg::<$kind>::write_arg(self, &__private::Ctx::UNSCOPED, out)
             }
         }
     )*};
@@ -3199,8 +3199,13 @@ pub mod __private {
 
     /// Where an argument is written: the component rendering and the one that made the handler.
     pub struct Ctx {
-        pub current: Option<&'static str>,
-        pub home: Option<&'static str>,
+        current: Option<&'static str>,
+        home: Option<&'static str>,
+        declared_home: bool,
+    }
+
+    impl Ctx {
+        pub(crate) const UNSCOPED: Self = Self { current: None, home: None, declared_home: false };
     }
 
     /// An argument, written with the parameter type it was checked against.
@@ -3310,6 +3315,8 @@ pub mod __private {
         module: &'static str,
         name: &'static str,
         home: Option<&'static str>,
+        /// The component script declares its owner, even when called in markup built elsewhere.
+        declared_home: bool,
         /// Its script imports `keep`, so the runtime needs its home.
         keeps: bool,
         /// A shared module's own component, marked rendered for the dev check (debug builds).
@@ -3324,11 +3331,12 @@ pub mod __private {
             module: &'static str,
             name: &'static str,
             home: Option<&'static str>,
+            declared_home: bool,
             keeps: bool,
             owner: Option<&'static Component>,
             args: A,
         ) -> Self {
-            Call { module, name, home, keeps, owner, args }
+            Call { module, name, home, declared_home, keeps, owner, args }
         }
     }
 
@@ -3351,7 +3359,7 @@ pub mod __private {
             out.push_str(self.name);
             out.push('(');
             let current = SCOPE.with(Cell::get);
-            self.args.write_args(&Ctx { current, home: self.home }, out);
+            self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
             // whose state `keep` gives it (the element's nearest root is the child's). Only a
@@ -3620,7 +3628,14 @@ pub mod __private {
     pub struct SignalKw;
     /// `scope`: the root element of the component that made the handler.
     #[derive(Clone, Copy)]
-    pub struct ScopeKw;
+    pub struct ScopeKw(Option<&'static str>);
+
+    impl ScopeKw {
+        #[inline]
+        pub const fn new(owner: Option<&'static str>) -> Self {
+            Self(owner)
+        }
+    }
 
     /// What a parameter type gets for a ref of an `T` that holds `V`, whose elements give values
     /// of kind `W` and have keys or not (`K`): the first element (`@`), every one (`*`), every one
@@ -3696,7 +3711,8 @@ pub mod __private {
     impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
-            if let Some(home) = ctx.home {
+            let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
+            if let Some(home) = home {
                 if ctx.current != Some(home) {
                     out.push('/');
                     out.push_str(home);

@@ -1,1 +1,1 @@
-- [NoStore responses](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching) skip reading directives they always replace, and a failed kept-page body read marks the replacement as unshared only once. Responses are unchanged.
+- [NoStore responses](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#caching) skip parsing an unchanged `private, no-store` line, and a failed kept-page body read marks the replacement as unshared only once. Responses are unchanged.

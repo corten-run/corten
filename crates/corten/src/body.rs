@@ -329,7 +329,6 @@ impl Body {
     }
 
     /// The bytes in an existing whole-body box, without polling.
-    #[cfg(feature = "compress")]
     pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
         self.0.as_mut()?.as_mut().whole_mut(false)
     }

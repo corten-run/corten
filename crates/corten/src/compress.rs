@@ -178,7 +178,7 @@ fn response_type(value: &HeaderValue) -> &str {
 
 /// Whether a media type (`essence`, without its parameters) is worth compressing.
 fn compressible(essence: &str) -> bool {
-    (essence.starts_with("text/") && essence != "text/event-stream")
+    essence.starts_with("text/")
         || matches!(
             essence,
             "application/json"
@@ -189,6 +189,11 @@ fn compressible(essence: &str) -> bool {
                 | "application/wasm"
                 | "image/svg+xml"
         )
+}
+
+// Event streams use the flushing stream coder, never a precompressed whole-body variant.
+fn precompressible(essence: &str) -> bool {
+    essence != "text/event-stream" && compressible(essence)
 }
 
 thread_local! {
@@ -677,7 +682,7 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
 fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || headers.get(header::CACHE_CONTROL).is_some_and(no_transform) {
+    if headers.contains_key(header::CONTENT_ENCODING) || forbids_transform(headers) {
         return finish_unencoded(res, pending);
     }
     vary(res.headers_mut());
@@ -868,7 +873,11 @@ impl Drop for StreamCoder {
 /// `accept-encoding`, whatever its size: a type worth compressing that does not say
 /// `no-transform`. A `304` in place of such an answer sends the same `Vary` (`cache::tag`).
 pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
-    varies_as(crate::api::media_type(content_type), headers)
+    supports(content_type) && !forbids_transform(headers)
+}
+
+pub(crate) fn supports(content_type: &str) -> bool {
+    compressible(crate::api::media_type(content_type))
 }
 
 /// [`varies`], for a media type already read from its `Content-Type`.
@@ -877,19 +886,11 @@ fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
 }
 
 fn forbids_transform(headers: &HeaderMap) -> bool {
-    headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+    crate::cache::no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
 fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
     forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
-}
-
-/// Whether a `Cache-Control` line says `no-transform`. The line the stages give an answer that
-/// says nothing of caching is compared first: most answers carry it, and `str::contains` prepares
-/// a search made for long text before it looks. A test holds that line to what the search says
-/// of it.
-fn no_transform(line: &HeaderValue) -> bool {
-    *line != crate::cache::PRIVATE && line.to_str().is_ok_and(|line| line.contains("no-transform"))
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. A page's own line
@@ -993,7 +994,7 @@ impl Precompressed {
     }
 
     pub(crate) fn worth_coding(&self) -> bool {
-        compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
+        precompressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
     }
 
     /// The form made for `coding` (brotli, or gzip for anything else), or `None` until it is
@@ -1091,7 +1092,7 @@ fn held_worker() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
 
 /// Sets the headers for a body [`Precompressed::pick`] chose.
 pub(crate) fn encoded_headers(headers: &mut HeaderMap, content_type: &str, coding: Option<Coding>) {
-    if compressible(crate::api::media_type(content_type)) {
+    if precompressible(crate::api::media_type(content_type)) {
         vary(headers);
     }
     if let Some(coding) = coding {
@@ -1353,8 +1354,7 @@ mod tests {
         assert_eq!(response_type(&text), crate::api::media_type(text.to_str().unwrap()));
         let default = crate::cache::PRIVATE;
         assert!(!default.to_str().unwrap().contains("no-transform"));
-        assert!(!no_transform(&default));
-        assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
+        assert!(!crate::cache::no_transform(std::iter::once(&default)));
     }
 
     #[tokio::test]
@@ -1369,7 +1369,7 @@ mod tests {
             ("content-encoding", &[(header::CONTENT_ENCODING, "identity")], true),
             ("content-range", &[(header::CONTENT_RANGE, "bytes 0-2047/4096")], true),
             ("no-transform first", &[NO_TRANSFORM, CACHEABLE], true),
-            ("no-transform second", &[CACHEABLE, NO_TRANSFORM], false),
+            ("no-transform second", &[CACHEABLE, NO_TRANSFORM], true),
         ] {
             let mut lines = HeaderMap::new();
             for (name, value) in defaults {
@@ -1867,6 +1867,96 @@ mod tests {
         assert!(!headers.contains_key("content-encoding"));
         assert_eq!(headers["vary"], "accept-encoding", "caches must still key on the coding");
         assert_eq!(body, original.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn compression_and_conditional_responses_follow_the_no_transform_directive() {
+        for (lines, compress) in [
+            (vec!["NO-TRANSFORM"], false),
+            (vec!["no-transform=off"], true),
+            (vec!["no-transform=off", "NO-TRANSFORM"], false),
+            (vec!["private, no-cache", "No-Transform"], false),
+            (vec![r#"note="one""#, "No-Transform"], false),
+            (vec![r#"note="a\"#, r#"NO-TRANSFORM, b""#, "No-Transform"], false),
+            (vec![r#"note="a\"#, r#"NO-TRANSFORM, b""#, "public"], true),
+            (vec![r#"note="a"#, r#"b", NO-TRANSFORM"#], false),
+            (vec![r#"note="a, b", NO-TRANSFORM"#], false),
+            (vec![r#"note="a"#, r#"NO-TRANSFORM, b""#], true),
+            (vec![r#"note="a, NO-TRANSFORM, b""#], true),
+            (vec![r#"note="escaped\", comma", nO-trAnsform"#], false),
+            (vec![r#"note="mentions, no-transform", x-no-transform"#], true),
+            (vec!["public, max-age=60"], true),
+        ] {
+            let policy = |mut res: Response| {
+                for line in &lines {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+                }
+                res
+            };
+            let answer = |kind, body| {
+                let mut res = Response::new(body);
+                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                policy(res)
+            };
+            let payload = bytes::Bytes::from("data: price\n\n".repeat(256));
+            let buffered = || answer("text/plain", Body::from(payload.clone()));
+            let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(payload.clone())]);
+            let media = crate::response::IntoResponse::into_response(crate::Media::stream("text/csv", chunks()));
+            for res in [buffered(), answer("text/event-stream", Body::from_stream(chunks())), policy(media)] {
+                let res = finish(res, negotiate(&accept("gzip")), None, None);
+                assert_eq!(
+                    res.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
+                    compress.then_some(&b"gzip"[..]),
+                    "{lines:?}"
+                );
+                assert_eq!(res.headers().contains_key(header::VARY), compress, "{lines:?}");
+                if !compress {
+                    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), payload);
+                }
+            }
+            for kind in ["text/plain", "text/event-stream"] {
+                let buffered = || answer(kind, Body::from(payload.clone()));
+                let full = finish(buffered(), negotiate(&accept("gzip")), None, None);
+                let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None).await;
+                assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
+                assert_eq!(res.headers().get(header::VARY), full.headers().get(header::VARY), "304: {kind}, {lines:?}");
+                assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {kind}, {lines:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tag_cannot_validate_across_a_change_to_the_compression_policy() {
+        async fn answer(opt_out: bool, known: bool, has: &[HeaderValue]) -> Response {
+            let mut res = Response::new(Body::from("same body\n".repeat(256)));
+            let h = res.headers_mut();
+            h.insert(header::VARY, HeaderValue::from_static("accept-language"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            if opt_out {
+                h.append(header::CACHE_CONTROL, HeaderValue::from_static("NO-TRANSFORM"));
+            }
+            let scope = crate::cache::BesideATag::of(h);
+            assert!(scope.holds());
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            let res = crate::cache::tag(res, has, known.then_some(&scope)).await;
+            finish(res, negotiate(&accept("gzip")), None, None)
+        }
+
+        for known in [false, true] {
+            for opt_out in [false, true] {
+                let first = answer(opt_out, known, &[]).await;
+                let tag = std::slice::from_ref(&first.headers()[header::ETAG]);
+                let same = answer(opt_out, !known, tag).await;
+                assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+                assert!(same.headers().get_all(header::VARY).iter().eq(first.headers().get_all(header::VARY).iter()));
+
+                let changed = answer(!opt_out, !known, tag).await;
+                assert_eq!(changed.status(), StatusCode::OK, "old opt-out was {opt_out}");
+                assert_ne!(changed.headers()[header::ETAG], tag[0]);
+                assert_eq!(changed.headers().contains_key(header::CONTENT_ENCODING), opt_out);
+                assert_eq!(changed.headers().get_all(header::VARY).iter().count(), 1 + usize::from(opt_out));
+            }
+        }
     }
 
     #[tokio::test]

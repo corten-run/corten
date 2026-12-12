@@ -1258,7 +1258,12 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             let at = content_range(&range, len);
             let bytes = bytes.slice(range);
             *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            *res.body_mut() = crate::http::Body::from(bytes);
+            let body = res.body_mut();
+            if let Some(held) = body.held_mut() {
+                *held = bytes;
+            } else {
+                *body = crate::http::Body::from(bytes);
+            }
             let headers = res.headers_mut();
             headers.remove(header::CONTENT_LENGTH);
             headers.insert(header::CONTENT_RANGE, at);
@@ -1316,7 +1321,15 @@ fn range_header<'a>(headers: &'a HeaderMap, etag: &HeaderValue, ranged: bool) ->
 }
 
 fn content_range(range: &std::ops::Range<usize>, len: usize) -> HeaderValue {
-    HeaderValue::try_from(format!("bytes {}-{}/{len}", range.start, range.end - 1)).expect("digits")
+    let mut text = [0; b"bytes -/".len() + 3 * 20];
+    let mut at = 0;
+    for (prefix, n) in [("bytes ", range.start), ("-", range.end - 1), ("/", len)] {
+        for part in [prefix.as_bytes(), crate::ascii::digits(n as u64, &mut [0; 20])] {
+            text[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+    }
+    HeaderValue::from_bytes(&text[..at]).expect("digits are a valid header")
 }
 
 #[derive(Clone, Copy)]
@@ -1931,6 +1944,14 @@ mod tests {
         for ignored in ["bytes=9-0", "bytes=0-1,5-6", "items=0-1", "bytes=+1-2", "bytes=a-", "bytes", "bytes=-"] {
             assert_eq!(at(ignored), None, "{ignored}");
         }
+    }
+
+    #[test]
+    fn content_range_prints_the_inclusive_last_byte() {
+        assert_eq!(content_range(&(0..1), 1), "bytes 0-0/1");
+        assert_eq!(content_range(&(3..1024), 3520), "bytes 3-1023/3520");
+        let len = usize::MAX;
+        assert_eq!(content_range(&(len - 2..len), len), format!("bytes {}-{}/{len}", len - 2, len - 1));
     }
 
     /// A video seeks: a range of a file is sent as a 206 of those bytes, named by `Content-Range`,

@@ -1998,6 +1998,8 @@ and a whole file compressed as it is sent have weak tags, so only `*` can satisf
 Corten can settle these conditions in the file handler when it already knows the coding,
 for example for a small identity file or stored gzip. If response middleware changes the
 validator on an already-settled answer, it is responsible for preserving those conditions.
+When a matching range must wait for this decision, Corten slices the selected identity bytes
+in their existing response body rather than boxing them again.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text
@@ -2202,9 +2204,9 @@ A `Public` page in an app with several locales is one copy per `Accept-Language`
 `NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
-staged middleware made of its `Cache-Control`: Corten replaces all its lines without reading
-their directives. `NoStore` may be all that says an answer is someone's
-(a code in a link, before sign-in). A failure it returns is not kept either: the error page for
+staged middleware made of its `Cache-Control`. Corten skips parsing an unchanged `private, no-store`
+line and checks other policies for a `no-transform` directive to preserve. `NoStore` may be all that
+says an answer is someone's (a code in a link, before sign-in). A failure it returns is not kept either: the error page for
 an expired code or someone else's statement goes out the same way, as does the error a debug build
 sends in place of an answer a browser would show wrongly (a `Refresh` header, a redirect outside
 `form-action`). In a
@@ -2286,11 +2288,13 @@ ignore the `no-store`), which is left as written unless the answer is personal. 
 goes out where every reader sees it. When the rules for personal answers, partial pages or new
 submit keys do not rewrite the header, one line of unquoted text such as `no-transform, no-store`
 stays as written, and several lines of unquoted text are joined in their original order. Beside
-a quoted value or a byte that is not text, `no-store` goes out alone. An answer that sets a cookie,
-for example, sends `private, no-store` instead of `no-transform, no-store`. A personal answer (it
+a quoted value or a byte that is not text, Corten drops the other directives, except a bare
+`no-transform`: that still tells Corten not to compress the response. A personal answer (it
 sets a cookie, read a caller, has the CSP nonce, draws a form's new submit key, or is a `Cache`
-answer to a request with credentials) whose header does not count goes out
-`private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
+answer to a request with credentials) whose header does not count goes out `private, no-cache`,
+or `private, no-store` if any reader could find a `no-store` in its header, and both keep a bare
+`no-transform`: an answer that sets a cookie and says `no-transform, no-store` sends
+`private, no-store, no-transform`.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)
 never changes there. `Public::immutable(answer)` sends it as Corten's versioned files are sent,
@@ -2584,6 +2588,8 @@ one that names no tag and a body over 2 MiB included, gets it untagged and unrea
 `ETag` for a large body whose version you know
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
+Adding or removing the compression opt-out changes the generated tag: an old tag alone cannot
+revalidate a copy with the old compression policy.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
 on a `304`; send such a header on every answer at that URL, or none. The hash's key is made when the
@@ -4224,7 +4230,8 @@ middleware made of the failure's header, and on a page Corten never lets be shar
 ([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
 404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
 CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-goes out bare unless the page is personal.
+does not add `private` unless the page is personal. The replacement page keeps its own
+`no-transform` if it set one; it does not inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
