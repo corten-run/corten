@@ -417,7 +417,8 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     // `private="set-cookie"` still lets a shared cache keep the rest. A `no-store` or `private` is
     // trusted as written only when every reader sees it alike: one line of plain text with no
     // quoted value. Otherwise a `no-store` goes out as one line of plain text (the lines joined, or
-    // `no-store` alone beside a quoted value or a byte that is not text), and such a `private` is
+    // `no-store` alone, but for a bare `no-transform`, beside a quoted value or a byte that is not
+    // text), and such a `private` is
     // not trusted (an answer that sets a cookie or read a caller is still made private below).
     // With `must-understand`, a cache that knows the status may ignore `no-store` (RFC 9111
     // 5.2.2.3), `must-understand` with or without a value: the header is left as written unless the

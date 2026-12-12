@@ -327,9 +327,9 @@ async fn a_route_that_says_no_store_keeps_its_answers_and_failures_out_of_caches
 /// line that is not text, `no-store=1`, with `must-understand`) is not trusted: an answer that sets
 /// a cookie or read a caller (here, the error page) goes out `private, no-cache`, or
 /// `private, no-store` when any reader could find a `no-store` in its header. A plain `no-store` or `private` is trusted as written only on one line of
-/// plain text with no quoted value: otherwise a `no-store` goes out on one line (`no-store` alone
-/// beside a quoted value or a byte that is not text), so a cache that reads only one line, or a
-/// value another way, is told the same. `must-understand, no-store` on an answer nothing makes
+/// plain text with no quoted value: otherwise a `no-store` goes out on one line (`no-store` alone,
+/// but for a bare `no-transform`, beside a quoted value or a byte that is not text), so a cache
+/// that reads only one line, or a value another way, is told the same. `must-understand, no-store` on an answer nothing makes
 /// personal is left as written, and a `private` beside them is not trusted. Every line is read
 /// for a `no-store`, not only the first.
 #[tokio::test]
@@ -569,12 +569,16 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
         (&[b"no-transform, no-store"], "no-transform, no-store"),
         (&[b"no-transform", b"no-store"], "no-transform, no-store"),
         (&[b"no-store", b"no-transform"], "no-store, no-transform"),
-        (&[b"no-transform, no-store, x=\"a, b\""], "no-store"),
-        (&[b"no-transform, no-store, x=\xE9"], "no-store"),
-        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store"),
-        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store"),
-        (&[b"x=\xE9", b"no-transform, no-store"], "no-store"),
-        (&[b"no-transform, no-store", b"x=\xE9"], "no-store"),
+        // Beside a quoted value or a byte that is not text, `no-store` goes out alone but for a
+        // bare `no-transform`, which still keeps Corten from compressing the answer.
+        (&[b"no-transform, no-store, x=\"a, b\""], "no-store, no-transform"),
+        (&[b"no-transform, no-store, x=\xE9"], "no-store, no-transform"),
+        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store, no-transform"),
+        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store, no-transform"),
+        (&[b"x=\xE9", b"no-transform, no-store"], "no-store, no-transform"),
+        (&[b"no-transform, no-store", b"x=\xE9"], "no-store, no-transform"),
+        (&[b"no-store, x=\"a, b\""], "no-store"),
+        (&[b"x=\xE9", b"no-store"], "no-store"),
     ];
     for &(lines, want) in cases {
         let mut res = "ok".into_response();
@@ -592,7 +596,11 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
 fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
     use crate::cache::{settle, Seen};
 
-    for lines in [&["no-transform, no-store"][..], &["no-transform", "no-store"][..]] {
+    for (lines, want) in [
+        (&["no-transform, no-store"][..], "private, no-store, no-transform"),
+        (&["no-transform", "no-store"][..], "private, no-store, no-transform"),
+        (&["max-age=5", "no-store"][..], "private, no-store"),
+    ] {
         let mut res = "ok".into_response();
         res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("s=1"));
         for line in lines {
@@ -601,7 +609,7 @@ fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
         let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
         settle(&mut res, seen, "/");
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
-        assert_eq!(sent, ["private, no-store".as_bytes()], "{lines:?}");
+        assert_eq!(sent, [want.as_bytes()], "{lines:?}");
     }
 }
 
