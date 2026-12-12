@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { descriptor, timingPlan } from "./contract.mjs";
 
-// All members stay selected even when a native build/endpoint/audit is missing.
+// All members stay selected even when a native build or endpoint is missing.
 // Never time a successful subset of an unqualified group.
 export async function executeMatrix(options, io, plan = timingPlan(options)) {
   assert.deepEqual(plan, timingPlan(options), "effective timing plan differs from deterministic registry plan");

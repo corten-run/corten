@@ -476,13 +476,13 @@ thresholds, and the trend detector reports no drift or warning. These runs do no
 
 ### Browser pass at `3fb4b1ac` (round browser-4, 2026-11-11)
 
-`droplet.mjs browser-4 --suite browser` reran parity, bytes and the browser timing for all
+the former launcher’s `browser-4 --suite browser` invocation reran parity, bytes and the browser timing for all
 twenty apps on a c-8 droplet (Xeon Platinum 8358, not the 8280 of browser-3), with Corten at
 `3fb4b1ac`. Every browser run worked, and parity passed on 17 pages for every app. Corten's item page
 loads 15.0 KB of JavaScript (gzip, three files; browser-3 6.9 KB in four). All rows are in
 [results/browser-4](results/browser-4); the browser table in
 [docs/performance.md](../../docs/performance.md#in-the-browser) is still round r16's. The round
-did not run as `droplet.mjs` intends; in order, from `run.log`:
+did not run as the former launcher intends; in order, from `run.log`:
 
 1. `fixtures/items.json` was missing on the droplet, so six apps did not answer on the first
    start (13:41 UTC). The operator copied the file onto the droplet and restarted the unit at
@@ -532,7 +532,7 @@ difference between the two cannot be put down to any one of them.
 
 ### Browser pass after the many-rows change (round browser-3, 2026-10-23)
 
-`droplet.mjs browser-3 --suite browser` reran parity, bytes and the browser timing for all
+the former launcher’s `browser-3 --suite browser` invocation reran parity, bytes and the browser timing for all
 fourteen apps on a c-8 droplet (Xeon Platinum 8280), with Corten at `77002fe` (the runtime that
 finds ref names in many new rows with one query per name); the other apps are unchanged. Every
 browser run worked and parity passed on 16 pages for every app. Corten's item page loads 6.9 KB of
@@ -566,7 +566,7 @@ no list a script fills.
 
 ### Browser pass on the views runtime (round browser-1, 2026-10-23)
 
-`droplet.mjs browser-1 --suite browser` reran parity, bytes and the browser timing for all
+the former launcher’s `browser-1 --suite browser` invocation reran parity, bytes and the browser timing for all
 fourteen apps on a fresh c-8 droplet (Xeon Platinum 8280), with Corten at the commit that loads
 handler modules as module scripts and serves views; the other apps are unchanged from r3. Every
 browser run worked. Corten's item page now loads 6.8 KB of
@@ -599,7 +599,7 @@ Corten's desktop interactive 54 ms (r3: 58), phone 454 ms (r3: 442), client navi
 
 ### ASP.NET Core with native AOT, the item as JSON (round aot1, 2026-11-04)
 
-`droplet.mjs aot1 --apps corten,aspnet,aspnet-aot` ran the round's steps for three apps on one
+the former launcher’s `aot1 --apps corten,aspnet,aspnet-aot` invocation ran the round's steps for three apps on one
 c-8 droplet (Xeon Platinum 8168), the tree at `origin/main` `4a32139` with this app added. One
 run each; differences under about 10% are noise (caveat 1). The instruction counts are missing:
 the droplet restarted as `count.mjs` began, as r8's and r12's did (caveat 11), and the round went
@@ -671,7 +671,7 @@ whole scheme such as `https:`). The
 From format 2 (after round conform2), each round's conform step (`run-all.mjs`, between the
 instruction counts and the browser step) writes the matrix from the round's own images to
 `results/<round>/conformance.json`, so a round's tables are read beside the work its apps did,
-not conform2's (`droplet.mjs` says which commit the images were built from, as `imagesFrom`).
+not conform2's (the former launcher says which commit the images were built from, as `imagesFrom`).
 Format 2 adds three columns and counts a fourth: a read that fails (the item API,
 `conform-items.mjs`, answers 500 for one item) counts as any 5xx, as HTML on the page and JSON or
 problem+json on the JSON; the 64 KiB header counts when it is refused, by a 4xx (431 is the
@@ -810,7 +810,7 @@ before its writes blocked. Where it falls short:
    harden-local3's passes, with no reset. It is the race described above, which hyper's close without reading the rest of the body
    decides.
 
-The table has no droplet round yet: `droplet.mjs <round> --suite harden` runs it (Running it).
+The table has no matching remote round.
 
 ### Corten's item API path
 
@@ -1379,11 +1379,9 @@ three runs:
 
 1. Machine: a DigitalOcean CPU-optimized droplet (`c-8`: 8 dedicated vCPUs, Intel Xeon Platinum
    8168 at 2.7 GHz in r12 to r16, 16 GB), Ubuntu 24.04, kernel 6.8, Docker 29.9, Node 24, created for the run
-   and destroyed after it (`droplet.mjs`). The round runs on the droplet by itself, as a systemd
-   unit (`corten-bench-<round>`), so it does not need the machine that started it:
-   `droplet.mjs --detach` starts it and leaves, and `droplet.mjs <round> --collect` later
-   downloads the results and destroys the droplet once the round has ended (or says where it is).
-   On the droplet, `run-all.mjs --unattended` gives each call a time limit (at least twice the
+   and destroyed after it. The historical rounds used a systemd unit. For current
+   remote group execution see [the remote runner guide](../REMOTE.md).
+   `run-all.mjs --unattended` gives each call a time limit (at least twice the
    longest it took in r14, conform's twice a local estimate; the builds' in item 10) and stops one that runs past it
    or prints nothing for an hour (SIGTERM to its process group, SIGKILL 30 s later, neither once
    its process has been reaped). A call ends when its process exits: output that something it
@@ -1410,168 +1408,11 @@ three runs:
    count step that had not ended. That is checked before a start writes anything, and the cut file
    is left as it is, so a start stopped part way through cannot hide it from the next.
    An unattended round checks the other rounds' journals before it writes anything or clears the
-   host. `droplet.mjs` does the same on a reused droplet (`--host`, with or without `--from`)
-   before it removes a progress file or all of `/bench`. It refuses (exit 4) unless systemd
-   confirms, each query succeeding, that its unit is
-   either unknown to it or was disabled and stopped (both succeeding), that it cannot start at
-   boot (`is-enabled` disabled, static or masked, and no wants or requires link to it left), that
-   it is inactive (or failed) with no job queued for it, both read from one `systemctl show` (its
-   state and its queued job in one reply: a start queued for a disabled unit leaves it inactive
-   with no control group until the job runs, and a state and a job queue read in two queries can
-   tear, a start that completes between them reading as inactive with nothing queued), and that
-   nothing is left anywhere in its control group (cgroup v2 `cgroup.events` reads `populated 0`,
-   which counts child groups too, or the group is absent). A second such snapshot, taken after
-   the control group, the boot's ID and all progress journals are read, must be the same as the first
-   (state, queued job, invocation and the time its state last changed); one that differs, as after
-   a start that completed meanwhile, refuses. Agreeing snapshots show the unit ended at both
-   moments, not that no run came and went between them: systemd unloads a stopped unit that is not
-   enabled, which then reads as one that never ran. The clear's second check re-reads every progress
-   journal (below). It proves that a missing journal directory is absent through a searchable path;
-   a hidden path or an unreadable directory refuses instead of standing for an empty inventory.
-   A unit not confirmed stopped so is refused, as the clear's refusal is below: the
-   launch downloads nothing and leaves the droplet, even one it created.
-   It refuses the launch if any journal shows a count step that started in this boot and did not
-   end, or if a journal is unreadable, ends in a cut line, or exceeds the bounded inventory read.
-   The final check compares a SHA-256 digest of the same inventory. The refusal preserves the
-   host and its journals. Such a round goes on from a new droplet, or, for a
-   count step that started in this boot, after a reboot. From that check until the round's unit
-   has acknowledged readiness, the launch holds `/var/lib/corten-bench/launch.lock` on the droplet, a
-   link `ln -sT` makes only when nothing is at that path, and which must then read as this
-   launch's: another launch for any round or suite refuses while it is held (or while anything
-   else is there). Every later step that changes the droplet, the unit's start included, first checks it
-   is still this launch's and runs one at a time with the others (but the upload, which only writes
-   `/bench/src.tgz` for a step that does to unpack), and the clear runs in one step with a second
-   check that must read as the first did and only reads (it disables and stops nothing), so a unit
-   that started again since refuses. The final check and clear also take an exclusive lock on
-   the shared state directory `/var/lib/corten-bench`, outside the checkout. New standalone units
-   take that same lock before opening their script and hold it until exit: a round cannot start
-   between the last journal read and the clear, and a clear cannot run while a unit holds the lock.
-   Under that lock, a guard installed outside `/bench` from the controller's source checks for a
-   conflicting launch and rereads all count journals before notifying systemd it is ready. An old
-   checkout resumed with `--from` cannot substitute its own guard. A refused guard starts no
-   workload and does not acknowledge readiness. Use a current controller for all launches on the
-   same host; older controllers do not share this launch reservation. A retained
-   `launch-<round>.lock` from an older controller refuses launch, collection and automatic restart. Verify
-   the old controller and benchmark unit are stopped before clearing that legacy reservation.
-   Reuse refuses a different installed or loaded standalone benchmark unit rather than assuming
-   it uses the new lock. Use a fresh droplet or independently retire that service before reusing
-   the checkout. The original unit can be relaunched after the existing stop and disable checks;
-   do not start legacy units or unattended commands manually during a managed launch.
-   A step refused that way, or because another launch holds or
-   took the lock, downloads nothing (it would land beside the other launch's results) and leaves
-   the droplet, even one this launch created, with how to delete it. So does a step that checks the
-   lock whose answer never came back on its last try (no answer within its time limit, or ssh's own
-   failure such as a dropped connection), or that got no turn at the droplet's flock within its
-   wait (`flock -E` gives that its own exit status, 75, which another launch's step holding the
-   flock causes): it may have refused there, or never checked, so it is taken as refused. A step
-   that ran and failed for another reason (a build that failed) is an ordinary failure, and a
-   droplet this launch created is destroyed. The
-   start is sent once, and counts as acknowledged
-   only when `systemctl start` succeeded: it can fail having lost systemd's reply while its job
-   goes on, and nothing read afterwards ties the unit's state to that start. An acknowledged start
-   whose unit is then not read as active (the round already ended, or that check or its connection
-   failed) can no longer start anything: the launch goes on to watch the round as a started one,
-   and downloads from or destroys the droplet only once the watch has seen the round end (with
-   `--detach`, it leaves it for `--collect`, which waits for the same). A launch that fails
-   releases the lock; one interrupted (Ctrl-C), or whose unit's start was sent but not acknowledged
-   (it failed, or the connection dropped, so whether the round is starting is not known; such a
-   start is not tried again), leaves the lock and the droplet, and says how to check the
-   round read-only (`systemctl status` and `systemctl list-jobs`) and remove the lock once no
-   launch is running (`rm` it on the droplet). Do not `--collect` such a round until its unit is
-   running, or no start job for it is queued and it is inactive or failed: `--collect` waits for
-   a queued job, but a start still waiting its turn at the droplet's flock is not yet queued and
-   reads as a stopped round, and `--collect` can then download partial results. The watch
-   (`--collect`, or a launch that waits) takes a round as ended, and downloads
-   from its droplet, only when two snapshots of its unit, each its state and queued job from one
-   query, one taken before the log is read and one after, agree and read inactive or failed with
-   no job queued. Before packaging anything, collection takes the same host reservation as launch
-   and rereads the unit. Another reservation, a different installed or loaded standalone unit,
-   or inability to confirm the checkout gate is free refuses collection. The reservation stays
-   held through the archive and each deletion attempt. A failed or unacknowledged DELETE leaves
-   the reservation for operator reconciliation rather than reopening the host for a new launch.
-   When collection takes custody, before normal publication, and before each DELETE, the
-   installed service must either be absent or use the generated start guard with a different
-   owner from the held reservation. This blocks a boot start between checks. An old direct-start
-   service or unproved systemd configuration can still yield diagnostic archives, but this
-   invocation neither publishes nor deletes, even if a later read finds a working guard.
-   Verify that exact host's custody and retire it separately.
-   Each downloaded archive must unpack with the round directory, even when only retaining
-   diagnostics. A failed archive or transfer leaves the host for a new collect; a malformed
-   Browser archive cannot authorize deletion after the other archive succeeds.
-   A unit still active, changing, or whose snapshot could not
-   be read is watched on (`--collect` leaves it, exit 3). If the watch gives up because a
-   Fullstack droplet stops answering, try a fresh `--collect`: an ended-unit read alone does not
-   authorize download or deletion. The other suites can still download after a lost watch
-   when the unit is confirmed ended before and after the download. The log's `all done`
-   only says whether a round that has ended finished or stopped short.
-   A `--from` start keeps the earlier log and appends and syncs a boundary under the launch lock
-   before enabling the unit, in case it first starts on reboot. The controller does not retry
-   that configuration step after a lost reply: another boundary could hide output already written
-   by the resumed unit. From before clearing the old progress until configuration and
-   enablement are confirmed, a failure leaves the droplet and launch lock in place.
-   Before recovery, check the unit's enablement, status and queued jobs, and don't collect
-   or remove the lock while preparation, configuration or startup may still be in flight.
-   If this attempt's boundary cannot be confirmed, keep the old log as diagnostic evidence
-   rather than collecting it as the resumed attempt's result, even if the unit reads inactive.
-   The watcher, including a later `--collect`, classifies only the log after the latest
-   boundary, or the whole log for older launchers without a boundary. It scans on the host
-   without keeping a whole line in memory and returns only a bounded preview and verdict,
-   so a long retained log does not fill the SSH output buffer. The watcher checks entire
-   lines for finish or failure, but selects other preview rows from their first 512
-   characters. The archive still carries the complete log, including older attempts.
-   When the Fullstack unit has ended but its complete log cannot be read, the watcher
-   exits 3 without downloading or destroying; a partial log cannot prove a finish.
-   If the copy fails, no archive is transferred. Publication and deletion require a regular
-   `run.log` in the transferred archive whose SHA-256 matches the bytes the watcher scanned.
-   A different or missing log leaves the host in place for a fresh collect.
-   Fullstack publication also requires a
-   complete progress finish naming the downloaded count receipt and a summary whose instruction
-   values match the admitted rows. A plain finish is not proof of an older count. The collector
-   keeps the original download under `bench/fullstack/diagnostics/`, including on refusal or
-   partial completion.
-   Inspect unverified downloads there rather than unpacking them over a replay directory.
-   A verified Fullstack archive publishes only into an absent round directory. It never overlays
-   an already-populated directory, including on same-name recollection. This requires local space
-   for the original archive plus the published result; it does not authorize host deletion.
-   Before deleting or retrying deletion, the Fullstack collector checks that the ended unit
-   snapshot and the last progress record still match the original observation, including for
-   legacy rounds without a count ID. Confirmed absence can match confirmed absence; an unreadable
-   progress file cannot. If either check fails, that collector leaves the host even if a later read
-   would match again.
-   Live, Browser, and Hardening also stage downloads under `bench/fullstack/diagnostics/`,
-   and publish only into absent destinations after confirming the same ended unit and reservation.
-   Each Browser half must already have a round directory when packaged. Before publishing
-   either half, the collector checks both staged archives for nonempty regular producer files:
-   Fullstack's `browser.json`, and Browser's `ops.json`, `ssr.json`, `dashboard.json`, and
-   `summary.json`. A directory left by an older collector with only `run.log` and `host.txt`
-   is not a result. Incomplete pairs remain diagnostic only and cannot authorize host deletion.
-   This checks that the expected files are present, not that their measurements qualify. The two directory
-   moves are not atomic as a pair. If a move fails, the host and both archives are kept, and an
-   already-moved directory can remain visible. Reconcile the two destinations against the retained
-   archives before publishing again. A later collect never overlays that directory or fills in
-   only the missing half; it keeps fresh diagnostic archives if either destination is occupied.
-   New Browser and Hardening downloads put their Fullstack-side files in
-   `bench/fullstack/results/.suites/<suite>/<round>/` (`browser` or `harden`), not in a managed
-   Fullstack round. Read older downloads where they were saved; no migration is required.
-   Browser's separate `bench/browser/results/<round>/` path and direct local runs are unchanged.
-   The upload leaves out the working tree's own
-   `results-<round>.progress` and `results-<round>.log` files, and `droplet.mjs` refuses an
-   archive that holds one, as the clear comes before the upload is unpacked. Each launch builds,
-   checks and sends its own temporary archive, even if another host launches from the same tree.
-   The launcher removes its archive after the transfer or on failure or Ctrl-C.
-   When the provider does not return a usable create acknowledgement, the launcher keeps the
-   run's unique tag and prints the read-only list command for reconciliation. An empty, ambiguous,
-   or unreadable list does not settle the original create.
-   Without custom `TAR_OPTIONS`, the launcher uses those case-sensitive exclusions for untracked
-   files when checking image provenance. Tracked changes, staged changes and untracked files with
-   a different case still count.
-   If the watch stops receiving answers, the launcher, `--attach`, and `--collect` give up after
-   the `--stall` interval (15 minutes by default). None reboots the host: a lost reply does not
-   prove it hung or that this controller still holds it. After an ordinary pre-start failure,
-   deleting a created host still requires the original launch reservation and an ended unit at
-   each attempt, plus the same boot fence. A host without a readable Fullstack checkout does not
-   prove progress absence and is retained rather than automatically deleted. An unacknowledged
-   deletion leaves the reservation and reports failure.
+   host. A pending direct or attended build marker still needs reconciliation on
+   the original Docker host. Historical launcher diagnostics were stored in
+   `bench/fullstack/diagnostics/`. Its Browser and Hardening downloads used
+   `bench/fullstack/results/.suites/<suite>/<round>/` for the Fullstack half.
+   Read those files where they were saved; no migration is needed.
    If the unit restarts, the step it was in is skipped
    (in the build step, only the app that was building; the full comparison only: `--suite live`
    and `--suite browser` start no further), named in `run.log` and in `summary.json`
@@ -1602,7 +1443,7 @@ three runs:
    CPU and memory are sampled from `docker stats` each second; from r7 each
    phase's CPU time is also read from the container's cgroup counter before and after it
    (`cpu-time.mjs`, `<app>-<phase>-cpu.json`). From r8 the tables' CPU at the fixed rate is that
-   counted time. A round may run these phases three or five times (`droplet.mjs --passes 3`,
+   counted time. A round may run these phases three or five times (the former launcher’s `--passes 3` invocation,
    `BENCH_PASSES` on the droplet; one unless set): the apps take turns, every app's first pass and
    then every app's second, so a drift of the machine falls on every app alike, and each pass writes
    its own files (pass 2 on add `-p<pass>`, `passes.mjs`), and `passes.json` the count.
@@ -1765,7 +1606,7 @@ three runs:
    continues after a confirmed refusal. The probe checks names and counts only;
    one row a CPU and the running times are the count's checks. Each set is written
    to `count-kernel.txt` before it runs, so a host that stops during one leaves its name. A host
-   that stops cannot refuse: `droplet.mjs` notices one that does not answer (`--stall`). A count's
+   that stops cannot record a refusal. A count's
    `perf` that does not exit within 30 s of being asked to stop, nor 5 s after it is killed, fails
    the count as no answer. A `perf`, probe or count, whose end is not seen may still count or be
    stuck in the kernel, so the count is not retried and no further load runs: `count.mjs` exits 4,
@@ -1777,9 +1618,7 @@ three runs:
    before anything else it does for that invocation, so a 4 is kept whatever fails after it, and
    past a 4 or a signal it asks Docker only to remove its lock, killed after 10 s and not waited
    for past then, so a Docker client stuck in the kernel does not hold up the halt; run again, it
-   reads that halt from its ledger and refuses before it asks Docker anything. `droplet.mjs` turns off the droplet's automatic
-   package updates before provisioning, so a reboot comes back on the kernel `perf` was installed
-   for.
+   reads that halt from its ledger and refuses before it asks Docker anything.
 6. Browser (`browser.mjs`): every app running at once on the app core, items from the item API,
    one app measured at a time; Playwright
    Chromium, cache disabled, 10 runs per app and profile, each cold load starting on a page
@@ -1817,6 +1656,9 @@ three runs:
       workspace's crates, more than card-market compiles. It downloads, so its time is the
       network's as much as the tool's. Some builds still download a tool the first time: Phoenix's
       esbuild, cargo-leptos's wasm-bindgen and wasm-opt, and any Maven plugin `go-offline` missed.
+      Laravel's tools image supplies the prebuilt benchmark Livewire assets. Both builds verify
+      Composer's original bundle and install the same replacement in the dependency step; its
+      upstream asset compilation is part of preparing the tools image, not the standalone timer.
     - Build: the Dockerfile's build step on that tree. Clean is the two together: the Rust apps
       compile every crate in the build step, Phoenix, Rails and Drogon compile theirs in the
       dependency step, and npm, pip and Maven packages mostly arrive built, so only the two
@@ -1879,7 +1721,31 @@ three runs:
       Maud unless it names others), after the rest of the app's results are saved: its
       Dockerfile, cache mounts and all, on a builder of its own (`docker buildx create --driver
       docker-container`) pinned to the build cores with the same memory cap, since BuildKit
-      takes no core pinning. Cold (nothing cached, its base images pulled, so the network is in
+      takes no core pinning. Each builder has a fresh name and private Buildx configuration.
+      It does not load the caller's default BuildKit configuration (`buildkitd.default.toml`),
+      so that file's registry mirrors or custom CAs do not carry over. Account for the registry
+      configuration when comparing cold build times with earlier runs. The
+      diagnostic pins the effective local Unix socket or Windows named pipe before querying
+      host capacity. A later default context switch does not redirect its commands; a remote
+      endpoint is refused before mutation. A read-only preflight refusal saves an incomplete
+      diagnostic, not an unresolved build marker. Before the first builder mutation, the
+      runner replaces the results file from a synced staged copy, marking that app's row
+      incomplete and leaving other apps' rows intact. Once mutation may have started, an
+      unconfirmed Engine identity keeps custody rather than accepting
+      an empty inventory as removal evidence. The checks stay outside the build samples.
+      It verifies the owned container ID and labeled state volume before measuring
+      and again before removal. It removes the container by ID, checks the volume before
+      non-forced removal, and checks that neither remains in Docker's local inventory.
+      CPU samples also require the same builder start before and after the build, and a
+      counter that does not go backwards. A restart under the same container ID is not a
+      CPU measurement.
+      The diagnostic only owns local-driver state; Docker CLI volume listings can omit
+      Engine warnings and do not establish plugin-volume absence. Docker has no ID or conditional
+      removal for named volumes; do not concurrently manage these diagnostic resources.
+      A command that reaches its deadline fails even if its client exited zero. Standalone
+      runs must not share a host with the unattended full-round reset, which sweeps the
+      dedicated host's rebuild builders. Cold
+      (nothing cached, its base images pulled, so the network is in
       it), then three builds after the edit, each with the run's number in the button's title
       so none finds itself in the cache: on the builder that built it, with its layers and its
       cache mounts (cargo's `target/`), as a CI runner that keeps its builder or a developer's
@@ -1926,16 +1792,106 @@ three runs:
     finished (`complete` is false until every measured step has run; Corten's diagnostics come
     after it). To add or remeasure an app in the same standalone round, keep the recorded build
     inputs the same: checkout commit or launcher upload hash, tier/edge, repeat count, CPU sets,
-    memory cap, storage driver and optional build loops. Start a new name if those differ or the
-    old rows do not record them.
-    Old rows remain readable. A checkout must have no tracked edits. `build.mjs` uses Git and
+    memory cap, storage driver, step-image receipt format and optional build loops. Start a new
+    name if those differ or the old rows do not record them.
+    Each new measured step records the full local Docker image ID it consumed and, if the
+    step committed an image, the ID it produced. Dependent steps use those IDs without
+    resolving the temporary tags again or pulling a replacement. Appending a build or summarizing
+    a round rejects invalid marked image links; summaries can still read unmarked historical rows.
+    The source build gets a fresh
+    tag just for its own inspect; the runner uses Docker's local image ID from that inspect, not
+    the possibly different digest printed by Buildx. Once Docker returns a full
+    container ID, the build uses it for every operation on that container, including cleanup.
+    If Docker fails to acknowledge creation with a full ID, both runners stop rather than trying
+    the name. The untimed mold setup starts from the same exact dependency image as the default
+    builds; the saved comparison binds its setup's input and output IDs to those dependencies
+    and the mold clean build. The build worker runs successful, exact-ID probes of both linkers
+    before recording that comparison.
+    The deadline kills the attached Docker client; the runner then removes the container by its
+    full ID. If removal is not confirmed, the failed step is not saved as measured, the ID is
+    reported, and the standalone runner and unattended round both stop rather than trying the
+    next app. A failed tools or source image build also stops the round: the client's failure
+    does not show that the daemon's builder stopped, and the runner does not remove tags in its place.
+    A direct or attended build writes `.build-pending` in the round's results directory before
+    changing Docker. It keeps the marker if the client is lost or its cleanup is unconfirmed.
+    A build or round runner accepts a single directory name, never a path. A build, round reset
+    or droplet relaunch refuses a pending marker in any round directly under the checkout's results,
+    rather than using a completed result or a reboot of the client as proof about Docker. A lock
+    beside the checkout excludes competing local builds, round runners and remote replacement of
+    the source. Standalone collection takes its host reservation first and then refuses a live
+    build lock or a pending marker in any round. A new direct build on that checkout refuses
+    the collection reservation before touching Docker; the collector retains it through deletion.
+    Failed-launch cleanup switches to that reservation without releasing its launch lock first
+    and cannot send a deletion unless that handoff is acknowledged.
+    A build reads its source identity only after it has custody. In a Git checkout it
+    loads the worker, recipes and its two diagnostic scripts from the same recorded commit as the
+    archived Docker contexts. Switching branches in place cannot substitute a different script,
+    recipe or diagnostic context; the results still go to the invoking checkout.
+    An uploaded checkout still loads its own recipes, and refuses before calling Docker or saving a
+    result if its directory or upload stamp changes while loading them.
+    A managed child consumes its own single-use handoff from the owning runner, not a shared
+    slot or its progress line. The runner needs confirmation on that same handoff before it can
+    advance: either the build ended and cleanup was confirmed, or no Docker mutation started.
+    An unexplained child exit keeps custody and stops the round before any reset or next build.
+    On a standalone Browser droplet, the second Browser runner starts only if the Fullstack
+    Browser phase succeeded, and takes the same lock and checks pending builds before it runs.
+    Refusing custody leaves the progress journal unchanged. A Linux reboot releases the live
+    exclusion but is not proof about a direct build. This does not coordinate other checkouts
+    sharing Docker. After a crash, reconcile the work on its original Docker host before
+    clearing its marker or the sibling `<checkout>.fullstack-custody-<boot-id>` directory
+    (`local` instead of a boot ID on other platforms). Never clear a live worker's custody.
+    An unattended deadline or signal
+    also stops the round before reset: reaping the
+    client does not prove that a daemon-side build container ended. The unattended build step
+    records its boot ID before any app starts. Restarting or relaunching checks all of the host's
+    Fullstack round journals and refuses an unfinished build step unless the recorded and
+    current boot IDs prove a reboot.
+    With a missing boot ID, start on a different host. These are IDs from Docker's local
+    image store, not downloadable registry
+    digests or a receipt for the network, cache, or base image used to create them.
+    Historical rows without the IDs remain readable;
+    start a new build round to record them. The separate Docker/BuildKit rebuild and
+    language-server probes retain their own inputs. When run directly, each uses the working
+    tree but takes the same checkout lock and writes a pending marker before changing Docker.
+    A failed Docker rebuild with confirmed
+    builder removal leaves the saved app build intact. If builder creation, build command
+    completion, or removal is unconfirmed, stop the round and leave its diagnostic incomplete.
+    For `buildx build`, only a successful command lets the diagnostic proceed to verification
+    and cleanup. Docker can return the same exit status 1 for a build error or a forced plugin
+    shutdown without waiting for the plugin. A nonzero status therefore keeps custody, even if
+    no process signal reaches the diagnostic. The failed build row and log identify the client's
+    timeout, signal, exit status, or other bounded failure without copying command output.
+    A later measurement refusal after a successful
+    command still permits the usual ownership checks and cleanup.
+    After creating the builder's state volume, the diagnostic checks the Engine identity and
+    that no container has the builder's name again just before bootstrap. Docker cannot create
+    a container only if the name is free, so a short interval remains. A container that takes
+    the name in that interval fails the ownership check after bootstrap, which keeps custody.
+    Before registering a builder, the diagnostic saves a private note at
+    `results/.docker-rebuild-<round>.pending.json` with the app, local Engine identity,
+    expected resource names and ownership marker, and exact private Buildx directory.
+    Keep this note, the pending marker or managed progress journal, and the scratch directory
+    for reconciliation on the original host. The note records what was attempted, not
+    proof that a resource exists or permission to remove anything by name. It stays out of
+    round archives and is removed after confirmed cleanup. An unresolved note blocks an
+    unattended restart, reset or checkout replacement even after a reboot. If the initial
+    read-only builder inventory fails before registration, the diagnostic is incomplete,
+    but there is no Docker mutation to reconcile. An unconfirmed rust-analyzer build, start,
+    or container removal stops later work without discarding the app's saved build result.
+    A checkout must have no tracked edits. `build.mjs` uses Git and
     `tar` to stage its Docker contexts from the named commit before measuring anything. Local
     untracked files, Git attributes outside the commit, and inherited tar options cannot change
     those contexts; each uses its own committed `.dockerignore`. Start a new
-    round to use this source rule instead of adding to older local-checkout rows. The separate
-    warm Docker-build and editor diagnostics are not part of this snapshot. The full-stack launcher
-    hashes a fresh upload once before unpacking it. On a reused host, `--from` requires that
-    stamp and uses the existing extracted files without uploading the caller's current tree.
+    round to use this source rule instead of adding to older local-checkout rows. Managed warm
+    Docker-build and editor diagnostics also use the archived source; a direct invocation uses
+    the working tree and refuses a failed Git read. With no Git metadata it records the tree's
+    state as unknown. The full-stack launcher
+    uploads into a private directory beside the checkout. Under build custody it hashes and
+    unpacks the archive there, checks that the unit and progress are still unchanged, and moves
+    the complete tree and its stamp into place. A failed upload or extraction leaves the old
+    checkout in place. An interrupted replacement can leave a private staging directory; keep it
+    until the installed checkout is confirmed. On a reused host, `--from` requires the existing
+    stamp and uses those extracted files without uploading the caller's current tree.
     On that path conformance records the image commit as unknown, not the caller's commit.
     Other suites do not accept `--from`. Use a new round for new source.
     A standalone archive without a stamp can start a build
@@ -1948,9 +1904,9 @@ three runs:
     times slower, roughly, so a round should take less: the Docker build took 25.4 minutes for
     Corten and 12.0 for axum + Maud, and rust-analyzer's ready and timed probes 0.5 to 3.7 minutes
     an app with the experimental diagnostics on, as a round runs it (its container's setup and the
-    untimed requests not counted). A stopped or crashed build skips
-    its app alone, a droplet restart in the step goes on with the next app, and past the budget the
-    apps not built are named in `skipped.txt`.
+    untimed requests not counted). An ordinary build error skips its app alone; a forced stop or
+    unconfirmed Docker cleanup stops the round. A droplet reboot in the step goes on with the
+    next app, and past the budget the apps not built are named in `skipped.txt`.
 
 ### The matched tier
 
@@ -1959,10 +1915,9 @@ partly measures what Corten does that the others do not: the feature matrix show
 without its security headers, host list, same-origin write check or deadline. The matched tier
 runs apps that add a production profile, each with its framework's own documented middleware, so
 its tables compare the same work. It has rounds of its own, named `m<n>` and run on their own
-cadence: `droplet.mjs <m-round> --tier matched` (`BENCH_TIER=matched` on the droplet; an `m<n>`
-round is the matched tier's without the flag, so `--collect` and `--attach` need none) runs its
-apps, each started with `PROFILE=matched` and `MAX_CONNECTIONS`, in every step that starts one
-(cold start included). `run-all.mjs`, `summarize.mjs` and `droplet.mjs` refuse a matched round
+cadence: set `BENCH_TIER=matched` when starting the standalone round. Each app
+starts with `PROFILE=matched` and `MAX_CONNECTIONS` in every step that starts one
+(cold start included). `run-all.mjs` and `summarize.mjs` refuse a matched round
 not named `m<n>`; every step that writes into a round (`cold-start.mjs`, `run-ssr.mjs`,
 `count.mjs`, `conform.mjs`, `bytes.mjs`), run by hand as well, refuses the matched tier's
 numbers in an `r<n>` round and the defaults' in an `m<n>` one; and `trend.mjs`, which reads
@@ -1992,8 +1947,8 @@ The profile:
 The tier's load phases and browser pass reach each app through the edge (`edge.mjs`), as a
 deployed app is reached: Corten's design has HTTP/2 and HTTP/3 to browsers come from a proxy or
 CDN in front of `corten::serve` ([Limit 14](../../docs/design.md#limit-http1)), which usually ends
-TLS too, and the defaults tier measures every app without one. The edge is one nginx (1.31.10,
-pinned by digest; rounds from 2026-11-20 to 2026-11-26 ran 1.31.9 and rounds before them 1.29.8; a round's load step records the image in `edge.json`, and its browser step, which starts its own edge, does not, and uses the image of the checkout it runs from whatever `edge.json` says) with one config for every app, the one the deploy guide checks Corten with
+TLS too, and the defaults tier measures every app without one. The edge is one nginx (1.31.11,
+pinned by digest; rounds from 2026-11-26 to 2026-12-11 ran 1.31.10, rounds from 2026-11-20 to 2026-11-26 ran 1.31.9 and rounds before them 1.29.8; a round's load step records the image in `edge.json`, and its browser step, which starts its own edge, does not, and uses the image of the checkout it runs from whatever `edge.json` says) with one config for every app, the one the deploy guide checks Corten with
 ([nginx](../../docs/guide/deploy.md#nginx)) less its cache and with the app's own name as Host: a
 worker a core, each with its own listening socket (`reuseport`), TLS with a P-256
 certificate made for the run, HTTP/2 to k6 and Chromium (HTTP/1.1 to a client that asks; no
@@ -2027,7 +1982,7 @@ used 46% to 61% of its core, while the edge used at most 205% of its four CPUs a
 90% in three of four phases (82% to 92%), so a local run cannot test the edge; on a droplet it
 used 96% to 100% directly (r16). A matched round's numbers stand only
 where its saturation phases are not marked. Before m1 is read, Corten runs on its droplet directly
-(`droplet.mjs --edge off`, whose summary says `edge: "off"`) and through the edge, to check its
+(the former launcher’s `--edge off` invocation, whose summary says `edge: "off"`) and through the edge, to check its
 core is as busy both ways; this has not been run yet. k6 keeps its
 connections, so its handshakes are few; each cold browser load is a new context, so its handshake
 is in the load. Cold start, the instruction counts, the feature matrix and the bytes reach the app
@@ -2111,7 +2066,7 @@ fifth and seventh in that survey, left the four when FastAPI and Express joined 
    without hovering, so they do not prefetch).
 5. `nextjs`: Next.js fixes its config when it builds, so the tier runs an image of its own,
    `cb-nextjs-matched`, built with `--build-arg PROFILE=matched` (`buildArgs` in `apps.mjs`, which
-   `droplet.mjs` builds from, and the build step's recipe in a matched round, `builds.mjs`); the
+   the former launcher builds from, and the build step's recipe in a matched round, `builds.mjs`); the
    defaults tier's `cb-nextjs` is built from the same config as before. That build adds axum-maud's
    security headers to every answer, and its CSP and `Cache-Control: private, no-cache` to the
    JSON, from `next.config.mjs`'s `headers()`, and the pages' CSP from a Proxy (`proxy.matched.ts`,
@@ -2333,9 +2288,9 @@ was not killed for memory, and answered that request 200; degraded when it is up
 cold, so a JIT's warm-up is in its first seconds' latencies. The probe runs under `timeout` inside
 its container, so a phase cut off at its limit leaves no connections for the next one. `results/<round>/hardening.json` keeps each phase's record and its cell;
 `node harden.mjs [apps|all] [round] [phases]` runs some phases again and keeps the rest, and exits
-1 when a phase could not run or nothing was written, which `droplet.mjs` reads as a round that
+1 when a phase could not run or nothing was written, which the former launcher reads as a round that
 stopped short. The step
-has its own cadence, not every round's (`droplet.mjs <round> --suite harden`, about eight minutes
+has its own cadence, not every round's (the former launcher’s `<round> --suite harden` invocation, about eight minutes
 an app, estimated from local runs), and in the matched tier (`BENCH_TIER=matched`) runs its apps
 with the production profile. It reaches each app directly, with no edge, on the defaults tier's
 c-8 and cores, so it measures the bare app: a deployment's proxy in front of it may absorb some of
@@ -2348,7 +2303,10 @@ A change the catalog's item page or item JSON exercises is counted on one build 
 runs `count.mjs <round> 1 corten <target>` once an invocation, the side's image tagged
 `cb-corten` first by the image ID pinned when the run started, and runs beside the change's
 pairs an A/A of its own: the same two side names, `base` and `head`, with the base's image under
-both, in the same run.
+both, in the same run. At the count's start and end, record the UTC time and the output of
+`sh bench/placement/run.sh --host-id` on the count's host. Keep both records with the results.
+A count whose host receipt does not match is not read and goes back to the maintainer; see the
+[assignment and receipt rules](../../CONTRIBUTING.md#workloads-on-separate-hosts).
 
 ```sh
 BENCH_APP_CPUS=1 BENCH_LOAD_CPUS=4-7 node bench/fullstack/count-pairs.mjs <prefix> cb-corten-base cb-corten-head [pairs=100] [page,json]
@@ -2532,7 +2490,7 @@ So a loss that only time sees is not caught here: instruction counts do not see 
 locks) or how well the instructions run (Instructions per request), and throughput is compared
 only within a round (caveat 1).
 
-`droplet.mjs` runs it when it collects a full round, which writes `results/<round>/trend.json`
+the former launcher runs it when it collects a full round, which writes `results/<round>/trend.json`
 (each number's baseline round and why, its commit range, latest value, share worse than both,
 sum and limit, the series, and the paths of the round's summary, the baseline's summary and the
 raw file) and prints a table, a `DRIFT:` line for each number that drifted and a `WARN:` line
@@ -2722,7 +2680,7 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
     12-minute step, and the image's Maven runs inside each 20-minute measured build of the Docker
     rebuild benchmark (`docker-rebuild.mjs`), a nominal 1m40s left for the rest, and in the image
     builds of Mixed Production, the hardening evidence check (20 minutes each) and JSON API
-    (60 minutes). The setup step of a default or legacy Live round on a droplet (`droplet.mjs`)
+    (60 minutes). The setup step of a default or legacy Live round on a droplet (the former launcher)
     builds every image inside one 90-minute limit that all of them share; it is not Spring's
     own, and `builds.test.mjs` checks only that Spring's Maven runs alone fit in it. Two
     enclosing limits are checked as sums: the Catalog parity job's 95 minutes cover the Spring
@@ -2801,26 +2759,11 @@ Official r17 and later nightly rounds use [marketplace v2](../marketplace/nightl
 use a distinct diagnostic identity here to avoid mixing the baselines.
 
 A round serves its items from `fixtures/items.json`, which git does not keep: a fresh checkout
-writes it with `fixtures/fetch.mjs` (below) or copies one, and `droplet.mjs` refuses to start a
-round without it.
+writes it with `fixtures/fetch.mjs` (below) or copies one.
+For the current workload groups, use their own runners or [the remote runner](../REMOTE.md).
 
 ```sh
-# On a fresh droplet, created and destroyed for the run (needs doctl and an SSH key there):
-node bench/fullstack/droplet.mjs legacy1 --ssh-key <id> [--region sfo2]   # waits for the round
-node bench/fullstack/droplet.mjs legacy1 --ssh-key <id> --detach          # or start it and leave,
-node bench/fullstack/droplet.mjs legacy1 --collect                        # then collect it later
-# A few apps against each other, without the other apps' hours (r14's eighteen took 6.3):
-node bench/fullstack/droplet.mjs aot2 --ssh-key <id> --apps corten,aspnet,aspnet-aot --detach
-# Each load phase three times, the apps taking turns, for medians and ranges:
-node bench/fullstack/droplet.mjs p1 --ssh-key <id> --apps corten,axum-maud --passes 3 --detach
-# The hardening step alone (slow clients, oversized requests, floods), every app or --apps:
-node bench/fullstack/droplet.mjs h1 --ssh-key <id> --suite harden --detach
-# A round of the matched tier (named m<n>; its apps with the production profile), and its collect:
-# A c-16, as the edge has six cores; a hardening round of the tier (--suite harden) has no edge and
-# runs on a c-8.
-node bench/fullstack/droplet.mjs m1 --ssh-key <id> --tier matched --detach
-node bench/fullstack/droplet.mjs m1 --collect
-# Or by hand, from the repository root: the images, the fixture, then everything.
+# From the repository root: the images, the fixture, then everything.
 docker build -f examples/card-market/Dockerfile -t cb-corten .
 for app in nextjs tanstack-start sveltekit react-router leptos topcoat axum-maud gin drogon django rails laravel aspnet aspnet-aot spring phoenix astro nuxt; do
   docker build -t cb-$app bench/fullstack/apps/$app
@@ -2943,9 +2886,23 @@ node bench/fullstack/paired-reload.mjs 18483 18484 4
 
 Chromium keeps a separate context per app, blocks service workers and off-origin HTTP requests,
 and disables the HTTP cache through request interception. Local dev SSE and WebSocket are
-allowed. The saved samples include the write, native development rebuild/update, and Playwright
-visibility polling. They are not first-paint timestamps, production timings, or measurements of
-equal build work. The probe checks for tracked changes before sampling and after restoring both
+allowed. The saved samples include the write, native development rebuild/update, and Chromium
+polling through acquisition of the document with the edited heading. Before each write, an
+untimed check matches the original heading using the same predicate as the timed poll and the
+later fixture check: nonzero text geometry, CSS visibility and nonzero opacity, and nontransparent
+text fill. A main-frame navigation reported while checking the original heading refuses the
+write. The browser observation and file write are separate operations. The timed poll does not
+read the shelf. These samples do not use the
+earlier visibility-wait-only endpoint, and are not first-paint timestamps, production timings, or measurements of
+equal build work. Each heading observation, including the warm-up, retains the document that
+matched the home `h1` inside `main`. Immediately after the clock stops, before any app-specific readiness wait,
+the same untimed DOM read checks both apps. It checks that the observed document is still active
+at its configured home URL and that the only `h1` inside `main` and the expected fixture links and titles
+are visible together, with nonzero text geometry and nontransparent text color. The links must
+resolve to the expected item paths on the configured home origin. A replacement
+at the same URL or a mismatch refuses the entire receipt. The checks do not establish contrast,
+clipping, filter effects, occlusion, actual screen pixels, or every intervening frame.
+The probe checks for tracked changes before sampling and after restoring both
 edits. It compares contents through a temporary Git index without cached file metadata or
 replacement refs. Normal line-ending normalization is allowed; other Git content transformations
 on tracked files are refused. An unstaged rewrite of the Next.js TypeScript config is the only
@@ -2986,7 +2943,7 @@ This does not rewrite previously saved summaries.
    ([Benchmark results](../../CONTRIBUTING.md#benchmark-results)).
    `node bench/fullstack/pack.mjs <round>` prints the archive's size and SHA-256; it does not
    publish the archive or write `raw.txt`.
-   `droplet.mjs` packs a finished full-stack round once it has downloaded it; after a round run by
+   the former launcher packs a finished full-stack round once it has downloaded it; after a round run by
    hand and summarized, `node bench/fullstack/pack.mjs <round>` does. It lists the archive back
    and removes a file only when the listing has it. r14's raw output was 1,156 files and 1.64 MB,
    337 KB as this clone's Git pack holds them; as `raw.tar.xz` it is one file of 175 KB (measured).

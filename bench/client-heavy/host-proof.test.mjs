@@ -1,7 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { processRole } from "../workloads/native-host.mjs";
 import { verifyHostProof } from "./host-proof.mjs";
 import { hostFixture } from "./host-fixture.mjs";
+
+test("renderer role accepts Chromium's Linux process title without matching arbitrary embedded switches", () => {
+  const exe = "/pinned chrome/chrome-headless-shell";
+  let links = 0;
+  const getExe = () => { links++; return exe; };
+  assert.equal(processRole(`${exe}\0--type=renderer\0`, getExe), "--type=renderer");
+  assert.equal(processRole(`${exe}\0--type=utility\0`, getExe), "--type=utility");
+  assert.equal(links, 0);
+  assert.equal(processRole(`${exe} --type=renderer --lang=en\0\0`, getExe), "--type=renderer");
+  assert.equal(links, 1);
+  for (const text of [
+    `${exe}\0--flags=foo --type=renderer\0`,
+    `${exe} --flags=foo --type=renderer\0`,
+    `${exe} --type=renderer-extra\0`,
+    `${exe} --type=renderer\0--lang=en\0`,
+    `${exe} --type=renderer`,
+    `${exe}-foreign --type=renderer\0`,
+    `${exe} --type=renderer\t--lang=en\0`,
+  ]) assert.equal(processRole(text, getExe), null);
+  assert.equal(processRole(`${exe} --type=renderer\0`, () => `${exe} (deleted)`), null);
+});
+
 const replay = { commit: "a".repeat(40), round: "unit", subjectSha256: "b".repeat(64), files: [], toolIdentities: { node: "c".repeat(64), browser: "d".repeat(64) },
   executionWindow: { startedAt: 100, endedAt: 1000 }, processWindows: [{ kind: "compiler", startedAt: 200, endedAt: 300 }, { kind: "browser", startedAt: 400, endedAt: 900 }] };
 test("worker OS composition requires actual live identities and raw limits", () => {

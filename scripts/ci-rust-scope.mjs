@@ -12,6 +12,25 @@ const requestCostFiles = new Set([
   "allocations.mjs", "allocations.test.mjs", "compare.mjs", "compare.test.mjs", "count.mjs",
   "probe.mjs", "probe.test.mjs", "requests.mjs", "requests.test.mjs", "run.test.mjs", "test-answer.mjs",
 ].map(name => `bench/request-cost/${name}`));
+const catalogLane = "catalog-scope-only";
+// The Catalog selector, its shared scope module and test, and its guide. No Rust job reads them.
+const catalogFiles = new Set(["scripts/catalog-scope.mjs", "scripts/benchmark-scope.mjs",
+  "scripts/benchmark-scope.test.mjs", "bench/catalog/README.md"]);
+const checksSteps = [
+  "Run cargo fmt --all --check",
+  "Run cargo run -q -p corten-cli -- fmt --check crates examples bench",
+  "Run cargo clippy --workspace --all-features --all-targets -- -D warnings",
+  "Run cargo test --workspace --all-features",
+  "Run cargo test -p corten-run --no-default-features",
+  "Run cargo check -p corten-run --no-default-features --features json --all-targets",
+  "Run cargo check -p corten-run --no-default-features --features agent,feed",
+  "Run npm ci",
+  "Minimum supported TypeScript checks the runtime and kit scripts",
+  "Stub previews, appends and refuses duplicates without rewriting handlers",
+  "Pinned compiler checks the template's scripts",
+  "corten new writes an app that passes corten check, and so does every kit component in it",
+  "Verify the matching workspace crates from their package tarballs",
+];
 const releaseSteps = [
   "Run cargo test --locked --release --workspace --all-features",
   "Run the full HTTP/1.1 differential gate",
@@ -67,8 +86,8 @@ function allowedDiff(diff, lane, ginOnly) {
       continue;
     }
     if (!modified.test(mode)) return false;
-    if (lane === requestCostLane) {
-      if (!requestCostFiles.has(path)) return false;
+    if (lane === requestCostLane || lane === catalogLane) {
+      if (!(lane === catalogLane ? catalogFiles : requestCostFiles).has(path)) return false;
       hasInput = true;
       continue;
     }
@@ -90,6 +109,7 @@ function laneOf(branch) {
   if (typeof branch !== "string") return null;
   if (branch.startsWith("codex/prose-")) return "prose-only";
   if (branch.startsWith("codex/request-cost-")) return requestCostLane;
+  if (branch.startsWith("codex/catalog-scope-")) return catalogLane;
   return branch.startsWith("codex/bench-input-") ? "bench-inputs-only" : null;
 }
 
@@ -147,11 +167,18 @@ async function canReuse(env, cwd, fetchRun, ginOnly) {
       run.head_sha === PR_BASE && passed(run));
     if (!run) return false;
     if (ginOnly) return await ranJobs(api, PR_BASE, run, read, exampleSteps);
+    if (lane === catalogLane) {
+      return await ranJobs(api, PR_BASE, run, read, [["rust-checks", ...checksSteps], ["rust-release", ...releaseSteps]]);
+    }
     return lane !== requestCostLane || await ranJobs(api, PR_BASE, run, read, [["rust-release", ...releaseSteps]]);
   } catch {
     return false;
   }
 }
+
+// The steps each Rust job's base attempt must have passed, for the test that holds them to the workflow.
+export const reusedSteps = { "rust-checks": checksSteps, "rust-release": releaseSteps };
+export const catalogReuseFiles = [...catalogFiles];
 
 export function canReuseRust(env, cwd, fetchRun = fetch) {
   return canReuse(env, cwd, fetchRun, false);

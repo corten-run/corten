@@ -1,0 +1,1 @@
+- Fullstack Browser gives SvelteKit's proved one-shot router timer one bounded resource reread without extending recorded action timing. [#1311 Benchmark parity: SvelteKit in approved workload groups](https://github.com/corten-run/corten/issues/1311)

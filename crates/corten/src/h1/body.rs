@@ -38,26 +38,30 @@
 //! What hyper does not refuse and the grammar has is not refused here either: a size with any
 //! number of zeros before it, and a trailer of any name (trailers are a frame of their own behind
 //! the body's bytes and are never made headers of the request, so `Content-Length` there frames
-//! nothing). A size line has no limit of its own on hyper's connection beyond its extensions' and
-//! a size that fits 64 bits. Here the zeros before a size's first other digit and the spaces and
+//! nothing). Hyper's reference parser requires the size to fit in 64 bits and limits extensions,
+//! but has no separate size-line limit. Here the zeros before a size's first other digit and the spaces and
 //! tabs before a `;` are counted with the extensions' bytes, against the same 16 KiB a body, so
 //! a client cannot send framing that brings no byte of the body without end. They are not kept as
 //! bytes of their own, but they are read into the same allocation as the pieces the app is given
 //! (a piece shares its read's buffer, [`super::Inbox::take`]), and skipping them does not free it:
 //! an app that keeps the pieces it is given as they came, and does not copy them into one, keeps
-//! alive the read each came in, padding and all, up to one read a piece (8 KiB, and at most
-//! 256 KiB once reads have grown). That is bounded by the bytes the client sends and by the app's
-//! deadline ([`crate::App::deadline`]), where it has one, as with hyper, whose pieces share its
-//! reads' buffers too.
+//! alive the read each came in, padding and all, up to one read a piece (8 KiB, and 256 KiB once
+//! reads have grown; more, up to the head limit, while the buffer keeps room it grew for a head
+//! under [`crate::App::max_request_head`] raised past that). That is bounded by the bytes the
+//! client sends and by the app's deadline ([`crate::App::deadline`]), where it has one, as with
+//! hyper, whose pieces share its reads' buffers too.
 //!
-//! **Nothing is read ahead of the app.** The connection reads the socket for a body only when the
-//! app has asked the body for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it
-//! one piece: the bytes the read brought, up to where the body or its chunk ends. So what the
-//! server holds of a body its handler is not reading is one read ([`super::Inbox`]) and one piece
-//! given and not taken, which is a part of a read. hyper reads one piece further: it keeps a
-//! piece ready beyond what the app has taken. A body the app drops unfinished is the one case in
-//! which the connection reads with nobody asking, to find whether the body ends within what its
-//! client has already sent (`super::Conn::pass`). Reuse requires finding the end within two
+//! **Bodies are read on demand once dispatched.** The connection reads the socket for a body when
+//! the app has asked for a piece and there is none ([`Coming`]'s `poll_frame`), and gives it one
+//! piece: the bytes the read brought, up to where the body or its chunk ends. What the server
+//! holds of a body its handler is not reading is one read ([`super::Inbox`]) and one piece given
+//! and not taken, which is a part of a read. hyper reads one piece further: it keeps a piece ready
+//! beyond what the app has taken. Before standalone admission, a held head may do one read into
+//! an empty inbox to notice FIN or a failed read. It may bring some of an unfinished body, but no
+//! further read follows while those bytes are buffered.
+//!
+//! A body the app drops unfinished can also be read with nobody asking, to find whether it ends
+//! within what its client has already sent (`super::Conn::pass`). Reuse requires finding the end within two
 //! pieces and 24 KiB without waiting. The last read or decoder step can pass that threshold.
 //! If reuse is refused, nothing more is parsed. While that request's answer waits, the
 //! connection reads and drops at most 24 KiB more as it comes, to learn of its client's end or a reset
@@ -81,9 +85,9 @@ use super::Inbox;
 /// other digit and the spaces and tabs before a `;` are counted with them (the module's comment).
 pub(crate) const EXTENSIONS: u32 = 16 * 1024;
 /// How many trailers a body may have, as hyper's (`DEFAULT_MAX_HEADERS`). How many bytes they may
-/// be is the app's limit on a head ([`crate::App::max_request_head`]), as it is hyper's on a
-/// server of Corten's, which gives hyper that limit for both: they are kept until the body's
-/// end, so that is what a body's trailers can make the connection hold.
+/// be is the app's limit on a head ([`crate::App::max_request_head`]), as the test reference gives
+/// hyper that limit for both: they are kept until the body's end, so that is what a body's
+/// trailers can make the connection hold.
 const TRAILER_LINES: u8 = 100;
 
 #[cfg(test)]
@@ -330,6 +334,26 @@ impl Decoder {
     /// where what had been read ended, and not where the body said.
     pub(crate) fn partway(&self) -> bool {
         matches!(self, Decoder::Length(1..) | Decoder::Chunked { state: State::Data, .. })
+    }
+
+    /// Whether all that can come next from `data` is the body's end, so a connection that has
+    /// given the app its pieces for a poll gives the end in that poll too (`PIECES`): where the
+    /// last chunk's line has begun as clients send it, a size of `0` and a byte that is no digit
+    /// behind it (that byte and the trailers are then `step`'s to find right or wrong, and no
+    /// piece can follow). Looked for only where a chunk's data or the line end behind it has just
+    /// been taken; anything else (a size of more zeros among them) is `false`, and costs a poll.
+    #[inline]
+    pub(crate) fn ends_next(&self, data: &[u8]) -> bool {
+        let line = match self {
+            Decoder::Length(left) => return *left == 0,
+            Decoder::Chunked { state: State::DataCr, .. } => match data {
+                [b'\r', b'\n', line @ ..] => line,
+                _ => return false,
+            },
+            Decoder::Chunked { state: State::Start, .. } => data,
+            Decoder::Chunked { .. } => return false,
+        };
+        matches!(line, [b'0', next, ..] if !next.is_ascii_hexdigit())
     }
 
     /// The next of the body in what `inbox` holds: at most one piece.
@@ -585,8 +609,8 @@ pub(crate) struct Reading {
     /// The client waits to be told to send the body (`Expect: 100-continue`) and has not been.
     pub(crate) expects: bool,
     /// The piece the app was last given ended inside a chunk, or inside a body of a known
-    /// length, where a read that filled what it was offered did: more of that piece may wait in
-    /// the socket (`super::Conn::pass`).
+    /// length, where a read that filled what it was offered did: more of that piece may wait
+    /// unread, in the socket or in a transport that reads ahead (`super::Conn::pass`).
     pub(crate) cut: bool,
     /// The body has a known length, and its head and it are no longer than hyper's first read
     /// (`READ`): hyper, which reads that much at once, may have had all of it with the head.
@@ -1056,6 +1080,35 @@ mod tests {
             assert!(matches!(decoder.step(&mut Inbox::holding(prefix)), Step::More), "{prefix:?}");
             assert!(matches!(decoder.step(&mut Inbox::holding(b"\n")), Step::Wrong), "{prefix:?}");
         }
+    }
+
+    /// Behind a chunk's data, the body's end is found to be all that can come next only where the
+    /// last chunk's size line has begun, `0` and then a byte that is no digit; and where it is
+    /// found, the next step gives no piece and waits for nothing.
+    #[test]
+    fn only_the_last_chunks_line_ends_a_body_next() {
+        let behind: [(&[u8], bool); 9] = [
+            (b"\r\n0\r\n\r\n", true),
+            (b"\r\n0 \t;probe=sample\r\n\r\n", true),
+            (b"\r\n0\r\nx-t: 1\r\n\r\n", true),
+            (b"\r\n00\r\n\r\n", false),
+            (b"\r\n0", false),
+            (b"\r\n0a\r\n", false),
+            (b"\r\n1\r\ny\r\n0\r\n\r\n", false),
+            (b"\r", false),
+            (b"", false),
+        ];
+        for (after, ends) in behind {
+            let mut decoder = Decoder::chunked(LIMIT);
+            let mut inbox = Inbox::holding(&[b"1\r\nx".as_slice(), after].concat());
+            assert!(matches!(decoder.step(&mut inbox), Step::Piece(_)));
+            assert_eq!(decoder.ends_next(inbox.data()), ends, "{after:?}");
+            if ends {
+                assert!(matches!(decoder.step(&mut inbox), Step::End(_)), "{after:?}");
+            }
+        }
+        assert!(Decoder::chunked(LIMIT).ends_next(b"0\r\n\r\n"));
+        assert!(!Decoder::chunked(LIMIT).ends_next(b"10\r\n"));
     }
 
     #[test]

@@ -1149,6 +1149,8 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
     }
     headers.remove(header::ACCEPT_RANGES);
     if refused {
+        // The refusal does not send the app's body, so it cannot use that body's transfer coding.
+        headers.remove(header::TRANSFER_ENCODING);
         crate::cache::Cache::no_store().apply(res);
         crate::cache::settle_refused(res);
         res.extensions_mut().insert(crate::page::AsIs);
@@ -1157,8 +1159,13 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
 }
 
 fn finish_range(res: &mut Response, value: &[u8]) -> bool {
-    // Leave a wrapped or already encoded body alone rather than unpacking it to cut bytes.
-    if res.headers().contains_key(header::CONTENT_ENCODING) || res.headers().contains_key(header::CONTENT_RANGE) {
+    // Range describes representation bytes, not bytes already transfer-coded by middleware.
+    // Leave a transformed or wrapped body whole rather than unpacking it to cut bytes.
+    let headers = res.headers();
+    if headers.contains_key(header::CONTENT_ENCODING)
+        || headers.contains_key(header::CONTENT_RANGE)
+        || crate::http::transfer_coded(headers)
+    {
         return false;
     }
     let Some(bytes) = res.body().held() else { return false };
@@ -1181,6 +1188,7 @@ fn finish_range(res: &mut Response, value: &[u8]) -> bool {
             headers.remove(header::CONTENT_TYPE);
             headers.remove(header::CONTENT_LENGTH);
             headers.remove(header::ETAG);
+            headers.remove(header::TRANSFER_ENCODING);
             headers.insert(header::CONTENT_RANGE, unsatisfied_range(len));
             crate::cache::settle_refused(res);
             res.extensions_mut().insert(crate::page::AsIs);
@@ -1928,7 +1936,7 @@ mod tests {
             let req = Request::get(&url).header(header::RANGE, "bytes=100-1299").header(header::ACCEPT_ENCODING, encodings);
             let req = req.body(Body::empty()).unwrap();
             let coding = crate::compress::negotiate(req.headers());
-            let res = crate::compress::finish(app.clone().oneshot(req).await.unwrap(), coding, None).await;
+            let res = crate::compress::finish(app.clone().oneshot(req).await.unwrap(), coding, None, None);
             assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT, "{encodings}");
             assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{encodings}: a range is never encoded");
             let body = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
@@ -2033,7 +2041,7 @@ mod tests {
             async move {
                 let coding = crate::compress::negotiate(req.headers());
                 let res = app.oneshot(req).await?;
-                Ok::<_, std::convert::Infallible>(crate::compress::finish(res, coding, None).await)
+                Ok::<_, std::convert::Infallible>(crate::compress::finish(res, coding, None, None))
             }
         };
         let cold = request(None).await.unwrap();

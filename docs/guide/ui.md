@@ -47,6 +47,8 @@ The first render can use the minimum's extra decimal places when it finds a poin
 within the drawn bounds that reads as the stored value. A field with minimum 0.5
 and step 1 can start at 1.5 and be submitted unchanged without JavaScript. Text
 from a rejected submission is still shown as sent.
+An inclusive stepped `f32` maximum can use the same checked spelling in both
+`value` and `max`, just like a plain input using those bounds.
 
 For an integer field, End goes to the last whole step from the minimum. On an integer
 grid whose step or either endpoint falls outside JavaScript's safe integer range,

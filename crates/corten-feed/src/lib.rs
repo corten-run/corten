@@ -510,7 +510,7 @@ impl<T: Row> Feed<T> {
             let _held = &guard;
             chunk
         });
-        let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks))));
+        let mut res = Response::new(FeedBody(Kind::Live(Box::pin(chunks), !done)));
         let headers = res.headers_mut();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -548,7 +548,15 @@ pub struct FeedBody(Kind);
 
 enum Kind {
     Whole(Option<Bytes>),
-    Live(Pin<Box<dyn Stream<Item = Bytes> + Send>>),
+    Live(Pin<Box<dyn Stream<Item = Bytes> + Send>>, bool),
+}
+
+impl FeedBody {
+    /// Whether this producer is an open subscription, not a finite snapshot or resync.
+    #[doc(hidden)]
+    pub fn is_subscription(&self) -> bool {
+        matches!(self.0, Kind::Live(_, true))
+    }
 }
 
 impl http_body::Body for FeedBody {
@@ -558,7 +566,7 @@ impl http_body::Body for FeedBody {
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         match &mut self.0 {
             Kind::Whole(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
-            Kind::Live(events) => events.as_mut().poll_next(cx).map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk)))),
+            Kind::Live(events, _) => events.as_mut().poll_next(cx).map(|chunk| chunk.map(|chunk| Ok(Frame::data(chunk)))),
         }
     }
 
@@ -569,7 +577,7 @@ impl http_body::Body for FeedBody {
     fn size_hint(&self) -> SizeHint {
         match &self.0 {
             Kind::Whole(bytes) => SizeHint::with_exact(bytes.as_ref().map_or(0, |bytes| bytes.len() as u64)),
-            Kind::Live(_) => SizeHint::default(),
+            Kind::Live(..) => SizeHint::default(),
         }
     }
 }
@@ -1175,6 +1183,7 @@ mod tests {
             feed.write(|tx| tx.get_mut("i1").unwrap().n = n * 100);
         }
         let res = feed.live(cursor(&feed, 1)).into_http();
+        assert!(res.body().is_subscription());
         assert_eq!(res.headers()["x-accel-buffering"], "no", "a proxy passes each frame on");
         let mut body = res.into_body();
         feed.write(|tx| tx.get_mut("i2").unwrap().n = 7);
@@ -1191,7 +1200,9 @@ mod tests {
         let feed = feed();
         feed.write(|tx| tx.get_mut("i1").unwrap().n = 1);
         for since in [Since(None), Since(Some(Cursor::new("other", 1))), cursor(&feed, 2 + AHEAD)] {
-            let text = body_text(feed.live(since)).await;
+            let response = feed.live(since);
+            assert!(!response.0.body().is_subscription(), "a finite sync is not a subscription");
+            let text = body_text(response).await;
             assert_eq!(text, "event: sync\ndata: {\"reason\":\"cursor-expired\"}\n\n", "stream ends after sync");
         }
         for n in 0..REPLAY as i32 + 1 {

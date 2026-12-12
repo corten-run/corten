@@ -4,7 +4,8 @@
 //       of the bound, the pad lists and their phases, the seed
 //   node plan.mjs <plan.json> <pilot|gated> <workload> <work dir> [--sized-from <results dir>]
 //       also writes <work dir>/plan/ for build.sh, verify.sh, run.sh and report.mjs
-// README.md lists the plan's fields; one it does not list is refused. A workload's K is "pilot",
+// README.md lists the plan's fields; one it does not list is refused. A new PR workload's K names
+// a fixed class. A legacy or standing workload's K can instead be "pilot",
 // the smallest K at which the sizing check passes from that workload's pilot under this same plan
 // file and the same files it names by path, whose results --sized-from names
 // (docs/design.md#choice-placement-runs, "How many placements"); or a number, with the plan's
@@ -25,18 +26,22 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
+import { regularBytes } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
-import { requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
+import { headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
-import { ord, upperRank } from "./stats.mjs";
+import { MARGIN, PR_MARGIN, marginLabel, ord, upperRank } from "./stats.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The counters every turn reads (item 2: user and kernel cycles, user instructions, user L1 instruction-cache misses). */
 export const EVENTS = "cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u";
 /** The K's pads.mjs builds lists for; fewer than 5 placements have no rank for the bound. */
 export const K_MIN = 5, K_MAX = 254;
-/** The thresholds a plan can declare for a workload: its margin (+1%) and a smallest worthwhile reduction. */
+// docs/design.md#choice-placement-runs. These class names pin K for replay; add a new name to change a size.
+export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 });
+const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, k);
+/** The thresholds a plan can declare for a workload: its margin and a smallest worthwhile reduction. */
 export const THRESHOLDS = ["margin", "reduction"];
 
 const int = (x, low) => Number.isInteger(x) && x >= low;
@@ -48,8 +53,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const FIELDS = {
   plan: ["plan", "name", "base", "head", "probe", "host", "load", "R", "placementSeconds", "pilot", "workloads"],
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
-  host: ["cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
-  workload: ["name", "declared", "request", "status", "mask", "K", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
+  host: ["split", "cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
+  workload: ["name", "declared", "request", "status", "mask", "K", "retry", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
   request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
@@ -72,7 +77,11 @@ export function problems(plan, { historical = false } = {}) {
   if (!startOk(p.start)) bad("probe.start: the command that serves $BIN on $PORT");
   const c = plan.host?.cpus ?? {}, cpus = [c.server, ...(Array.isArray(c.load) ? c.load : [undefined]), c.driver];
   if (!cpus.every((x) => int(x, 0)) || new Set(cpus).size !== cpus.length) bad("host.cpus: server, load (a list) and driver, CPUs of their own");
-  if (plan.host?.cpuModel !== null && (!printable(plan.host?.cpuModel) || !plan.host.cpuModel)) bad("host.cpuModel: the CPU model the run needs, or null");
+  if (plan.host?.split !== undefined && plan.host.split !== true) bad("host.split: true for a split plan, or absent");
+  const cpuModel = plan.host?.cpuModel;
+  if (plan.host?.split === true) {
+    if (!printable(cpuModel) || !cpuModel || cpuModel !== cpuModel.trim()) bad("host.cpuModel: a split plan needs one exact CPU model");
+  } else if (cpuModel !== null && (!printable(cpuModel) || !cpuModel)) bad("host.cpuModel: the CPU model the run needs, or null");
   const l = plan.load ?? {};
   if (!int(l.threads, 1) || !int(l.connections, 1) || !int(l.seconds, 1)) bad("load: wrk's threads and connections and a turn's seconds");
   if (!int(plan.R, 1)) bad("R: recorded pairs per placement");
@@ -97,9 +106,14 @@ export function problems(plan, { historical = false } = {}) {
     const statusProblem = wireStatusProblem(r, w.status, !historical);
     if (!int(w.status, 100) || w.status > 599) bad(`${at}: status`);
     else if (statusProblem) bad(`${at}: status: ${statusProblem}`);
-    if (w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot"`);
+    const fixed = fixedClass(w.K);
+    if (!fixed && w.K !== "pilot" && !(int(w.K, K_MIN) && w.K <= K_MAX)) bad(`${at}: K, from ${K_MIN} to ${K_MAX} or "pilot", or a fixed PR class (${Object.keys(PR_PLACEMENTS).join(", ")})`);
+    if (fixed && (plan.R !== 4 || l.seconds !== 3 || l.threads !== 2 || l.connections !== 64 || plan.pilot !== undefined || w.balancedPhase || w.recordsSpread)) bad(`${at}: a fixed PR class needs R = 4 and 3 s turns of wrk -t2 -c64, with no pilot, balanced blocks or standing spread`);
+    if (w.retry !== undefined && (!fixed || w.retry !== true)) bad(`${at}: retry: true or absent, and only with a fixed PR class`);
+    if (fixed && plan.host?.split !== true && cpuModel !== null) bad(`${at}: a fixed PR class on one host records the CPU model after assignment; use host.cpuModel: null`);
+    if (fixed && (!Array.isArray(w.reads) || !w.reads.includes("margin"))) bad(`${at}: a fixed PR class reads the margin`);
     if (w.K === "pilot" && plan.pilot === undefined) bad(`${at}: K is "pilot" and the plan has no pilot`);
-    if (w.K === "pilot" ? w.sizedFrom !== undefined : !(printable(w.sizedFrom) && w.sizedFrom.trim())) bad(`${at}: sizedFrom, which eligible A/A a K given as a number was sized from (where it is kept, its run and its comparison), and only with such a K`);
+    if (fixed || w.K === "pilot" ? w.sizedFrom !== undefined : !(printable(w.sizedFrom) && w.sizedFrom.trim())) bad(`${at}: sizedFrom, which eligible A/A a K given as a number was sized from (where it is kept, its run and its comparison), and only with such a K`);
     if (!int(w.seed, 0)) bad(`${at}: seed, of the order its placements run in`);
     why.push(...maskProblems(w.mask).map((x) => `${at}: ${x}`));
     if (w.reduction !== null && !(typeof w.reduction === "number" && w.reduction > 0 && w.reduction < 1)) bad(`${at}: reduction, the smallest worthwhile reduction as a fraction, or null`);
@@ -117,7 +131,8 @@ export function problems(plan, { historical = false } = {}) {
 
 /**
  * What one part of a plan runs for one workload. K is the part's: the pilot's, the workload's
- * number, or the K given for a workload whose K is "pilot". dry: { K, R, seconds } or null.
+ * number or fixed class, or the K given for a workload whose K is "pilot".
+ * A fixed-class retry uses 1.5 times its class K, rounded up. dry: { K, R, seconds } or null.
  * lists: the pad lists for a K, pads.mjs's unless a test gives its own.
  */
 export function resolve(plan, part, workload, { K: given, dry = null, lists } = {}) {
@@ -125,7 +140,8 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
   if (!PARTS.includes(part) || !w) throw new Error(`no part ${part} or workload ${workload} in the plan`);
   if (part === "pilot" && plan.pilot === undefined) throw new Error("the plan has no pilot");
   const declared = part === "pilot" ? plan.pilot.K : w.K;
-  const K = dry ? dry.K : declared === "pilot" ? given : declared;
+  const fixed = fixedClass(declared);
+  const K = dry ? dry.K : fixed ? Math.ceil(PR_PLACEMENTS[declared] * (w.retry ? 1.5 : 1)) : declared === "pilot" ? given : declared;
   if (!int(K, K_MIN) || K > K_MAX) throw new Error(`${workload}: K is ${K}: ${declared === "pilot" ? "a workload sized from its pilot needs that pilot's results (--sized-from)" : `not from ${K_MIN} to ${K_MAX}`}`);
   const { balancedPhase, phaseFrom } = w;
   if (balancedPhase && !dry && !phaseFrom) throw new Error(`${workload}: balancedPhase requires phaseFrom, the ordinary pilot record's SHA-256`);
@@ -135,6 +151,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
   return {
     name: plan.name, part, workload, dry, K, declaredK: declared, sizedFrom: w.sizedFrom ?? null, R, seconds, seed: w.seed, rank, lowerRank: K + 1 - rank, P, Q, coverage: coverage(P, Q),
     ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
+    ...(fixed && { fixedK: declared, margin: PR_MARGIN, ...(w.retry && { retry: true }) }),
     sides: part === "pilot" ? ["base"] : ["base", "head"], comparisons: comparisons(part, workload), schedule: schedule(part, workload, K, w.seed, balancedPhase),
     base: plan.base, head: plan.head, reduction: w.reduction, reads: w.reads, recordsSpread: w.recordsSpread, declared: w.declared,
   };
@@ -142,7 +159,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
 
 /** The thresholds a workload's plan declares, each as read by this run or left as one build read it. */
 export function thresholds(r) {
-  const out = [`the margin (+1%, no floor): ${r.reads.includes("margin") ? "read by this run" : "not read by this run, so it stays as one build read it"}`];
+  const out = [`the margin (${marginLabel(r.margin ?? MARGIN)}, no floor): ${r.reads.includes("margin") ? "read by this run" : "not read by this run, so it stays as one build read it"}`];
   if (r.reduction != null) out.push(`a smallest worthwhile reduction of ${(100 * r.reduction).toFixed(2)}%: ${r.reads.includes("reduction") ? "read by this run" : "not read by this run, so it stays as one build read it"}`);
   return out;
 }
@@ -151,7 +168,7 @@ export function thresholds(r) {
 export function declaration(r) {
   const c = r.coverage, unit = r.balancedPhase ? "block" : "placement";
   return [
-    `${r.part} ${r.workload}${r.dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: K = ${r.K} ${r.balancedPhase ? `balanced-phase blocks (${r.P.length} placements per comparison)` : "placements"}${r.dry || r.part === "pilot" ? "" : r.declaredK === "pilot" ? " (from the pilot, by the sizing rule)" : ` (the plan's number, which it says was sized from: ${r.sizedFrom})`}, R = ${r.R} recorded pairs each${r.balancedPhase ? " placement" : ""} after one that is not, ${r.seconds} s turns; comparisons ${r.comparisons.join(" and ")}`,
+    `${r.part} ${r.workload}${r.dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: K = ${r.K} ${r.balancedPhase ? `balanced-phase blocks (${r.P.length} placements per comparison)` : "placements"}${r.dry || r.part === "pilot" ? "" : r.fixedK ? ` (fixed PR class: ${r.fixedK}${r.retry ? ", predeclared retry" : ""})` : r.declaredK === "pilot" ? " (from the pilot, by the sizing rule)" : ` (the plan's number, which it says was sized from: ${r.sizedFrom})`}, R = ${r.R} recorded pairs each${r.balancedPhase ? " placement" : ""} after one that is not, ${r.seconds} s turns; comparisons ${r.comparisons.join(" and ")}`,
     ...(r.part === "pilot" ? [`a pilot: an A/A of the base read only for the spread of its ${unit} medians, to size K; it reads no threshold`] : [`thresholds: ${thresholds(r).join("; ")}`, `the A/A ${r.recordsSpread ? "records a placement spread for the workload, if it is complete and resolves" : "records no placement spread"}`]),
     `the bound is the ${ord(r.rank)} smallest of the ${r.K} ${unit} medians, the lower bound the ${ord(r.lowerRank)}; the order is drawn from seed ${r.seed}`,
     `pads p (${r.balancedPhase ? "the first side of both comparisons" : "base and head in the change, the A/A's first side"}): ${r.P.join(" ")}`,
@@ -188,7 +205,7 @@ export function inputs(probe, script, expect) {
   const files = [...(existsSync(probe) ? under(probe).map((f) => [`probe/${f}`, join(probe, f)]) : []), ["plan/request.lua", script], ...(expect ? [["plan/expect.txt", expect]] : [])].sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const odd = files.find(([name]) => !/^[\x21-\x5b\x5d-\x7e]+$/.test(name));
   if (odd) throw new Error(`${odd[0]}: a file's name the list of inputs cannot hold (white space, a backslash or a character outside ASCII)`);
-  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : readFileSync(at)).digest("hex")}  ${name}\n`).join("");
+  const text = files.map(([name, at]) => `${createHash("sha256").update(Buffer.isBuffer(at) ? at : regularBytes(at)).digest("hex")}  ${name}\n`).join("");
   return { sha256: createHash("sha256").update(text).digest("hex"), files: files.length, text };
 }
 /** The line that declares them. */
@@ -220,7 +237,7 @@ export function expectProblem(text) {
 
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 
-function dryRun(env) {
+export function dryRun(env) {
   if (env.DRYRUN !== "1") return null;
   const n = (k, d) => (env[k] === undefined ? d : Number(env[k]));
   const dry = { K: n("DRY_K", 6), R: n("DRY_R", 2), seconds: n("DRY_TURN", 1) };
@@ -236,9 +253,9 @@ async function main(argv) {
     if (!value || value.startsWith("--") || argv.includes(name)) throw new Error(`${name} needs one results directory`);
     return value;
   };
-  const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from");
+  const sizedFrom = option("--sized-from"), phaseFrom = option("--phase-from"), retryFrom = option("--retry-from");
   const [file, part, workload, work] = argv;
-  if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>]]");
+  if (!file || (argv.length !== 4 && (argv.length !== 1 || sizedFrom || phaseFrom || retryFrom))) throw new Error("usage: node plan.mjs <plan.json> [<pilot|gated> <workload> <work dir> [--sized-from <results dir>] [--phase-from <ordinary pilot results dir>] [--retry-from <first run results dir>]]");
   const bytes = readFileSync(file), plan = JSON.parse(bytes.toString("utf8")), why = problems(plan);
   if (why.length) throw new Error(`${file} is not a usable plan:\n  ${why.join("\n  ")}`);
   const sha = createHash("sha256").update(bytes).digest("hex"), dry = dryRun(process.env);
@@ -267,8 +284,17 @@ async function main(argv) {
   if (!w) throw new Error(`the plan has no workload ${workload}`);
   if (/\s/.test(path(work))) throw new Error("the work directory's path has white space in it");
   if (sizedFrom !== null && part !== "gated") throw new Error("--sized-from names what a gated part's K is sized from; a pilot is sized from nothing");
+  if (fixedClass(w.K) && sizedFrom !== null) throw new Error("a fixed PR class does not take --sized-from");
   if (w.balancedPhase && !dry && part === "gated" && sizedFrom === null) throw new Error("a balanced-phase gated run needs --sized-from with results of a balanced-phase A/A");
+  if (retryFrom && (!w.retry || dry || part !== "gated")) throw new Error("--retry-from is only for a non-dry fixed-class retry");
+  if (w.retry && !dry && !retryFrom) throw new Error("a fixed-class retry needs its first run's results (--retry-from)");
   const src = named(w), list = src.list;
+  let retryAdmission;
+  if (retryFrom) {
+    const { admitRetry } = await import("./report.mjs");
+    retryAdmission = admitRetry(retryFrom, plan, w, list.sha256);
+    console.log(`fixed-class retry admission: first run ${retryAdmission.run}, report SHA-256 ${retryAdmission.report}`);
+  }
   let admitted;
   if (w.balancedPhase && !dry) {
     if (!w.phaseFrom || !phaseFrom) throw new Error("balancedPhase needs the ordinary pilot record's SHA-256 in phaseFrom and its results directory in --phase-from");
@@ -301,19 +327,20 @@ async function main(argv) {
   mkdirSync(out, { recursive: true });
   writeFileSync(join(out, "plan.json"), bytes);
   writeFileSync(join(out, "schedule.txt"), lines(r.schedule));
-  writeFileSync(join(out, "headers.txt"), w.request.headers.map((h) => `${h}\n`).join(""));
-  writeFileSync(join(out, "mask.json"), JSON.stringify(w.mask) + "\n");
+  writeFileSync(join(out, "headers.txt"), headerBytes(w.request));
+  writeFileSync(join(out, "mask.json"), maskBytes(w.mask));
   writeFileSync(join(out, "request.lua"), src.script);
   if (src.expect) copyFileSync(src.expect, join(out, "expect.txt"));
   writeFileSync(join(out, "inputs.sha256"), list.text);
   writeFileSync(join(out, "build-env.sh"), Object.entries(plan.probe.env).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(""));
-  writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted }, null, 1) + "\n");
+  writeFileSync(join(out, "resolved.json"), JSON.stringify({ ...r, plan: sha, inputs: list.sha256, sized: sized && { from: sized.run, K: sized.K, models: sized.models, counts: sized.counts, model: sized.model, ...(r.balancedPhase ? { balancedPhase: true } : {}) }, ...setup(plan, w), host: plan.host, status: w.status, placementSeconds: plan.placementSeconds, phaseAdmission: admitted, retryAdmission }, null, 1) + "\n");
   const c = plan.host.cpus, vars = {
     KIT: here, REPO: repo, WORK: path(work), PLAN_SHA: sha, INPUTS_SHA: list.sha256, SIZED_MODEL: sized?.model ?? "", NAME: plan.name, PART: part, W: workload, DRY: dry ? 1 : 0, K: r.K, R: r.R, TURN: r.seconds, SEED: r.seed,
     PADS_P: r.P.join(" "), PADS_Q: r.Q.join(" "), SIDES: r.sides.join(" "), CMPS: r.comparisons.join(" "), BASE: plan.base, HEAD: plan.head,
     TOOLCHAIN: plan.probe.toolchain, BUILD: plan.probe.build, BINARY: plan.probe.binary, TREE: plan.probe.tree.join(" "), PROBE: from(plan.probe.dir),
     START: w.start ?? plan.probe.start, REQ_PATH: w.request.path, STATUS: w.status, EXPECT: w.expect ? join(out, "expect.txt") : "", EVENTS,
-    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
+    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", SPLIT_HOSTS: plan.host.split ? 1 : 0,
+    WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,
     ...(r.balancedPhase ? { PADS_HEAD: r.Q.join(" ") } : {}),
@@ -322,7 +349,7 @@ async function main(argv) {
   writeFileSync(join(out, "resolved.sh"), Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}\n`).join(""));
   console.log(declaration(r).join("\n"));
   console.log(inputsLine(list));
-  if (part === "gated" && !dry && !sized) console.log(`K = ${r.K} is not checked by the kit: no --sized-from names results of this kit to check it from, and the report says so in every reading`);
+  if (part === "gated" && !dry && !sized && !r.fixedK) console.log(`K = ${r.K} is not checked by the kit: no --sized-from names results of this kit to check it from, and the report says so in every reading`);
   console.log(`written: ${out}`);
 }
 

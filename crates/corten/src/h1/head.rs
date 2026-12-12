@@ -484,6 +484,10 @@ pub(crate) fn has_token(value: &HeaderValue, token: &str) -> bool {
     value.to_str().is_ok_and(|list| list.split(',').any(|each| each.trim().eq_ignore_ascii_case(token)))
 }
 
+fn connection_tokens(value: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+    value.split(|byte| *byte == b',').map(<[u8]>::trim_ascii)
+}
+
 /// How long an answer's body says it is before it is read, as hyper's `BodyLength`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Known {
@@ -545,10 +549,18 @@ pub(crate) struct Unsendable;
 
 impl Unsendable {
     #[cold]
-    fn warn(reason: &'static str) -> Self {
-        tracing::warn!(target: "corten::h1", "cannot send response head; closing connection: {reason}");
+    fn warn(message: std::fmt::Arguments<'_>) -> Self {
+        tracing::warn!(target: "corten::h1", message = message);
         Self
     }
+}
+
+// Assemble the fixed text at compile time, keeping one tracing callsite and a formatted
+// message field so both Corten's logger and an app's subscriber see the same event.
+macro_rules! unsendable {
+    ($reason:literal) => {
+        Unsendable::warn(format_args!(concat!("cannot send response head; closing connection: ", $reason)))
+    };
 }
 
 /// Adjusts the headers of an HTTP/1.0 reply and returns whether they permit reuse.
@@ -562,19 +574,33 @@ fn http10_headers(
 ) -> Result<bool, Unsendable> {
     // Reuse requires a `keep-alive` token on the wire. As hyper does, we can add it to a
     // reply authored as HTTP/1.1; unlike hyper, rewriting HTTP/2 alone cannot keep the socket.
-    let mut keep_alive = asked.keep_alive;
-    let says = headers.get_all(header::CONNECTION).iter().any(|value| has_token(value, "keep-alive"));
-    if !says {
-        if version == Version::HTTP_11 && keep_alive {
-            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-        } else {
-            keep_alive = false;
+    // A body of unknown length without an explicit length ends at EOF. HEAD and bodyless
+    // statuses have a boundary without either a length or a close.
+    let mut keep_alive = asked.keep_alive
+        && !(body == Known::Unknown && can_chunk(status, asked) && !headers.contains_key(header::CONTENT_LENGTH));
+    if keep_alive {
+        let mut says = false;
+        'fields: for value in headers.get_all(header::CONNECTION) {
+            for token in connection_tokens(value.as_bytes()) {
+                if token.eq_ignore_ascii_case(b"close") {
+                    keep_alive = false;
+                    break 'fields;
+                }
+                // An opaque field can veto reuse, but cannot newly grant it.
+                says = says || token.eq_ignore_ascii_case(b"keep-alive") && value.to_str().is_ok();
+            }
+        }
+        if keep_alive && !says {
+            keep_alive = version == Version::HTTP_11;
+            if keep_alive {
+                headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+            }
         }
     }
     for value in headers.get_all(header::CONTENT_LENGTH) {
         let value = value.as_bytes();
         if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
-            return Err(Unsendable::warn("invalid Content-Length"));
+            return Err(unsendable!("invalid Content-Length"));
         }
     }
     if status == StatusCode::NO_CONTENT {
@@ -589,10 +615,10 @@ fn http10_headers(
     let mut lengths = headers.get_all(header::CONTENT_LENGTH).iter();
     let Some(first) = lengths.next().filter(|_| body != Known::Nothing || asked.head) else { return Ok(keep_alive) };
     if lengths.any(|other| significant(other.as_bytes()) != significant(first.as_bytes())) {
-        return Err(Unsendable::warn("conflicting Content-Length values"));
+        return Err(unsendable!("conflicting Content-Length values"));
     }
     if headers.contains_key(header::TRANSFER_ENCODING) {
-        return Err(Unsendable::warn("conflicting response framing fields"));
+        return Err(unsendable!("conflicting response framing fields"));
     }
     Ok(keep_alive)
 }
@@ -601,6 +627,84 @@ fn http10_headers(
 fn significant(value: &[u8]) -> &[u8] {
     let zeros = value.iter().take_while(|digit| **digit == b'0').count();
     &value[zeros..]
+}
+
+/// The writer receives exactly one of these from the connection. An ordinary body's writer is
+/// unchanged; the private JSON body knows its type, lines and length before it ever gets here.
+pub(crate) struct Output<'a> {
+    pub out: &'a mut Vec<u8>,
+    pub parts: &'a mut http::response::Parts,
+    pub asked: Asked,
+}
+
+pub(crate) type Written = Result<(Coding, bool), Unsendable>;
+
+#[cfg(all(test, feature = "json"))]
+std::thread_local! {
+    pub(crate) static PLANNED_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Output<'_> {
+    /// A second router kept the GET representation's fields but not its content. Use the
+    /// ordinary GET framing rules for HTTP/1.1, without writing even a chunk terminator.
+    pub(crate) fn relayed_head(self) -> Written {
+        let Self { out, parts, asked } = self;
+        if asked.head && asked.http11 && parts.version != Version::HTTP_10 && has_length(parts.status) {
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Unknown, Asked { head: false, ..asked })
+                .map(|(_, last)| (Coding::Length(0), last))
+        } else {
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Nothing, asked)
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn json(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        if !self.asked.http11 || self.parts.version != Version::HTTP_11 || self.parts.status != StatusCode::OK {
+            return self.ordinary(fields, length);
+        }
+        let headers = &mut self.parts.headers;
+        let head_length = if self.asked.head {
+            match headers.get(header::CONTENT_LENGTH) {
+                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                _ => return self.ordinary(fields, length),
+            }
+        } else if headers.is_empty() {
+            None
+        } else {
+            return self.ordinary(fields, length);
+        };
+        let out = self.out;
+        #[cfg(all(test, feature = "json"))]
+        PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
+        out.reserve(fields.bytes().len() + 100);
+        out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
+        out.extend_from_slice(fields.bytes());
+        if let Some(value) = head_length {
+            out.extend_from_slice(b"content-length: ");
+            out.extend_from_slice(value.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        if !self.asked.keep_alive {
+            out.extend_from_slice(b"connection: close\r\n");
+        }
+        if !self.asked.head {
+            out.extend_from_slice(b"content-length: ");
+            number(out, length);
+            out.extend_from_slice(b"\r\n");
+        }
+        headers.clear();
+        out.extend_from_slice(b"date: ");
+        date(out);
+        out.extend_from_slice(b"\r\n\r\n");
+        Ok((Coding::Length(if self.asked.head { 0 } else { length }), !self.asked.keep_alive))
+    }
+
+    #[cold]
+    fn ordinary(self, fields: &crate::app::JsonFields, length: u64) -> Written {
+        fields.materialize(&mut self.parts.headers);
+        let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
+        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
+    }
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
@@ -675,18 +779,18 @@ pub(crate) fn write(
             end_joined!();
             joined = None;
         }
-        match *name {
+        let prefix: &[u8] = match *name {
             // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
             header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn(if matches!(coding, Coding::Chunked) {
-                        "conflicting response framing fields"
+                    return Err(if matches!(coding, Coding::Chunked) {
+                        unsendable!("conflicting response framing fields")
                     } else {
-                        "more than one Content-Length"
-                    }));
+                        unsendable!("more than one Content-Length")
+                    });
                 }
                 match body {
                     Known::Exactly(known) => {
@@ -698,11 +802,11 @@ pub(crate) fn write(
                             if length != Some(known) {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn(if length.is_some() {
-                                    "Content-Length does not match the response body size"
+                                return Err(if length.is_some() {
+                                    unsendable!("Content-Length does not match the response body size")
                                 } else {
-                                    "invalid Content-Length"
-                                }));
+                                    unsendable!("invalid Content-Length")
+                                });
                             }
                         }
                         if joined.is_none() {
@@ -718,13 +822,13 @@ pub(crate) fn write(
                         let Some(length) = digits(value.as_bytes()) else {
                             headers.clear();
                             out.truncate(start);
-                            return Err(Unsendable::warn("invalid Content-Length"));
+                            return Err(unsendable!("invalid Content-Length"));
                         };
                         match first_length {
                             Some(first) if first != length => {
                                 headers.clear();
                                 out.truncate(start);
-                                return Err(Unsendable::warn("conflicting Content-Length values"));
+                                return Err(unsendable!("conflicting Content-Length values"));
                             }
                             Some(_) => {}
                             None => {
@@ -743,12 +847,13 @@ pub(crate) fn write(
                     Known::Nothing => {}
                 }
                 wrote_len = true;
+                b"content-length: "
             }
             header::TRANSFER_ENCODING => {
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(Unsendable::warn("conflicting response framing fields"));
+                    return Err(unsendable!("conflicting response framing fields"));
                 }
                 if !chunks {
                     continue;
@@ -771,6 +876,22 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if !asked.http11 && !keep_alive {
+                    let tokens = connection_tokens(value.as_bytes());
+                    // Leave an unfiltered field's bytes alone, including its spacing.
+                    if tokens.clone().any(|token| token.eq_ignore_ascii_case(b"keep-alive")) {
+                        for token in tokens.filter(|token| !token.is_empty() && !token.eq_ignore_ascii_case(b"keep-alive")) {
+                            if joined.is_some() {
+                                out.extend_from_slice(b", ");
+                            } else {
+                                joined = Some(name);
+                                out.extend_from_slice(b"connection: ");
+                            }
+                            out.extend_from_slice(token);
+                        }
+                        continue;
+                    }
+                }
                 if !last && has_token(value, "close") {
                     last = true;
                 }
@@ -783,13 +904,26 @@ pub(crate) fn write(
                 out.extend_from_slice(value.as_bytes());
                 continue;
             }
-            header::DATE => wrote_date = true,
+            header::DATE => {
+                wrote_date = true;
+                b"date: "
+            }
             // Trailers are not sent (the module's comment), so none are announced.
             header::TRAILER => continue,
-            _ => {}
-        }
-        out.extend_from_slice(name.as_str().as_bytes());
-        out.extend_from_slice(b": ");
+            // Copy a common field's name and separator together, whatever its value.
+            header::CONTENT_TYPE => b"content-type: ",
+            header::CONTENT_SECURITY_POLICY => b"content-security-policy: ",
+            header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
+            header::REFERRER_POLICY => b"referrer-policy: ",
+            header::X_FRAME_OPTIONS => b"x-frame-options: ",
+            header::CACHE_CONTROL => b"cache-control: ",
+            header::VARY => b"vary: ",
+            _ => {
+                out.extend_from_slice(name.as_str().as_bytes());
+                b": "
+            }
+        };
+        out.extend_from_slice(prefix);
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
@@ -855,6 +989,7 @@ fn digits(value: &[u8]) -> Option<u64> {
 }
 
 /// `number` in decimal.
+#[inline(always)]
 fn number(out: &mut Vec<u8>, mut number: u64) {
     let mut text = [0u8; 20];
     let mut at = text.len();
@@ -941,6 +1076,29 @@ fn date(out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parsed_field_count_preserves_wire_multiplicity_except_for_equal_lengths() {
+        for (fields, skipped) in [
+            (vec!["Host: localhost"], 0),
+            (vec!["Host: localhost", "Host: localhost"], 0),
+            (vec!["Host: localhost", "Connection: keep-alive", "Upgrade: example", "Expect: 100-continue"], 0),
+            (vec!["Host: localhost", "X-Name: a", "X-Name: b", "Transfer-Encoding: chunked"], 0),
+            (vec!["Host: localhost", "Content-Length: 0", "Content-Length: 0"], 1),
+        ] {
+            let bytes = Bytes::from(format!("GET / HTTP/1.1\r\n{}\r\n\r\n", fields.join("\r\n")));
+            let mut indices = Vec::new();
+            let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
+            assert_eq!(indices.len(), fields.len());
+            let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            assert_eq!(head.parts.headers.len(), fields.len() - skipped);
+            let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
+            assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
+            if skipped != 0 {
+                assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
+            }
+        }
+    }
 
     #[test]
     fn built_targets_agree_with_the_general_uri_parser() {

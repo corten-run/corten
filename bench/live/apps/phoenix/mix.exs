@@ -9,9 +9,9 @@ defmodule NativeLive.MixProject do
       start_permanent: Mix.env() == :prod,
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       deps: [
-        {:phoenix, "~> 1.8.17"},
+        {:phoenix, "~> 1.8.18"},
         {:phoenix_html, "~> 4.4"},
-        {:phoenix_live_view, "~> 1.2.15"},
+        {:phoenix_live_view, "~> 1.2.16"},
         {:jason, "~> 1.4"},
         {:bandit, "~> 1.15.0"},
         {:esbuild, "~> 0.10", runtime: false}

@@ -1,0 +1,1 @@
+- Fullstack Browser verifies the live History Entry listener at its current Corten runtime call site. [#3043 Fullstack Browser rejects the current Corten History Entry listener site](https://github.com/corten-run/corten/issues/3043)

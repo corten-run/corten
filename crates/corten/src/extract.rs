@@ -381,8 +381,10 @@ impl crate::http::IntoResponse for BodyRejection {
 
 /// A body read as it arrives, one piece at a time, up to `max` bytes: for a body too large to
 /// hold (a file `PUT` as `application/octet-stream`), which the handler passes on to a disk or an
-/// object store as it comes, so the request holds a piece (hyper hands out up to about 500 KiB),
-/// not the body. A body that fits in memory is [`bytes_up_to`]'s, and a file in a form is
+/// object store as it comes, so the request holds a piece (what one read brought: Corten's
+/// server offers reads that grow to 256 KiB, and more, up to the head limit, while its buffer
+/// keeps room it grew for a head under [`crate::App::max_request_head`] raised past that), not
+/// the body. A body that fits in memory is [`bytes_up_to`]'s, and a file in a form is
 /// [`crate::Upload`]'s, whose [`crate::form::File::chunk`] this reads as.
 ///
 /// [`Pieces::chunk`] counts what arrives, whatever the `Content-Length` says, and refuses a body
@@ -466,8 +468,8 @@ pub fn pieces_up_to(body: Body, max: usize) -> Pieces {
 
 std::thread_local! {
     /// What a read of the request body waited for during the handler's poll that the deadline is
-    /// making ([`crate::page`]'s `within`): set by [`Arriving`] and [`reading_past`], cleared
-    /// before each poll.
+    /// making ([`crate::page`]'s `within_deadline` and `within_late`): set by [`Arriving`] and
+    /// [`reading_past`], cleared before each poll.
     static WAITED: std::cell::Cell<Waited> = const { std::cell::Cell::new(Waited::Nothing) };
 }
 
@@ -518,53 +520,6 @@ impl<B: HttpBody + Unpin> HttpBody for Arriving<B> {
 
     fn size_hint(&self) -> http_body::SizeHint {
         self.0.size_hint()
-    }
-}
-
-/// A request body that had ended when its request came, which is the body of every request sent
-/// without one: it says what hyper's own says of such a body (it is at its end, it is no bytes
-/// long, and a read of it gives nothing), and no read of it waits for the client or fails. It holds
-/// nothing, so the box a [`Body`] keeps it in allocates nothing.
-struct Ended;
-
-impl HttpBody for Ended {
-    type Data = Bytes;
-    type Error = std::convert::Infallible;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
-        Poll::Ready(None)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        true
-    }
-
-    fn size_hint(&self) -> http_body::SizeHint {
-        http_body::SizeHint::with_exact(0)
-    }
-}
-
-/// The body of a request from the connection ([`crate::serve`]), as the router takes it: read as
-/// it arrives ([`Arriving`]), unless hyper says it has ended already, as it does of a request with
-/// no length or a length of zero. That body has nothing to read and nothing to wait for, so the
-/// stream is not kept or boxed for it ([`Ended`]). A chunked body's end is in the body, so it has
-/// not ended here, whatever it holds.
-///
-/// What hyper hands on as ended was read for HTTP/1 alone, the one protocol Corten serves: there
-/// such a body has no channel to the connection behind it, so dropping it here releases nothing.
-/// An HTTP/2 stream's body would come through here without a compile error, and what hyper holds
-/// for one that ended with its headers is to be read before it does
-/// (`docs/design.md#choice-deadline-body`).
-// With two callers, the out-of-line call in the connection service cost 12 instructions per request.
-#[inline]
-pub(crate) fn arriving(body: hyper::body::Incoming) -> Body {
-    if body.is_end_stream() {
-        Body::new(Ended)
-    } else {
-        Body::new(Arriving(body))
     }
 }
 

@@ -1,0 +1,1 @@
+- Check that the Catalog multicore pilot's live app, upstream and generator get their intended Linux cgroup limits before using the layout for calibration. [#1446 Benchmark: calibrate multicore Droplet capacity, cost and cadence](https://github.com/corten-run/corten/issues/1446)

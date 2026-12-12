@@ -1,0 +1,1 @@
+- A stepped `f32` input can submit its inclusive maximum without JavaScript when the grid's decimal spelling reads as the same maximum but was blocked by the old native hint. The server's bound is unchanged. [#2359 A stepped f32 field's native maximum rejects a decimal grid point the server accepts as its inclusive maximum](https://github.com/corten-run/corten/issues/2359)
