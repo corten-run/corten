@@ -5304,11 +5304,12 @@ async fn a_deadline_of_the_longest_duration_sets_the_connections_timer_30_years_
         for _ in 0..2 {
             assert!(conn.as_mut().poll(&mut cx).is_pending());
         }
-        // So that the time the third deadline sets is not the one the timer was made with.
+        // The timer was made 30 years off. The third deadline, a second later, ends after it, so
+        // it leaves the timer as it was made, to be set again if it ever fires.
+        let made = tokio::time::Instant::now() + Duration::from_secs(86400 * 365 * 30);
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(conn.as_mut().poll(&mut cx).is_pending());
-        let set = tokio::time::Instant::now() + Duration::from_secs(86400 * 365 * 30);
-        assert_eq!((timers(), conn.kept_until()), (1, Some(set)));
+        assert_eq!((timers(), conn.kept_until()), (1, Some(made)));
     }
     assert_eq!(kept, [false, false, true]);
 }
