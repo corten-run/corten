@@ -1962,7 +1962,7 @@ mod tests {
         assert_eq!(at("bytes=00090-18446744073709551615"), Some(Ok(90..100)));
         assert_eq!(at("bytes=100-18446744073709551616"), None, "invalid end before unsatisfiable start");
         assert_eq!(byte_range(b"bytes=100-\xff", 100), None);
-        for ignored in ["bytes=9-0", "bytes=0-1,5-6", "items=0-1", "bytes=+1-2", "bytes=a-", "bytes", "bytes=-"] {
+        for ignored in ["bytes=18446744073709551620-", "bytes=9-0", "bytes=0-1,5-6", "items=0-1", "bytes=+1-2", "bytes=a-", "bytes", "bytes=-"] {
             assert_eq!(at(ignored), None, "{ignored}");
         }
     }
