@@ -1263,12 +1263,10 @@ impl<'a> Sent<'a> {
             // The first line of each, which is what a lookup gives.
             if name == header::HOST {
                 host = host.or(Some(value));
-            } else if name == header::ACCEPT {
+            } else if data.is_none() && name == header::ACCEPT {
                 // A request no kept answer stands for leaves here, as it left before the rest
                 // was read.
-                if data.is_none() {
-                    data = Some(asks(Some(value))?);
-                }
+                data = Some(asks(Some(value))?);
             } else if name == header::ACCEPT_LANGUAGE {
                 language = language.or(Some(value));
             } else if name == header::CONTENT_LENGTH

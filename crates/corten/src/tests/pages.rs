@@ -45,13 +45,20 @@ async fn each_reader_of_the_language_at_the_error_page_gets_the_requests() {
         let req = Request::get("/nope").header("accept", "text/html").header("accept-language", "fr-CA, en;q=0.5");
         let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
-        let language = res.headers().get(http::header::CONTENT_LANGUAGE).cloned();
-        (language, String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap())
+        let (parts, body) = res.into_parts();
+        (parts.headers, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap())
     };
+    let (plain, body) = nope(App::new(Routes::new()).router()).await;
+    assert!(body.contains(r#"<html lang="en">"#));
+    assert_eq!(plain[http::header::CACHE_CONTROL], "private, no-cache");
+    assert!(!plain.contains_key(http::header::CONTENT_LANGUAGE));
+    assert_eq!(plain[http::header::VARY], "corten, accept");
     let (_, body) = nope(App::new(Routes::from(Table::new())).error_page(in_lang, ()).router()).await;
     assert!(body.contains("<p>in fr</p>"), "the app's error page, without App::messages: {body}");
-    let (language, body) = nope(App::new(Routes::from(Table::new())).messages::<ErrorMsg>().router()).await;
-    assert!(body.contains(r#"<html lang="fr">"#) && language.is_some_and(|l| l == "fr"), "Corten's, with it: {body}");
+    let (headers, body) = nope(App::new(Routes::from(Table::new())).messages::<ErrorMsg>().router()).await;
+    assert!(body.contains(r#"<html lang="fr">"#), "Corten's, with locales: {body}");
+    assert_eq!(headers[http::header::CONTENT_LANGUAGE], "fr");
+    assert_eq!(headers[http::header::VARY], "corten, accept, accept-language");
     let seen = Seen::default();
     let (_, body) = nope(App::new(Routes::from(Table::new())).layout_read(seen.clone()).router()).await;
     assert!(body.contains(r#"<html lang="en">"#), "{body}");

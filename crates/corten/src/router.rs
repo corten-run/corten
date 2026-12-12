@@ -48,6 +48,8 @@ pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
 pub(crate) trait Endpoint: Send + Sync + 'static {
     fn call(&self, req: Request) -> Answering;
 
+    /// The stages can pass the already decoded Accept mode on a direct dispatch. A new or
+    /// rewritten request starts with `call`, never with another request's decision.
     fn call_with_accept(&self, req: Request, _: Option<bool>) -> Answering {
         self.call(req)
     }
@@ -200,9 +202,14 @@ struct Giving {
 
 impl Endpoint for Giving {
     #[inline]
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    #[inline]
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(crate::layout::Gives(self.gives));
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {
@@ -426,9 +433,13 @@ struct Posts {
 
 #[cfg(debug_assertions)]
 impl Endpoint for Posts {
-    fn call(&self, mut req: Request) -> Answering {
+    fn call(&self, req: Request) -> Answering {
+        self.call_with_accept(req, None)
+    }
+
+    fn call_with_accept(&self, mut req: Request, data: Option<bool>) -> Answering {
         req.extensions_mut().insert(HasPosts);
-        self.inner.call(req)
+        self.inner.call_with_accept(req, data)
     }
 
     fn action_patches(&self) -> bool {

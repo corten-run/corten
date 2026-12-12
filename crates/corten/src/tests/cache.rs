@@ -7410,7 +7410,8 @@ async fn a_kept_body_reads_accept_as_the_handler_receives_it() {
         let app = App::new(Routes::from(Table::new().route("/", crate::route::get(body).0)));
         let router = if rewrite { app.middleware(Rewrite).router() } else { app.router() };
         for (accept, expected) in [("text/html", "page"), ("application/json", "data")] {
-            let headers = if rewrite { vec![("accept", "text/html"), ("x-test-accept", accept)] } else { vec![("accept", accept)] };
+            let headers =
+                if rewrite { vec![("accept", "text/html"), ("x-test-accept", accept)] } else { vec![("accept", accept)] };
             let (status, first, body) = fetch(&router, "GET", "/", &headers).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(body.as_ref(), expected.repeat(256).as_bytes());
@@ -7420,6 +7421,15 @@ async fn a_kept_body_reads_accept_as_the_handler_receives_it() {
             assert_eq!((hit_status, hit, kept), (status, first, body));
         }
         assert_eq!(runs.count(), 2);
+        if !rewrite {
+            // An endpoint mark carried on a forwarded request suppresses the stages' mode,
+            // not the store's Accept key. This is still the already kept data representation.
+            let mut req = Request::get("/").header(header::ACCEPT, "application/json").body(Body::empty()).unwrap();
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
+            let hit = router.oneshot(req).await.unwrap();
+            assert!(hit.headers().contains_key(header::AGE));
+            assert_eq!(hit.into_body().collect().await.unwrap().to_bytes(), "data".repeat(256));
+        }
     }
 }
 

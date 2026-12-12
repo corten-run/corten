@@ -229,7 +229,8 @@ pub(crate) struct Ends<'a> {
     pub(crate) route: Option<crate::router::Route>,
     pub(crate) signal: &'a crate::Signal,
     pub(crate) asset: Option<&'a std::sync::OnceLock<Box<crate::assets::PendingMatch>>>,
-    pub(crate) data: Option<bool>,
+    /// Whether Accept selected data, when no middleware could have changed it.
+    pub(crate) accepted_data: Option<bool>,
 }
 
 /// The rest of the request after the app's middleware: the area's or API's middleware still to
@@ -287,7 +288,7 @@ fn handle<'a>(ends: &'a Ends<'a>, mut req: Request) -> impl Future<Output = Resp
         None
     };
     let answer = match &ends.route {
-        Some(route) => Either::Left(route.call_with_accept(req, ends.data)),
+        Some(route) => Either::Left(route.call_with_accept(req, ends.accepted_data)),
         // Made as it is polled, so the future holds no response while it waits: with one held
         // beside the stages' signal in `Keyed`, the stages' poll called `memcpy` four times a
         // request where main calls it once (callgrind).

@@ -239,8 +239,8 @@ impl Mode {
     }
 
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
-    /// `Accept` that names HTML. Nothing of the mode is decided here: `crate::kept` decides
-    /// whether a kept page can answer without this function.
+    /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
+    /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
         let (asked, accept) = Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT));
         // A browser's navigation names HTML first, so the start is looked at before the line is
