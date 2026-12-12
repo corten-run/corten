@@ -5782,15 +5782,15 @@ async fn how_late_a_deadlines_answer_is() {
 fn a_given_back_extension_map_comes_back_empty() {
     use crate::h1::head::{give_back_extensions, spare_extensions};
     #[derive(Clone)]
-    struct Mark(u8);
+    struct Mark;
     let mut used = http::Extensions::new();
-    used.insert(Mark(1));
+    used.insert(Mark);
     give_back_extensions(used);
     let spare = spare_extensions();
     assert!(spare.is_empty() && spare.get::<Mark>().is_none());
     assert!(spare_extensions().is_empty(), "taken once");
     let mut many = http::Extensions::new();
-    many.insert(Mark(1));
+    many.insert(Mark);
     many.insert(1u8);
     many.insert(1u16);
     many.insert(1u32);
