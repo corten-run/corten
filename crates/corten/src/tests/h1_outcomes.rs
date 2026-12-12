@@ -724,15 +724,14 @@ async fn a_response_version_http1_cannot_say_is_written_as_http11() {
                     let (ran, switched) = (ran.clone(), switched.clone());
                     app.connect(move |mut req: Request<Body>| {
                         ran.lock().unwrap().push("case");
-                        let on = crate::upgrade::on(&mut req);
                         let switched = switched.clone();
-                        tokio::spawn(async move {
-                            let mut io = on.await.unwrap();
+                        let mut response = crate::upgrade::tunnel(&mut req, move |mut io, _| async move {
                             switched.fetch_add(1, Relaxed);
                             io.write_all(SWITCHED).await.unwrap();
                             io.shutdown().await.unwrap();
-                        });
-                        let mut response = reply("case", Body::empty());
+                        })
+                        .unwrap();
+                        response.headers_mut().insert("x-reply-tag", http::HeaderValue::from_static("case"));
                         *response.version_mut() = version;
                         ready(response)
                     })
@@ -1120,8 +1119,45 @@ impl Arrived {
 
     /// The request of [`Arrived::CHUNKS`] one-byte chunks.
     fn chunks() -> Vec<u8> {
+        Self::chunked(b"1\r\na\r\n")
+    }
+
+    /// The request of [`Arrived::CHUNKS`] chunks, each `chunk` with its framing.
+    fn chunked(chunk: &[u8]) -> Vec<u8> {
+        Self::many(Self::CHUNKS, chunk)
+    }
+
+    /// The request of `count` chunks, each `chunk` with its framing.
+    fn many(count: usize, chunk: &[u8]) -> Vec<u8> {
         let head = "POST /case HTTP/1.1\r\nhost: localhost\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
-        [head.as_bytes(), &b"1\r\na\r\n".repeat(Self::CHUNKS), b"0\r\n\r\n"].concat()
+        [head.as_bytes(), &chunk.repeat(count), b"0\r\n\r\n"].concat()
+    }
+
+    /// How many bytes of a body of `count` one-byte chunks each piece the app takes holds: the
+    /// one handed over with the request, then as many pieces of the most chunks one gathers (its
+    /// own and six bytes a chunk behind it within the bound) as there are, then the rest.
+    fn gathered_of(count: usize) -> Vec<usize> {
+        let most = 1 + (crate::h1::body::GATHER - 1) / 6;
+        let (full, rest) = ((count - 1) / most, (count - 1) % most);
+        let sizes: Vec<usize> = [1].into_iter().chain(std::iter::repeat_n(most, full)).chain([rest]).collect();
+        assert!(full >= 2 && rest > 0, "the body is several gathered pieces and a shorter last one: {sizes:?}");
+        sizes
+    }
+
+    /// [`Arrived::gathered_of`] for a body of [`Arrived::CHUNKS`] chunks.
+    fn gathered() -> Vec<usize> {
+        Self::gathered_of(Self::CHUNKS)
+    }
+
+    /// The chunked answer an echo of that body writes: a chunk for each piece.
+    fn echoed() -> Vec<u8> {
+        let mut wire = Vec::new();
+        for size in Self::gathered() {
+            wire.extend_from_slice(format!("{size:X}\r\n").as_bytes());
+            wire.extend_from_slice(&b"a".repeat(size));
+            wire.extend_from_slice(b"\r\n");
+        }
+        [wire, b"0\r\n\r\n".to_vec()].concat()
     }
 
     fn new(request: Vec<u8>, reply: &Arc<Mutex<Vec<u8>>>) -> Arrived {
@@ -1185,9 +1221,25 @@ impl Polled {
     /// all that follows the last piece is the body's end, given with it in that poll. A poll
     /// for each two, and no poll for the end.
     fn assert_two_a_poll(&self) {
+        assert_eq!(Arrived::CHUNKS % 2, 0);
         let polls = Arrived::CHUNKS / 2;
         let mut taken = vec![2; polls];
         (taken[0], taken[polls - 1]) = (1, 3);
+        assert_eq!(self.taken, taken, "pieces taken in each poll");
+        let mut wakes = vec![1; polls];
+        wakes[polls - 1] = 0;
+        assert_eq!(self.woken, wakes, "wakes in each poll");
+    }
+
+    /// The body's chunks gathered ([`Arrived::gathered`]): in the first poll, the piece handed
+    /// over with the request, and then a piece of gathered chunks, which fills the count and
+    /// wakes the task; in each next, that piece and one more gathered, which fills it again; in
+    /// the last, the last poll's piece and the rest, which the body's end follows in the same
+    /// poll. A poll for each gathered piece, against one for each two chunks.
+    fn assert_gathered(&self) {
+        let polls = Arrived::gathered().len() - 1;
+        let mut taken = vec![1; polls];
+        taken[polls - 1] = 2;
         assert_eq!(self.taken, taken, "pieces taken in each poll");
         let mut wakes = vec![1; polls];
         wakes[polls - 1] = 0;
@@ -1236,51 +1288,104 @@ fn poll_sent(request: Vec<u8>, answer: impl Fn(Request<Body>, Arc<AtomicUsize>) 
     panic!("the request did not finish");
 }
 
-// A body of one-byte chunks that has all arrived is given to its handler two pieces in each
-// poll of the connection's task, which then lets other tasks run: under a flood of such bodies
-// a new client waits for each flooding connection's two, not sixteen (#2644; hyper gives one a
-// poll). The piece handed over with the request is one of the first poll's two, and the body's
-// end costs no poll of its own.
-#[tokio::test]
-async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
-    let polled = poll_arrived(|request, taken| {
+/// A handler that reads all of its request's body, noting the size of each piece it takes, and
+/// answers with the body.
+fn reads_all(sizes: &Arc<Mutex<Vec<usize>>>) -> impl Fn(Request<Body>, Arc<AtomicUsize>) -> Answering + 'static {
+    let sizes = sizes.clone();
+    move |request, taken| {
+        let sizes = sizes.clone();
         Box::pin(async move {
             let mut pieces = request.into_body().into_data_stream();
             let mut body = Vec::new();
             while let Some(piece) = pieces.next().await {
                 taken.fetch_add(1, Relaxed);
-                body.extend_from_slice(&piece.unwrap());
+                let piece = piece.unwrap();
+                sizes.lock().unwrap().push(piece.len());
+                body.extend_from_slice(&piece);
             }
             reply("case", Body::from(body))
         })
-    });
+    }
+}
+
+// A body of one-byte chunks that has all arrived is given to its handler in pieces that gather
+// the chunks a read holds, each bounded by bytes (`body::GATHER`), and a gathered piece fills
+// the poll's count: under a flood of such bodies a new client waits for each flooding
+// connection's one gathered piece a poll (#2644; hyper gives one chunk a poll), and a body that
+// has arrived takes a poll for each gathered piece rather than for each two chunks (#3105). The
+// piece handed over with the request is one chunk, and the body's end costs no poll of its own.
+#[tokio::test]
+async fn a_handler_is_given_a_ready_body_of_one_byte_chunks_gathered_a_poll_at_a_time() {
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let polled = poll_arrived(reads_all(&sizes));
+    polled.assert_gathered();
+    assert_eq!(*sizes.lock().unwrap(), Arrived::gathered(), "the size of each piece");
+    let length = Arrived::CHUNKS.to_string();
+    assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(Arrived::CHUNKS));
+}
+
+// A body of more one-byte chunks than one piece gathers takes a poll for each gathered piece: a
+// piece that gathered fills the count by itself, so behind the piece the app takes first a poll
+// gives it one such piece, however many more the read holds. This is the bound that keeps a
+// flood of small chunks to a poll for each `body::GATHER` bytes; counting a gathered piece as one
+// would give the app two of them a poll.
+#[tokio::test]
+async fn a_handler_is_given_one_gathered_piece_a_poll() {
+    const MANY: usize = 200;
+    let expected = Arrived::gathered_of(MANY);
+    let full = expected.len() - 2;
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let polled = poll_sent(Arrived::many(MANY, b"1\r\na\r\n"), reads_all(&sizes));
+    assert_eq!(*sizes.lock().unwrap(), expected, "the size of each piece");
+    // The first poll: the piece handed over and the first gathered piece, which ends it. Each
+    // next: the last poll's gathered piece and one more, which ends it; the last takes two, as
+    // the body's end follows its second.
+    let mut taken = vec![1; full + 1];
+    taken[full] = 2;
+    let mut wakes = vec![1; full + 1];
+    wakes[full] = 0;
+    assert_eq!(polled.taken, taken, "pieces taken in each poll");
+    assert_eq!(polled.woken, wakes, "wakes in each poll");
+    let length = MANY.to_string();
+    assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(MANY));
+}
+
+// Chunks that are not gathered (here each has an extension, which only the decoder reads) are
+// given two pieces a poll as before: the count still bounds a flood of them. The piece handed
+// over with the request is one of the first poll's two.
+#[tokio::test]
+async fn a_handler_is_given_a_ready_body_of_chunks_it_cannot_gather_two_pieces_a_poll() {
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let polled = poll_sent(Arrived::chunked(b"1;x\r\na\r\n"), reads_all(&sizes));
     polled.assert_two_a_poll();
+    assert_eq!(*sizes.lock().unwrap(), [1; Arrived::CHUNKS], "the size of each piece");
     let length = Arrived::CHUNKS.to_string();
     assert_eq!(framed(&polled.wire, "case", ("content-length", length.as_bytes())), b"a".repeat(Arrived::CHUNKS));
 }
 
 // The same for an answer that streams from that body (an echo): each piece it is given comes
-// straight back as one of its own, and the two count across those turns of one poll, the piece
-// handed over with the request among the first poll's.
+// straight back as one of its own, a chunk for each gathered piece, and the count is kept across
+// those turns of one poll, the piece handed over with the request first.
 #[tokio::test]
-async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_two_pieces_a_poll() {
+async fn an_echo_is_given_a_ready_body_of_one_byte_chunks_gathered_a_poll_at_a_time() {
     let polled = poll_arrived(|request, taken| {
         let pieces = request.into_body().into_data_stream().inspect(move |_| {
             taken.fetch_add(1, Relaxed);
         });
         Box::pin(ready(reply("case", Body::from_stream(pieces))))
     });
-    polled.assert_two_a_poll();
-    let chunks = [b"1\r\na\r\n".repeat(Arrived::CHUNKS), b"0\r\n\r\n".to_vec()].concat();
-    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), chunks);
+    polled.assert_gathered();
+    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), Arrived::echoed());
 }
 
 // A handler that takes the piece handed over with its request, asks for the next and answers
-// in that poll with a stream of the rest leaves the piece that fills the count to the look
-// before its answer's first write. The answer takes that piece in the same poll, and its next
-// ask, past the count, ends the poll with the task woken again (`Fed::Spent`): two wakes in
-// the first poll, then one piece in the second, which gives the next and ends, and two a poll
-// from there as for an echo.
+// in that poll with a stream of the rest leaves the piece that fills the count, here gathered
+// chunks, to the look before its answer's first write. The answer takes that piece in the same
+// poll, and its next ask, past the count, ends the poll with the task woken again
+// (`Fed::Spent`): two pieces and two wakes in the first poll. In each next, the look gives the
+// answer a gathered piece, which fills the count and wakes the task, the answer takes it in that
+// poll, and its next ask ends the poll with a second wake: a piece and two wakes a poll, the last
+// poll's piece the rest, which the body's end follows with no wake.
 #[tokio::test]
 async fn an_answer_that_takes_the_piece_filling_the_count_ends_the_poll_at_its_next_ask() {
     let polled = poll_arrived(|request, taken| {
@@ -1296,15 +1401,15 @@ async fn an_answer_that_takes_the_piece_filling_the_count_ends_the_poll_at_its_n
             reply("case", Body::from_stream(stream::iter([Ok(first)]).chain(rest)))
         })
     });
-    let polls = Arrived::CHUNKS / 2;
-    let mut taken = vec![2; polls];
-    (taken[1], taken[polls - 1]) = (1, 3);
+    // The gathered pieces behind the one handed over, and a poll for each.
+    let polls = Arrived::gathered().len() - 1;
+    let mut taken = vec![1; polls];
+    taken[0] = 2;
     assert_eq!(polled.taken, taken, "pieces taken in each poll");
-    let mut wakes = vec![1; polls];
-    (wakes[0], wakes[polls - 1]) = (2, 0);
+    let mut wakes = vec![2; polls];
+    wakes[polls - 1] = 0;
     assert_eq!(polled.woken, wakes, "wakes in each poll");
-    let chunks = [b"1\r\na\r\n".repeat(Arrived::CHUNKS), b"0\r\n\r\n".to_vec()].concat();
-    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), chunks);
+    assert_eq!(framed(&polled.wire, "case", ("transfer-encoding", b"chunked")), Arrived::echoed());
 }
 
 // Each request answered in one poll begins its own count. The first of two that came in one

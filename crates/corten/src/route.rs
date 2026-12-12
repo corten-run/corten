@@ -4652,9 +4652,8 @@ where
     });
     let res = unstaged_headers(res);
     match &lane.json {
-        // Boxed: a failure is rare, and its future would make every answer's larger.
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
-            Box::pin(crate::api::json_failure(res, *dev, shape.as_ref())).await
+            crate::api::json_failure(res, *dev, shape.as_ref())
         }
         _ => res,
     }
@@ -4688,9 +4687,7 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
 /// reads first.
 fn unshared(headers: &mut http::HeaderMap, no_store: bool) {
     use http::header;
-    let no_store =
-        no_store || headers.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()));
-    headers.insert(header::CACHE_CONTROL, if no_store { crate::cache::PRIVATE_NO_STORE } else { crate::cache::PRIVATE });
+    crate::cache::restrict_private(headers, no_store);
     // A CDN reads its own before `Cache-Control`: any `*cache-control`, as a [`crate::Public`]
     // answer may not set, and the others Corten names ([`crate::cache::CDN_CACHING`]).
     let cdn: Vec<header::HeaderName> = headers

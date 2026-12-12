@@ -12,6 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
+use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -59,6 +60,10 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
     }
 
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
+        None
+    }
+
+    fn tunnel_commit(&self) -> Option<&TunnelCommit> {
         None
     }
 
@@ -199,6 +204,16 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
+impl Piece for Whole<false, TunnelCommit> {
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
+    }
+
+    fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        Some(&self.1)
+    }
+}
+
 impl Whole<false, crate::app::JsonFields> {
     pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
         out.json(&self.1, self.0.len() as u64)
@@ -262,9 +277,15 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
-    /// Wrap a feed producer without losing its subscription identity. A replacement body
-    /// made with `Body::new` or `Body::from_stream` does not inherit it.
-    #[doc(hidden)]
+    /// Wrap a feed body for observation or cleanup without losing idle disconnect handling.
+    ///
+    /// The wrapper must poll the supplied body for events and drop it when the wrapper is dropped.
+    /// On Corten's HTTP/1 connection, an open subscription without a declared length ends on
+    /// a client FIN once the response has started, the wrapper is pending, and its output has flushed.
+    /// Snapshots and finite resync replies keep ordinary HTTP/1 behavior.
+    ///
+    /// Only use this to wrap the feed, not to substitute an unrelated producer. To replace
+    /// the feed, use [`Body::new`] or [`Body::from_stream`] instead.
     #[cfg(feature = "feed")]
     pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
     where
@@ -314,9 +335,24 @@ impl Body {
         self.0.as_mut()?.as_mut().take_asset_match()
     }
 
+    /// A CONNECT acceptance carries no HTTP content, only the proof for its connection.
+    pub(crate) fn tunnel(commit: TunnelCommit) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(Bytes::new(), commit))))
+    }
+
+    pub(crate) fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        self.0.as_ref()?.tunnel_commit()
+    }
+
     /// A body with nothing in it.
     pub const fn empty() -> Self {
         Body(None)
+    }
+
+    /// No data or pending trailers. A zero byte count alone does not exclude trailers.
+    pub(crate) fn is_known_empty(&self) -> bool {
+        use http_body::Body as _;
+        self.size_hint().exact() == Some(0) && self.is_end_stream()
     }
 
     /// Borrow the remaining bytes of a whole or empty body without polling it.
@@ -329,7 +365,6 @@ impl Body {
     }
 
     /// The bytes in an existing whole-body box, without polling.
-    #[cfg(feature = "compress")]
     pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
         self.0.as_mut()?.as_mut().whole_mut(false)
     }

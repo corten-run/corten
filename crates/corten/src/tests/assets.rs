@@ -286,6 +286,232 @@ const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
 
 #[cfg(feature = "compress")]
 #[tokio::test]
+async fn a_matching_static_range_agrees_with_and_without_middleware() {
+    const BYTES: [u8; 2048] = {
+        let mut bytes = [0; 2048];
+        let mut i = 0;
+        while i < bytes.len() {
+            bytes[i] = (i % 251) as u8;
+            i += 1;
+        }
+        bytes
+    };
+    const RANGE: &str = "bytes=157-1180";
+    struct Pattern;
+    impl crate::assets::Embed for Pattern {
+        const DIR: &'static str = "";
+        const OWNER: &'static str = "tests::assets::Pattern";
+        const FILES: &'static [(&'static str, &'static [u8])] = &[("captions.vtt", &BYTES)];
+    }
+
+    struct Pass;
+    impl crate::Middleware for Pass {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let identity_range = !req.headers().contains_key(header::ACCEPT_ENCODING)
+                && req.headers().get(header::RANGE).is_some_and(|range| range == RANGE);
+            let response = next.run(req).await;
+            if identity_range {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+            }
+            response
+        }
+    }
+
+    let plain = App::new(policy_url::router()).assets(Pattern).router();
+    let staged = App::new(policy_url::router()).assets(Pattern).middleware(Pass).router();
+    let whole = plain.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
+    for (offer, range, status) in [
+        (None, RANGE, StatusCode::PARTIAL_CONTENT),
+        (Some("identity"), RANGE, StatusCode::PARTIAL_CONTENT),
+        (Some("zstd;q=0"), RANGE, StatusCode::PARTIAL_CONTENT),
+        (Some("zstd"), RANGE, StatusCode::PRECONDITION_FAILED),
+        (None, "bytes=4096-", StatusCode::RANGE_NOT_SATISFIABLE),
+    ] {
+        let request = || {
+            let mut req = Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, range);
+            if let Some(offer) = offer {
+                req = req.header(header::ACCEPT_ENCODING, offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let plain_reply = plain.clone().oneshot(request()).await.unwrap();
+        let staged_reply = staged.clone().oneshot(request()).await.unwrap();
+        assert_eq!((plain_reply.status(), staged_reply.status()), (status, status), "{offer:?}/{range}");
+        for name in [header::ETAG, header::CACHE_CONTROL, header::CONTENT_RANGE, header::CONTENT_ENCODING, header::VARY] {
+            assert!(
+                plain_reply.headers().get_all(&name).iter().eq(staged_reply.headers().get_all(&name).iter()),
+                "{offer:?}/{range}: {name}"
+            );
+        }
+        let bytes: &[u8] = if status == StatusCode::PARTIAL_CONTENT {
+            for headers in [plain_reply.headers(), staged_reply.headers()] {
+                assert_eq!(headers[header::CONTENT_RANGE], "bytes 157-1180/2048");
+                assert_eq!(headers[header::CONTENT_TYPE], "text/vtt; charset=utf-8");
+                assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+                assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            }
+            &BYTES[157..1181]
+        } else {
+            if status == StatusCode::RANGE_NOT_SATISFIABLE {
+                for headers in [plain_reply.headers(), staged_reply.headers()] {
+                    assert_eq!(headers[header::CONTENT_RANGE], "bytes */2048");
+                    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+                    assert!(!headers.contains_key(header::ETAG));
+                    assert!(!headers.contains_key(header::CONTENT_ENCODING));
+                }
+            }
+            &[]
+        };
+        let plain_reply = plain_reply.into_body().collect().await.unwrap().to_bytes();
+        let staged_reply = staged_reply.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&plain_reply[..], bytes);
+        assert_eq!(&staged_reply[..], bytes);
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_matching_static_range_has_its_headers_and_bytes_on_the_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    use tokio::time::{timeout, Duration};
+
+    const WAIT: Duration = Duration::from_secs(5);
+    struct Pass;
+    impl crate::Middleware for Pass {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            next.run(req).await
+        }
+    }
+
+    async fn ask(addr: std::net::SocketAddr, fields: &str) -> (String, Vec<u8>) {
+        timeout(WAIT, async {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let request = format!("GET {CAPTIONS_URL} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{fields}\r\n");
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).await.unwrap();
+            let end = answer.windows(4).position(|window| window == b"\r\n\r\n").unwrap();
+            (String::from_utf8(answer[..end].to_vec()).unwrap(), answer[end + 4..].to_vec())
+        })
+        .await
+        .expect("asset response ends")
+    }
+
+    fn field<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.split("\r\n")
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then(|| value.trim_ascii()))
+    }
+
+    for middleware in [false, true] {
+        let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+        let addr = listeners[0].local_addr().unwrap();
+        let app = App::new(policy_url::router()).assets(Captions);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let stop = async {
+                let _ = stopped.await;
+            };
+            if middleware {
+                crate::app::run(listeners, crate::app::plain, app.middleware(Pass), stop).await
+            } else {
+                crate::app::run(listeners, crate::app::plain, app, stop).await
+            }
+        });
+
+        let (whole, _) = ask(addr, "").await;
+        assert!(whole.starts_with("HTTP/1.1 200 "));
+        let tag = field(&whole, "etag").unwrap();
+        let (range, body) = ask(addr, &format!("if-match: {tag}\r\nrange: bytes=157-1180\r\n")).await;
+        assert!(range.starts_with("HTTP/1.1 206 "));
+        assert_eq!(field(&range, "content-range"), Some("bytes 157-1180/2048"));
+        assert_eq!(field(&range, "content-length"), Some("1024"));
+        assert_eq!(field(&range, "content-encoding"), None);
+        assert_eq!(field(&range, "content-type"), Some("text/vtt; charset=utf-8"));
+        assert_eq!(field(&range, "cache-control"), Some("no-cache"));
+        assert_eq!(field(&range, "x-content-type-options"), Some("nosniff"));
+        assert_eq!(field(&range, "vary"), Some("accept-encoding"));
+        assert_eq!(field(&range, "etag"), Some(tag));
+        assert_eq!(&body[..], &[b'x'; 1024]);
+
+        stop.send(()).unwrap();
+        timeout(WAIT, server).await.expect("shutdown ends").unwrap().unwrap();
+    }
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_matching_static_range_still_obeys_middleware_and_other_validators() {
+    struct RemoveRange;
+    impl crate::Middleware for RemoveRange {
+        async fn call(&self, mut req: crate::http::Request, next: impl crate::Next) -> Response {
+            req.headers_mut().remove(header::RANGE);
+            next.run(req).await
+        }
+    }
+
+    let plain = App::new(policy_url::router()).assets(Captions).router();
+    let staged = App::new(policy_url::router()).assets(Captions).middleware(RemoveRange).router();
+    let whole = plain.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
+    let range = || Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, "bytes=0-1023");
+
+    let partial = plain.clone().oneshot(range().body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.headers()[header::CONTENT_RANGE], "bytes 0-1023/2048");
+
+    for (app, request, status, length) in [
+        (staged, range(), StatusCode::OK, 2048),
+        (plain.clone(), range().header(header::IF_NONE_MATCH, tag), StatusCode::NOT_MODIFIED, 0),
+        (plain.clone(), range().header(header::IF_RANGE, "\"an-old-tag\""), StatusCode::OK, 2048),
+    ] {
+        let response = app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[header::ETAG], tag);
+        assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), vec![b'x'; length]);
+    }
+
+    let both = range().header(header::IF_NONE_MATCH, tag).header(header::ACCEPT_ENCODING, "zstd");
+    let refused = plain.oneshot(both.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(refused.headers()[header::ETAG], format!("W/{}", tag.to_str().unwrap()));
+    assert!(!refused.headers().contains_key(header::CONTENT_RANGE));
+    assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn a_late_static_range_does_not_slice_a_wrapped_body() {
+    struct Wrap;
+    impl crate::Middleware for Wrap {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
+            let (parts, mut body) = next.run(req).await.into_parts();
+            assert!(body.take_asset_match().is_none(), "the stages take the check before middleware sees the body");
+            // Change how the same bytes are held, not the representation or its tag.
+            let bytes = body.collect().await.unwrap().to_bytes();
+            Response::from_parts(parts, Body::new(http_body_util::Full::new(bytes)))
+        }
+    }
+
+    let app = App::new(policy_url::router()).assets(Captions).middleware(Wrap).router();
+    let whole = app.clone().oneshot(Request::get(CAPTIONS_URL).body(Body::empty()).unwrap()).await.unwrap();
+    let tag = &whole.headers()[header::ETAG];
+    let request =
+        Request::get(CAPTIONS_URL).header(header::IF_MATCH, tag).header(header::RANGE, "bytes=2-4").body(Body::empty()).unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ETAG], tag);
+    assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+    assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], &[b'x'; 2048]);
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
 async fn late_static_refusals_cannot_be_shared() {
     let app = App::new(policy_url::router())
         .assets(Captions)

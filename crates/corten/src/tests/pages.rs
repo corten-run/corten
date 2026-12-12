@@ -1,5 +1,130 @@
 use super::*;
 
+#[tokio::test]
+async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_header() {
+    let route = get(|req: Request| async move {
+        let signal = req.extensions().get::<crate::Signal>().unwrap();
+        let mut page = crate::page::RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+        assert_eq!(page.mode.0, crate::Mode::Document, "a page request, not a data client's");
+        assert_eq!(req.headers()["accept-language"], "fr");
+        let parts = crate::page::Asked::new(&req, signal.shared().unwrap(), &mut page, signal).parts();
+        assert!(!parts.headers.contains_key("accept-language"));
+        "ok"
+    });
+    let router = App::new(Routes::from(Table::new().route("/", route))).router();
+    let res = router.oneshot(Request::get("/").header("accept-language", "fr").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+/// Every reader of the language at the error page still gets the request's: an error page of the
+/// app's that reads messages without `App::messages`, Corten's own with it, and a layout read
+/// started for Corten's own.
+#[tokio::test]
+async fn each_reader_of_the_language_at_the_error_page_gets_the_requests() {
+    use crate::i18n::Messages as _;
+    use std::sync::{Arc, Mutex};
+    crate::i18n::messages! { struct ErrorMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    async fn in_lang(_: Failure, req: Req) -> HtmlResult {
+        let lang = req.t::<ErrorMsg>().locale();
+        req.test_page("Not found", html! { <p>"in "{lang}</p> })
+    }
+    /// What `Accept-Language` the read was started with.
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<Option<String>>>>);
+    impl crate::LayoutRead for Seen {
+        type Value = ();
+        fn start(&self, parts: &http::request::Parts) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+            let asked = parts.headers.get(http::header::ACCEPT_LANGUAGE).map(|v| v.to_str().unwrap().to_string());
+            self.0.lock().unwrap().push(asked);
+            Some(async {})
+        }
+        fn view(_: &()) -> impl Render + '_ {
+            ""
+        }
+    }
+    let nope = |router: crate::Router| async move {
+        let req = Request::get("/nope").header("accept", "text/html").header("accept-language", "fr-CA, en;q=0.5");
+        let res = router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let (parts, body) = res.into_parts();
+        (parts.headers, String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap())
+    };
+    let (plain, body) = nope(App::new(Routes::new()).router()).await;
+    assert!(body.contains(r#"<html lang="en">"#));
+    assert_eq!(plain[http::header::CACHE_CONTROL], "private, no-cache");
+    assert!(!plain.contains_key(http::header::CONTENT_LANGUAGE));
+    assert_eq!(plain[http::header::VARY], "corten, accept");
+    let (_, body) = nope(App::new(Routes::from(Table::new())).error_page(in_lang, ()).router()).await;
+    assert!(body.contains("<p>in fr</p>"), "the app's error page, without App::messages: {body}");
+    let (headers, body) = nope(App::new(Routes::from(Table::new())).messages::<ErrorMsg>().router()).await;
+    assert!(body.contains(r#"<html lang="fr">"#), "Corten's, with locales: {body}");
+    assert_eq!(headers[http::header::CONTENT_LANGUAGE], "fr");
+    assert_eq!(headers[http::header::VARY], "corten, accept, accept-language");
+    let seen = Seen::default();
+    let (_, body) = nope(App::new(Routes::from(Table::new())).layout_read(seen.clone()).router()).await;
+    assert!(body.contains(r#"<html lang="en">"#), "{body}");
+    assert_eq!(*seen.0.lock().unwrap(), [Some("fr-CA, en;q=0.5".to_string())], "a layout read at Corten's");
+}
+
+/// Corten's own error page reads nothing of the language a request asked for in an app without
+/// messages or layout reads, which is why its request keeps no `Accept-Language` there
+/// (`Shared::error_page_language`): drawn with each of these lines and with none, its answer is
+/// the same, headers and body. Given the app's locales it reads the line, and the same comparison
+/// tells the answers apart, so a reader added to that page would fail this test.
+#[tokio::test]
+async fn corten_s_error_page_reads_no_language_without_messages_or_layout_reads() {
+    use crate::i18n::Messages as _;
+    use crate::page::{default_error_page, error_page_fn, Shared};
+    use std::sync::Arc;
+    crate::i18n::messages! { struct ErrorMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    let draw = |shared: &Arc<Shared>, asked: Option<&'static str>| {
+        let shared = shared.clone();
+        async move {
+            let (mut parts, ()) = Request::new(()).into_parts();
+            parts.uri = "/nope".parse().unwrap();
+            if let Some(asked) = asked {
+                parts.headers.insert(http::header::ACCEPT_LANGUAGE, http::HeaderValue::from_static(asked));
+            }
+            parts.extensions.insert(crate::Signal::for_app(shared.clone(), 0));
+            let res = (shared.error_page)(Failure::NotFound, parts).await;
+            let headers = res.headers().clone();
+            (headers, res.into_body().collect().await.unwrap().to_bytes())
+        }
+    };
+    let lines = ["fr", "fr-CA, en;q=0.5", "de", "*", "en"];
+    let shared = Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    assert!(shared.locales.is_none() && shared.layout_reads.is_empty());
+    let none = draw(&shared, None).await;
+    assert!(String::from_utf8_lossy(&none.1).contains("<h1>"), "the default error page");
+    for asked in lines {
+        assert_eq!(draw(&shared, Some(asked)).await, none, "{asked}");
+    }
+    let mut with_locales = Shared::new(error_page_fn(default_error_page, ()), None, String::new());
+    with_locales.locales = Some(ErrorMsg::LOCALES);
+    let with_locales = Arc::new(with_locales);
+    assert_ne!(draw(&with_locales, Some("fr")).await, draw(&with_locales, None).await, "a reader is seen");
+}
+
+#[test]
+fn error_page_uses_the_original_target_and_nonce_after_dispatch() {
+    use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
+    use crate::security::NonceSlot;
+    let shared = std::sync::Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
+    let nonce = NonceSlot::default();
+    let mut req = Request::head("/original?part=two").body(Body::empty()).unwrap();
+    let mut page = RequestPage::read(&req, Some(nonce.clone()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
+    *req.uri_mut() = "/changed".parse().unwrap();
+    *req.method_mut() = http::Method::GET;
+    req.extensions_mut().insert(NonceSlot::default());
+    drop(req);
+    let parts = asked.parts();
+    assert_eq!(parts.uri, "/original?part=two");
+    assert_eq!(parts.method, http::Method::HEAD);
+    assert!(std::ptr::eq(parts.extensions.get::<NonceSlot>().unwrap().get(), nonce.get()));
+}
+
 #[test]
 fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter() {
     use crate::layout::StartHere;
@@ -10,8 +135,8 @@ fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter()
     req.extensions_mut().insert(StartHere::new(app(), None));
     let receiving = app();
     let signal = crate::Signal::for_app(receiving.clone(), crate::extract::BODY_LIMIT);
-    let mut page = RequestPage::read(&req, true);
-    let parts = Asked::new(&req, &receiving, &mut page, None, &signal).parts();
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let parts = Asked::new(&req, &receiving, &mut page, &signal).parts();
     assert!(parts.extensions.get::<StartHere>().is_none());
 }
 
@@ -20,8 +145,8 @@ async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Fa
     let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));
     let signal = crate::Signal::for_app(shared.clone(), crate::extract::BODY_LIMIT);
     let req = Request::new(Body::empty());
-    let mut page = RequestPage::read(&req, true);
-    let asked = Asked::new(&req, &shared, &mut page, None, &signal);
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let asked = Asked::new(&req, &shared, &mut page, &signal);
     crate::page::error_page(&shared, asked, failure).await
 }
 
@@ -437,6 +562,56 @@ async fn errors_render_in_the_shell_for_each_mode_without_leaking_the_message() 
     let (status, _, body) = call_with(app(failing(), None), "GET", "/missing", None, None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("<title>Not found</title>"));
+}
+
+#[tokio::test]
+async fn page_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plain-x", false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .header("content-type", content_type)
+                    .body(Body::from("bad input"))
+                    .unwrap()
+            }),
+        );
+        let router = app(routes, None);
+        let (status, headers, body) = call_with(router, "GET", "/", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            assert!(body.contains("<title>Something went wrong</title>"), "{body}");
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+#[tokio::test]
+async fn error_page_keeps_the_resource_length_in_a_416_response() {
+    for status in [StatusCode::RANGE_NOT_SATISFIABLE, StatusCode::BAD_REQUEST] {
+        let routes = Table::new().route(
+            "/",
+            get(move || async move {
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "Text/Plain")
+                    .header("content-range", "bytes */1234")
+                    .body(Body::from("invalid range"))
+                    .unwrap()
+            }),
+        );
+        let (actual, headers, _) = call_with(app(routes, None), "GET", "/", None, Some("text/html")).await;
+        assert_eq!(actual, status);
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(
+            headers.get("content-range").map(|v| v.to_str().unwrap()),
+            (status == StatusCode::RANGE_NOT_SATISFIABLE).then_some("bytes */1234")
+        );
+    }
 }
 
 #[tokio::test]

@@ -1075,7 +1075,7 @@ impl<M: Middleware> App<M> {
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;
-    /// [`crate::upgrade::on`] takes the future for the admitted socket.
+    /// [`crate::upgrade::tunnel`] accepts the tunnel and registers its work.
     pub fn connect<H, F, R>(mut self, handler: H) -> Self
     where
         H: Fn(Request) -> F + Send + Sync + 'static,
@@ -2022,8 +2022,10 @@ impl<M: Middleware> App<M> {
         if self.error_page.is_none() && assets.as_ref().is_some_and(|assets| assets.styled()) {
             no_error_page();
         }
+        let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
         let error_page = self.error_page.unwrap_or_else(|| error_page_fn(default_error_page, ()));
         let mut shared = Shared::new(error_page, assets, head);
+        shared.error_page_language = error_page_language;
         shared.finishing = self.finishing.clone();
         shared.offline = offline;
         shared.locales = self.locales;
@@ -3740,7 +3742,7 @@ impl JsonRead {
                 let (layer, scope) = (layer.clone(), scope.clone());
                 Box::pin(async move {
                     let shape = scope.mount.as_ref().and_then(|mount| mount.errors.as_ref());
-                    let mut res = crate::api::json_failure(res, false, shape).await;
+                    let mut res = crate::api::json_failure(res, false, shape);
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
                     #[cfg(feature = "compress")]
@@ -3776,10 +3778,16 @@ impl JsonRead {
         // A URL-only reader needs none of the admitted fields. Give their storage back to the
         // connection in the reply instead of allocating and later clearing another map.
         let output = JsonOutput::prepare(&mut req, self.fields.clone());
+        let target = page::RequestTarget::of(&req);
         let mut held = Some(req);
-        let res =
-            page::run(Inbound(&mut held), |req| page::within(move || handler(req.take(), output), deadline), deadline, None)
-                .await;
+        let res = page::run(
+            Inbound(&mut held),
+            |req| page::within(move || handler(req.take(), output), deadline),
+            deadline,
+            None,
+            &target,
+        )
+        .await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
         }
@@ -4051,22 +4059,21 @@ impl<S: Steps> Layer<S> {
                 return Secured::early(res);
             }
         }
-        let mut page = RequestPage::read(req, mount.is_none());
+        // A page's nonce is made only if its HTML asks for one; an API route never has one.
+        let mut page = RequestPage::read(req, mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads)));
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
-        // A page's nonce is made only if its HTML asks for one; an API route never has one.
-        let nonce = mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads));
         if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
-                    let refused = crate::api::json_failure(refused, false, mount.errors.as_ref()).await;
+                    let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
                     let vary = refused.headers().contains_key(header::VARY);
                     (refused, vary)
                 }
                 None if page.refusal_wants_html(headers) => {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
-                    let asked = Asked::new(req, &self.shared, &mut page, nonce.as_ref(), &watch.0);
+                    let asked = Asked::new(req, &self.shared, &mut page, &watch.0);
                     let mut page = page::error_page(&self.shared, asked, Failure::CrossSite).await;
                     // This refusal leaves before the ordinary stages read the caller mark.
                     if watch.0.is_personal() {
@@ -4085,7 +4092,7 @@ impl<S: Steps> Layer<S> {
                 }
                 None => (refused, false),
             };
-            self.policy.headers(&mut refused, nonce.as_ref(), csp, vary);
+            self.policy.headers(&mut refused, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut refused, csp, mode.swaps());
             }
@@ -4111,7 +4118,7 @@ impl<S: Steps> Layer<S> {
         if own && !accepts_coding && S::has_middleware(&self.steps.scope(scope)) {
             crate::assets::mark_identity_offer(req);
         }
-        if let Some(nonce) = &nonce {
+        if let Some(nonce) = &page.nonce {
             req.extensions_mut().insert(nonce.clone());
         }
         req.extensions_mut().insert(watch.0.clone());
@@ -4130,7 +4137,6 @@ impl<S: Steps> Layer<S> {
             // It is an unknown URL of the API's, for middleware that reads the route too.
             req.extensions_mut().remove::<crate::router::MatchedPath>();
         }
-        let path = self.shared.dev.then(|| req.uri().path().to_string());
         // A write may change what a kept page shows: it is counted when it is answered, and
         // when it is dropped before that, for its path once the app counts writes by path. Only for a method that is not safe, in
         // an app that keeps answers.
@@ -4140,13 +4146,18 @@ impl<S: Steps> Layer<S> {
         // prefetch the runtime gave up on (it aborts one it drops) is named too.
         #[cfg(debug_assertions)]
         let mut prefetched = (mount.is_none() && page::is_prefetch(req.headers())).then(|| page::Prefetched::new(req.uri()));
-        // The route and the stages' signal, which the route's answer marks as it comes back past
-        // the middleware when it drew a form's new submit key, from whatever thread polled it.
         let asset = std::sync::OnceLock::new();
-        let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset) };
         // The middleware of the area or API the request is in, where one has some. Taken after
         // the signal, so it is dropped before it: `Next` holds both for one lifetime.
         let steps = self.steps.scope(scope);
+        // A mounted API did not read Accept; middleware may replace it; a tunnel endpoint can
+        // override it. Only pass the stages' decision where it is the handler's as well.
+        let accepted_data = (self.shared.kept.is_some()
+            && mount.is_none()
+            && !S::has_middleware(&steps)
+            && (page.accepts_html || mode == Mode::Data || req.extensions().get::<crate::upgrade::TunnelRoute>().is_none()))
+        .then_some(mode == Mode::Data);
+        let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset), accepted_data };
         let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
         let res = page::render_errors(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
@@ -4180,15 +4191,15 @@ impl<S: Steps> Layer<S> {
         }
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
-        let ready = self.policy.ready(&mut res, &scope.lines, nonce.as_ref(), csp, caller);
+        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller);
         if !ready {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
-            self.policy.headers(&mut res, nonce.as_ref(), csp, vary);
+            self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {
                 self.policy.document(&mut res, csp, mode.swaps());
             }
         }
-        let nonced = nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
+        let nonced = page.nonce.as_ref().is_some_and(|slot| slot.taken().is_some());
         let seen = Seen {
             credentials: personal,
             caller,
@@ -4204,13 +4215,13 @@ impl<S: Steps> Layer<S> {
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
-            cache::settle_drawn(&mut res, seen, path.as_deref().unwrap_or(""), drew_key);
+            cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key);
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
         // when its headers as sent let a shared cache keep it.
         #[cfg(debug_assertions)]
-        if let Some(path) = &path {
-            crate::LiveShared::note(&res, path);
+        if self.shared.dev {
+            crate::LiveShared::note(&res, page.target.uri.path());
         }
         // An answer given its scope's lines in one pass brought no line but its type, so what
         // its lines say of buffered coding is its scope's. The tag stage may replace the answer.

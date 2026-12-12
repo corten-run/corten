@@ -629,7 +629,7 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
 finishes its first ready turn and waits again. It holds the body byte through the same two
@@ -657,9 +657,17 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
-startup before the first accept, or shutdown after the final cut. Earlier receipts
-require their original kit.
+Only this counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
+`madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
+futex after TCP socket setup. The clock thread woke that same futex before the next accept.
+That wait is extra counted work, not an alternative spelling of the would-block accept.
+The witness still refuses it and now also refuses off-thread `madvise` or `futex` in the
+trace window, even without a serving-thread wait. The clock and its required warm and counted
+watch frees stay enabled. Earlier receipts require their original kit; do not compare
+their figures to v5 as a change in server cost.
+This is guest syscall evidence, not a trace of arbitrary userspace work, a full check of
+other threads, or a check of startup before the first accept or shutdown after the final cut.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
@@ -786,6 +794,33 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 `dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
+
+**Requested bytes (report only).** A separate job after the verdict counts the sizes passed
+to jemalloc for the depth-one kept `get` and `post` cases. A calloc contributes count times size; a realloc,
+including one that stays in place, contributes the full new size. Frees subtract nothing.
+This is neither rounded allocation size, retained memory nor RSS. The denominator is 1,000
+requests after 240 warm-up requests on the same connection; only the serving thread is counted.
+
+Only this diagnostic installs the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
+The client reads cumulative call and byte counters on either side of each of its two
+Callgrind dumps. A figure requires stable counters across each dump, agreement with the
+same window's allocation call total, and whole calls and bytes per request. A different hook ABI,
+missing or inconsistent counters, or a failed wire check gives no byte figure, not zero.
+Differences require matching masked answers from the counted windows. Identical probe bytes
+with matching capabilities give one observation, not a comparison.
+
+Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU` on Linux with the kit's probe dependencies.
+The job summary has its own table. Each distinct build adds just two windows, with one attempt
+per case. The Node runner starts each window in its own process group and sends that group
+SIGKILL at 15 seconds or on interruption, then waits for the window process to exit. The
+deadline does not use `timeout`. That is at most 60 seconds of window deadlines for a pair,
+in a separate four-minute job including setup. No gated collector installs the hook, reads
+this table, waits for it, or spends any of its retry or time budget on it.
+
+The existing wire-sequence checks read Valgrind guest syscall records for selected cases,
+not all native kernel entries in each counted window. Do not turn an absent trace into
+zero calls. A by-name syscall count, the multi-worker lock comparison, and any new
+decision rule remain separate work.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so
@@ -944,6 +979,10 @@ with its own release profile, so a profile or a `[patch]` changed in the root's 
 selects the job and is not what either probe is built with: such a change is measured, by the
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
+
+A draft pull request is not counted: the job skips its preparation and readings, and the
+`request-cost` verdict fails with a note that the count runs once the pull request is marked
+ready for review, which starts a run of its own.
 
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
 `request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
@@ -1119,8 +1158,11 @@ whether an older miss still keeps a pull request measured is read in review, by
 by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
-read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
-edit starts no run, since it would count the same commits again and so draw them again. So a
+read by the next run a push, a reopening or marking the pull request ready starts, not by a
+rerun, and an edit starts no run, since it would count the same commits again and so draw them
+again. Converting a pull request to draft and marking it ready again counts the same commits
+again too, and is held to the rule below against taking a count again for its result, as a
+reopening is. So a
 red check on a pull request that has since declared `measured` stands, with its reason in its
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required

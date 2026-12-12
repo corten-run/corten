@@ -327,9 +327,9 @@ async fn a_route_that_says_no_store_keeps_its_answers_and_failures_out_of_caches
 /// line that is not text, `no-store=1`, with `must-understand`) is not trusted: an answer that sets
 /// a cookie or read a caller (here, the error page) goes out `private, no-cache`, or
 /// `private, no-store` when any reader could find a `no-store` in its header. A plain `no-store` or `private` is trusted as written only on one line of
-/// plain text with no quoted value: otherwise a `no-store` goes out on one line (`no-store` alone
-/// beside a quoted value or a byte that is not text), so a cache that reads only one line, or a
-/// value another way, is told the same. `must-understand, no-store` on an answer nothing makes
+/// plain text with no quoted value: otherwise a `no-store` goes out on one line (`no-store` alone,
+/// but for a bare `no-transform`, beside a quoted value or a byte that is not text), so a cache
+/// that reads only one line, or a value another way, is told the same. `must-understand, no-store` on an answer nothing makes
 /// personal is left as written, and a `private` beside them is not trusted. Every line is read
 /// for a `no-store`, not only the first.
 #[tokio::test]
@@ -569,12 +569,16 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
         (&[b"no-transform, no-store"], "no-transform, no-store"),
         (&[b"no-transform", b"no-store"], "no-transform, no-store"),
         (&[b"no-store", b"no-transform"], "no-store, no-transform"),
-        (&[b"no-transform, no-store, x=\"a, b\""], "no-store"),
-        (&[b"no-transform, no-store, x=\xE9"], "no-store"),
-        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store"),
-        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store"),
-        (&[b"x=\xE9", b"no-transform, no-store"], "no-store"),
-        (&[b"no-transform, no-store", b"x=\xE9"], "no-store"),
+        // Beside a quoted value or a byte that is not text, `no-store` goes out alone but for a
+        // bare `no-transform`, which still keeps Corten from compressing the answer.
+        (&[b"no-transform, no-store, x=\"a, b\""], "no-store, no-transform"),
+        (&[b"no-transform, no-store, x=\xE9"], "no-store, no-transform"),
+        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store, no-transform"),
+        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store, no-transform"),
+        (&[b"x=\xE9", b"no-transform, no-store"], "no-store, no-transform"),
+        (&[b"no-transform, no-store", b"x=\xE9"], "no-store, no-transform"),
+        (&[b"no-store, x=\"a, b\""], "no-store"),
+        (&[b"x=\xE9", b"no-store"], "no-store"),
     ];
     for &(lines, want) in cases {
         let mut res = "ok".into_response();
@@ -592,7 +596,11 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
 fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
     use crate::cache::{settle, Seen};
 
-    for lines in [&["no-transform, no-store"][..], &["no-transform", "no-store"][..]] {
+    for (lines, want) in [
+        (&["no-transform, no-store"][..], "private, no-store, no-transform"),
+        (&["no-transform", "no-store"][..], "private, no-store, no-transform"),
+        (&["max-age=5", "no-store"][..], "private, no-store"),
+    ] {
         let mut res = "ok".into_response();
         res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("s=1"));
         for line in lines {
@@ -601,7 +609,7 @@ fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
         let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
         settle(&mut res, seen, "/");
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
-        assert_eq!(sent, ["private, no-store".as_bytes()], "{lines:?}");
+        assert_eq!(sent, [want.as_bytes()], "{lines:?}");
     }
 }
 
@@ -612,6 +620,204 @@ async fn a_limited_private_is_not_private() {
     let res = app(cached_routes(), None).oneshot(Request::get("/limited").body(Body::empty()).unwrap()).await.unwrap();
     let lines: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(|v| v.to_str().unwrap().to_string()).collect();
     assert_eq!(lines, ["private, no-cache"]);
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
+async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetime() {
+    let later = "public, max-age=999, s-maxage=1, No-Transform";
+    let private = r#"private, max-age=60, note="x, s-maxage=1", no-transform"#;
+    for (first, second, expected, coded) in [
+        (br#"public, max-age=60, note="x, s-maxage=1", no-transform"#.as_slice(), later, private, false),
+        (br#"public, max-age=60, note="x, s-maxage=1""#, later, private, false),
+        (b"no-store", later, "private, no-store, no-transform", false),
+        (br#"public, note="a"#, "public, s-maxage=600", "private", true),
+        (br#"public, NO-TRANSFORM, note="a"#, "public, s-maxage=600", "private, no-transform", false),
+        (b"public, max-age=60, no-transform=off", later, "private, max-age=60, no-transform=off, no-transform", false),
+        (br#"public, note="a"#, r#"b", max-age=999, NO-TRANSFORM"#, r#"private, note="a, b", no-transform"#, false),
+        (br#"public, note="a"#, r#"NO-TRANSFORM, b", max-age=999"#, r#"private, note="a, NO-TRANSFORM, b""#, true),
+        (b"no-store", r#"public, note="no-transform""#, "private, no-store", true),
+        (b"public, max-age=60, note=\"\xe9\", no-transform", "max-age=999", "private, no-transform", false),
+    ] {
+        let routes = Table::new().route(
+            "/",
+            get(move |req: Req| async move {
+                Ok::<_, Error>((
+                    Cache::public(std::time::Duration::from_secs(60)),
+                    appended([
+                        (header::CACHE_CONTROL, HeaderValue::from_bytes(first).unwrap()),
+                        (header::CACHE_CONTROL, HeaderValue::from_static(second)),
+                    ]),
+                    req.test_page("Partial", html! { <p>{ "unchanged ".repeat(512) }</p> })?,
+                ))
+            }),
+        );
+        let req = Request::builder()
+            .uri("/")
+            .header("corten", "nav")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = app(routes, None).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], expected);
+        assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), coded);
+        if !coded {
+            let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_partial_page_preserves_redaction_on_joined_cache_control() {
+    for (first_marked, next_marked) in [(false, false), (false, true), (true, false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move |req: Req| async move {
+                let mut first = HeaderValue::from_static(r#"public, note="first"#);
+                let mut next = HeaderValue::from_static(r#"continuation", s-maxage=60"#);
+                first.set_sensitive(first_marked);
+                next.set_sensitive(next_marked);
+                Ok::<_, Error>((
+                    Cache::public(std::time::Duration::from_secs(60)),
+                    appended([(header::CACHE_CONTROL, first), (header::CACHE_CONTROL, next)]),
+                    req.test_page("Partial", html! { <p>"partial"</p> })?,
+                ))
+            }),
+        );
+        let req = Request::get("/").header("corten", "nav").body(Body::empty()).unwrap();
+        let res = app(routes, None).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let policy = &res.headers()[header::CACHE_CONTROL];
+        assert_eq!(policy, r#"private, note="first, continuation""#);
+        assert_eq!(policy.is_sensitive(), first_marked || next_marked);
+        assert_eq!(format!("{policy:?}").contains("continuation"), !(first_marked || next_marked));
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
+async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
+    for (failed, replacement, coded) in [
+        (Some("no-store"), "NO-TRANSFORM", false),
+        (Some("no-store, no-transform"), "no-cache", true),
+        (None, "NO-TRANSFORM", false),
+        (None, "no-cache", true),
+    ] {
+        let routes = match failed {
+            Some(policy) => Table::new()
+                .route("/", get(move || async move { (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, policy)], "failed") })),
+            None => Table::new()
+                .route("/", get(|| async { NoStore(Err::<StatusCode, Error>(Error::status(StatusCode::BAD_REQUEST))) })),
+        };
+        let router = App::new(Routes::from(routes))
+            .error_page(
+                move |_: Failure, req: Req| async move {
+                    req.test_page("Error", html! { <p>{ "replacement ".repeat(512) }</p> }).map(|mut page| {
+                        page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(replacement));
+                        page
+                    })
+                },
+                (),
+            )
+            .router();
+        let req = Request::get("/")
+            .header(header::ACCEPT, "text/html")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let policy = res.headers()[header::CACHE_CONTROL].to_str().unwrap();
+        assert!(policy.split(',').any(|s| s.trim() == "no-store"), "{policy}");
+        if failed.is_none() {
+            assert!(policy.split(',').any(|s| s.trim() == "private"), "{policy}");
+        }
+        assert_eq!(policy.split(',').any(|s| s.trim().eq_ignore_ascii_case("no-transform")), !coded, "{policy}");
+        assert_eq!(res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), coded.then_some("gzip"));
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
+async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() {
+    let routes = Table::new().route(
+        "/",
+        get(|req: Req| async move {
+            Ok::<_, Error>((
+                Cache::public(std::time::Duration::from_secs(60)),
+                appended([
+                    (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600")),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("NO-TRANSFORM")),
+                    (header::SET_COOKIE, HeaderValue::from_static("cart=123")),
+                ]),
+                req.test_page("Personal", html! { <p>{ "unchanged ".repeat(512) }</p> })?,
+            ))
+        }),
+    );
+    let req = Request::get("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+    let res = app(routes, None).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all(header::CACHE_CONTROL).iter().count(), 1);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache, no-transform");
+    assert_eq!(res.headers()[header::SET_COOKIE], "cart=123");
+    assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+    let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+}
+
+#[cfg(feature = "compress")]
+mod no_store_coding {
+    use super::*;
+
+    fn answer(req: Req, opt_out: bool) -> HtmlResult {
+        let mut page = req.test_page("Cart", html! { <p>{ "cart ".repeat(1024) }</p> })?;
+        page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600"));
+        let directive = if opt_out { "NO-TRANSFORM" } else { r#"note="no-transform""# };
+        page.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(directive));
+        Ok(page)
+    }
+
+    async fn wrapped(crate::Params(at): crate::Params<url::Wrapped<'_>>, req: Req) -> NoStore<HtmlResult> {
+        NoStore(answer(req, at.coding == "identity"))
+    }
+
+    async fn attributed(crate::Params(at): crate::Params<url::Attribute<'_>>, req: Req) -> HtmlResult {
+        answer(req, at.coding == "identity")
+    }
+
+    #[crate::routes]
+    mod url {
+        #[route("/wrapped/{coding}", get = wrapped)]
+        pub struct Wrapped<'a> {
+            pub coding: &'a str,
+        }
+        #[route("/attribute/{coding}", get = attributed, no_store)]
+        pub struct Attribute<'a> {
+            pub coding: &'a str,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_store_on_a_handler_or_route_keeps_the_bodys_own_compression_opt_out() {
+        let router = App::new(url::router()).router();
+        for path in ["/wrapped", "/attribute"] {
+            for opt_out in [false, true] {
+                let coding = if opt_out { "identity" } else { "gzip" };
+                let req = Request::get(format!("{path}/{coding}")).header(header::ACCEPT_ENCODING, "gzip");
+                let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                let policy = if opt_out { "private, no-store, no-transform" } else { "private, no-store" };
+                assert_eq!(res.headers()[header::CACHE_CONTROL], policy, "{path}");
+                assert_eq!(
+                    res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()),
+                    (!opt_out).then_some("gzip"),
+                    "{path}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -2653,6 +2859,87 @@ async fn a_no_store_answer_goes_out_private_no_store_whatever_a_middleware_made_
         }
     }
     assert!(wrong.is_empty(), "NoStore, but not private, no-store: {wrong:#?}");
+}
+
+/// The ordinary typed policy skips the reader without changing the marks an inline relay needs.
+/// Other field shapes must still honor a bare compression opt-out, even on a later line.
+#[tokio::test]
+async fn typed_no_store_replaces_directives_without_changing_the_rest_of_the_answer() {
+    use crate::cache::{Personal, Seen, Typed, Unrepeatable};
+
+    for (credentials, caller, nonce, cookie, marked, keyed, signal, personal) in [
+        (false, false, false, None, false, false, false, false),
+        (true, false, false, None, false, false, false, true),
+        (false, true, false, None, false, false, false, true),
+        (false, false, true, None, false, false, false, true),
+        (false, false, false, Some("viewer=ann"), false, false, false, true),
+        (false, false, false, Some("corten-notice=; Max-Age=0"), false, false, false, false),
+        (false, false, false, None, true, false, false, true),
+        (false, false, false, None, false, true, false, false),
+        (false, true, false, None, false, false, true, true),
+    ] {
+        let policies: &[(&[&str], &str)] = &[
+            (&[], "private, no-store"),
+            (&["private, no-store"], "private, no-store"),
+            (&["private, no-store, no-transform"], "private, no-store, no-transform"),
+            (&["public, max-age=60", "must-understand, private=\"set-cookie\""], "private, no-store"),
+            (&["private, no-store", "public, NO-TRANSFORM"], "private, no-store, no-transform"),
+            (&["private, no-store", "ext=\"start", "no-transform, end\""], "private, no-store"),
+            (&["private, no-store", "ext=\"start", "end\", no-transform"], "private, no-store, no-transform"),
+        ];
+        for &(policy, settled) in policies {
+            let mut res = Response::new(Body::from("statement"));
+            *res.status_mut() = StatusCode::ACCEPTED;
+            Cache::no_store().apply(&mut res);
+            if marked {
+                res.extensions_mut().insert(Personal);
+            }
+            if keyed {
+                res.extensions_mut().insert(Unrepeatable);
+            }
+            let headers = res.headers_mut();
+            headers.remove(header::CACHE_CONTROL);
+            for name in CDN_OVERRIDES {
+                headers.append(name, HeaderValue::from_static("max-age=60"));
+                headers.append(name, HeaderValue::from_static("max-age=120"));
+            }
+            headers.insert(header::ETAG, HeaderValue::from_static("\"from-middleware\""));
+            headers.insert(header::LAST_MODIFIED, HeaderValue::from_static("Mon, 30 Nov 2026 16:00:00 GMT"));
+            headers.append(header::VARY, HeaderValue::from_static("corten"));
+            headers.append(header::VARY, HeaderValue::from_static("accept"));
+            if let Some(cookie) = cookie {
+                headers.insert(header::SET_COOKIE, HeaderValue::from_static(cookie));
+            }
+            for &line in policy {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+            }
+
+            // Pin the order as well as the values: HeaderMap removal can move the last field.
+            // The original settlement reserves the policy's place before removing CDN overrides,
+            // except that submit-key cleanup already runs before policy settlement.
+            let mut expected = headers.clone();
+            if !keyed && !signal {
+                expected.insert(header::CACHE_CONTROL, HeaderValue::from_static(settled));
+            }
+            for name in CDN_OVERRIDES {
+                expected.remove(name);
+            }
+            if keyed || signal {
+                expected.remove(header::ETAG);
+                expected.remove(header::LAST_MODIFIED);
+                expected.insert(header::CACHE_CONTROL, HeaderValue::from_static(settled));
+            }
+
+            let seen = Seen { credentials, caller, nonce, partial: true, dev: false };
+            crate::cache::settle_drawn(&mut res, seen, "/statement", signal);
+            assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+            assert_eq!(res.extensions().get::<Personal>().is_some(), personal);
+            assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), keyed);
+            assert!(Typed::is_no_store(&res));
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "statement");
+        }
+    }
 }
 
 /// A `Public` page asked for as anything but its full document is the browser's alone, and goes out
@@ -7430,6 +7717,53 @@ async fn a_kept_page_keeps_the_hash_its_policy_allows_its_style_block_by() {
 
 // ---- The whole bodies the app keeps: JSON, text and files ----
 
+#[tokio::test]
+async fn a_kept_body_reads_accept_as_the_handler_receives_it() {
+    struct Rewrite;
+    impl crate::Middleware for Rewrite {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> Response {
+            if let Some(accept) = req.headers_mut().remove("x-test-accept") {
+                req.headers_mut().insert(header::ACCEPT, accept);
+            }
+            next.run(req).await
+        }
+    }
+    for rewrite in [false, true] {
+        let runs = Runs::default();
+        let ran = runs.clone();
+        let body = move |req: Req| {
+            ran.ran();
+            async move {
+                let text = if req.mode == crate::Mode::Data { "data" } else { "page" };
+                Public::new(Duration::from_secs(60), text.repeat(256))
+            }
+        };
+        let app = App::new(Routes::from(Table::new().route("/", crate::route::get(body).0)));
+        let router = if rewrite { app.middleware(Rewrite).router() } else { app.router() };
+        for (accept, expected) in [("text/html", "page"), ("application/json", "data")] {
+            let headers =
+                if rewrite { vec![("accept", "text/html"), ("x-test-accept", accept)] } else { vec![("accept", accept)] };
+            let (status, first, body) = fetch(&router, "GET", "/", &headers).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.as_ref(), expected.repeat(256).as_bytes());
+            assert!(!first.contains_key(header::AGE));
+            let (hit_status, mut hit, kept) = fetch(&router, "GET", "/", &headers).await;
+            assert_eq!(hit.remove(header::AGE).unwrap(), "0");
+            assert_eq!((hit_status, hit, kept), (status, first, body));
+        }
+        assert_eq!(runs.count(), 2);
+        if !rewrite {
+            // An endpoint mark carried on a forwarded request suppresses the stages' mode,
+            // not the store's Accept key. This is still the already kept data representation.
+            let mut req = Request::get("/").header(header::ACCEPT, "application/json").body(Body::empty()).unwrap();
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
+            let hit = router.oneshot(req).await.unwrap();
+            assert!(hit.headers().contains_key(header::AGE));
+            assert_eq!(hit.into_body().collect().await.unwrap().to_bytes(), "data".repeat(256));
+        }
+    }
+}
+
 /// Which answers may be kept as a whole body is known when the app compiles: JSON, text and a
 /// file, in a `Result` or not. A page is kept as a page, and a relay or a status is its
 /// handler's for every request.
@@ -8261,7 +8595,9 @@ async fn settle_unstaged_private() -> String {
 /// `asset`, a stylesheet no version of the app's static files has (`RefusedStatic`, an old
 /// version's URL) asked for as HTML: the static files' `404` with the error page in its place;
 /// `fill`, a page with a layout read's place ([`SettleCount`]) whose body fails as it is read to be
-/// filled, asked for as HTML: Corten's `500` with the error page in its place. `json` is a `Public`
+/// filled, asked for as HTML: Corten's `500` with the error page in its place. `cut` is a `Public`
+/// page whose body fails when the app tries to keep it: a `500`, with keeping enabled.
+/// `json` is a `Public`
 /// JSON body with no key, and `json-private` the same body as a plain `JsonResult<T>`, whose handler
 /// is watched since its `JsonError` may hold a `JsonResponse`; `unstaged-public` a `Public` text body from a route that says `unstaged`,
 /// with no key, which is watched for one; `unstaged-private` text from such a route, which says no
@@ -8315,6 +8651,8 @@ fn what_settling_a_page_costs() {
     let requests: usize = std::env::var("SETTLE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let case = std::env::var("SETTLE_CASE").unwrap_or_else(|_| "public".to_string());
     let cdn = std::env::var("SETTLE_CDN").ok();
+    let print_answer = std::env::var_os("SETTLE_PRINT_ANSWER").is_some();
+    assert!(!print_answer || requests == 1, "print only a single answer");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     if matches!(case.as_str(), "denied-html" | "denied-caller") {
         assert!(cdn.is_none(), "a refused write does not run the staged middleware");
@@ -8324,7 +8662,11 @@ fn what_settling_a_page_costs() {
                 let (parts, body) = denied_write(&router, "/", "text/html").await.into_parts();
                 assert_eq!(parts.status, StatusCode::FORBIDDEN);
                 assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
-                assert!(String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).contains("Write declined."));
+                let body = body.collect().await.unwrap().to_bytes();
+                assert!(String::from_utf8_lossy(&body).contains("Write declined."));
+                if print_answer {
+                    println!("answer: {:?} {:?} {body:?}", parts.status, parts.headers);
+                }
             }
         });
         return;
@@ -8379,6 +8721,8 @@ fn what_settling_a_page_costs() {
             Table::new().route("/", get(move |req: Req| async move { req.test_page("Form", form()) }))
         } else if case == "fill" {
             Table::new().route("/", get(settle_fill_fails))
+        } else if case == "cut" {
+            Table::new().route("/", crate::route::get(kept_cut).0)
         } else if case == "rejected" {
             Table::new().route("/", get(|_: GreetsInstead| async { "never" }))
         } else if case == "nostore" {
@@ -8416,7 +8760,7 @@ fn what_settling_a_page_costs() {
         "unstaged-private" => App::new(settle_unstaged_private_url::router()),
         _ => App::new(Routes::from(routes)),
     };
-    let app = if std::env::var("SETTLE_KEPT").is_ok_and(|kept| kept == "0") { app.kept_answers(0) } else { app };
+    let app = if case != "cut" && std::env::var("SETTLE_KEPT").is_ok_and(|kept| kept == "0") { app.kept_answers(0) } else { app };
     let app = if case == "custom" { app.error_page(settle_error_page, ()) } else { app };
     let app = if case == "asset" { app.assets(super::RefusedStatic) } else { app };
     let app = if case == "fill" { app.layout_read(SettleCount) } else { app };
@@ -8451,7 +8795,7 @@ fn what_settling_a_page_costs() {
                 req = req.header("accept", "application/json");
             } else if case == "unnamed" {
                 req = req.method("POST").uri("/?do=sell").header("sec-fetch-site", "same-origin");
-            } else if case == "asset" || case == "fill" {
+            } else if matches!(case.as_str(), "asset" | "fill" | "cut") {
                 req = req.header("accept", "text/html");
             }
             let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
@@ -8459,7 +8803,7 @@ fn what_settling_a_page_costs() {
             match case.as_str() {
                 "missing" => assert_eq!(parts.status, StatusCode::NOT_FOUND, "{body}"),
                 "asset" => assert!(parts.status == StatusCode::NOT_FOUND && body.contains("<html"), "{}: {body}", parts.status),
-                "fill" => {
+                "fill" | "cut" => {
                     assert!(
                         parts.status == StatusCode::INTERNAL_SERVER_ERROR && body.contains("<html"),
                         "{}: {body}",
@@ -8486,10 +8830,9 @@ fn what_settling_a_page_costs() {
                 }
             }
             // The router's `400`, the static files' `404` and the failed fill's `500` go out with
-            // what the build settles such a failure with, and `NoStore` as the build writes it
-            // (`private, no-store`, or a bare `no-store`).
+            // what the build settles such a failure with.
             if case == "nostore" {
-                assert!(parts.headers[header::CACHE_CONTROL].to_str().unwrap().ends_with("no-store"), "{:?}", parts.headers);
+                assert!(parts.headers.get_all(header::CACHE_CONTROL).iter().eq([&crate::cache::PRIVATE_NO_STORE]));
             } else if case == "unstaged-private" {
                 assert!(!parts.headers.contains_key(header::CACHE_CONTROL), "{:?}", parts.headers);
             } else if !["unnamed", "asset", "fill"].contains(&case.as_str()) {
@@ -8500,6 +8843,9 @@ fn what_settling_a_page_costs() {
                 for name in CDN_OVERRIDES {
                     assert_eq!(parts.headers.contains_key(name), kept, "{name}");
                 }
+            }
+            if print_answer {
+                println!("answer: {:?} {:?} {body:?}", parts.status, parts.headers);
             }
         }
     });
@@ -8888,6 +9234,130 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(res.headers()[header::ETAG], tag);
     assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
+}
+
+/// A body of exact size that Corten does not hold whole is read for a tag only up to
+/// [`crate::cache::READ_FOR_A_TAG`] (#3120). One whose size is more is not read at all for a
+/// request that names a tag or is `*`: its head leaves before its body ends, untagged and uncoded,
+/// and its body keeps its trailers, as for the request without the condition. One of the bound
+/// itself is still read and tagged, and `*` gets its `304` with the tag. One that says it is
+/// smaller and goes on past the bound is read no further than the bound and a frame, and fails as
+/// read: an empty `private, no-store` answer.
+#[tokio::test(start_paused = true)]
+async fn an_unheld_exact_body_past_the_bound_is_not_read_for_a_tag() {
+    use http_body::Body as _;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
+    const BOUND: usize = crate::cache::READ_FOR_A_TAG;
+    const PIECE: usize = 256 << 10;
+
+    /// Says it has `said` bytes left, whatever it has given, and gives `left` frames of `PIECE`.
+    struct Overlong {
+        said: u64,
+        left: usize,
+        given: Arc<AtomicUsize>,
+    }
+
+    impl http_body::Body for Overlong {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>>> {
+            if self.left == 0 {
+                return std::task::Poll::Ready(None);
+            }
+            self.left -= 1;
+            self.given.fetch_add(PIECE, Relaxed);
+            std::task::Poll::Ready(Some(Ok(http_body::Frame::data(bytes::Bytes::from(vec![b'y'; PIECE])))))
+        }
+
+        fn size_hint(&self) -> http_body::SizeHint {
+            http_body::SizeHint::with_exact(self.said)
+        }
+    }
+
+    let given = Arc::new(AtomicUsize::new(0));
+    let overlong = Arc::clone(&given);
+    let answer = |length: usize, pending: bool| {
+        move || async move {
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::TRAILER, "x-result")
+                .body(Exact::body(length, pending))
+                .unwrap()
+        }
+    };
+    let routes = Table::new()
+        .route("/over/pending", get(answer(BOUND + 1, true)))
+        .route("/over/ready", get(answer(BOUND + 1, false)))
+        .route("/bound", get(answer(BOUND, false)))
+        .route(
+            "/overlong",
+            get(move || {
+                let given = Arc::clone(&overlong);
+                async move {
+                    let body = Body::new(Overlong { said: 16, left: 3 * BOUND / PIECE, given });
+                    Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8").body(body).unwrap()
+                }
+            }),
+        );
+    let router = App::new(Routes::from(routes)).router();
+    let ask = |method: &'static str, uri: &'static str, condition: &'static str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::IF_NONE_MATCH, condition);
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap());
+        async move { tokio::time::timeout(Duration::from_millis(500), res).await.ok().map(Result::unwrap) }
+    };
+    const OTHER: &str = "W/\"0000000000000000\"";
+    for condition in [OTHER, "*"] {
+        for method in ["GET", "HEAD"] {
+            let case = format!("{method}, If-None-Match {condition}");
+            let res =
+                ask(method, "/over/pending", condition).await.unwrap_or_else(|| panic!("{case}: the head waited for the body"));
+            assert_eq!(res.status(), StatusCode::OK, "{case}");
+            for name in [header::ETAG, header::CONTENT_ENCODING] {
+                assert!(!res.headers().contains_key(&name), "{case}: {:?}", res.headers());
+            }
+            assert_eq!(res.headers()[header::TRAILER], "x-result", "{case}");
+        }
+        let res = ask("GET", "/over/ready", condition).await.expect("a ready body");
+        assert_eq!(res.status(), StatusCode::OK, "{condition}");
+        assert!(!res.headers().contains_key(header::ETAG), "{condition}: {:?}", res.headers());
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{condition}: {:?}", res.headers());
+        assert_eq!(res.body().size_hint().exact(), Some(BOUND as u64 + 1));
+        let (data, trailers, failed) = frames_of(res.into_body()).await;
+        assert!(!failed);
+        assert_eq!(data.concat(), vec![b'x'; BOUND + 1]);
+        assert_eq!(trailers.expect("the body keeps its trailers")["x-result"], "complete");
+    }
+
+    let res = ask("GET", "/bound", OTHER).await.expect("a ready body is read at once");
+    assert_eq!(res.status(), StatusCode::OK);
+    let tag = res.headers().get(header::ETAG).cloned().expect("a body of the bound is read for its tag");
+    assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
+    let (data, trailers, failed) = frames_of(res.into_body()).await;
+    assert!(!failed && trailers.is_none());
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].len(), BOUND);
+    let res = ask("GET", "/bound", "*").await.expect("a ready body is read at once");
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(res.headers()[header::ETAG], tag, "the 304 to * says the tag the 200 would");
+
+    let res = ask("GET", "/overlong", OTHER).await.expect("a ready body is read at once");
+    assert!(given.load(Relaxed) <= BOUND + PIECE, "read {} bytes past a bound of {BOUND}", given.load(Relaxed));
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key(header::ETAG), "{:?}", res.headers());
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
 }
 
 /// An event stream of exact size that Corten does not hold whole (an app's own `Body::new`)
@@ -9383,6 +9853,17 @@ async fn read_marked(res: Response) -> (StatusCode, http::HeaderMap, String, boo
     (parts.status, parts.headers, body, marked)
 }
 
+/// A page eligible for keeping, but whose exact-size body cannot be read.
+async fn kept_cut(req: Req) -> Public<HtmlResult> {
+    Public::new(
+        Duration::from_secs(60),
+        req.test_page_for("Kept", html! { <p>"kept"</p> }).map(|mut page| {
+            *page.body_mut() = Body::new(CutOff);
+            page
+        }),
+    )
+}
+
 /// Every failure Corten makes itself, rather than one a handler chose to answer with, as the audit
 /// of #1890 lists them: no shared cache keeps it, in any form it goes out in. Behind a staged
 /// middleware that marks every answer for a CDN, the app's error page drawn in its place greets Ann
@@ -9392,16 +9873,6 @@ async fn read_marked(res: Response) -> (StatusCode, http::HeaderMap, String, boo
 /// inline. A handler's own failure is the handler's answer and keeps them (the control).
 #[tokio::test]
 async fn every_failure_corten_makes_is_never_shared() {
-    let minute = Duration::from_secs(60);
-    let cut = move |req: Req| async move {
-        Public::new(
-            minute,
-            req.test_page_for("Kept", html! { <p>"kept"</p> }).map(|mut page| {
-                *page.body_mut() = Body::new(CutOff);
-                page
-            }),
-        )
-    };
     let routes = Table::new()
         .route("/", get(|| async { "home" }).post(|| async { "saved" }).named("save"))
         .route("/form", crate::router::post(|| async { "saved" }))
@@ -9456,7 +9927,7 @@ async fn every_failure_corten_makes_is_never_shared() {
         .route("/no-head", get(|req: Req| async move { req.page::<ForOne>(NoCortenHead) }))
         .route("/resend", get(|req: Req| async move { req.resend_to::<ForOne>(&crate::Local::parse("/").unwrap()) }))
         // Made as an app's routes are (`corten::get`), which is where an answer is known to be `Public`.
-        .route("/kept-cut", crate::route::get(cut).0)
+        .route("/kept-cut", crate::route::get(kept_cut).0)
         .route(
             "/hint",
             get(|req: Req| async move { req.test_page("Hint", html! { <p id={crate::form::HintId(&QtyId)}>"Pick one."</p> }) }),

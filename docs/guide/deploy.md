@@ -753,9 +753,11 @@ the body can). That holds for an event stream of known length too. When Corten c
 event stream of no stated length, it compresses event by event and drops trailer frames. A request
 body the app sends back is not one it made whole, so it goes out uncompressed too. If a request's
 `If-None-Match` names a tag (or is `*`), the ETag step reads that body whole to compare tags, with
-no deadline of its own. On a successful read, the head waits until the body ends (its trailers
-too), its trailer frames and `Trailer` header are dropped, and it is still sent uncompressed.
-A body that fails while read gives an empty `private, no-store` answer instead
+no deadline of its own, when its exact size is at most 2 MiB; a larger one is sent untagged and
+unread, so a conditional request reads at most 2 MiB of it. On a successful read, the head waits
+until the body ends (its trailers too), its trailer frames and `Trailer` header are dropped, and
+it is still sent uncompressed. A body that fails while read, or goes on past 2 MiB after giving a
+smaller size, gives an empty `private, no-store` answer instead
 ([design Limit 21](../design.md#limit-etag)). An empty `If-None-Match`, or one that names no
 tag, does not count. Use `Media::stream` or `Media::stream_sized` for a download Corten can
 compress chunk by chunk. If the app sets a `Transfer-Encoding` other than bare `chunked` itself,
@@ -769,6 +771,14 @@ router's answer to the same `HEAD`, discarding the content does not turn a strea
 bytes: the relayed head keeps the GET representation's coding and does not invent a zero length.
 For an unheld stream an HTTP/1.1 relay repeats the GET's chunked framing when applicable,
 without sending a chunk terminator. A direct HEAD need not repeat that transfer coding.
+
+To keep Corten from compressing a generated response, set the `no-transform` directive in
+`Cache-Control`. Compression reads all field lines of the outgoing response and compares directive names without regard to
+case. Use the directive without a value: neither `no-transform=off` nor text inside another directive's quoted value turns compression off.
+`NoStore` and a route's `no_store` forbid storage, not compression. They keep the answer's
+bare `no-transform` alongside `private, no-store` when the handler opts out.
+A typed public or immutable policy replaces the previous `Cache-Control` field; add the
+opt-out after applying that policy so the outgoing field still contains it.
 
 Revisit Brotli when a zstd/gzip-only build can serve supported clients without a slowdown.
 Compare release builds on the same item pages, runtime, kit CSS and held JSON: use gzip for

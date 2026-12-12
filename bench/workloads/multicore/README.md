@@ -59,7 +59,7 @@ report supporting services separately under their own bounds. Do not extend this
 model to in-memory live subscriptions or other stateful workloads without proving their
 cross-worker behavior.
 
-The checked-in Express image currently pins Node 26.13.1. See the
+The checked-in Express image currently pins Node 26.15.0. See the
 [Express production guide on clustering](https://expressjs.com/en/advanced/best-practice-performance.html#run-your-app-in-a-cluster)
 and [Node cluster documentation](https://nodejs.org/docs/latest-v26.x/api/cluster.html)
 (checked 2026-12-01). Use an empty `PROFILE` for JSON API and retain the ordinary source,

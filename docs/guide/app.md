@@ -108,6 +108,9 @@ included: one past it is answered `431 Request Header Fields Too Large` as soon 
 the HTTP server, with no body and none of the app's headers, and the connection closes (a client
 still sending the rest may see it reset instead). With the limit raised above 64 KiB, a URL over
 64 KiB gets 414. A request has at most 100 headers whatever the size.
+At the byte limit the server parses the bounded prefix: a malformed header byte within it
+gets 400, while a still-unfinished header gets 431 even if a read already brought a bad byte
+past the limit. Neither refusal dispatches a request or keeps the connection open.
 <a id="connection-budget"></a>
 `App::max_connections(n)` caps how many connections are open across the listeners (none unless
 set, [design Choice 19](../design.md#choice-head-size)). A switched connection, a WebSocket after
@@ -240,7 +243,7 @@ workload on the earlier tree with both serving paths.
 `App::own_http1` was removed. Drop calls that passed `true`. If you passed `false` to wait
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
 upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with
-`corten::upgrade::on` for tunnels. The public body, Tower and relay interfaces are unchanged.
+`corten::upgrade::tunnel` for tunnels. The public body, Tower and relay interfaces are unchanged.
 Corten does not write response trailers or announce them with `Trailer`. It writes the
 standard status reason phrase instead of an app's custom one. If a response needs to carry
 that metadata or text, put it in a response header or in the body. Request trailers are
@@ -308,8 +311,12 @@ without asking. The app's usual body limits and request deadline still apply.
 Of a body that has already arrived, the connection gives the app two pieces (a piece can be one
 byte, a chunk of a body of one-byte chunks) each time it runs the connection, counting what the
 handler and an answer streamed from that body take together, and then lets other connections run.
-The body's end does not count. Under a flood of one-byte chunks, a new client then waits about as
-long as on hyper's connection in v0.3.2, where without the bound it waited about twice as long.
+The body's end does not count. Small chunks that have arrived together are given as one piece of
+up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
+first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
+chunk of a body from its first chunk extension or zero before a size on are given one at a time.
+Under a flood of one-byte chunks, a new client then waited no longer than on hyper's connection
+in v0.3.2 when measured, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
@@ -320,7 +327,10 @@ request deadline and any limits the reader sets, but a background task that keep
 unread after the answer can keep the connection open without a body-read deadline. When the
 app drops the reader of a body the connection has not read to its end, Corten's own connection
 keeps the connection only if, checking without waiting, it finds the end within two pieces
-and 24 KiB. The last socket read or decoder step can go past this reuse threshold (item 5
+and 24 KiB, fewer by each chunk it was given gathered behind the first of a piece, as hyper's
+connection gives a chunk a piece. So it is never kept where hyper's closes; a handler that reads
+to a number of bytes, given them in fewer pieces than on hyper's, can have it closed where
+hyper's keeps it. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
 
@@ -363,7 +373,8 @@ limits and [host checks](#host-names) apply. The details are:
    answers are sent and the connection closes. If the head and some of the body already went
    out, the answer is cut short.
 5. A body a handler dropped before the connection read it to its end keeps the connection only if
-   the connection, checking without waiting, finds its end within two pieces and 24 KiB; 24 KiB
+   the connection, checking without waiting, finds its end within two pieces (fewer by each chunk
+   the handler was given gathered behind another) and 24 KiB; 24 KiB
    is a threshold, not a cap on what the last socket read brings or the last decoder step
    consumes. Otherwise it closes behind the answer instead of parsing a new head (a read error
    ends the connection as item 8 says).
@@ -1340,8 +1351,8 @@ close their copies of supplied listeners. The wrapped variants run a handshake u
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
 On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
 progress get `shutdown_grace` to finish before the server drops their futures and sockets.
-Passing a custom `stop` future does not resolve `corten::draining()`; `corten::shutdown_signal()`
-sets that process-wide signal. Give separately spawned work its own cancellation: `Server`
+Passing a custom `stop` future stops this server without starting process-wide drain.
+Give separately spawned work its own cancellation: `Server`
 neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
 App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
 Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
@@ -1595,7 +1606,9 @@ before it (a route that says `unstaged` goes through none;
    weight-like text inside that value is not a repeated weight. If the quote never closes, that
    item is ignored and the remaining text is split on commas to recover other codings.
    Only space and tab may surround the weight's `;`, and no whitespace may touch its `=`.
-   A coding with no weight still has weight 1.
+   A coding with no weight still has weight 1. Corten does not recode a response with a
+   `Content-Digest` or `Repr-Digest` header, or one that names either field in `Trailer`:
+   the digest would not describe the new bytes.
 2. A write another site sent is refused (`Failure::CrossSite`). A browser's gets the error page,
    with the request's `Signal` made for it as in stage 3; its layout reads are not started.
 3. The request gets its `Signal`, its nonce and the app.
@@ -1848,9 +1861,9 @@ theirs, and an API's allowed origins are not sent: a partner's page reads it onl
 sends `Access-Control-Allow-Origin` itself, and only with a request that needs no preflight (a
 preflight's `OPTIONS` gets the route's 405). A handler that panics is logged and answered `500`
 (plain, or the API's JSON under an API's prefix). A 5xx it answers is logged when it is a
-`corten::Error`, which logs itself, and under an API's prefix when it is plain text, which the
-API's JSON reads and logs as it does for any route there. Under an
-API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
+`corten::Error`, which logs itself, or under an API's prefix when Corten renders a held plain-text
+failure. If there is no usable detail, the server logs that fact without adding a detail to the response.
+Under an API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
 is the API's Problem Details document, or its `Api::errors` shape, as every failure there is;
 anywhere else a failure is sent as the handler made it: a `JsonResult`'s `Err` is the status's
 reason as plain text, and a path that does not parse is the extractor's plain-text rejection.
@@ -1999,6 +2012,9 @@ and a whole file compressed as it is sent have weak tags, so only `*` can satisf
 Corten can settle these conditions in the file handler when it already knows the coding,
 for example for a small identity file or stored gzip. If response middleware changes the
 validator on an already-settled answer, it is responsible for preserving those conditions.
+When a matching range must wait for this decision, Corten slices the selected identity bytes
+in their existing response body rather than boxing them again. An empty `416` in that case
+names the length of the final unencoded body.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text
@@ -2207,8 +2223,9 @@ A `Public` page in an app with several locales is one copy per `Accept-Language`
 `NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
 `async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
-staged middleware made of its `Cache-Control`: `NoStore` may be all that says an answer is someone's
-(a code in a link, before sign-in). A failure it returns is not kept either: the error page for
+staged middleware made of its `Cache-Control`. Corten skips parsing an unchanged `private, no-store`
+line and checks other policies for a `no-transform` directive to preserve. `NoStore` may be all that
+says an answer is someone's (a code in a link, before sign-in). A failure it returns is not kept either: the error page for
 an expired code or someone else's statement goes out the same way, as does the error a debug build
 sends in place of an answer a browser would show wrongly (a `Refresh` header, a redirect outside
 `form-action`). In a
@@ -2290,11 +2307,13 @@ ignore the `no-store`), which is left as written unless the answer is personal. 
 goes out where every reader sees it. When the rules for personal answers, partial pages or new
 submit keys do not rewrite the header, one line of unquoted text such as `no-transform, no-store`
 stays as written, and several lines of unquoted text are joined in their original order. Beside
-a quoted value or a byte that is not text, `no-store` goes out alone. An answer that sets a cookie,
-for example, sends `private, no-store` instead of `no-transform, no-store`. A personal answer (it
+a quoted value or a byte that is not text, Corten drops the other directives, except a bare
+`no-transform`: that still tells Corten not to compress the response. A personal answer (it
 sets a cookie, read a caller, has the CSP nonce, draws a form's new submit key, or is a `Cache`
-answer to a request with credentials) whose header does not count goes out
-`private, no-cache`, or `private, no-store` if any reader could find a `no-store` in its header.
+answer to a request with credentials) whose header does not count goes out `private, no-cache`,
+or `private, no-store` if any reader could find a `no-store` in its header, and both keep a bare
+`no-transform`: an answer that sets a cookie and says `no-transform, no-store` sends
+`private, no-store, no-transform`.
 
 An answer at a URL that names its content (a hash of its bytes, as an uploaded picture's can be)
 never changes there. `Public::immutable(answer)` sends it as Corten's versioned files are sent,
@@ -2579,13 +2598,17 @@ either is never the same twice), an answer nothing may
 keep (`NoStore`, or `no_store` on its route) or that is immutable, one with an `ETag` or an encoding of its own, a stream, a
 relayed page, an error, a write and an API's answer. A body of exact size the app did not hand
 over whole (its own `Body::new`, or a request body it sends back) is tagged only for a request
-whose `If-None-Match` names a tag, `HEAD` included: Corten then reads it whole first, with no
-deadline of its own. On a successful read, the head waits until the body ends (its trailers too),
-and the trailer frames and `Trailer` header are dropped. A body that fails while read gives an
-empty `private, no-store` answer instead. Any other request, an empty `If-None-Match` or one that
-names no tag included, gets it untagged and unread
+whose `If-None-Match` names a tag (or is `*`), `HEAD` included, and only when its exact size is at
+most 2 MiB: Corten then reads it whole first, with no deadline of its own. On a successful read,
+the head waits until the body ends (its trailers too), and the trailer frames and `Trailer` header
+are dropped. A body that fails while read, or goes on past 2 MiB after giving a smaller size,
+gives an empty `private, no-store` answer instead. Any other request, an empty `If-None-Match`,
+one that names no tag and a body over 2 MiB included, gets it untagged and unread; send your own
+`ETag` for a large body whose version you know
 ([deploying](deploy.md#response-compression)). An answer compression sends as it is (a PNG, a
 PDF, `no-transform`) is tagged as well: its `304` saves no compression, but the whole body.
+Adding or removing the compression opt-out changes the generated tag: an old tag alone cannot
+revalidate a copy with the old compression policy.
 A header of the app's own that only some answers at one URL carry (`Content-Disposition`, `Link`)
 is not in the tag, and a cache keeps the stored one
 on a `304`; send such a header on every answer at that URL, or none. The hash's key is made when the
@@ -2986,9 +3009,14 @@ handler. For an explicit 4xx or 5xx, the document includes the answer's format a
 in the operation's `default` response, including the framework's failure format and any
 handler failure it already describes. If they can use the same media type, its schema allows
 either. The `default` still describes failures at unlisted statuses. To keep an error body
-sent with `Media::new` as written, send a nonempty body and a `Content-Type` whose value does
-not start with the exact lowercase prefix `text/plain`. The API renders those empty or
-prefix-matching errors in its own format.
+sent with `Media::new` as written, send a nonempty body with a `Content-Type` other than
+`text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The error filter
+does not collect a body wrapped from an external HTTP body with `Body::new` or made with
+`Body::from_stream`. The API renders
+empty errors and plain-text errors held in memory without `Content-Encoding` or `Transfer-Encoding`
+in its own format. The media type is case-insensitive, and parameters do not change the match.
+The charset controls only whether Corten can use the detail, as on an [error page](#error-pages).
+A plain-text failure with repeated `Content-Type` fields gets the generic error without detail.
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
@@ -3327,23 +3355,20 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
             Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
-        let on = corten::upgrade::on(&mut req);
-        tokio::spawn(async move {
-            if let Ok(mut stream) = on.await {
-                tokio::select! {
-                    _ = copy_bidirectional(&mut stream, &mut peer) => {},
-                    _ = corten::draining() => {},
-                }
+        corten::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+            tokio::select! {
+                _ = copy_bidirectional(&mut stream, &mut peer) => {},
+                _ = signal.aborted() => {},
             }
-        });
-        StatusCode::OK.into_response()
+        }).into_response()
     })
 }
 ```
 
-Take the future in the handler and await it **after returning** the answer. Once the endpoint has
-admitted the request, the final status decides: if app middleware replaces a handler refusal
-with `2xx`, the tunnel commits. Corten never answers CONNECT in the browser runtime's modes,
+Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
+the final `2xx` carrying this request's acceptance. Middleware can edit the response head or move
+its empty body onto a new response. A refusal or replacing the body drops the acceptance and does
+not start the callback. Corten never answers CONNECT in the browser runtime's modes,
 regardless of `corten` or `Accept`, even if middleware changes the method before the tunnel
 handler runs. Sign-in and handler redirects send an HTTP redirect with
 `Location`, never `204` with `corten-location`.
@@ -3351,14 +3376,16 @@ Without a taker the socket is dropped, not reused for HTTP.
 A successful response has no body, `Content-Length` or `Transfer-Encoding`; buffered bytes beyond the request arrive
 first on `Stream`, even if they look like another HTTP request. A refusal such as `407` closes
 without processing further requests on that connection (RFC 9931, section 8). The connection
-flushes the refusal before closing. A `2xx` without admission or any `101` to `CONNECT`
-becomes a closing `501`.
+flushes the refusal before closing. A `2xx` without admission or without the registered callback's acceptance,
+or any `101` to `CONNECT`, becomes a closing `501`.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select `corten::draining()` in the tunnel task for process shutdown; a request's `Signal`
-serves request work, and a protocol-switch callback already receives its own shutdown signal.
+timeout. Select the callback's `Signal` for process shutdown, as on a protocol switch. This is
+not the request's signal: the callback's signal does not abort when the HTTP response is sent.
+Tunnel signals observe process drain even if the callback has already returned. Shutdown does
+not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 
@@ -4175,7 +4202,7 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 |---|---|---|
 | `NotFound` | no route has the URL, or the handler returned a 404 | 404 |
 | `WrongMethod` | the route has the URL but not the method, which the app implements elsewhere (`Allow` is kept) | 405 |
-| `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`); a 501 a handler or a middleware answers is `Failed`; the router's turned into another status, or given a body that is not plain text, by a middleware keeps what the middleware wrote, a plain-text body is `Rejected` with status 501, and an empty body of unknown size (a wrapping or streaming middleware) is sent as a bare 501 | 501 |
+| `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`), and the router's 501 still has an ended body of known zero size; an otherwise empty 501 from a handler or middleware is `Failed`; unencoded plain text held in memory is `Rejected` and other bodies are kept as written | 501 |
 | `CrossSite` | a write another site sent, refused before anything else ran | 403 |
 | `Refused { status }` | a `Caller` refused, with nowhere to sign in | 401, 403, 429 |
 | `Unidentified { detail }` | who is asking could not be looked up (`Refused::unavailable`), unlike a handler's own 503 | 503 |
@@ -4184,6 +4211,24 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
 | `Offline` | the PWA's offline page | 200, so the worker keeps it |
+
+When a handler or middleware sends its own nonempty error body, a browser gets the error page
+for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
+leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
+type such as `text/plain-example` alone. A body wrapped from an external HTTP body with `Body::new`
+or made with `Body::from_stream` counts as a stream; the filter does not collect it for detail.
+Corten uses the detail only when it can read it as UTF-8
+(the default for Corten's error text) or explicitly declared US-ASCII, up to 16 KiB. An unsupported
+charset, repeated `Content-Type` fields, malformed parameters, or invalid bytes give the same error
+without a detail. The browser only gets
+the detail in dev mode, and a JSON client does not get a 5xx detail in production. When the error
+filter replaces a body, it drops the original transfer coding and trailer declaration, the fields
+that describe the old body (`Content-Encoding`, `Content-Disposition`, `Content-Language` and
+`Content-Location`), and digests and validators (`Content-Digest`, `Repr-Digest`,
+`ETag`, and `Last-Modified`). A `HEAD` has no body and carries the replacement `GET` length, not
+the original `Content-Length`. On a 416, it keeps `Content-Range`, which describes the requested
+representation, not the error body; on any other status it drops it. A streaming body can still send trailers after zero data bytes, so
+the error filter does not treat a zero byte count alone as an empty body.
 
 A method is one the app implements when some route in it has a handler for that method, or
 when it is `GET`, `HEAD` (which every server implements, RFC 9110 9.1) or `OPTIONS` (whose
@@ -4226,7 +4271,8 @@ middleware made of the failure's header, and on a page Corten never lets be shar
 ([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
 404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
 CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-goes out bare unless the page is personal.
+does not add `private` unless the page is personal. The replacement page keeps its own
+`no-transform` if it set one; it does not inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or

@@ -20,7 +20,9 @@
 //! request is read only when that body has ended. A client that waits to be told to send
 //! (`Expect: 100-continue`) is told when the app first asks, and never once any of the answer
 //! is written. Without waiting, [`Conn::pass`] checks whether a body the app dropped ends
-//! within [`PASSED`] bytes and two pieces, so it can keep the connection. The last read
+//! within [`PASSED`] bytes and two pieces (fewer by each chunk the app was given gathered behind
+//! another, which hyper would have given it as a piece of its own), so it can keep the
+//! connection. The last read
 //! or decoder step can go past the reuse threshold. If the check does not find an end within the
 //! limits, the connection ends with that request's answer, and nothing more is parsed: while
 //! that answer waits, at most [`PASSED`] bytes more are read and dropped, to learn of the client's end or a
@@ -210,10 +212,15 @@ const TURN: u32 = 16;
 /// ([`body::Decoder::ends_next`]) and the poll goes on,
 /// so a body does not cost a poll for its end. Each request answered in one poll (as many as
 /// [`TURN`]) begins its own count, as the piece handed over with it stands for the one hyper
-/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece can
-/// be one byte, a chunk of a body of one-byte chunks, and each is a turn of the app's code: so
-/// this counts pieces, not bytes. hyper gives its app one piece a poll.
-/// `docs/design.md#choice-own-http1`.
+/// reads ahead of its app, which a dropped body's rule counts on ([`Conn::pass`]). A piece the
+/// app asks for takes in the small chunks behind its own that have arrived whole, up to
+/// [`body::GATHER`] bytes with their framing ([`body::Decoder::gather`]), and such a piece
+/// fills the count by itself: the work it costs is bounded by those bytes, and a poll gives the
+/// app no more than one of them behind the piece it takes first. So a body of small chunks that
+/// has arrived costs a poll for each [`body::GATHER`] bytes of it, not for each two chunks. A
+/// piece can still be one byte (a chunk that arrived alone, or one that is not gathered), and
+/// each is a turn of the app's code: so this counts pieces. hyper gives its app one piece a poll,
+/// of one chunk at the most. `docs/design.md#choice-own-http1`.
 const PIECES: u8 = 2;
 
 #[cfg(test)]
@@ -325,6 +332,13 @@ impl Inbox {
 
     fn data(&self) -> &[u8] {
         &self.buf
+    }
+
+    /// What is unread, to change in place: the chunks a piece gathers are moved down over their
+    /// framing here ([`body::Decoder::gather`]). The buffer holds these bytes alone, as what the
+    /// app holds of it was split off.
+    pub(crate) fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -702,9 +716,10 @@ enum Fed {
     /// The feed ended or was given up while no app reader was waiting to be polled here.
     Released,
     /// As [`Fed::Again`], with the piece that fills the request's count for this poll
-    /// ([`PIECES`]): the caller wakes the task. A handler, or an answer that waits, is polled
-    /// again only after other tasks have run, and then takes the piece first; after the look at
-    /// the top of [`Conn::poll_body`] the answer is polled on and takes it in this poll.
+    /// ([`PIECES`]; a piece of gathered chunks fills it by itself): the caller wakes the task. A
+    /// handler, or an answer that waits, is polled again only after other tasks have run, and
+    /// then takes the piece first; after the look at the top of [`Conn::poll_body`] the answer
+    /// is polled on and takes it in this poll.
     Filled,
     /// The app asked for a piece past the request's count for this poll: nothing was read, and
     /// the caller wakes the task and lets other tasks run. This is for a count filled where the
@@ -813,7 +828,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             // for each piece. hyper's look takes in the empty lines it holds before the head,
             // where a pair of them is an end ([`head::lines_end`]).
             0 => head::scan(bytes, self.limit, &mut self.indices),
-            had if ended
+            had if bytes.len() >= self.limit
+                || ended
                 || (self.dropped != 0 && head::lines_end(self.tail, usize::from(self.dropped), &[], had))
                 || head::may_be_whole(bytes, had.saturating_sub(usize::from(self.dropped))) =>
             {
@@ -835,6 +851,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         };
         let found = match found {
             Ok(found) => found,
+            Err(Refusal::Bad) if self.limit >= head::H2_PREFACE.len() && bytes.starts_with(head::H2_PREFACE) => {
+                return Err(Refusal::Http2);
+            }
+            Err(Refusal::Bad) if self.limit >= head::H2_PREFACE.len() && head::H2_PREFACE.starts_with(bytes) => {
+                // httparse already refused the version. Check the very next byte, even if
+                // it is not a line ending; only the complete preface gets a silent close.
+                self.partial = 0;
+                return Ok(None);
+            }
             Err(why) => return Err(head::refused(bytes, self.limit, why)),
         };
         let Some(scanned) = found else {
@@ -852,7 +877,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)?;
+        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
+            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -874,7 +900,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// again with each byte; a CR that is the last byte read waits for what follows it. More
     /// than [`EMPTY_LINES`] bytes of them before one head are refused (400) and end the
     /// connection, where hyper takes them up to the limit on a head; as many as the limit is a
-    /// head too large (431, [`Refusal::LinesTooLarge`]), and comes first. Both are answered
+    /// head too large (431), and comes first. Both are answered
     /// whatever follows the lines (`Conn::refuse`). Neither is read past: the walk stops at
     /// the first line beyond either. They are still hyper's
     /// unread bytes, and its unfinished head's ([`Conn::nothing_unread`], `partial`). `true` where
@@ -904,13 +930,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // Lines that fill the limit are what hyper holds of a head too large, which it refuses
         // when what it holds reaches the limit, whether more of them follow or not.
         if at >= self.limit {
-            return Err(Refusal::LinesTooLarge);
+            return Err(Refusal::TooLarge);
         }
         let dropped = before + at;
         if dropped > EMPTY_LINES {
             #[cfg(test)]
             EMPTIED.set(EMPTIED.get() + 1);
-            return Err(Refusal::EmptyLines);
+            return Err(Refusal::Bad);
         }
         let ended = self.partial != 0 && head::lines_end(self.tail, before, &bytes[..at], self.partial);
         self.tail = std::array::from_fn(|byte| match (dropped + byte).checked_sub(3) {
@@ -1298,8 +1324,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// connection ends with this request's answer, since where the next request begins is not
     /// known. A transport error also fails the read before this connection ends. [`Fed::Again`]
     /// when the one that waited is this task, [`Fed::Filled`] when that piece is the
-    /// [`PIECES`]th of this poll and more than the body's end may follow. Past that, nothing is
-    /// read or given ([`Fed::Spent`]) unless all that can come next is the body's end.
+    /// [`PIECES`]th of this poll, or gathered chunks, and more than the body's end may follow.
+    /// Past that, nothing is read or given ([`Fed::Spent`]) unless all that can come next is the
+    /// body's end.
     fn feed(&mut self, mut cx: Option<&mut Context<'_>>) -> Fed {
         loop {
             let Some(feed) = &self.feed else { return Fed::Nothing };
@@ -1308,9 +1335,23 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 if self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data()) {
                     return Fed::Spent;
                 }
-                match reading.decoder.step(&mut self.inbox) {
+                // The piece handed over with the request (no `cx`) is of one chunk, as the one
+                // hyper reads ahead that it stands for; a piece the app asks for gathers.
+                let mut gathered = 0;
+                let step = if cx.is_some() {
+                    reading.decoder.gather(&mut self.inbox, &mut gathered)
+                } else {
+                    reading.decoder.step(&mut self.inbox)
+                };
+                match step {
                     Step::Piece(piece) => {
-                        self.given += 1;
+                        // A piece of gathered chunks is a poll's worth of them: it fills the count.
+                        if gathered == 0 {
+                            self.given += 1;
+                        } else {
+                            self.given += PIECES;
+                            reading.gathered = reading.gathered.saturating_add(gathered);
+                        }
                         let whole = reading.decoder.given();
                         reading.cut = reading.decoder.partway() && self.inbox.filled;
                         let filled = self.given >= PIECES && !reading.decoder.ends_next(self.inbox.data());
@@ -1418,7 +1459,17 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// chunk (or the body) is the same piece, as hyper's longer reads could have had it in one;
     /// the piece goes on while reads are cut, and one that is not ends it. hyper's pieces end
     /// where its own reads do too, which this does not follow: the bound in bytes is in their
-    /// place.
+    /// place. Each chunk the app was given behind the first of a piece that gathered
+    /// ([`body::Reading::gathered`]) is one hyper would have given it as a piece of its own: an
+    /// app that takes a set number of pieces has been given that many fewer on hyper's, which
+    /// has read that many fewer past them. So they are taken from the pieces read here, and
+    /// where none is left the connection ends with the answer; nor is any piece read here then
+    /// the one hyper read ahead, so a body found wrong in it is answered, as hyper answers it.
+    /// For an app that reads to a set number of pieces or of bytes, this never keeps a
+    /// connection hyper's closes. An app that reads
+    /// to a set number of bytes, given the same bytes in fewer pieces, can have its connection
+    /// closed where hyper's keeps it: counting a gathered piece once instead keeps connections
+    /// hyper's closes, and reads and answers requests behind them that hyper's never does.
     ///
     /// A body found wrong, or cut short by its client's end, in the piece hyper would have read
     /// ahead of the app (the first of two) ends the connection without a word in the answer:
@@ -1437,11 +1488,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn pass(&mut self, cx: &mut Context<'_>, ready: bool, took: bool) -> io::Result<bool> {
         let Some(feed) = self.feed.take() else { return Ok(false) };
         let mut reading = feed.reading();
-        let mut pieces = if ready || took || reading.expects { 1 } else { 2 };
+        // Each chunk the app was given behind the first of a piece is one hyper would have given
+        // it as a piece of its own and read past by now (the doc above).
+        let mut pieces = (if ready || took || reading.expects { 1_u32 } else { 2 }).saturating_sub(reading.gathered);
         let (ahead, within) = (pieces == 2, reading.within);
         let (mut rest, mut passed, mut quiet) = (reading.cut, 0, false);
         #[cfg(test)]
         PASSES.set((PASSES.get().0 + 1, PASSES.get().1 + usize::from(rest)));
+        if pieces == 0 {
+            drop(reading);
+            self.ends = true;
+            self.unkept = true;
+            return Ok(false);
+        }
         let ended = loop {
             let had = self.inbox.len();
             let step = reading.decoder.step(&mut self.inbox);
@@ -1846,7 +1905,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             return Ok(());
         }
         let access = answer.extensions_mut().remove::<crate::access::Deferred>();
-        answer.body_mut().discard();
         use crate::response::IntoResponse;
         let refuse = |status: StatusCode, warning| {
             let response =
@@ -1855,7 +1913,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         };
         // Only the admitted authority-form endpoint can open a tunnel, and only with 2xx.
         let tunnel = status.is_success()
-            && matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel && offer.admitted());
+            && matches!(&self.switch, Some(SwitchRequest::Offered(offer))
+                if offer.tunnel && offer.selects_tunnel(answer.body().tunnel_commit()));
+        answer.body_mut().discard();
         let (failure, warning) = if connect && !tunnel {
             refuse(StatusCode::NOT_IMPLEMENTED, Some("CONNECT has no admitted tunnel on this connection"))
         } else {
@@ -2226,16 +2286,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.poll_discard_up_to(cx, 1)
     }
 
-    /// Answers a head that is refused, after the answers before it, and closes. A client that
-    /// speaks HTTP/2 is not answered, as hyper does not answer it: what is unread, where hyper
-    /// looks, begins with what such a client opens its connection with; but a refusal of the
-    /// empty lines before a head, more than are taken (400) or as many as the limit (431), is
-    /// answered whatever is behind them, so a preface the read brought with them does not change
-    /// it, and those lines are not walked again to look ([`Refusal::of_lines`]). What the close
-    /// leaves to drain, as [`Conn::close`].
+    /// Answers the refusal after any earlier answers, then closes. A recognized HTTP/2
+    /// preface omits the status, whether it was the head or was buffered behind a taken head.
     async fn refuse(&mut self, refusal: Refusal) -> DrainLeft {
-        if refusal.of_lines() || !head::speaks_h2(self.inbox.data()) {
-            self.write_last(refusal.status(), self.http11, &mut HeaderMap::new());
+        if let Some(status) = refusal.status() {
+            self.write_last(status, self.http11, &mut HeaderMap::new());
         }
         self.close().await
     }
