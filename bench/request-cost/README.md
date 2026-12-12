@@ -1121,7 +1121,10 @@ by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
 read by the next run a push, a reopening or marking the pull request ready starts, not by a
-rerun, and an edit starts no run, since it would count the same commits again and so draw them again. So a
+rerun, and an edit starts no run, since it would count the same commits again and so draw them
+again. Converting a pull request to draft and marking it ready again counts the same commits
+again too, and is held to the rule below against taking a count again for its result, as a
+reopening is. So a
 red check on a pull request that has since declared `measured` stands, with its reason in its
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required

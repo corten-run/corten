@@ -114,15 +114,17 @@ for that check. Local results do not replace required GitHub checks. This change
 review nor the release checks.
 
 A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
-`npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and `Benchmark Evidence` skip it, and the
-required `rust`, `browser` and `request-cost` verdicts fail on a draft's run, since a skipped
-required job would pass. Marking the pull request ready for review starts a run with every check;
-a rerun of a draft's run is still a draft's run.
+`npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
+`Benchmark Evidence` skip it, and the required `rust`, `browser` and `request-cost` verdicts fail
+on a draft's run, since a skipped required job would pass. Marking the pull request ready for
+review starts a run with every check; a rerun of a draft's run is still a draft's run. If a
+draft's run started just before marking it ready ends up cancelling the ready run, rerun all of
+the ready run's jobs, which keeps it a ready run, or push again.
 
 Native benchmark evidence controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
-On pull requests and pushes to `main`, its scope job starts the suites only when the
-benchmark, tooling, workflow or committed source-custody inputs change. These inputs
+On pull requests that are not drafts and pushes to `main`, its scope job starts the suites
+only when the benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
 The native Linux job scopes separately to benchmark, scripts, tooling and workflow inputs.
 Changes confined to the watchlist's browser helpers in `scripts/smoke/` run the browser
