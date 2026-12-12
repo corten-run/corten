@@ -2199,12 +2199,17 @@ impl Render for f32 {
 /// integers are exact and any tie between shortest decimals must be fractional.
 /// Widen only for the tie check: format the original binary32, not its f64 value.
 pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
-    // Binary32 needs at most nine shortest digits; their exact midpoint has at most ten.
-    if value.abs() < 16_777_216.0 && !may_tie(f64::from(value), 10u128.pow(10)) {
-        push_float(value, out);
-    } else {
-        value.render(out);
+    if value.abs() < 16_777_216.0 {
+        let whole = value as i32;
+        if (whole as f32).to_bits() == value.to_bits() {
+            return whole.render(out);
+        }
+        // Binary32 needs at most nine shortest digits; their exact midpoint has at most ten.
+        if !may_tie(f64::from(value), 10u128.pow(10)) {
+            return push_float(value, out);
+        }
     }
+    value.render(out);
 }
 
 impl Render for f64 {
@@ -2222,7 +2227,8 @@ impl Render for f64 {
 /// zmij keeps the even digit and `Display` rounds up (`312985.125f32` is `312985.12` to one and
 /// `312985.13` to the other), or be too large to check. A tie needs an exact decimal of at most
 /// 18 significant digits ending in 5 at least two places after the point: a short binary
-/// fraction (`x.25`, `n / 2048`). Prices and other decimals are never exact in binary, so they
+/// fraction (`x.25`, `n / 2048`). The binary32 caller supplies its smaller coefficient limit.
+/// Prices and other decimals are never exact in binary, so they
 /// stay on the fast path.
 fn may_tie(value: f64, coefficient_limit: u128) -> bool {
     if !value.is_finite() || value == 0.0 {
