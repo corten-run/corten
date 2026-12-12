@@ -2004,7 +2004,8 @@ Corten can settle these conditions in the file handler when it already knows the
 for example for a small identity file or stored gzip. If response middleware changes the
 validator on an already-settled answer, it is responsible for preserving those conditions.
 When a matching range must wait for this decision, Corten slices the selected identity bytes
-in their existing response body rather than boxing them again.
+in their existing response body rather than boxing them again. An empty `416` in that case
+names the length of the final unencoded body.
 
 A file is sent with the type its extension names: scripts, styles, HTML, JSON and source maps,
 web manifests, images, fonts, `wasm`, video (`mp4`, `webm`), captions (`vtt`), text

@@ -354,6 +354,14 @@ async fn a_matching_static_range_agrees_with_and_without_middleware() {
             }
             &BYTES[157..1181]
         } else {
+            if status == StatusCode::RANGE_NOT_SATISFIABLE {
+                for headers in [plain_reply.headers(), staged_reply.headers()] {
+                    assert_eq!(headers[header::CONTENT_RANGE], "bytes */2048");
+                    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+                    assert!(!headers.contains_key(header::ETAG));
+                    assert!(!headers.contains_key(header::CONTENT_ENCODING));
+                }
+            }
             &[]
         };
         let plain_reply = plain_reply.into_body().collect().await.unwrap().to_bytes();
