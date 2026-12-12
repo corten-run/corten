@@ -2628,7 +2628,11 @@ rules something out.
     With compression enabled, a multi-field candidate reads the ordinary encoding offer before
     checking the other admission rules. A supported coding goes straight to the ordinary stages
     with the result of that read, not through a second lookup. An offer with no supported coding
-    is still held to the exact `identity` rule. The body carries the scope's compiled type,
+    is still held to the exact `identity` rule. The field names are read next, once each in
+    order, before the method and version, and the read stops at the first name outside the list.
+    Only `Accept-Encoding`, `Accept` and `Connection` have their values read, every line of each.
+    Credentials, `Origin`, validators and ranges are refused on the standard name's tag without
+    reading its spelling. The body carries the scope's compiled type,
     security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
     the request's emptied header storage instead of allocating a response map or cloning the
     compiled fields into one. HEAD uses that storage for its length. An explicit HEAD handler is
@@ -3177,25 +3181,28 @@ rules something out.
     [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
     confirmed those sizes on the test merge);
     measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind 3.24.0, rustc
-    1.100.1, release, `1452332f4e` against `0c7febe72e` after the planned text read merged, three
+    1.100.1, release, `fbf3b7d0c3` against `0c7febe72e` after the planned text read merged, three
     windows of 1,000 requests per build and case, one kept native HTTP/1.1 connection at depth
     one, medians below. The probe serves `/read/7`, `Params` in and `Json<u32>` out. All 13
-    captured replies matched after masking `Date` and `ETag`. Curl 8.23.0 with `Host`,
-    `User-Agent` and `Accept: */*` took 11,133 instead of 15,198 instructions (-26.7%), the same
-    read through the deploy guide's nginx recipe 12,211 instead of 16,236, and the Firefox
-    `read()` head with its encoding offer replaced by `identity` 17,540 instead of 21,310: 7, 8
-    and 7 allocations instead of 12, 13 and 12. The `Host`-only control, planned in both builds,
-    took 9,589 instead of 9,582, and `text-planned` 9,959 instead of 9,950. Node 24.22.1 `fetch`,
-    Firefox 159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed
-    staged, taking 47 or 48 instructions more (+0.26%, +0.23%, +0.23%). The planned text route's
-    Cookie fallback took 15,164 instead of 14,992 (+172, +1.15%, over the +0.5% budget): about
-    96 of those are the field scan that stops at `Cookie`. `get`, `unstaged`, `pipeline` and
-    `page-browser` moved by at most one instruction, and no other allocation count changed. Two
-    instances of the planned scope's stage future, one negotiating and one given the offer, had
-    cost declined reads about 100 instructions more, because the secure stage no longer inlined
-    into either; one instance given an optional offer removed that. The release
-    `staged_page_future_sizes` reads 2,168 bytes for the stage, 760 for the handler and 240 for
-    the request on both revisions. The probe grew from 6,475,944 to 6,481,616 bytes (+0.09%).
+    captured replies were byte-identical between the builds after masking `Date` and `ETag`.
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,232 instead of 15,197
+    instructions (-26.1%), the same read through the deploy guide's nginx recipe 12,335 instead
+    of 16,236, and the Firefox `read()` head with its encoding offer replaced by `identity` 17,995
+    instead of 21,311: 7, 8 and 7 allocations instead of 12, 13 and 12. The `Host`-only control,
+    planned in both builds, took 9,583 instead of 9,581, and `text-planned` 9,952 instead of
+    9,951. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's `read()` in that browser sent
+    coding offers and stayed staged, taking 15 instructions more each (+0.08%, +0.07%, +0.07%).
+    The planned text route's Cookie fallback took 15,060 instead of 14,992 (+68, +0.45%). An
+    earlier head of this change took 15,164 (+1.15%): its scan walked names and values
+    together and spelled `Cookie` before refusing it, and a helper that built the stage future
+    copied the request once more. `get`, `unstaged`, `pipeline` and `page-browser` moved by at
+    most one instruction, and no other allocation count changed. Two instances of the planned
+    scope's stage future, one negotiating and one given the offer, had cost declined reads about
+    100 instructions more, because the secure stage no longer inlined into either; one instance
+    given an optional offer removed that. The release `staged_page_future_sizes` reads 2,176
+    bytes for the stage instead of 2,168, for the optional offer every stage future now holds,
+    and 760 for the handler and 240 for the request on both revisions. The probe grew from
+    6,483,304 to 6,488,424 bytes (+0.08%).
     These are instruction counts on those heads, not a latency or throughput claim);
     measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
@@ -3542,7 +3549,7 @@ rules something out.
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
     Last checked: 2026-12-12, the client-head Request Cost rows and the planned text controls at
-    `1452332f4e` against `0c7febe72e`, after the planned text read merged, and the native wire
+    `fbf3b7d0c3` against `0c7febe72e`, after the planned text read merged, and the native wire
     tests for admitted heads on both planned answer kinds (only `Date` masked);
     2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
