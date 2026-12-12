@@ -24,9 +24,9 @@ function* cases() {
   for (const step of ["1e-18", "2.9e-18", "2.9e-17", "2.91e-17", "1.0000000000000003e-18", "0.1", "0.25", "0.3333333333333333"]) {
     const { digits, exponent } = decimal(step);
     for (const [start, end, scale] of [[0n, 900n, 1n], [5n, 117n, 10n], [-15n, -2n, 1n]]) {
-      const base = spell(digits * start, exponent, true);
+      const origin = spell(digits * start, exponent, true);
       const cap = spell(digits * end, exponent - (scale === 10n ? 1 : 0), true);
-      yield [String(Number(base)), String(Number(cap)), step];
+      yield [String(Number(origin)), String(Number(cap)), step];
     }
   }
   yield ["0", "1e-9", "2.9e-18"];
@@ -56,7 +56,7 @@ export async function numberGridSweep(browser) {
 
       /** @param {import("playwright").Page} page @param {string} action @param {string} expected @param {string} input */
       const submit = async (page, action, expected, input) => {
-        const field = page.getByLabel("Grid value");
+        const field = page.getByLabel("Grid value", { exact: true });
         const valid = await field.evaluate(i => i.form.checkValidity());
         if (!valid) {
           check(name + " " + action + " reaches typed POST", false, input);
@@ -76,17 +76,17 @@ export async function numberGridSweep(browser) {
 
       for (const [key, start] of [["End", lo], ["PageUp", pageStart], ["ArrowUp", previous]]) {
         await js.goto(url);
-        const field = js.getByLabel("Grid value");
+        const field = js.getByLabel("Grid value", { exact: true });
         await field.fill(spell(BigInt(start), e, true));
         await field.press(String(key));
         await submit(js, String(key), spell(last, e, true), await field.inputValue());
       }
       for (const value of new Set([spell(last, e), spell(last, e, true), String(Number(spell(last, e, true)))])) {
         await bare.goto(url);
-        await bare.getByLabel("Grid value").fill(value);
+        await bare.getByLabel("Grid value", { exact: true }).fill(value);
         await submit(bare, "without script " + value, value, value);
       }
-      for (const [kind, value] of [["off grid", lo + stride / 2n], ["above cap", hi + stride]]) {
+      for (const [kind, value] of [["off grid", lo + stride / 2n], ["above cap", hi + stride], ["below min", lo - stride]]) {
         const text = spell(BigInt(value), e, true);
         const response = await bare.request.post(url, { headers: { origin: base }, form: { value: text } });
         check(name + " typed POST refuses " + kind, response.status() === 422, `${text}, HTTP ${response.status()}`);

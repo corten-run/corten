@@ -319,7 +319,7 @@ export async function fineSteps(browser) {
         await below.fill(longer);
         await endTwice(rounded, exactAlias, "");
         await endTwice(below, longer, "");
-        await submit("End preserves the longer spelling below the logical cap", 200, bothCaps, below);
+        await submit("End preserves the exact aliased cap and the longer spelling below it", 200, bothCaps, rounded);
         await page.goto(url);
         for (const point of [first, alias, String(Number("3.0000000000000009e-18"))]) {
           await walk.press("ArrowUp");

@@ -288,7 +288,10 @@ mod tests {
             let bounds = Bounds::new(0.0, max).step(step);
             let field = Number::new(FineId, Form::FIELDS.measure, bounds, "Less", "More");
             let html = NumberField { field: &field }.to_html();
-            assert!(html.contains(&format!(r#" step="any" data-grid-step="{step:e}" data-grid-min="0e0" data-grid-max="{max:e}""#)), "{html}");
+            assert!(
+                html.contains(&format!(r#" step="any" data-grid-step="{step:e}" data-grid-min="0e0" data-grid-max="{max:e}""#)),
+                "{html}"
+            );
             assert!(bounds.read(&Entry::typed(expected)).is_some());
         }
         let native = Number::new(FineId, Form::FIELDS.measure, Bounds::new(0.0, 9e-17).step(1e-18), "Less", "More");

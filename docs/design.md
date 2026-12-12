@@ -8051,12 +8051,15 @@ rules something out.
     server check refuses.
 
     Else use `step="any"` and give the script the three logical grid operands separately.
-    For the native range hints use compact exponent notation, rounding the hints outward
-    at the midpoint to the adjacent binary64 value. There is no largest decimal strictly
-    below an exclusive rounding midpoint. The browser also has fewer digits than some
-    submitted spellings; a hint may let an invalid spelling through to the server, but
-    it should not cut off a spelling that rounds to the endpoint. Never use the round-trip
-    hint as a new grid origin or cap. The script includes the next exact point above the
+    For the native range hints, bracket the midpoint to the adjacent binary64 value in
+    exponent notation. Prefer the inside bracket when both have the same native decimal
+    coefficient. There is no largest decimal strictly below an exclusive midpoint.
+    Blink and WebKit also count leading fractional zeros against that coefficient: a
+    fixed spelling, or an unnormalized mantissa, can truncate all the way to zero.
+    Include zero in the advisory range on that side of a one-sided fallback grid.
+    This admits some extra drafts to the typed handler rather than blocking valid
+    spellings before POST. Never use a hint as a new grid origin or cap.
+    The script includes the next exact point above the
     logical cap's shortest spelling only if it reads as that cap. It preserves equivalent
     spellings of a point when there is no move. The typed server grid stays unchanged.
     A fixed or scientific step spelling
@@ -8080,8 +8083,10 @@ rules something out.
     Last checked: 2026-12-12, UI Gallery's stepped-number smoke. The controls submit
     the last step with and without script and send an off-grid neighbor to the same typed
     handler. They include a cap with a rounded witness, a longer spelling of the last
-    point below a cap, both the `2.9e-18` and `2.91e-17` grids, and a working native
-    18-place grid whose native validation stays enabled.
+    point below a cap, grids for `2.9e-18`, `2.9e-17` and `2.91e-17`, and a working native
+    18-place grid whose native validation stays enabled. A generated sweep repeats the
+    typed POSTs for multiple decimal scales and origins, with both signs and with aligned,
+    unaligned and rounded caps.
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit

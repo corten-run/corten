@@ -555,7 +555,7 @@ impl sealed::Sealed for f64 {
         // Common hundredths (including whole and quarter steps) need no decimal formatter
         // for the proof. The reconstructed coefficients fit with the same spare digits.
         let cents = |n: f64| (n * 100.0).round() / 100.0 == n;
-        if (min.abs().max(self.abs()).max(step) < 1e11 && cents(step) && cents(min) && cents(self))
+        if (min > -1e11 && self < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(self))
             || native_f64_grid(min, self, step)
         {
             self.write_bounds(min, step, out);
@@ -601,18 +601,30 @@ fn write_fine_widget_bounds(min: f64, max: f64, step: f64, out: &mut String) {
 // HTML hint is advisory and must not cut off a spelling the typed bound accepts.
 fn write_f64_range_hint(value: f64, upper: bool, out: &mut String) {
     use std::fmt::Write;
+    // Blink and WebKit also count leading fractional zeros against their input
+    // precision. A fixed spelling (or an unnormalized mantissa) can truncate
+    // toward zero, independently of how far that spelling is from the midpoint.
+    if (upper && value < 0.0) || (!upper && value > 0.0) {
+        out.push('0');
+        return;
+    }
     let neighbor = if upper { value.next_up() } else { value.next_down() };
-    if value == 0.0 || !neighbor.is_finite() || neighbor == 0.0 {
+    if !neighbor.is_finite() {
         write!(out, "{value:e}").unwrap();
         return;
     }
-    let a = Decimal::precise(value);
     let b = Decimal::precise(neighbor);
+    let a = if value == 0.0 { Decimal { digits: 0, exponent: b.exponent } } else { Decimal::precise(value) };
     let scale = a.exponent.min(b.exponent);
     // Adjacent nonzero f64s can cross at most one decimal decade.
     let sum = a.at(scale).unwrap() + b.at(scale).unwrap();
     let allowance = 1 + 10_i128.pow(a.exponent.abs_diff(b.exponent)) / 2;
-    let digits = if upper { (sum + 1).div_euclid(2) + allowance } else { sum.div_euclid(2) - allowance };
+    let lo = sum.div_euclid(2) - allowance;
+    let hi = (sum + 1).div_euclid(2) + allowance;
+    let (inside, outside) = if upper { (lo, hi) } else { (hi, lo) };
+    // Prefer the decimal that still rounds to the bound when both brackets
+    // compare identically at the browser's coefficient precision.
+    let digits = if native_prefix(lo) == native_prefix(hi) { inside } else { outside };
     // Keep the point in scientific notation: fixed notation can lose digits even
     // when its exponent spelling compares correctly in the same browser.
     let sign = if digits < 0 { "-" } else { "" };
@@ -620,6 +632,12 @@ fn write_f64_range_hint(value: f64, upper: bool, out: &mut String) {
     write!(buf, "{}", digits.unsigned_abs()).unwrap();
     let (first, rest) = buf.text().split_at(1);
     write!(out, "{sign}{first}.{rest}e{}", scale + rest.len() as i32).unwrap();
+}
+
+fn native_prefix(digits: i128) -> (u32, u128) {
+    let digits = digits.unsigned_abs();
+    let width = digits.ilog10();
+    (width, digits / 10_u128.pow(width.saturating_sub(NATIVE_DECIMAL_PLACES as u32 - 1)))
 }
 
 impl sealed::Sealed for f32 {
@@ -1240,6 +1258,31 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn f64_widget_native_grid_uses_scale_and_coefficient_capacity() {
+        assert!(native_f64_grid(0.0, 9e-17, 1e-18));
+        assert!(native_f64_grid(-0.25, 0.9, 0.5));
+        assert!(!native_f64_grid(0.0, 0.01, 2.9e-17)); // Scale fits, coefficient doesn't.
+        assert!(!native_f64_grid(0.0, 1e-9, 2.9e-18)); // Coefficient fits, scale doesn't.
+        assert!(!native_f64_grid(-0.001, 0.01, 2.9e-17));
+    }
+
+    #[test]
+    fn f64_widget_range_hints_admit_rounded_spelling_without_changing_typed_bounds() {
+        let max: f64 = 2.0000000000000005e-18;
+        let mut hint = String::new();
+        write_f64_range_hint(max, true, &mut hint);
+        assert_eq!(hint.parse::<f64>().ok(), Some(max), "{hint}");
+        let bounds = Bounds::new(0.0, max).step(1.0000000000000003e-18);
+        assert_eq!(bounds.read(&Entry::typed("2.0000000000000006e-18")), Some(max));
+        assert_eq!(bounds.read(&Entry::typed("2.000000000000001e-18")), None);
+        for (value, upper) in [(-max, true), (max, false)] {
+            hint.clear();
+            write_f64_range_hint(value, upper, &mut hint);
+            assert_eq!(hint, "0");
+        }
+    }
 
     #[test]
     fn integer_input_hints_end_on_the_typed_grid_without_clipping_a_float() {

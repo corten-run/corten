@@ -67,8 +67,10 @@ For a stepped `f64` grid too fine or too large for native decimal arithmetic,
 the input advertises `step="any"`. A tiny step by itself need not trigger this:
 the number of digits in the scaled grid matters as well as the fractional places.
 Chromium and WebKit can otherwise refuse valid values depending on their decimal
-spelling. The browser receives range hints in exponent notation that allow for
-rounding to the logical bounds; the script uses the original bounds. With the script, the buttons,
+spelling. The browser receives advisory range hints that allow for rounding to the
+logical bounds and for long decimal spellings it truncates toward zero. For example,
+a fine grid entirely below zero can show a native upper hint of zero; the script and
+handler still use the original negative maximum. With the script, the buttons,
 arrow keys and Page Up/Down step on the grid, and End selects the last point
 that reads at or below the logical maximum. Without it, type the value and submit
 normally; the browser checks the advisory range but not grid membership and does not
