@@ -2890,6 +2890,7 @@ where
 
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
     const JSON_READ: bool = O::FIXED_JSON.0 && H::URL_ONLY;
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
     const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
