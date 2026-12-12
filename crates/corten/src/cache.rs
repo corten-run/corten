@@ -693,13 +693,14 @@ fn keyed_private(headers: &mut HeaderMap) {
 
 /// The mark of an answer that is no handler's own: every failure or refusal Corten makes itself,
 /// rather than one a handler chose to answer with, and the page, redirect or plain text Corten draws
-/// in the place of one. It is put on as the answer is made, by one of three constructors:
+/// in the place of one. It is put on as the answer is made, by one of four constructors:
 /// [`crate::Error::corten`] for a failure made as an error (an extractor's, a protocol's, a debug
 /// build's error about the app's code, a body that cannot be read), [`unshared`] for one made as a
 /// response (the router's `404`, `405`, `501` and named post's `400`, a typed [`crate::Refused`]
-/// whoever returned it, a panic or a passed deadline, a static file the version lacks), and
+/// whoever returned it, a panic or a passed deadline, a static file the version lacks),
 /// [`unshared_in_place_of`] for one sent in the place of an answer Corten could not send (a page
-/// it could not fill, a debug build's diagnostic), which keeps that answer's `NoStore`. A
+/// it could not fill, a debug build's diagnostic), which keeps that answer's `NoStore`, and
+/// [`crate::upgrade::refuse_switch`] for a refused switch, which discards the original marks. A
 /// typed rejection ([`crate::extract::BodyRejection`], the form's and the path's) marks itself as
 /// it becomes a response, and every extractor's rejection is marked where the handler or the error
 /// page meets it too. The audit of these places is in #1890; `tests::cache` checks each one and
