@@ -8029,7 +8029,10 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-03, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
+    Last checked: 2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
+    JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
+    widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit
+    (Playwright 1.65.1) submitted
     the untouched positive and negative `f32` maxima without JavaScript, in raw inputs and
     `NumberField`. The handler read the same stored float and all three browsers refused the
     next grid point on a separate load. On 2026-12-01, all three engines submitted the corrected
