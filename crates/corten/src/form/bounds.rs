@@ -622,8 +622,6 @@ fn checked_widget_step(min: f64, max: f64, step: f64) -> Option<f64> {
     let origin = Decimal::of(min)?;
     let gap = Decimal::of(step)?;
     let exponent = if min == 0.0 { gap.exponent } else { origin.exponent.min(gap.exponent) };
-    // Whole steps from a whole origin have no fractional output limit.
-    // Keep even the large whole grids around 2^53 on the native path.
     let lo = origin.at(exponent)?;
     let stride = gap.at(exponent)?;
     let span = Decimal::of(max)?.floor_at(exponent)?.checked_sub(lo)?;
@@ -631,11 +629,12 @@ fn checked_widget_step(min: f64, max: f64, step: f64) -> Option<f64> {
     if origin.exponent < -(NATIVE_DECIMAL_PLACES as i32) {
         return None; // the fixed minimum itself would be truncated
     }
-    if last == 0 || (exponent >= 0 && last >= WIDGET_POINT_LIMIT) {
+    if last == 0 {
         return Some(step);
     }
     if last >= WIDGET_POINT_LIMIT {
-        return None;
+        // Whole grids around 2^53 have no fractional output limit.
+        return (exponent >= 0).then_some(step);
     }
 
     // Firefox can reject even its own first step (10.1 from 10 by
@@ -653,7 +652,11 @@ fn checked_widget_step(min: f64, max: f64, step: f64) -> Option<f64> {
             return None;
         }
     }
-    if native == stride { Some(step) } else { grid_reading(native, exponent) }
+    if native == stride {
+        Some(step)
+    } else {
+        grid_reading(native, exponent)
+    }
 }
 
 // Fixed input has at most 18 places; fractional stepping writes at most
@@ -675,10 +678,32 @@ fn native_coefficient(digits: i128, exponent: i32) -> Option<i128> {
 }
 
 fn grid_reading(digits: i128, exponent: i32) -> Option<f64> {
-    use std::fmt::Write;
-    let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
-    write!(text, "{digits}e{exponent}").ok()?;
-    text.text().parse().ok()
+    // Casting the coefficient to f64 before dividing can round twice.
+    // Divide by 5^places exactly and apply the power of two at the end.
+    // A nonzero native stride needs at most 18 places plus the 17 digits
+    // of the shortest f64 step. Whole output never needs a conversion.
+    if !(-35..=0).contains(&exponent) {
+        return None;
+    }
+    if digits == 0 {
+        return Some(0.0);
+    }
+    let magnitude = digits.unsigned_abs();
+    let scale = 5_u128.pow(exponent.unsigned_abs());
+    // Take 32 bits then 21 so neither division needs more than u128:
+    // 5^35 fits 82 bits. Normalize the first quotient to [2^31, 2^32).
+    let mut shift = 31 + scale.ilog2() as i32 - magnitude.ilog2() as i32;
+    if magnitude << shift.max(0) < scale << (31 + (-shift).max(0)) {
+        shift += 1;
+    }
+    let numerator = magnitude << shift.max(0);
+    let denominator = scale << (-shift).max(0);
+    let high = numerator / denominator;
+    let rest = (numerator % denominator) << 21;
+    let q = (high << 21) + rest / denominator;
+    let twice = 2 * (rest % denominator);
+    let rounded = q + u128::from(twice > denominator || (twice == denominator && q & 1 != 0));
+    Some((rounded as f64).copysign(digits as f64) * 2.0_f64.powi(exponent - shift - 21))
 }
 
 #[cold]
@@ -1384,7 +1409,8 @@ mod tests {
             (-2.91e-17, 3e-16, 2.91e-17),
             (0.0, 0.01, 2e-18), // The last point fits, but not the penultimate one.
             (1.0, 2.0, 1e-22),  // The first distinct reading needs 17 digits.
-            (-0.013, 0.0075, 0.0010000000000000005), // The third step is lost.
+            // The third step is lost, but neither pair at the ends is.
+            (-0.013, 0.0075, 0.0010000000000000005),
             (0.0, 1.0, 3e-18), // Both upper samples used to read as the cap.
             (1e-19, 0.9, 0.1), // The untouched minimum needs 19 places.
         ] {
@@ -1418,6 +1444,26 @@ mod tests {
             let mut widget = String::new();
             bounds.number_field_attrs(&entry).render_attrs(&mut widget);
             assert_eq!(widget, ordinary, "{min:e}..{max:e} by {step:e}");
+        }
+    }
+
+    #[test]
+    fn grid_readings_match_decimal_parse_at_binary_boundaries_and_ties() {
+        for exponent in -35_i32..=0 {
+            let scale = 10_i128.pow(exponent.unsigned_abs());
+            for bit in 0..127 {
+                for delta in [-3, -1, 0, 1, 3] {
+                    let n = (1_i128 << bit) + delta;
+                    for digits in [Some(n), Some(-n), n.checked_mul(scale), (-n).checked_mul(scale)].into_iter().flatten() {
+                        let text = format!("{digits}e{exponent}");
+                        assert_eq!(grid_reading(digits, exponent), text.parse::<f64>().ok(), "{text}");
+                    }
+                }
+            }
+            for digits in [i128::MIN, i128::MAX, 100_010_000_000_000_000_002] {
+                let text = format!("{digits}e{exponent}");
+                assert_eq!(grid_reading(digits, exponent), text.parse::<f64>().ok(), "{text}");
+            }
         }
     }
 
