@@ -8038,36 +8038,36 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
-    A stepped `f64` `NumberField` keeps native stepping only when its grid fits the native
-    decimal arithmetic. At the finer of the minimum's and step's scales, a bound on twice
-    the largest endpoint magnitude plus ten steps keeps all grid coefficients, the span,
-    and a Page Up or Down within 15 digits. This leaves room in the 18-digit decimal
-    implementations used by [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
-    and [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/Decimal.h),
-    and keeps the grid points distinct and round-trippable in binary64. The fixed
-    scale must also fit within 18 fractional places. Whole operands can share a
-    positive scale: on `0 .. 1e21` by `1e21` the grid coefficients are 0 and 1.
-    The cap only clamps, so it is floored to that scale and its own digits never
-    refine it: `0 .. 1.0000000000000001e21` by `1e21` is the same two-point grid.
-    A long fixed cap that an engine truncates still lies above the same last point.
-    A whole grid (scale at least units) may instead reach 2^53: its points are exact
-    binary64 integers, and a span plus a page with a stride below `10^16` still fit
-    18 digits.
-    At a zero origin use at most 23 shared trailing zeroes so the typed check can
-    still reconstruct the point in units in signed `i128`. [Firefox's stepper](https://github.com/mozilla/gecko-dev/blob/master/dom/html/HTMLInputElement.cpp)
-    uses decimal arithmetic too. This guarantees room for exact grid points, not identical
-    validation of arbitrary drafts: native step checks can allow a remainder the typed
-    server check refuses, or block an equivalent spelling of a permitted point. From
-    `0.0000000000000000003e1` on the native grid starting at `1e-18` by `2e-18`,
-    Chromium and WebKit can even step backward on Arrow Up. For a noncanonical
-    entry the widget compares the native step from the draft and from the same exact
-    decimal as a whole coefficient and exponent (`3e-18`), on a detached input. A binary64 reading is
-    not the reference: an integer field reads 9007199254740990.5 exactly, and its
-    native Arrow Down to 9007199254740990 is correct. It repairs the step only if the readings
-    differ; ordinary arrow keys keep native spelling and trusted events. It does not
-    search for a spelling that passes validation or change manual submissions.
+    A stepped `f64` `NumberField` changes the native hints only with a witness: a distinct
+    fractional point the typed bounds accept but native stepping from the fixed minimum
+    cannot produce. [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
+    and [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/Decimal.cpp)
+    keep at most 18 fractional places on fixed input and write fractional step results
+    with at most 15 significant digits. Thus neither the first step `2.9e-18` from
+    zero (the fixed stride reads as `2e-18`) nor the last step below `0.01` by
+    `2.9e-17` (written as `0.00999999999999998`) survives. Test the shortest
+    decimal of the point's binary64 reading, not the width of the range or cap.
 
-    Else use `step="any"` and give the script the three logical grid operands separately.
+    Look only on grids with a positive step below one, at the first step and the
+    decimal step at or just below the cap. If a step still reads as the minimum,
+    check the next distinct float instead. In each case require `Bounds::holds`.
+    This is sufficient evidence to fall back, not a test for every native defect.
+    No witness, no change to the hints: even `0 .. 1e38` by `1e38` keeps its step.
+    A long fixed cap can truncate toward zero **past** a legal point. For example,
+    on `-0.01 .. -0.0010000000000000002` by `0.001`, End selects `-0.002` but
+    a native increase can submit `-0.001` (422). This is a cap problem, not lost
+    step precision ([#3224 Keep NumberField from stepping past a negative cap rounded toward zero](https://github.com/corten-run/corten/issues/3224)).
+
+    Native validation can itself misread a draft. From `0.0000000000000000003e1`
+    on the native grid starting at `1e-18` by `2e-18`, Chromium and WebKit report
+    underflow and can step backward on Arrow Up. Only for a range refusal after
+    losing all leading fractional places, retry that same decimal on a detached
+    input as a whole coefficient and exponent (`3e-18`). Require at most 15
+    coefficient digits and scale magnitude 18, the same reading, native validity
+    and a different step. Never rebuild an arbitrary draft or round one through
+    binary64. Otherwise leave arrows to the browser, including its trusted events.
+
+    With a lost grid point use `step="any"` and give the script the three logical operands separately.
     For the native range hints, bracket the midpoint to the adjacent binary64 value in
     exponent notation. Prefer the inside bracket when both have the same native decimal
     coefficient. There is no largest decimal strictly below an exclusive midpoint.
@@ -8118,9 +8118,9 @@ rules something out.
     18-place grid whose native validation stays enabled. A generated sweep repeats the
     typed POSTs for multiple decimal scales and origins, with both signs and with aligned,
     unaligned and rounded caps. A native-key differential compares every key from six
-    or more start and caret states with main's rule on 25 native grids, including caps
-    one binary64 step beside coarse points and fractional drafts on `i64` and `f64`
-    fields just below 2^53.
+    or more start and caret states with main's rule, including non-power-of-ten strides,
+    coarse two-point grids, negative caps, drafts with over 1,000 decimal places and
+    fractional drafts on `i64` and `f64` fields just below 2^53.
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit

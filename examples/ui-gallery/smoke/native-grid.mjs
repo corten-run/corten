@@ -30,6 +30,17 @@ function whole(route, min, max, step) {
   return [route, min, max, step, String(last), ...drafts];
 }
 
+// Fixed spellings for the native attributes, not BigInt(Number(step)): for
+// example the decimal 1000000000000000100000 and its binary64 differ.
+const coarsePairs = [
+  ["1e21", "1e21"],
+  ["1.0000000000000001e21", "1e21"],
+  ["1.0000000000000001e21", "1.0000000000000001e21"],
+  ["2e21", "1.0000000000000001e21"],
+  ["1e38", "1e38"],
+  ["5e25", "3.75e25"],
+];
+
 function* grids() {
   // Route, min, cap, step, last selectable point (fixed grid spelling), then drafts.
   const float = (...grid) => ["number-grid", ...grid];
@@ -38,11 +49,21 @@ function* grids() {
   yield float("-1.20", "0.58", "0.01", "0.58", "-0.60");
   yield float("0.25", "0.9", "0.5", "0.75", "0.5");
   yield float("-1.25", "1.12", "0.25", "1.00", "-0.25");
+  yield float("0.125", "0.5", "0.375", "0.500", "0.375");
+  yield float("-5.75", "-1.5", "2.75", "-3.00", "-2.875");
   for (const exponent of [3, 12, 18, 21]) {
     const unit = "1" + "0".repeat(exponent);
     yield float("-" + unit, "2" + "0".repeat(exponent), unit, "2" + "0".repeat(exponent), "0");
   }
-  yield float("0", "1" + "0".repeat(21), "1" + "0".repeat(21), "1" + "0".repeat(21), "5e20");
+  for (const [cap, step] of coarsePairs) yield float("0", fixed(cap), fixed(step), fixed(step), "5e20");
+  // The cap can truncate toward zero onto the next step. Compare even a
+  // native POST refused by the handler; do not mistake it for a legal point.
+  for (const by of [-1n, 0n, 1n]) {
+    yield float("-0.01", adjacent(-0.001, by), "0.001", by > 0n ? "-0.002" : "-0.001", "-0.002");
+  }
+  const zeros = "0".repeat(1050);
+  const long = ["2", "12"].flatMap(n => [n + "." + zeros, n + "." + zeros + "1"]);
+  for (const route of ["number-grid", "integer-grid"]) yield [route, "-100", "100", "1", "100", ...long];
   // A cap's own digits don't refine a coarse grid: neighbors of aligned caps.
   for (const exponent of [15, 18, 21]) {
     const unit = 10n ** BigInt(exponent), x = Number(unit), [one, two] = [unit, 2n * unit].map(String);
@@ -62,7 +83,7 @@ function* grids() {
 
 // This control encodes main's handler, not the candidate's JS. For these known
 // grids End's exact answer is fixture data, so no second decimal stepper is needed.
-function reference([min, max, step, last]) {
+function reference([min, max, step, last, scripted = true]) {
   // Main's End compares the draft's exact decimal with its target, not a binary64 reading.
   const exact = text => {
     const m = /^(-?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
@@ -73,13 +94,16 @@ function reference([min, max, step, last]) {
   const i = document.createElement("input");
   Object.assign(i, {type: "number", name: "value", required: true, min, max, step, defaultValue: min});
   document.querySelector("input[type=number]").replaceWith(i);
+  if (!scripted) return;
   i.addEventListener("keydown", event => {
     const before = i.value;
     if (event.key === "PageUp") i.stepUp(10);
     else if (event.key === "PageDown") i.stepDown(10);
     else if (event.key === "Home") i.value = min;
     else if (event.key === "End") {
-      if (exact(before) !== exact(last)) i.value = last;
+      const probe = i.cloneNode();
+      probe.value = last;
+      if (exact(before) !== exact(last) && probe.checkValidity()) i.value = last;
     } else return;
     if (event.key !== "End" && i.value && step.includes(".") && !/e/i.test(i.value)) {
       const [whole, fraction = ""] = i.value.split(".");
@@ -123,8 +147,8 @@ export async function nativeGridSweep(browser) {
   const widget = await browser.newPage(), oracle = await browser.newPage();
   const bare = await browser.newPage({javaScriptEnabled: false});
   try {
-    for (const cap of ["1e21", "1.0000000000000001e21"]) {
-      const coarse = base + "/number-grid/0/" + cap + "/1e21";
+    for (const [cap, step] of coarsePairs) {
+      const coarse = base + "/number-grid/0/" + cap + "/" + step;
       await bare.goto(coarse);
       await bare.locator("input[type=number]").press("ArrowUp");
       const [posted] = await Promise.all([
@@ -132,7 +156,8 @@ export async function nativeGridSweep(browser) {
         bare.getByRole("button", {name: "Submit"}).click(),
       ]);
       const sent = new URLSearchParams(posted.request().postData()).get("value");
-      check("Coarse two-point grid to " + cap + " steps natively without script", sent === "1e+21" && posted.status() === 200,
+      check("Coarse two-point grid to " + cap + " by " + step + " steps natively without script",
+        sent === String(Number(step)) && posted.status() === 200,
         sent + ", HTTP " + posted.status());
     }
     let cases = 0;
@@ -140,7 +165,15 @@ export async function nativeGridSweep(browser) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
       // Main draws an integer field's maximum at its last point, a float's cap as itself.
-      const hints = [min, route === "integer-grid" ? last : fixed(max), step, last];
+      const hints = [fixed(min), route === "integer-grid" ? last : fixed(max), step, last];
+      if (min === "-0.01") {
+        for (const [key, draft] of [["ArrowUp", "-0.002"], ["PageUp", min]]) {
+          const expected = await sample(bare, url, [...hints, false], key, draft, "", true);
+          const actual = await sample(bare, url, hints, key, draft, "", false);
+          check("Negative cap " + max + " " + key + " without script", JSON.stringify(actual) === JSON.stringify(expected),
+            JSON.stringify(actual) + " expected " + JSON.stringify(expected));
+        }
+      }
       const starts = [[min, ""], [max, ""], ...drafts.map(draft => [draft, ""]), ["", ""], [min, "ArrowRight"], [last, "ArrowLeft"]];
       for (const key of ["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"]) {
         for (const [draft, caret] of starts) {
@@ -148,7 +181,8 @@ export async function nativeGridSweep(browser) {
             sample(page, url, hints, key, draft, caret, n === 0)));
           const a = JSON.stringify(actual), e = JSON.stringify(expected);
           cases++;
-          check(route + " " + [min, max, step].join("/") + " " + key + " from " + JSON.stringify(draft) + " " + caret,
+          const label = draft.length > 1000 ? draft.slice(0, 3) + "..." + draft.at(-1) + " (" + draft.length + " chars)" : draft;
+          check(route + " " + [min, max, step].join("/") + " " + key + " from " + JSON.stringify(label) + " " + caret,
             a === e, a === e ? "" : a + " expected " + e);
         }
       }

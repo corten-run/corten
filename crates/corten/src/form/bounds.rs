@@ -573,59 +573,61 @@ impl sealed::Sealed for f64 {
     #[inline]
     fn write_widget_bounds(bounds: &Bounds<Self>, entry: &super::Entry<Self>, out: &mut String) {
         let Bounds { min, max, step } = *bounds;
-        // Common hundredths (including whole and quarter steps) need no decimal formatter
-        // for the proof. The reconstructed coefficients fit with the same spare digits.
+        // Every point in this common case fits both the input and output precision.
         let cents = |n: f64| ((n.abs() * 100.0 + 0.5) as i64) as f64 / 100.0 == n.abs();
-        if min > -1e11 && max < 1e11 && (0.01..1e11).contains(&step) && cents(step) && cents(min) && cents(max) {
+        if step > 0.0
+            && step < 1.0
+            && min < max
+            && !(min > -1e11 && max < 1e11 && cents(step) && cents(min))
+            && loses_widget_point(bounds)
+        {
+            if let Some(text) = entry.text() {
+                text.write_attr(" value", out);
+            } else if let Some(value) = entry.value() {
+                number_attr(" value", value, out);
+            }
+            write_fine_widget_bounds(min, max, step, out);
+        } else {
             bounds.input_value(entry).write_attr(" value", out);
             max.write_bounds(min, step, out);
-        } else {
-            write_f64_widget_bounds(bounds, entry, out);
         }
     }
 }
 
+// A witness, not an estimate from the width of the range. From the fixed
+// minimum, Blink and WebKit step in multiples of 10^-18 at best, and write
+// fractional results with at most 15 significant digits. If even the shortest
+// spelling of a readable point needs more, native stepping cannot produce it.
 #[cold]
-fn write_f64_widget_bounds(bounds: &Bounds<f64>, entry: &super::Entry<f64>, out: &mut String) {
+fn loses_widget_point(bounds: &Bounds<f64>) -> bool {
+    use std::fmt::Write;
     let Bounds { min, max, step } = *bounds;
-    if !min.is_finite() || !max.is_finite() || !step.is_finite() || min > max || step <= 0.0 || native_f64_grid(min, max, step) {
-        bounds.input_value(entry).write_attr(" value", out);
-        sealed::Sealed::write_bounds(max, min, step, out);
-    } else {
-        if let Some(text) = entry.text() {
-            text.write_attr(" value", out);
-        } else if let Some(value) = entry.value() {
-            number_attr(" value", value, out);
-        }
-        write_fine_widget_bounds(min, max, step, out);
-    }
-}
-
-// Keep all coefficients (including the span and a Page Up/Down) within f64's
-// 15 decimal digits, leaving spare digits in the engines' 18-digit arithmetic.
-#[cold]
-fn native_f64_grid(min: f64, max: f64, step: f64) -> bool {
-    let (Some(min), Some(max), Some(step)) = (Decimal::of(min), Decimal::of(max), Decimal::of(step)) else {
+    let (Some(origin), Some(cap), Some(gap)) = (Decimal::of(min), Decimal::of(max), Decimal::of(step)) else {
         return false;
     };
-    // Whole operands can share trailing zeroes: 0..1e21 by 1e21 has
-    // coefficients 0, 1 and 1. Zero itself imposes no precision, but the
-    // server reconstructs a zero-origin point in units (15 + 23 digits fit i128).
-    // The cap only clamps: floored to this scale, its finer digits select no point
-    // (an engine truncating a long fixed cap stays above the same last point).
-    let e = if min.digits == 0 { step.exponent.min(23) } else { min.exponent.min(step.exponent) };
-    if e < -(NATIVE_DECIMAL_PLACES as i32) {
-        return false;
-    }
-    let (Some(lo), Some(hi), Some(gap)) = (min.at(e), max.floor_at(e), step.at(e)) else { return false };
-    let reach = lo.unsigned_abs().max(hi.unsigned_abs());
-    if reach.saturating_add(1).saturating_mul(2).saturating_add(gap.unsigned_abs().saturating_mul(10)) < 1_000_000_000_000_000 {
+    let lost = |index| {
+        let Some((digits, exponent)) = origin.plus_steps(gap, index) else { return false };
+        let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
+        write!(text, "{digits}e{exponent}").unwrap();
+        let Ok(point) = text.text().parse::<f64>() else { return false };
+        // Several steps may read as the origin. Only the handler can say
+        // whether the next distinct reading is itself on this grid.
+        let point = point.max(min.next_up());
+        point <= max
+            && point.fract() != 0.0
+            && Decimal::of(point).is_some_and(|d| {
+                d.exponent < -(NATIVE_DECIMAL_PLACES as i32) || d.digits.unsigned_abs() >= 1_000_000_000_000_000
+            })
+            && bounds.holds(point)
+    };
+    // Probe the first step and the one just below or at the cap. Failure
+    // to align or reconstruct either is not evidence against native stepping.
+    if lost(1) {
         return true;
     }
-    // Whole points up to 2^53 are exact binary64 integers, and a span plus a page
-    // still fit the engines' 18-digit decimal arithmetic.
-    let Some(unit) = u32::try_from(e).ok().and_then(|e| 10_u128.checked_pow(e)) else { return false };
-    reach.saturating_mul(unit) <= 1 << 53 && gap.unsigned_abs().saturating_mul(unit) < 10_000_000_000_000_000
+    let scale = origin.exponent.min(gap.exponent);
+    let (Some(lo), Some(hi), Some(stride)) = (origin.at(scale), cap.floor_at(scale), gap.at(scale)) else { return false };
+    hi.checked_sub(lo).is_some_and(|span| span >= stride && lost(span / stride))
 }
 
 #[cold]
@@ -1321,20 +1323,41 @@ mod tests {
     use crate::form::Entry;
 
     #[test]
-    fn f64_widget_native_grid_uses_scale_and_coefficient_capacity() {
-        assert!(native_f64_grid(0.0, 9e-17, 1e-18));
-        assert!(native_f64_grid(-0.25, 0.9, 0.5));
-        assert!(!native_f64_grid(0.0, 0.01, 2.9e-17)); // Scale fits, coefficient doesn't.
-        assert!(!native_f64_grid(0.0, 1e-9, 2.9e-18)); // Coefficient fits, scale doesn't.
-        assert!(!native_f64_grid(-0.001, 0.01, 2.9e-17));
-        // A cap's own digits don't refine a coarse grid.
-        for (min, max, step) in [(0.0, 1e21, 1e21), (0.0, 1.0000000000000001e21, 1e21), (-1e15, 2.0000000000000002e15, 1e15)] {
-            assert!(native_f64_grid(min, max, step), "{max:e}");
+    fn f64_widget_needs_a_readable_point_native_stepping_cannot_write() {
+        for (min, max, step) in [
+            (0.0, 0.01, 2.9e-17), // The last point needs 16 significant digits.
+            (-0.001, 0.01, 2.9e-17),
+            (0.0, 1e-9, 2.9e-18), // The first step needs 19 fractional places.
+            (1.0, 2.0, 1e-22),    // The first distinct reading needs 17 digits.
+        ] {
+            assert!(loses_widget_point(&Bounds::new(min, max).step(step)), "{min:e}..{max:e} by {step:e}");
         }
-        assert!(native_f64_grid(0.0, 1.9999999999999997e21, 1e21) && native_f64_grid(0.0, 1.5e-19, 1.0));
-        // Exact whole points to 2^53, but not a fractional grid of the same width.
-        assert!(native_f64_grid(-9_007_199_254_740_991.0, 9_007_199_254_740_992.0, 7.0));
-        assert!(!native_f64_grid(0.0, 9_007_199_254_740_994.0, 1.0) && !native_f64_grid(0.0, 900_719_925_474.099, 0.001));
+        for (min, max, step) in [
+            (0.0, 9e-17, 1e-18),
+            (-0.25, 0.9, 0.5),
+            (0.0, 1e-19, 2.9e-18), // There is no second point.
+            (-0.01, -0.0010000000000000002, 0.001),
+            (0.0, 1e21, 1e21),
+            (0.0, 1.0000000000000001e21, 1e21),
+            (0.0, 1.0000000000000001e21, 1.0000000000000001e21),
+            (0.0, 2e21, 1.0000000000000001e21),
+            (0.0, 1e38, 1e38),
+            (-1e15, 2.0000000000000002e15, 1e15),
+            (0.0, 1.9999999999999997e21, 1e21),
+            (0.0, 1.5e-19, 1.0),
+            (-9_007_199_254_740_991.0, 9_007_199_254_740_992.0, 7.0),
+            (0.0, 9_007_199_254_740_994.0, 1.0),
+            (0.0, 900_719_925_474.099, 0.001),
+        ] {
+            let bounds = Bounds::new(min, max).step(step);
+            let entry = Entry::<f64>::from(min);
+            let mut ordinary = String::new();
+            bounds.input_value(&entry).write_attr(" value", &mut ordinary);
+            bounds.render_attrs(&mut ordinary);
+            let mut widget = String::new();
+            bounds.number_field_attrs(&entry).render_attrs(&mut widget);
+            assert_eq!(widget, ordinary, "{min:e}..{max:e} by {step:e}");
+        }
     }
 
     #[test]

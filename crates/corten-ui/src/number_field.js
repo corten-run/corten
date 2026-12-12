@@ -81,11 +81,10 @@ export function click(event, button, inputs, by) {
 
 /** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs */
 export function key(event, inputs) {
-  if (event.defaultPrevented) return;
   const [input, wide] = field(inputs);
-  if (!input || input.disabled || input.readOnly) return;
+  if (!input) return;
   const fine = input.step === "any";
-  if (fine && !input.dataset.gridStep) return;
+  if (fine && (!input.dataset.gridStep || event.defaultPrevented || input.disabled || input.readOnly)) return;
   const {key} = event;
   let by;
   if (key === "PageUp") by = 10;
@@ -96,9 +95,10 @@ export function key(event, inputs) {
   else if (key === "End" && input.max) by = Infinity;
   else return;
   const arrow = Math.abs(by) === 1;
+  if (arrow && event.defaultPrevented) return;
   // Native arrows on step=any ignore the logical grid, even at its limit.
   const moved = step(input, by, wide, arrow);
-  if (arrow ? fine || moved : moved !== undefined) event.preventDefault();
+  if (arrow ? fine || moved : !fine || moved !== undefined) event.preventDefault();
 }
 
 /** @param {HTMLButtonElement} decrease @param {Map<HTMLInputElement, boolean>} inputs @param {HTMLButtonElement} increase */
@@ -115,7 +115,7 @@ export function sync(decrease, inputs, increase) {
   }
   const fine = input.step === "any" && decimalGrid(input, true);
   const off = input.disabled || (input.step === "any" && !fine);
-  const value = input.value ? Number(input.value) : NaN;
+  const value = fine && input.value ? Number(input.value) : input.valueAsNumber;
   decrease.disabled = off || (!!input.min && value <= Number(fine ? point(fine.lo, fine) : input.min));
   increase.disabled = off || (!!input.max && value >= Number(fine ? point(fine.last, fine) : input.max));
 }
@@ -163,19 +163,20 @@ function step(input, by, wide, arrow = false) {
   if (fine || by === Infinity) return;
   if (by === -Infinity) input.value = input.min;
   else {
-    // Compare on a detached input with the draft's exact decimal as a whole coefficient:
-    // an engine can misread leading fractional zeros. A different spelling, or a binary64
-    // reading that rounds the draft, is no reason to replace a native key.
-    const places = scale(before), p = position(before, places);
-    const exact = p && `${p.floor}e${-places}`;
-    if (!wide && exact && before !== exact) {
+    // A long run of leading fractional zeros can put a legal draft outside
+    // the native range. Only retry a misread spelling, never a rounded Number
+    // or a coefficient too long for the engine to step from.
+    const outside = input.validity.rangeUnderflow || input.validity.rangeOverflow;
+    const lost = !wide && outside && input.step.includes(".") && /^(-?)0?\.0{18,}([1-9]\d{0,14})e[+-]?\d{1,3}$/i.exec(before);
+    const places = lost && scale(before);
+    if (lost && typeof places === "number" && Math.abs(places) <= 18) {
       const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
       // A physical arrow won't move farther out of range; stepDown/stepUp can
       // instead snap to the bound, even when the draft only *looks* outside.
       const outward = by > 0 ? input.validity.rangeOverflow : input.validity.rangeUnderflow;
       const native = arrow && outward ? v : nativeStep(probe, by);
-      probe.value = exact;
-      const next = nativeStep(probe, by);
+      probe.value = `${lost[1]}${lost[2]}e${-places}`;
+      const next = probe.value && probe.validity.valid && probe.valueAsNumber === v ? nativeStep(probe, by) : native;
       if (native !== next) {
         if (by * (next - v) <= 0) return arrow && native !== v;
         input.value = probe.value;
@@ -183,7 +184,11 @@ function step(input, by, wide, arrow = false) {
       }
     }
     if (arrow) return false;
-    nativeStep(input, by);
+    try {
+      nativeStep(input, by);
+    } catch {
+      return false;
+    }
   }
   return stepped(input, before);
 }
