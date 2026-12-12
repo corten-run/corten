@@ -20,6 +20,21 @@ fn error_page_uses_the_original_target_and_nonce_after_dispatch() {
     assert!(std::ptr::eq(parts.extensions.get::<NonceSlot>().unwrap().get(), nonce.get()));
 }
 
+#[test]
+fn an_error_page_without_layout_reads_does_not_keep_a_forwarded_layout_starter() {
+    use crate::layout::StartHere;
+    use crate::page::{default_error_page, error_page_fn, Asked, RequestPage, Shared};
+
+    let app = || std::sync::Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new()));
+    let mut req = Request::new(Body::empty());
+    req.extensions_mut().insert(StartHere::new(app(), None));
+    let receiving = app();
+    let signal = crate::Signal::for_app(receiving.clone(), crate::extract::BODY_LIMIT);
+    let mut page = RequestPage::read(&req, Some(crate::security::NonceSlot::default()));
+    let parts = Asked::new(&req, &receiving, &mut page, &signal).parts();
+    assert!(parts.extensions.get::<StartHere>().is_none());
+}
+
 async fn render_error_with_policy(page: Box<crate::page::ErrorPage>, failure: Failure) -> crate::response::Response {
     use crate::page::{Asked, RequestPage, Shared};
     let shared = std::sync::Arc::new(Shared::new(page, None, String::new()));

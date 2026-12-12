@@ -1,0 +1,1 @@
+- The Corten, axum + Maud and ntex benchmark adapters reuse completed HTTP connections for native JSON record reads without replaying a failed GET. See [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130).
