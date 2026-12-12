@@ -2021,8 +2021,10 @@ impl<M: Middleware> App<M> {
         if self.error_page.is_none() && assets.as_ref().is_some_and(|assets| assets.styled()) {
             no_error_page();
         }
+        let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
         let error_page = self.error_page.unwrap_or_else(|| error_page_fn(default_error_page, ()));
         let mut shared = Shared::new(error_page, assets, head);
+        shared.error_page_language = error_page_language;
         shared.finishing = self.finishing.clone();
         shared.offline = offline;
         shared.locales = self.locales;

@@ -1,0 +1,1 @@
+- Page requests no longer copy `Accept-Language` for the built-in error page when neither locales nor layout reads can use it. [Error pages](../docs/guide/app.md#error-pages) send the same response.
