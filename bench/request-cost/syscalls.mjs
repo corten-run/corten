@@ -16,23 +16,28 @@ export function syscallWindow(trace, pid, warm, end) {
   if (!(warm > 0 && end > warm && trace.endsWith("\n"))) refuse();
   /** @type {Map<string, string>} */
   const pending = new Map();
-  const live = new Set();
+  // A child can run and even exit before the parent's clone resumes. Reconcile
+  // both sides at EOF rather than reopening an already exited child.
+  const expected = new Set([String(pid)]);
+  const exited = new Set();
+  const privateFiles = new Set();
   /** @type {Map<string, number>} */
   const counts = new Map();
   /** @type {Map<string, number> | undefined} */
   let baseline;
-  let fd, bytes = 0, closed = false, exited = false;
+  let fd, bytes = 0, closed = false;
   let finished = false;
   for (const line of trace.trimEnd().split("\n")) {
     const row = /^(\d+)\s+(.+)$/.exec(line);
     if (!row) return refuse();
     const [, tid, record] = row;
+    if (exited.has(tid)) refuse();
     if (record === "+++ exited with 0 +++") {
-      if (pending.has(tid) || !live.delete(tid)) refuse();
-      if (Number(tid) === pid) exited = true;
+      if (pending.has(tid)) refuse();
+      exited.add(tid);
       continue;
     }
-    live.add(tid);
+    expected.add(tid);
     let call = record;
     if (record.endsWith("<unfinished ...>")) {
       if (pending.has(tid)) refuse();
@@ -56,21 +61,36 @@ export function syscallWindow(trace, pid, warm, end) {
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
     const value = Number(result);
+    if (["clone", "clone3", "fork", "vfork"].includes(name) && value > 0) {
+      const child = String(value);
+      expected.add(child);
+      // A fork completed before accept cannot have inherited the socket.
+      // Raw clone3 arguments, in particular, do not prove CLONE_FILES.
+      if (Number(tid) === pid && fd === undefined && (name === "fork" || name === "vfork")) privateFiles.add(child);
+    }
     if (/^accept4?$/.test(name) && value >= 0) {
       if (fd !== undefined || Number(tid) !== pid) refuse();
       fd = value;
     }
-    if (fd === undefined || closed || !args) continue;
+    if (fd === undefined || closed || !args || privateFiles.has(tid)) continue;
+    if (value >= 0 && ["close_range", "dup2", "dup3"].includes(name)) refuse();
     // The kernel uses the low 32 bits of an fd argument.
     if (Number(BigInt.asUintN(32, BigInt(args.split(",", 1)[0]))) !== fd) continue;
-    if (name === "close" && value === 0) closed = true;
+    // Only the accepting thread supplies cuts. Refuse ambiguous sharing or
+    // inheritance rather than letting another table's fd stand for the socket.
+    if (name === "close" && value === 0) {
+      if (Number(tid) !== pid) refuse();
+      closed = true;
+    }
     if (!["sendto", "sendmsg", "write", "writev"].includes(name) || !(value > 0)) continue;
+    if (Number(tid) !== pid) refuse();
     bytes += value;
     if ((!baseline && bytes > warm) || bytes > end) refuse();
     if (bytes === warm) baseline = new Map(counts);
     finished ||= bytes === end;
   }
-  if (!exited || live.size || !closed || pending.size || !finished || !baseline) return refuse();
+  if (expected.size !== exited.size || !closed || pending.size || !finished || !baseline) return refuse();
+  for (const tid of expected) if (!exited.has(tid)) refuse();
   for (const [name, count] of baseline) counts.set(name, counts.get(name) - count);
   return counts;
 }
@@ -102,7 +122,8 @@ async function measure(binary, name, cpu, port, answers, interrupt) {
     }
     deadline.throwIfAborted();
     assert.ok(statSync(syscallLog).size <= 16 * 1024 * 1024);
-    const counts = syscallWindow(readFileSync(syscallLog, "utf8"), probe.pid, warm, end);
+    const pid = Number(readFileSync(syscallLog + ".pid", "utf8"));
+    const counts = syscallWindow(readFileSync(syscallLog, "utf8"), pid, warm, end);
     if (answers.has(name)) assert.ok(answer.equals(answers.get(name)), "different masked answers");
     answers.set(name, answer);
     return counts;

@@ -824,7 +824,7 @@ in a separate four-minute job including setup. No gated collector installs the h
 this table, waits for it, or spends any of its retry or time budget on it.
 
 **Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`
-on Linux with strace and the normal probe libraries. A separate job after the verdict takes
+on Linux with Python 3, strace and the normal probe libraries. A separate job after the verdict takes
 one native trace per distinct build for kept depth-one `get`, `post` and `get-10-own`
 (HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
 connection without tracing the whole case matrix. It neither changes nor reads the gated
@@ -842,8 +842,16 @@ work those threads did while serving, not kernel-internal operations or vDSO cal
 does not measure elapsed time or untraced scheduling. The existing Valgrind guest socket
 witnesses answer a different question and cannot supply this count.
 
-The report requires one accepted socket, both exact byte cuts, socket close and a complete
-trace. A zero is an observed difference, never a substitute for a missing name or trace.
+Only the accepting thread supplies the byte cuts and socket close. A child forked by
+that thread before accept has a separate descriptor table: its calls count but its
+writes and closes cannot mark the socket. An ambiguous same-descriptor write or close
+refuses the trace. Every observed thread and every child ID returned by a successful
+fork, vfork, clone or clone3 needs a clean exit, even if it ran before the parent resumed.
+
+The report requires one accepted socket, both exact byte cuts and a complete trace.
+A Linux child subreaper waits for both probe and tracer to exit successfully. On timeout
+it kills their process group and reaps the children before the next case starts.
+A zero is an observed difference, never a substitute for a missing name or trace.
 Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
 window give no figure. The gated verdict does not wait for this table or use it to decide.
 The multi-worker lock comparison and any new decision rule remain separate work.
@@ -1423,7 +1431,8 @@ and not of the other page size or of four bytes a connection over as few as 4,09
 
 `node --test bench/request-cost/*.test.mjs`, which `npm run check` runs file by file. No test
 runs the probe, valgrind or cargo: [`stand-in.mjs`](stand-in.mjs) and scripts on `PATH` stand in
-for them.
+for them. On Linux with strace and Python 3, a stand-in probe under a real tracer also
+checks that cancellation works while the tracer is stopped.
 
 | File | What it holds |
 | --- | --- |

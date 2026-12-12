@@ -1,14 +1,16 @@
 // node --test bench/request-cost/probe.test.mjs
 // The client against a stand-in server; it needs no probe.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
 import { zstdCompressSync } from "node:zlib";
 import test from "node:test";
-import { mkdtempSync, appendFileSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, appendFileSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Connection, checkFileRepresentation, connect, send, sendEach } from "./probe.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Connection, checkFileRepresentation, connect, send, sendEach, start } from "./probe.mjs";
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
@@ -47,6 +49,114 @@ test("native syscall totals subtract warm calls and count completed calls on all
     assert.match(await reportCase("head", "get", async () => read(bad)), /unavailable \| unavailable \|$/);
   }
   assert.match(await reportCase("head", "get", async () => { throw new Error("strace not installed"); }), /unavailable/);
+});
+
+const forkTrace = [
+  "17 fork() = 0x12",
+  "17 accept4(0x3, 0, 0, 0) = 0xa",
+  "17 sendto(0xa, 0x1000, 0x40, 0, 0, 0) = 0x40",
+  "18 openat(0xffffff9c, 0x1234, 0) = 0xa",
+  "18 write(0xa, 0x1000, 0x40) = 0x40",
+  "18 close(0xa) = 0",
+  "18 +++ exited with 0 +++",
+  "17 recvfrom(0xa, 0x1234, 0xa00, 0, 0, 0) = 0x20",
+  "17 sendto(0xa, 0x2000, 0x40, 0, 0, 0) = 0x40",
+  "17 close(0xa) = 0",
+  "17 +++ exited with 0 +++", "",
+];
+
+test("a fork's private fd counts calls but cannot supply either socket cut or close", () => {
+  const read = (rows) => syscallWindow(rows.join("\n"), 17, 64, 128);
+  assert.deepEqual(Object.fromEntries(read(forkTrace)), { sendto: 1, openat: 1, write: 1, close: 1, recvfrom: 1 });
+  assert.throws(() => read(forkTrace.filter(line => !line.startsWith("17 close"))));
+  assert.throws(() => read(["17 clone3(0x1000, 0x58) = 0x12", ...forkTrace.slice(1)]));
+});
+
+test("every known child needs an exit, even when its entire trace is missing", async () => {
+  const parent = forkTrace.filter(line => !line.startsWith("18 ")).join("\n");
+  for (const call of ["fork()", "vfork()", "clone(0x400, 0)", "clone3(0x1234, 0x58)"]) {
+    const read = async () => syscallWindow(parent.replace("fork()", call), 17, 64, 128);
+    assert.match(await reportCase("head", "get", read), /unavailable \| unavailable \|$/);
+  }
+  const early = parent.replace("17 fork() = 0x12", [
+    "17 clone(0x400, 0 <unfinished ...>", "18 exit(0) = ?", "18 +++ exited with 0 +++",
+    "17 <... clone resumed>) = 0x12",
+  ].join("\n"));
+  assert.equal(syscallWindow(early, 17, 64, 128).get("recvfrom"), 1);
+});
+
+test("aborting a stopped tracer reaps it and its probe before the next case", {
+  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3") ||
+    spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0,
+}, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "stalled-tracer-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const binary = join(dir, "probe");
+  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
+  const options = { cpu, port: 8080, syscallLog: join(dir, "trace") };
+  writeFileSync(binary, `#!/usr/bin/python3
+import os, signal, sys
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+if os.path.exists(__file__ + ".ids"):
+    print("READY api on 8080", file=sys.stderr)
+else:
+    tracer = next(line.split()[1] for line in open("/proc/self/status") if line.startswith("TracerPid:"))
+    with open(__file__ + ".tmp", "w") as out:
+        print(os.getpid(), tracer, file=out)
+    os.rename(__file__ + ".tmp", __file__ + ".ids")
+signal.pause()
+`, { mode: 0o755 });
+  const cancel = new AbortController();
+  const deadline = AbortSignal.any([cancel.signal, AbortSignal.timeout(10_000)]);
+  const row = reportCase("head", "get", async () => {
+    const probe = await start(binary, "api", { ...options, deadline });
+    await probe.stop();
+    return new Map();
+  });
+  while (!existsSync(binary + ".ids")) await sleep(10, undefined, { signal: deadline });
+  const [pid, tracer] = readFileSync(binary + ".ids", "utf8").trim().split(" ").map(Number);
+  assert.ok(tracer > 1);
+  process.kill(tracer, "SIGSTOP");
+  try {
+    while (!/^State:\s+T/m.test(readFileSync("/proc/" + tracer + "/status", "utf8"))) await sleep(10, undefined, { signal: deadline });
+    cancel.abort();
+    assert.match(await Promise.race([row, sleep(2000, "still pending", { ref: false })]), /unavailable \| unavailable \|$/);
+    for (const id of [pid, tracer]) assert.equal(existsSync("/proc/" + id), false);
+  } finally {
+    cancel.abort();
+    // Release a stalled old collector even when the regression fails.
+    if (existsSync("/proc/" + pid + "/status") &&
+        Number(/^TracerPid:\s*(\d+)/m.exec(readFileSync("/proc/" + pid + "/status", "utf8"))?.[1]) === tracer) {
+      process.kill(tracer, "SIGCONT");
+    }
+    await row;
+  }
+  const next = await start(binary, "api", { ...options, deadline: AbortSignal.timeout(5000) });
+  await next.stop();
+});
+
+test("a successful probe cannot hide a failed detached tracer", {
+  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3"),
+}, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "failed-tracer-"));
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.PATH = dir + ":" + path;
+  // The original PID becomes the probe; its adopted child is the tracer.
+  writeFileSync(join(dir, "strace"), `#!/usr/bin/python3
+import os, signal, sys
+if os.fork() == 0:
+    sys.exit(7)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+print("READY api on 8080", file=sys.stderr)
+signal.pause()
+`, { mode: 0o755 });
+  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
+  const probe = await start("unused", "api", { cpu, port: 8080, syscallLog: join(dir, "trace"), deadline: AbortSignal.timeout(5000) });
+  await assert.rejects(probe.stop(), /probe and tracer/);
 });
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
