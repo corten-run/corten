@@ -5,8 +5,13 @@
 //   node bench/fullstack/count-pairs.mjs <prefix> <base image> <head image> [pairs=100] [targets=page,json]
 //
 // with BENCH_APP_CPUS and BENCH_LOAD_CPUS as count.mjs reads them. Each invocation is one run of
-// `count.mjs <round> 1 corten <target>` with the side's image, by the ID pinned when the run
-// started, tagged `cb-corten` first. For each target, pair i is two comparisons of two
+// `count.mjs <round> 3 corten <target>` with the side's image, by the ID pinned when the run
+// started, tagged `cb-corten` first: three counted loads in one container after one warm-up (each
+// with its kernel instructions' load), all three rows recorded, and the invocation read from the
+// one with the least user plus kernel cycles a request (#2150: on one host a load is now and then
+// far slower than the rest, and one such load in one invocation decided a pair). Each side also
+// reports how many loads were more than 10% above their own invocation's least, so a change that
+// makes slow loads more frequent stays visible. For each target, pair i is two comparisons of two
 // invocations each: the change, sides `base` (the base's image) and `head` (the head's), and its
 // A/A, the same two names with the base's image under both. Pair 0 is not recorded; pairs 1 to
 // <pairs> (5 to 999) are. Pair 0 gives no sample, but an invocation of it that is not valid fails
@@ -15,7 +20,7 @@
 // without its A/A is two: twice the time.
 //
 // A pair's change is the second side over the first less 1 (`head` / `base` - 1) in user plus
-// kernel cycles a request; the bound is the j-th smallest of the n recorded changes, j the
+// kernel cycles a request, each side's its invocation's least; the bound is the j-th smallest of the n recorded changes, j the
 // smallest rank with P(Binomial(n, 1/2) >= j) <= 5% (the 59th of 100), ordered and read against the
 // band exactly from the whole cycle counts (an end of the band is inside). The A/A is read twice, as
 // recorded and with its labels swapped (`base` / `head` - 1), as bench/placement reads one. It
@@ -31,8 +36,8 @@
 // mounts, and the host: the Docker daemon's ID and address, the docker and perf on the count's
 // PATH and their versions, the kernel, Node and the k6 image; written before the first invocation,
 // and a run going on refuses if any differs or cannot be established) and `invocations.jsonl`
-// (each invocation as it starts and as it ends, with the SHA-256 and size of the row, the k6
-// summaries of its two loads and the launched image it is read from: a replay reads those bytes
+// (each invocation as it starts and as it ends, with the SHA-256 and size of its rows, the k6
+// summaries of its six loads and the launched image it is read from: a replay reads those bytes
 // or none; and, between those, as count.mjs is started and as it exits, its exit written before
 // anything that can fail). No invocation is run again: the command run again goes on from the first
 // not started, and refuses where count.mjs was started and its end was not recorded, as it may have
@@ -77,8 +82,15 @@ export const COUNTS = Object.freeze({
 });
 /** The kit's BENCH_* settings as passed to count.mjs, including the runner's probe mode. */
 export const COUNT_ENV = Object.freeze(["BENCH_TIER", "BENCH_EDGE", "BENCH_APPS", "BENCH_NETWORK", "BENCH_API_CONTAINER", "BENCH_APP_CPUS", "BENCH_LOAD_CPUS", "BENCH_FIXTURE_LOAD_CPUS", EVERY_EVENT]);
+/**
+ * The counted loads of one invocation: count.mjs's repeats, each a row of its own, in one container
+ * after one warm-up. The invocation is read from the least of them (leastLoad).
+ */
+export const LOADS = 3;
+/** A load more than this many percent above its invocation's least is counted as slow, a diagnostic. */
+export const SLOW_PCT = 10;
 /** The arguments of each invocation after its round name and before its target. */
-export const COUNT_ARGS = Object.freeze(["1", "corten"]);
+export const COUNT_ARGS = Object.freeze([String(LOADS), "corten"]);
 /** The tag count.mjs starts its image from. */
 export const TAG = "cb-corten";
 /** The fewest recorded pairs whose changes give a 95% bound (P(Binomial(5, 1/2) >= 5) = 1/32). */
@@ -91,7 +103,8 @@ const HOLDER = "run.corten.count-pairs.holder";
 /**
  * How long the daemon's lock runs, in seconds: seven days, an expiry and not a bound on a schedule
  * (999 pairs of both targets, 7,992 invocations, are about 77 hours at #2066's 34.8 s each, estimated, before
- * #2151 gave each invocation a second load for kernel instructions, which adds an unmeasured time;
+ * #2151 gave each invocation a second load for kernel instructions, which adds an unmeasured time,
+ * and #2150 three counted loads, about 4 s more an invocation, estimated;
  * a slower run can outlast it, and then stops at its next check, as the lock is not running). It runs so that
  * `docker container prune`, which removes stopped containers, cannot remove it while a run goes on,
  * and exits by itself after this so one a killed runner left stops.
@@ -154,6 +167,29 @@ export function spawnExec(cmd, args, opts = {}) {
 export const cycles = (/** @type {Record<string, number>} */ row) => row.userCyclesPerRequest + row.kernelCyclesPerRequest;
 
 /**
+ * The index of the load an invocation is read from: the one with the least user plus kernel cycles
+ * a request, the first of equal ones. The rows are valid (invalid), so each sum is a whole count
+ * below 2^53 and compared exactly.
+ * @param {Record<string, number>[]} rows
+ */
+export function leastLoad(rows) {
+  let at = 0;
+  for (let i = 1; i < rows.length; i++) if (cycles(rows[i]) < cycles(rows[at])) at = i;
+  return at;
+}
+
+/**
+ * How many of an invocation's loads are more than SLOW_PCT percent above its least, read exactly
+ * from the whole counts: a diagnostic, so a change that makes slow loads more frequent is seen
+ * though the reading is the least.
+ * @param {Record<string, number>[]} rows
+ */
+export function slowLoads(rows) {
+  const least = BigInt(cycles(rows[leastLoad(rows)]));
+  return rows.filter((r) => BigInt(cycles(r)) * 100n > least * BigInt(100 + SLOW_PCT)).length;
+}
+
+/**
  * Why a run's options cannot make a schedule with a bound, or null. Checked before any Docker call.
  * @param {{ prefix: unknown, last: unknown, targets: unknown }} o
  */
@@ -202,8 +238,9 @@ export function schedule(last, targets, prefix) {
 const isCount = (/** @type {unknown} */ x) => typeof x === "number" && Number.isFinite(x);
 
 /**
- * Why one invocation's row is not valid, or [] when it is.
- * @param {{ row?: any, summary?: any, kernelSummary?: any, launched?: any, want?: string, before?: string, after?: string, rc?: number | null,
+ * Why one invocation's rows are not valid, or [] when they are: LOADS rows, each with its two k6
+ * summaries (`summary[i]` and `kernelSummary[i]` for row i), and each load's reason named by it.
+ * @param {{ row?: any, summary?: any[], kernelSummary?: any[], launched?: any, want?: string, before?: string, after?: string, rc?: number | null,
  *   signal?: string | null, tagRc?: number | null, fresh?: boolean, interrupted?: boolean, lost?: string[] }} inv
  */
 export function invalid(inv) {
@@ -220,8 +257,21 @@ export function invalid(inv) {
   const row = inv.row;
   if (row == null) return [...why, "no row"];
   if (!Array.isArray(row)) return [...why, `count.mjs recorded failed: ${row.failed}`];
-  if (row.length !== 1) return [...why, `${row.length} rows, not 1`];
-  const r = row[0];
+  if (row.length !== LOADS) return [...why, `${row.length} rows, not ${LOADS}`];
+  row.forEach((r, i) => why.push(...loadInvalid(r, inv.summary?.[i], inv.kernelSummary?.[i]).map((w) => `load ${i + 1} of ${LOADS}: ${w}`)));
+  return why;
+}
+
+/**
+ * Why one counted load's row is not valid with its two k6 summaries, or [] when it is.
+ * @param {any} r
+ * @param {any} mainSummary
+ * @param {any} kernelSummary
+ */
+function loadInvalid(r, mainSummary, kernelSummary) {
+  /** @type {string[]} */
+  const why = [];
+  if (r == null || typeof r !== "object") return ["no row"];
   if (r.requests !== REQUESTS) why.push(`${r.requests} requests, not ${REQUESTS}`);
   if (r.failed !== 0) why.push(`${r.failed} failed requests`);
   // Kernel instructions are counted over a second load of their own (count-perf.mjs, #2151).
@@ -242,7 +292,7 @@ export function invalid(inv) {
     else if (Number.isSafeInteger(r.userCyclesPerRequest) && Number.isSafeInteger(r.kernelCyclesPerRequest) && !Number.isSafeInteger(cycles(r))) why.push("user plus kernel cycles a request is above 2^53 - 1, so not an exact count");
   }
   // Each load's sealed k6 summary must give the same totals as its part of the row.
-  for (const [summary, load, part] of [[inv.summary, "", r], [inv.kernelSummary, " in the kernel instructions' load", r.kernelPass]]) {
+  for (const [summary, load, part] of [[mainSummary, "", r], [kernelSummary, " in the kernel instructions' load", r.kernelPass]]) {
     const checks = summary?.metrics?.checks;
     if (!checks) { why.push(`no k6 summary of the counted load${load}`); continue; }
     if (checks.fails !== 0) why.push(`${checks.fails} failed status checks${load}`);
@@ -366,7 +416,7 @@ const COMPARISON = { ab: "the change", aa: "its A/A" };
  * the image ID run.json pins for its slot's side, not the one its own record names.
  * @param {ReturnType<typeof schedule>} plan
  * @param {Map<string, any>} records invocation records by name
- * @param {(name: string, target: string, record: any) => { row?: any, summary?: any, kernelSummary?: any, launched?: any, why?: string[] }} load
+ * @param {(name: string, target: string, record: any) => { row?: any, summary?: any[], kernelSummary?: any[], launched?: any, why?: string[] }} load
  * @param {{ base?: string, head?: string }} [ids] the image IDs run.json pins
  */
 export function readRun(plan, records, load, ids = {}) {
@@ -377,14 +427,17 @@ export function readRun(plan, records, load, ids = {}) {
     const ended = rec?.ended != null;
     const got = ended && rec.fresh !== false && rec.tagRc === 0 ? load(inv.name, inv.target, rec) : {};
     const why = rec ? [...(got.why ?? []), ...invalid({ ...got, ...pick(rec), want: ids[/** @type {"base" | "head"} */ (inv.image)], interrupted: !ended })] : ["not run"];
-    const row = Array.isArray(got.row) && got.row.length === 1 ? got.row[0] : null;
-    const value = why.length === 0 && row ? cycles(row) : null;
+    const rows = why.length === 0 && Array.isArray(got.row) && got.row.length === LOADS ? got.row : null;
+    const at = rows ? leastLoad(rows) : null;
     const byTarget = (pairs[inv.target] ??= {});
     const list = (byTarget[inv.comparison] ??= []);
     let p = list.find((x) => x.pair === inv.pair);
-    if (!p) list.push((p = { pair: inv.pair, recorded: inv.recorded, first: inv.pair % 2 ? "base" : "head", base: null, head: null, why: [], rows: { base: null, head: null } }));
-    p[inv.side] = value;
-    p.rows[inv.side] = value == null ? null : Object.fromEntries(Object.keys(COUNTS).map((k) => [k, row[k]]));
+    if (!p) list.push((p = { pair: inv.pair, recorded: inv.recorded, first: inv.pair % 2 ? "base" : "head", base: null, head: null, why: [], rows: { base: null, head: null }, loads: { base: null, head: null } }));
+    const counts = (/** @type {any} */ row) => Object.fromEntries(Object.keys(COUNTS).map((k) => [k, row[k]]));
+    // The reading is the least load's; every load's counts are kept, with which is the least (from 0) and how many are slow.
+    p[inv.side] = rows && at != null ? cycles(rows[at]) : null;
+    p.rows[inv.side] = rows && at != null ? counts(rows[at]) : null;
+    p.loads[inv.side] = rows ? { least: at, slow: slowLoads(rows), rows: rows.map(counts) } : null;
     p.why.push(...why.map((w) => `${COMPARISON[inv.comparison]}, pair ${inv.pair}, side ${inv.side}: ${w}`));
   }
   const targets = {};
@@ -395,7 +448,8 @@ export function readRun(plan, records, load, ids = {}) {
     const of = (/** @type {any[]} */ list) => compare(recorded(list), unrecordedFailed(list));
     const change = of(byComparison.ab ?? []), aa = of(byComparison.aa ?? []);
     const diagnostics = Object.fromEntries(Object.entries(byComparison).map(([c, list]) => [c, split(recorded(list))]));
-    targets[target] = { change, aa, resolution: resolution(aa), reading: reading(change, aa), diagnostics, pairs: byComparison };
+    const slow = Object.fromEntries(Object.entries(byComparison).map(([c, list]) => [c, slowOf(recorded(list))]));
+    targets[target] = { change, aa, resolution: resolution(aa), reading: reading(change, aa), diagnostics, slow, pairs: byComparison };
   }
   return targets;
 }
@@ -404,9 +458,21 @@ export function readRun(plan, records, load, ids = {}) {
 const pick = (/** @type {any} */ r) => ({ before: r.before, after: r.after, rc: r.rc, signal: r.signal, tagRc: r.tagRc, fresh: r.fresh, lost: r.lost });
 
 /**
+ * Each side's slow loads over its valid recorded invocations: how many loads were more than
+ * SLOW_PCT percent above their own invocation's least, of how many loads, in how many invocations.
+ */
+function slowOf(/** @type {any[]} */ list) {
+  const side = (/** @type {"base" | "head"} */ s) => {
+    const read = list.map((p) => p.loads?.[s]).filter(Boolean);
+    return { slow: read.reduce((n, l) => n + l.slow, 0), loads: read.reduce((n, l) => n + l.rows.length, 0), invocations: read.length };
+  };
+  return { base: side("base"), head: side("head") };
+}
+
+/**
  * The cycle split and its diagnostics for one comparison: each count's median a request on each
- * side over its valid recorded invocations, and the median of its per-pair changes over the pairs
- * valid on both sides.
+ * side over its valid recorded invocations, each from the load the invocation is read from, and
+ * the median of its per-pair changes over the pairs valid on both sides.
  */
 function split(/** @type {any[]} */ list) {
   const out = {};
@@ -431,7 +497,7 @@ const LABELS = { userCyclesPerRequest: "user cycles, first load", kernelCyclesPe
 /** The report's Markdown for a run's reading. */
 export function markdown(/** @type {Record<string, any>} */ targets, /** @type {{ prefix: string, base: string, head: string }} */ run) {
   const out = [`# The catalog count with its own A/A: ${run.prefix}`, "",
-    `Base image ${run.base}, head image ${run.head}. User plus kernel cycles a request, \`head\` over \`base\` less 1 a pair; the bound the upper rank's; the default band ${pct(BAND.low)} to ${pct(BAND.high)} for a bound less +1%.`, ""];
+    `Base image ${run.base}, head image ${run.head}. User plus kernel cycles a request, the least of each invocation's ${LOADS} counted loads, \`head\` over \`base\` less 1 a pair; the bound the upper rank's; the default band ${pct(BAND.low)} to ${pct(BAND.high)} for a bound less +1%.`, ""];
   for (const [target, t] of Object.entries(targets)) {
     const c = t.change, a = t.aa;
     out.push(`## \`${target}\`: ${t.reading.verdict}`, "",
@@ -441,7 +507,7 @@ export function markdown(/** @type {Record<string, any>} */ targets, /** @type {
       `| its A/A (base, base) | ${a.valid} of ${a.n} | ${fmt(a.min)} | ${fmt(a.median)} | ${fmt(a.max)} | ${fmt(a.bound)} | ${a.bound == null ? "none" : pct(a.bound - MARGIN)} | ${fmt(a.swappedBound)} |`,
       "", `The A/A: ${t.resolution}. The change is held or cleared only where both of the A/A's bounds, less +1%, are inside the band; with both bounds and either outside it is not decided, and with no bound the count failed.`, "",
       "Diagnostics, medians a request over the valid recorded invocations of each side, and the median of the per-pair changes:", "",
-      "Each invocation counts two loads of 5,000 requests on the same container: user and kernel cycles (the reading above), user instructions and user L1i misses over the first, kernel instructions alone over the second, each over its own load's requests. So kernel instructions are not from the load the cycles are, and their sum with user instructions is two loads'.", "",
+      `Each invocation counts ${LOADS} times on the same container after one warm-up, and each count is two loads of 5,000 requests: user and kernel cycles (the reading above), user instructions and user L1i misses over the first, kernel instructions alone over the second, each over its own load's requests. The invocation is read from the count whose first load has the least user plus kernel cycles a request, and each figure below is that count's. So kernel instructions are not from the load the cycles are, and their sum with user instructions is two loads'.`, "",
       "| comparison | measure | side `base` | side `head` | per-pair change, median |",
       "| --- | --- | ---: | ---: | ---: |");
     for (const [comparison, d] of Object.entries(t.diagnostics)) {
@@ -449,6 +515,10 @@ export function markdown(/** @type {Record<string, any>} */ targets, /** @type {
         out.push(`| ${COMPARISON[/** @type {"ab" | "aa"} */ (comparison)]} | ${LABELS[/** @type {keyof typeof LABELS} */ (k)]} | ${num(v.base)} | ${num(v.head)} | ${fmt(v.change)} |`);
       }
     }
+    out.push("", `Slow loads, a diagnostic: the counted loads more than ${SLOW_PCT}% above their own invocation's least, over the valid recorded invocations of each side. The reading is the least, so a change that makes slow loads more frequent shows here and not in the bound.`, "",
+      "| comparison | side `base` | side `head` |", "| --- | ---: | ---: |");
+    const slowCell = (/** @type {{ slow: number, loads: number, invocations: number }} */ s) => `${s.slow} of ${s.loads} loads (${s.invocations} invocations)`;
+    for (const [comparison, s] of Object.entries(t.slow ?? {})) out.push(`| ${COMPARISON[/** @type {"ab" | "aa"} */ (comparison)]} | ${slowCell(s.base)} | ${slowCell(s.head)} |`);
     out.push("");
     const bad = Object.values(t.pairs).flat().filter((p) => p.why.length);
     if (bad.length) out.push("Not valid:", "", ...bad.flatMap((p) => p.why.map((/** @type {string} */ w) => `- ${w}`)), "");
@@ -611,8 +681,10 @@ export async function daemonLock(exec, env, image, ledger, bounded = spawnBounde
   throw new Error(`the ${TAG} tag and the fsw-corten container on this Docker daemon are locked by ${by ?? "an unlabeled holder"} (container ${DAEMON_LOCK}). Another runner holds it; if none is running, the lock is stale: remove it with docker rm -f ${DAEMON_LOCK} and run again`);
 }
 
-/** The outputs of one invocation that its reading is made from, sealed when it ends. */
-export const artifactsOf = (/** @type {string} */ target) => ["instructions.json", `count-corten-${target}-0.json`, "count-images.json", `count-corten-${target}-0-kernel.json`];
+/** The k6 summaries of an invocation's counted load `i` (from 0) and of its kernel instructions' load. */
+const summariesOf = (/** @type {string} */ target, /** @type {number} */ i) => [`count-corten-${target}-${i}.json`, `count-corten-${target}-${i}-kernel.json`];
+/** The outputs of one invocation that its reading is made from, sealed when it ends: its rows, its launched image and each load's k6 summary. */
+export const artifactsOf = (/** @type {string} */ target) => ["instructions.json", "count-images.json", ...Array.from({ length: LOADS }, (_, i) => summariesOf(target, i)).flat()];
 
 /** Each of an invocation's outputs as it is now: its SHA-256 and size, or null where it is not there. */
 export function seal(/** @type {string} */ dir, /** @type {string[]} */ names) {
@@ -627,7 +699,8 @@ export function seal(/** @type {string} */ dir, /** @type {string[]} */ names) {
 /** The run's settings as the ledger keeps them: what decides which experiment it is. */
 export function settingsOf(/** @type {{ prefix: string, images: { base: string, head: string }, last: number, targets: string[], env: Record<string, string | undefined> }} */ o, /** @type {{ base: string, head: string }} */ ids, /** @type {ReturnType<typeof schedule>} */ plan, /** @type {ReturnType<typeof kitOf>} */ kit, /** @type {ReturnType<typeof environmentOf>} */ environment) {
   return {
-    version: 2,
+    // 3: three counted loads an invocation, read by the least (#2150).
+    version: 3,
     prefix: o.prefix,
     images: { base: o.images.base, head: o.images.head },
     ids: { base: ids.base, head: ids.head },
@@ -826,11 +899,15 @@ async function locked(/** @type {Parameters<typeof runPairs>[0]} */ o, /** @type
       if (bytes.length !== sealed.bytes || sha256(bytes) !== sealed.sha256) return void why.push(`${f} changed since the invocation ended`);
       try { return JSON.parse(bytes.toString("utf8")); } catch { return void why.push(`${f} is not JSON`); }
     };
-    const [rows, summary, images, kernelSummary] = artifactsOf(target).map(at);
-    return { row: rows?.[`corten/${target}`], summary, kernelSummary, launched: images?.[`corten/${target}`], why };
+    const read = Object.fromEntries(artifactsOf(target).map((f) => [f, at(f)]));
+    const loads = Array.from({ length: LOADS }, (_, i) => summariesOf(target, i));
+    return {
+      row: read["instructions.json"]?.[`corten/${target}`], launched: read["count-images.json"]?.[`corten/${target}`],
+      summary: loads.map(([main]) => read[main]), kernelSummary: loads.map(([, kernel]) => read[kernel]), why,
+    };
   };
   const targets = readRun(plan, records, load, ids);
-  const json = { prefix: o.prefix, images: o.images, ids, last: o.last, band: BAND, margin: MARGIN, targets };
+  const json = { prefix: o.prefix, images: o.images, ids, last: o.last, band: BAND, margin: MARGIN, loads: LOADS, slowPct: SLOW_PCT, targets };
   writeFileSync(join(dir, "report.json"), JSON.stringify(json, null, 1) + "\n");
   return { targets, md: markdown(targets, { prefix: o.prefix, base: `${o.images.base} ${ids.base}`, head: `${o.images.head} ${ids.head}` }) };
 }
