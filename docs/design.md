@@ -3892,7 +3892,7 @@ rules something out.
     brotli can come back for a client without zstd), or late under zstd or gzip; or apps send redraws
     over 32 KB to clients without zstd often enough that gzip's bytes show in a round.
 
-    Last checked: 2026-12-11, at `960704ec3`, a digest-bearing event stream kept the original bytes and header,
+    Last checked: 2026-12-11, at `960704ec3`, a held body of type `text/event-stream` kept the original bytes and digest header,
     while the same response without a digest was gzipped and decoded to those bytes;
     2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
     against `c65c10ec`'s streams and Node's encoder, by replaying a stream's captured chunks one a
@@ -13564,7 +13564,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
 
     `Content-Digest` and `Repr-Digest` cover the content and selected representation data,
     respectively ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html)). Adding a content
-    coding changes those bytes. Keep an answer with either digest header unrecoded rather than
+    coding changes those bytes. Keep an answer with either digest field, in its headers or
+    named in `Trailer`, unrecoded rather than
     pass a digest for the old bytes, discard the app's integrity information, or guess which
     digests to recompute. The paired gzip tests use a held 2 KiB success and a passed-through
     failure: without a digest they decode to the original bytes; with either digest they keep

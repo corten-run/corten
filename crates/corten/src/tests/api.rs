@@ -1223,7 +1223,9 @@ async fn failure_media_type_keeps_representation_headers_only_for_their_represen
         for uri in ["/api/slow", "/failure"] {
             let (_, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
             let expected = (!replaced).then_some(DIGEST);
-            for (name, value) in [("content-disposition", "attachment"), ("content-language", "fr"), ("content-location", "/original")] {
+            for (name, value) in
+                [("content-disposition", "attachment"), ("content-language", "fr"), ("content-location", "/original")]
+            {
                 assert_eq!(headers.get(name).and_then(|v| v.to_str().ok()), (!replaced).then_some(value), "{uri}: {name}");
             }
             assert_eq!(

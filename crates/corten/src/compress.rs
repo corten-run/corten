@@ -640,7 +640,16 @@ pub(crate) fn finish(
 
 /// These fields describe the original content or representation data, not a new coding (RFC 9530).
 fn has_digest(headers: &HeaderMap) -> bool {
-    headers.contains_key("content-digest") || headers.contains_key("repr-digest")
+    static CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
+    static REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
+    headers.contains_key(&CONTENT)
+        || headers.contains_key(&REPR)
+        || headers.get_all(header::TRAILER).iter().any(|line| {
+            line.as_bytes()
+                .split(|&byte| byte == b',')
+                .map(<[u8]>::trim_ascii)
+                .any(|name| name.eq_ignore_ascii_case(b"content-digest") || name.eq_ignore_ascii_case(b"repr-digest"))
+        })
 }
 
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
@@ -1973,7 +1982,8 @@ mod tests {
         for (digest, declared) in [("content-digest", "X-Other, Content-Digest"), ("repr-digest", " rEpR-DiGeSt ")] {
             let mut trailers = HeaderMap::new();
             trailers.insert(digest, HeaderValue::from_static("sha-256=:test:"));
-            let frames = [http_body::Frame::data(Bytes::from_static(b"data: hello\n\n")), http_body::Frame::trailers(trailers.clone())];
+            let frames =
+                [http_body::Frame::data(Bytes::from_static(b"data: hello\n\n")), http_body::Frame::trailers(trailers.clone())];
             let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames.map(Ok::<_, std::convert::Infallible>)));
             let res = Response::builder()
                 .header(header::CONTENT_TYPE, "text/event-stream")

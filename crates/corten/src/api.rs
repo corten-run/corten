@@ -700,6 +700,7 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
     }
     let detail = if failed.is_none() {
         if let Some(text) = detail {
+            let text = if text.is_empty() { "no usable detail" } else { text };
             if status.is_server_error() {
                 tracing::error!(status = status.as_u16(), "corten: request failed: {text}");
             } else {
@@ -722,6 +723,12 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
     if parts.headers.keys_len() > 1 {
         parts.headers.remove(header::CONTENT_ENCODING);
         parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.remove(header::CONTENT_DISPOSITION);
+        parts.headers.remove(header::CONTENT_LANGUAGE);
+        parts.headers.remove(header::CONTENT_LOCATION);
+        if status != StatusCode::RANGE_NOT_SATISFIABLE {
+            parts.headers.remove(header::CONTENT_RANGE);
+        }
         parts.headers.remove(header::TRANSFER_ENCODING);
         parts.headers.remove(header::TRAILER);
         parts.headers.remove(header::ETAG);

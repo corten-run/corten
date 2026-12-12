@@ -4470,6 +4470,7 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
                     | header::CONTENT_LENGTH
                     | header::CONTENT_ENCODING
                     | header::CONTENT_LANGUAGE
+                    | header::CONTENT_LOCATION
                     | header::CONTENT_DISPOSITION
                     | header::TRANSFER_ENCODING
                     | header::TRAILER

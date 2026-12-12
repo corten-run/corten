@@ -1589,7 +1589,8 @@ before it (a route that says `unstaged` goes through none;
    item is ignored and the remaining text is split on commas to recover other codings.
    Only space and tab may surround the weight's `;`, and no whitespace may touch its `=`.
    A coding with no weight still has weight 1. Corten does not recode a response with a
-   `Content-Digest` or `Repr-Digest` header: the digest would not describe the new bytes.
+   `Content-Digest` or `Repr-Digest` header, or one that names either field in `Trailer`:
+   the digest would not describe the new bytes.
 2. A write another site sent is refused (`Failure::CrossSite`). A browser's gets the error page,
    with the request's `Signal` made for it as in stage 3; its layout reads are not started.
 3. The request gets its `Signal`, its nonce and the app.
@@ -1840,7 +1841,8 @@ theirs, and an API's allowed origins are not sent: a partner's page reads it onl
 sends `Access-Control-Allow-Origin` itself, and only with a request that needs no preflight (a
 preflight's `OPTIONS` gets the route's 405). A handler that panics is logged and answered `500`
 (plain, or the API's JSON under an API's prefix). A 5xx it answers is logged when it is a
-`corten::Error`, which logs itself, or under an API's prefix when Corten can decode held plain text.
+`corten::Error`, which logs itself, or under an API's prefix when Corten renders a held plain-text
+failure. If there is no usable detail, the server logs that fact without adding a detail to the response.
 Under an API's prefix a failure (the handler's, a path that does not parse, a method it has no handler for)
 is the API's Problem Details document, or its `Api::errors` shape, as every failure there is;
 anywhere else a failure is sent as the handler made it: a `JsonResult`'s `Err` is the status's
@@ -2974,7 +2976,9 @@ in the operation's `default` response, including the framework's failure format 
 handler failure it already describes. If they can use the same media type, its schema allows
 either. The `default` still describes failures at unlisted statuses. To keep an error body
 sent with `Media::new` as written, send a nonempty body with a `Content-Type` other than
-`text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The API renders
+`text/plain`, a `Content-Encoding` that describes its bytes, or a streaming body. The error filter
+does not collect a body wrapped from an external HTTP body with `Body::new` or made with
+`Body::from_stream`. The API renders
 empty errors and plain-text errors held in memory without `Content-Encoding` or `Transfer-Encoding`
 in its own format. The media type is case-insensitive, and parameters do not change the match.
 The charset controls only whether Corten can use the detail, as on an [error page](#error-pages).
@@ -4178,7 +4182,9 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
 for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
 leaves a streaming body, a body with `Content-Encoding` or `Transfer-Encoding`, or a different media
-type such as `text/plain-example` alone. Corten uses the detail only when it can read it as UTF-8
+type such as `text/plain-example` alone. A body wrapped from an external HTTP body with `Body::new`
+or made with `Body::from_stream` counts as a stream; the filter does not collect it for detail.
+Corten uses the detail only when it can read it as UTF-8
 (the default for Corten's error text) or explicitly declared US-ASCII, up to 16 KiB. An unsupported
 charset, repeated `Content-Type` fields, malformed parameters, or invalid bytes give the same error
 without a detail. The browser only gets
