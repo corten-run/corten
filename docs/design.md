@@ -2646,11 +2646,13 @@ rules something out.
     names itself, as below. The trade is a cost on every request the connection reads, which
     grows with the names `http` reads for it rather than the connection by their bytes: at
     `fb6b6c2579` the hosted count put it at 13 to 21 instructions on the rows whose heads have a
-    few lines (`get`, `unstaged` and `pipeline` 14), 29 to 31 with a browser's lines, 36 on
+    few lines (`get` and `unstaged` 15, `pipeline` 14), 29 to 31 with a browser's lines, 36 on
     `post-absolute`, 43 on `reset-own` and `body-reset-own`, 63 on the four conditional range rows
     and 100 on `switch`, for a decline that
     does not grow with the head and an admission that does not read the names twice
-    (`json-read-wide`, sixteen admitted lines, 196 fewer). Noting only the ten names every plan
+    (`json-read-wide`, sixteen admitted lines, 196 fewer). `unstaged-fields` counts that growth on
+    an ordinary route whose head has two names `http` reads, `X-Request-Id` and `Traceparent`.
+    Noting only the ten names every plan
     declines left a trailing name outside the list, such as `X-Api-Key`, to the plan, which read
     every admitted name first (`json-read-node-apikey` +153 over its base, budget 95); classing
     every name in the plan's list alone, as a match on the name after it was read, compared each
@@ -3594,7 +3596,9 @@ rules something out.
     runs inside the note's window, so a layer that changed the fields first would be planned on
     names the request no longer has (a debug build asserts the note against the fields in
     `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
-    (14 at `495e81b986`).
+    (14 at `495e81b986`). Give `Expect` back to `http` when the head stops classing names: it is
+    taken by its bytes in `field_name` only so that its class costs no more than its bytes' match,
+    where [Choice 78](#choice-own-http1) keys that list to the names a browser sends.
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
@@ -3629,8 +3633,9 @@ rules something out.
     `Expect` by its bytes took that row 85 and 86 below its base in two sessions. The whole local
     plan at `d74daefb14` against `a09ef9220b` (the hosted job's `job.sh` and `compare.mjs`)
     passed as counted: `abandoned-upload-cap-own` 36,444 to 36,407, `get`, `unstaged` and
-    `pipeline` +16, `page-browser` +32, `switch-own` +107 (budget 196), the range rows +64 or +65,
-    `json-read-host` +29 (budget 48), `json-read-wide` -194, Node `fetch` 18,248 to 14,485, with
+    `pipeline` +16, `page-browser` +32, `switch-own` +107 (budget 196), the four conditional
+    range rows +64 or +65 and `static-range` +33, `json-read-host` +29 (budget 48),
+    `json-read-wide` -194, Node `fetch` 18,248 to 14,485, with
     every allocation count and idle reading equal to or below base's and all 104 answers matching
     byte for byte with `Date` masked. Giving the names in `Head` rather than setting the note in
     `build` cost `get` 2 instructions, and passing `build` the guard instead cost it 3. The byte
