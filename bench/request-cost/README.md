@@ -11,7 +11,7 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
 
 1. Instructions a request, counted by callgrind. Kept-connection cases count the serving
    thread's work. Turnover cases count all probe threads, including accepting and closing the
-   socket and the clock's cleanup.
+   socket and the clock's cleanup, except for the [upload cap's connection task](#how-a-number-is-read).
 2. Allocations a request: calls into the allocator, from the same callgrind profile.
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
@@ -323,8 +323,8 @@ discards for these runs. Callgrind counts the formatting, not the kernel's work 
 Covering this path does not waive [item 2.1's rule for a new system call](../../CONTRIBUTING.md#pull-requests).
 
 A request that ends its connection also makes work for Corten's clock: it holds a weak
-reference to the connection's watch and frees it on its next tick. The turnover figures
-include that work and the clock's allocator calls, not just the serving thread's work.
+reference to the connection's watch and frees it on its next tick. Except for the upload cap's
+instruction count, turnover figures include that work and the clock's allocator calls.
 [How a number is read](#how-a-number-is-read) explains how the kit checks the counts of
 matching cleanup calls on either side of the boundary, without identifying individual frees.
 
@@ -642,9 +642,25 @@ for that read before sending the remaining 24 KiB. In counted windows the live s
 sets this boundary; answer-only runs observe the socket's received bytes and empty receive queue
 with Linux `ss`. Replay checks the interim write, the isolated application byte, and exact
 discard in reads of at most 4 KiB before the first final write attempt on every accepted socket.
-No peer EOF may precede the final reply. This counts the discard cap's quiet failure and
-connection's turnover together, not either in isolation. There is no switch-off counterpart
-with this discard policy.
+No peer EOF may precede the final reply. There is no switch-off counterpart with this discard policy.
+
+For `abandoned-upload-cap-own` instructions only (`parked-upload-task/v1`), the driver holds
+the head until the accepted socket's first read returns would-block. The trace must show
+that wait, the whole head, the isolated byte and six 4 KiB reads with no other read before
+the reply. The real 4 ms send timeout still expires. In both dumps, require six polls per
+connection in aggregate, one timer arm and one final write per connection in aggregate.
+These totals are not a per-socket attribution. Missing or ambiguous profile evidence refuses
+the count. The wire and watch-free checks still apply.
+
+Count the inclusive instructions on the serving thread's one Tokio `task::raw::poll` edge
+for Corten's own connection. This includes reading, dispatch, discard, timer setup, handling
+expiry, writing the 503 and closing. It excludes accept, scheduler and timer-driver work
+outside those polls, and the clock thread. Wall time changes the number of reactor turns
+while waiting for the client and the timer; those turns are not work in the connection
+task. Raw thread totals remain visible for context. A change moving work across this
+boundary needs another measurement. The two builds use the same kit and the same +0.5%
+budget on the task median. Earlier whole-thread readings require their original kit and
+cannot measure a change against these. Answer captures and all-thread allocations are unchanged.
 
 The closing drain uses the same route as `close-own` with a train of pipelined requests behind
 the closing one. The queued bytes exceed the initial read but fit inside the drain's bound.
@@ -744,8 +760,9 @@ current-thread one, on the thread `main` starts on. The other is Corten's clock,
 once a second and ran 243 instructions a tick with one connection open. Callgrind runs with
 `--separate-threads=yes`, so each dump has a file per thread. The kit reads them all and reports
 what the threads other than thread 1 ran and how many they were. Kept-connection cases count
-thread 1 alone. Turnover cases add every thread's work to the count and show the split for
-each window. Besides the turnover sweep proof, the kit refuses a run in two cases:
+thread 1 alone. Turnover cases show the split for each window and, except for the upload
+cap's task-only figure above, add every thread's work to the count. Besides the turnover
+sweep proof, the kit refuses a run in two cases:
 
 1. The first thread ran less than one instruction a request: it did not serve them. The probe
    rebuilt on a multi-thread runtime with one worker is refused this way ("the probe's first
@@ -756,7 +773,7 @@ each window. Besides the turnover sweep proof, the kit refuses a run in two case
    a window under a second). The 300 allows a little more than the clock's measured 243; it is
    not measured again for each commit. Work within the allowance is reported but not counted.
    Without this check, work moved off the serving thread could look like a saving. Turnover
-   cases count that work, so this second refusal does not apply.
+   cases use the sweep proof instead, including the task-only row.
 
 The clock is also why a count is not callgrind's total at exit, nor the difference of two such
 totals (a run of 240 requests and one of 1,240), which is how this kit first read it. When the
@@ -817,8 +834,8 @@ specific close sequence rather than measuring the timing of arbitrary clients. S
 and post-body rows, answer capture, and the probe's code and deadlines are unchanged.
 See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).
 
-**Allocations.** The same dump, written without name compression. As for instructions, kept
-connections count only the serving thread and turnover cases count all probe threads, reporting
+**Allocations.** The same dump format, written without name compression. Kept
+connections count only the serving thread and all turnover cases count all probe threads, reporting
 the serving and other threads separately. Calls to `malloc`, `calloc`, `realloc`, the aligned
 forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free`, `sdallocx` and
 `dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
@@ -1018,7 +1035,7 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
    The switch reads the 101's head and
    post-upgrade bytes through EOF instead.
 4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
-   runtime of several. Even turnover counts, which include all probe threads, do not measure
+   runtime of several. Even the turnover counts that include all probe threads do not measure
    what those threads cost each other. Kept-connection counts exclude work on other threads
    and refuse it above the clock's allowance.
 5. Not memory under attack. Peak memory under a list of hostile clients needs those clients and

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Connection, checkFileRepresentation, connect, send, sendEach, start } from "./probe.mjs";
-import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
+import { checkDiscardReads, discardTask, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
 import { resetDumpStart, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
@@ -552,6 +552,56 @@ test("a closing drain proves the direct kernel read after writing and shutting t
   ]) {
     assert.ok(why instanceof RegExp && Array.isArray(lines));
     await assert.rejects(checkClosingDrains(lines, plan), why);
+  }
+});
+
+test("the upload cap counts the inclusive connection polls, not elapsed reactor turns", () => {
+  const edge = "cfn=tokio::runtime::task::raw::poll::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<T>>>";
+  const profile = [
+    "thread: 1", "events: Ir", "fn=<tokio::runtime::scheduler::current_thread::Context>::run_task",
+    edge, "calls=12 0 ", "0 52101", "0 100", "cfn=corten::h1::timer", "calls=2 0 ", "0 350",
+    "cfn=<corten::h1::Conn<Socket>>::write_last", "calls=2 0 ", "0 2000",
+    "cfn=<tokio::runtime::time::Driver>::park_internal", "calls=11 0 ", "0 8400", "totals: 70000", "",
+  ].join("\n");
+  const sample = { instructions: 52101, serving: 70000, polls: 12, armed: 2, fired: 2 };
+  assert.deepEqual(discardTask(profile, 2), sample);
+  const slower = profile.replace("calls=11", "calls=16").replace("8400", "12300").replace("70000", "73900");
+  assert.deepEqual(discardTask(slower, 2), { ...sample, serving: 73900 });
+  assert.equal(discardTask(profile.replace("52101", "52400"), 2).instructions, 52400);
+  for (const [before, after] of [
+    ["thread: 1", "thread: 2"], ["events: Ir", "events: Dr"], [edge, "cfn=other"],
+    [edge, edge + "\ncalls=12 0\n0 100\n" + edge], ["OwnConnection", "OtherConnection"],
+    ["calls=12", "calls=11"], ["calls=12", "calls=13"], ["calls=2 ", "calls=1 "],
+    ["write_last", "write_other"], ["0 52101", "0 0"], ["0 52101", "0 70001"], ["0 52101", "0 52101 extra"],
+  ]) assert.throws(() => discardTask(profile.replace(before, after), 2), /upload discard/);
+});
+
+test("only the staged discard requires would-block before each head and whole discard reads", async () => {
+  const plan = { head: 37, first: 1, tail: 4096, connections: 1 };
+  const miss = read("[sync] --> Failure(0xb)");
+  const whole = [accept, miss, data, write(`[sync] --> Success(${CONTINUE.length})`),
+    read("[sync] --> Success(1)"), read("[sync] --> Success(4096)"), write(), close];
+  assert.deepEqual(await checkDiscardReads([...whole, ...whole], { ...plan, connections: 2 }, true), { ...plan, connections: 2 });
+  for (const rows of [whole.toSpliced(1, 1), whole.toSpliced(1, 0, miss), whole.toSpliced(5, 0, miss),
+    whole.with(1, read("[sync] --> Failure(0xb)", 7)), whole.toSpliced(5, 1, read("[sync] --> Success(2048)"), read("[sync] --> Success(2048)", 4, 2048))]) {
+    await assert.rejects(checkDiscardReads(rows, plan, true), /wait for the head|unexpected staged read/);
+  }
+  await assert.rejects(checkDiscardReads([...whole, ...whole.toSpliced(1, 1)], { ...plan, connections: 2 }, true), /connection 2/);
+});
+
+test("the live upload holds each head for its accepted socket's first would-block read", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "discard-reads-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "trace");
+  const miss = read("[sync] --> Failure(0xb)");
+  writeFileSync(path, [accept, miss, data, close, accept, read("[sync] --> Failure(0xb)", 7), ""].join("\n"));
+  const live = followReads(path, true, "upload");
+  try {
+    await assert.rejects(live.beforeHead(2, AbortSignal.timeout(25)), /aborted/);
+    appendFileSync(path, miss + "\n");
+    await live.beforeHead(2, AbortSignal.timeout(500));
+  } finally {
+    live.close();
   }
 });
 

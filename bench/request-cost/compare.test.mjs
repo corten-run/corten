@@ -20,7 +20,7 @@ import { differences, hasHistoricalCookiePath, historicalPlan, releaseAnswer, ve
 import { cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
-import { discardPlan } from "./abandoned-upload.mjs";
+import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResets, resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
@@ -131,7 +131,11 @@ function printed(file, measured, page = 4_096, native = false) {
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
+      const serving = scenario?.discardUpload ? instructions + 500_000 : instructions - others;
+      const sample = (n) => ({ polls: n * 6, armed: n, fired: n, serving, instructions });
+      const task = discard.discardReads && { discardReads: { ...discard.discardReads,
+        sequence: DISCARD_SEQUENCE, warm: sample(WARM), counted: sample(of.requests) } };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving, watchFrees, watchProfiles }), ...post, ...refusal, ...fin, ...task, ...drain, ...reset, ...offer };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -1023,6 +1027,40 @@ test("every retained abandoned-upload count binds the cap and staged reads for t
       assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
     }
   }
+});
+
+test("each upload instruction count needs the new task scope, not a prior whole-thread count", () => {
+  const file = "count-abandoned-upload-cap-own.json";
+  const run = JSON.parse(printed(file, [20_000, 20_000, 20_002]));
+  for (const window of run.windows) {
+    const receipt = window.discardReads;
+    const { warm, counted } = receipt;
+    for (const wrong of [{ sequence: undefined }, { sequence: "other" }, { warm: undefined }, { counted: undefined },
+      { warm: { ...warm, polls: warm.polls + 1 } }, { warm: { ...warm, armed: 0 } },
+      { counted: { ...counted, fired: 0 } }, { counted: { ...counted, serving: counted.serving - 1 } },
+      { counted: { ...counted, instructions: counted.instructions + 1 } }]) {
+      window.discardReads = { ...receipt, ...wrong };
+      assert.equal(figure(JSON.stringify(run), expect[file]), null);
+    }
+    window.discardReads = receipt;
+  }
+  const first = run.windows[0];
+  first.instructions = first.serving + first.others;
+  run.counts[0] = Math.round(first.instructions / run.requests);
+  run.median = median(run.counts);
+  assert.equal(figure(JSON.stringify(run), expect[file]), null);
+});
+
+test("the upload task still fails over +0.5% on the new base", (t) => {
+  const name = "abandoned-upload-cap-own";
+  const { base, head } = builds(t, (before, after) => {
+    before.count[name] = [20_000, 20_000, 20_000];
+    after.count[name] = [20_101, 20_101, 20_101];
+  });
+  const result = compare(base, head, { description: counting });
+  assert.equal(result.status, 1);
+  assert.match(result.markdown, /task only; thread totals for context/);
+  assert.match(verdict(result.markdown), /abandoned-upload-cap-own` runs 101 more instructions/);
 });
 
 test("every retained closing-drain reading witnesses its exact queued pipeline on the entire window", () => {

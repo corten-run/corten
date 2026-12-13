@@ -11548,6 +11548,17 @@ rules something out.
     through the reset on one build. Keep the within-build refusal: that check does not bound
     spread on hosted runners or on either build in a future comparison. The budget and the
     measured way are unchanged.
+
+    For [#3251 Make Request Cost's abandoned-upload-cap-own windows count the same work, so timer noise stops failing unrelated changes](https://github.com/corten-run/corten/issues/3251),
+    the Intel gap's measured standard deviation was 178 instructions against a budget of
+    about 186. A real timer still has to expire to exercise this case. Count the inclusive
+    [connection task polls](../bench/request-cost/README.md#how-a-number-is-read) instead of
+    charging the request for a variable number of reactor turns. Hold the head through the
+    first would-block read so the task starts the same way. This gives up seeing work
+    outside that task in this instruction row, not the wire, cleanup or all-thread allocation
+    checks. Moving work across the boundary is not evidence of a saving. Both builds use
+    the new scope and the same +0.5% rule, not a larger allowance for a noisy case.
+
     The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
@@ -12152,7 +12163,17 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
+    Last checked: 2026-12-13, `parked-upload-task/v1` at `9f7090ebd`, the
+    [same head probe](https://github.com/corten-run/corten/actions/runs/49134952284)
+    (`sha256:f8185b07489edc1eb51833d22bb1b4949a6559205e21b9ddf653afc26ca9dad9`),
+    three successive pairs of three-window medians on each hosted runner.
+    Second minus first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982289)
+    +1, 0, +1 (sample standard deviation 0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982556)
+    -1, +1, 0 (1.00), against 132 allowed. These are observations on one runner each,
+    not bounds or a comparison of server versions;
+    2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
     cases, the strict +0.5% boundary and same-head rows that leave earlier readings intact, without
     a PMU run;
     2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
