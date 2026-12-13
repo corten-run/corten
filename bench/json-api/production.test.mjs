@@ -74,6 +74,7 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   for (const change of [
     r => r.processes.pop(), r => r.processes[1].samples.shift(),
     r => { for (const row of r.processes[1].samples) row.cpuUsec = 100; },
+    r => { for (const row of r.processes[1].samples.slice(0, -1)) row.cpuUsec = 100; },
     r => { // Still a valid 300 ms last interval, but 100 ms short of the observation tail.
       const row = r.processes[1].samples.at(-1);
       row.wallMs -= 100;

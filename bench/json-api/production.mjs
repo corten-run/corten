@@ -92,10 +92,7 @@ export function successfulUpstream(snapshot, requests) {
   return snapshot?.status === 200 && snapshot.aborted === 0 && isDeepStrictEqual(snapshot.completed, started ? { 200: started } : {});
 }
 
-// Replay the frozen control snapshots, not just the coordinator's totals. No resets
-// between phase bookends, and a completion on one worker cannot cover another.
-function verifyWorkerControls(raw) {
-  const first = raw.before.upstreamControl;
+export function verifyWorkerReset(first) {
   const identities = [first.coordinator, ...first.workers.map(w => w.identity)];
   assert.equal(new Set(identities.map(id => id.pid)).size, 3, "duplicate upstream process");
   for (const id of identities) {
@@ -104,6 +101,13 @@ function verifyWorkerControls(raw) {
       && /^0::\//.test(id.cgroup) && id.cgroup === first.coordinator.cgroup, "invalid upstream process identity");
   }
   assert.ok(count(first.epoch) && first.configuration === sha256(JSON.stringify({ status: 200, override: null })), "upstream not reset");
+  return identities;
+}
+
+// Replay the frozen control snapshots, not just the coordinator's totals. No resets
+// between phase bookends, and a completion on one worker cannot cover another.
+function verifyWorkerControls(raw) {
+  const first = raw.before.upstreamControl, identities = verifyWorkerReset(first);
   let complete = true;
   for (const [control, reads, responses] of [[first, raw.upstreamReads.before, raw.before.upstreamResponses],
     [raw.after.upstreamControl, raw.upstreamReads.after, raw.after.upstreamResponses],
@@ -150,7 +154,8 @@ function processPeaks(raw, identities, start, end) {
       }
       prior = row;
     }
-    assert.ok(prior.cpuUsec > samples[0].cpuUsec, "upstream process CPU counter did not advance");
+    const opening = samples.findLast(row => row.wallMs <= start), closing = samples.find(row => row.wallMs >= end);
+    assert.ok(closing.cpuUsec > opening.cpuUsec, "upstream process CPU counter did not advance across load");
     return { role: identity.role, peak, counted: (prior.cpuUsec - samples[0].cpuUsec) / (duration * 10) };
   });
 }

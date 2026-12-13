@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { verifyRecordAttempt, verifyCheckerExit, verifyAttemptWindow } from "../catalog/record-attempt.mjs";
 import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
-import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife } from "./production.mjs";
+import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife, verifyWorkerReset } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
 // byte forwarding can pass this gate; the observed checks do not prove how JSON was produced.
@@ -45,6 +45,7 @@ export function verifyFunctionalFailure(failure, events, expected, records, { hi
         const end = counter.sweepEnd.upstreamControl;
         assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
           && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
+        verifyWorkerReset(end);
       }
     }
   }
