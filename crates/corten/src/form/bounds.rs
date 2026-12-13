@@ -564,7 +564,15 @@ fn float_bounds<T: Float, const WIDGET: bool>(
     };
     let lo = hint(" min=\"", min);
     let hi = hint("\" max=\"", max);
-    let spacing = hint("\" step=\"", step);
+    out.push_str("\" step=\"");
+    let start = out.len();
+    // A positive step equal to an endpoint has exactly its spelling.
+    if step > T::ZERO && (step == min || step == max) {
+        out.extend_from_within(if step == min { lo.clone() } else { hi.clone() });
+    } else {
+        write(step, out);
+    }
+    let spacing = start..out.len();
     out.push('"');
     if WIDGET {
         let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
@@ -579,7 +587,14 @@ fn float_bounds<T: Float, const WIDGET: bool>(
 
 impl sealed::Sealed for f64 {
     fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
-        float_bounds::<_, WIDGET>(min, self, step, out, |value, out| value.render(out));
+        float_bounds::<_, WIDGET>(min, self, step, out, |value, out| {
+            let whole = value as i64;
+            if value.abs() < 9_007_199_254_740_992.0 && (whole as f64).to_bits() == value.to_bits() {
+                whole.render(out);
+            } else {
+                value.render(out);
+            }
+        });
     }
 }
 
@@ -843,12 +858,44 @@ macro_rules! float {
                     }
                 }
                 out.truncate(start);
-                write!(out, "{self:.places$}").unwrap();
+                if !write_short_prefill(self as f64, places, out) {
+                    write!(out, "{self:.places$}").unwrap();
+                }
             }
         }
     )*};
 }
 float!(f32, f64);
+
+// Only the ordinary fixed-precision spelling, after any grid repair above.
+fn write_short_prefill(value: f64, places: usize, out: &mut String) -> bool {
+    let magnitude = value.abs();
+    if magnitude < 9_007_199_254_740_992.0 && magnitude as u64 as f64 == magnitude {
+        if value.is_sign_negative() {
+            out.push('-');
+        }
+        (magnitude as u64).render(out);
+        if places != 0 {
+            out.push('.');
+            out.extend(std::iter::repeat_n('0', places));
+        }
+        return true;
+    }
+    let Some(&scale) = NATIVE_SCALES.get(places) else { return false };
+    // Each scale is exact in f64, as is each half integer below 2^52.
+    // Rounding the product cannot cross such a midpoint without landing
+    // on it. Defer that case (including true ties) to the formatter.
+    let scaled = magnitude * scale as f64;
+    let nearest = scaled.round_ties_even();
+    if scaled < 4_503_599_627_370_496.0 && (scaled - nearest).abs() < 0.5 {
+        if value.is_sign_negative() {
+            out.push('-');
+        }
+        Decimal { digits: nearest as i128, exponent: -(places as i32) }.write_fixed(out).unwrap();
+        return true;
+    }
+    false
+}
 
 /// A float as the shortest decimal that reads back as it (what `Display` writes): `digits` times
 /// ten to `exponent`. `None` for an infinity or NaN.
