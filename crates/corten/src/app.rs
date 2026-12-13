@@ -799,10 +799,9 @@ impl Server {
     {
         self.serve_wrapped_impl(
             listeners,
-            move |io| {
-                let step = wrap(io);
-                async move { step.await.map(|io| (io, ())) }
-            },
+            // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+            // for that step twice in each connection's task.
+            move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|io| (io, ()))),
             service,
             stop,
         )
@@ -832,9 +831,10 @@ impl Server {
     {
         self.serve_wrapped_impl(
             listeners,
+            // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+            // for that step twice in each connection's task.
             move |io| {
-                let step = wrap(io);
-                async move { step.await.map(|(io, info)| (io, crate::ConnectionInfo(info))) }
+                futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|(io, info)| (io, crate::ConnectionInfo(info))))
             },
             service,
             stop,
@@ -2287,16 +2287,32 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped: no listeners to serve on"));
     }
+    run_wrapped(listeners, wrap, app, crate::shutdown_signal()).await
+}
+
+/// [`serve_wrapped`]'s serving, until `stop`: the app's step adapted to a connection's step.
+pub(crate) fn run_wrapped<L, W, F, Io, E, M>(
+    listeners: Vec<L>,
+    wrap: W,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+) -> impl Future<Output = std::io::Result<()>>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<Io, E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    M: Middleware,
+{
     run(
         listeners,
-        move |io| {
-            let step = wrap(io);
-            async move { step.await.map(|io| (io, ())) }
-        },
+        // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+        // for that step twice in each connection's task.
+        move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|io| (io, ()))),
         app,
-        crate::shutdown_signal(),
+        stop,
     )
-    .await
 }
 
 /// [`serve_wrapped`] with a value learned by the step, such as a verified client certificate,
@@ -2323,16 +2339,33 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped_with: no listeners to serve on"));
     }
+    run_wrapped_with(listeners, wrap, app, crate::shutdown_signal()).await
+}
+
+/// [`serve_wrapped_with`]'s serving, until `stop`: the app's step adapted to a connection's step.
+pub(crate) fn run_wrapped_with<L, W, F, Io, E, T, M>(
+    listeners: Vec<L>,
+    wrap: W,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+) -> impl Future<Output = std::io::Result<()>>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, T), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    T: Clone + Send + Sync + 'static,
+    M: Middleware,
+{
     run(
         listeners,
-        move |io| {
-            let step = wrap(io);
-            async move { step.await.map(|(io, info)| (io, crate::ConnectionInfo(info))) }
-        },
+        // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+        // for that step twice in each connection's task.
+        move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|(io, info)| (io, crate::ConnectionInfo(info)))),
         app,
-        crate::shutdown_signal(),
+        stop,
     )
-    .await
 }
 
 /// The step on a connection that has none: the listener's IO itself.
@@ -3170,13 +3203,21 @@ impl OwnConnection {
         S: TransportService,
         Connection<S>: NativeService,
     {
-        tokio::spawn(crate::deadline::Keeps::new(self.serve(async move { wrap(io).await.ok() }, service, peer)));
+        let task = crate::deadline::Keeps::new(self.serve(move || async move { wrap(io).await.ok() }, service, peer));
+        #[cfg(test)]
+        crate::h1::TASK.set(crate::h1::TASK.get().max(std::mem::size_of_val(&task)));
+        tokio::spawn(task);
     }
 
-    /// One connection, from its step (`step`: the IO it gives, or `None` when it fails) to its
-    /// end, under the listener's clock, cap and shutdown.
-    fn serve<F, Io, D, S>(self, step: F, service: S, peer: Peer) -> impl Future<Output = ()>
+    /// One connection, from its step (made by `step`: the IO it gives, or `None` when it fails)
+    /// to its end, under the listener's clock, cap and shutdown.
+    ///
+    /// The step is made inside the task and lives in a scope of its own, so the task keeps room
+    /// for the step's state (a TLS handshake holds a whole TLS connection) or for the connection
+    /// served after it, not for both: a step the task captured would be kept for its whole life.
+    fn serve<M, F, Io, D, S>(self, step: M, service: S, peer: Peer) -> impl Future<Output = ()>
     where
+        M: FnOnce() -> F + Send + 'static,
         F: Future<Output = Option<(Io, D)>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
@@ -3188,7 +3229,7 @@ impl OwnConnection {
             use std::task::Poll;
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
-                let mut step = std::pin::pin!(step);
+                let mut step = std::pin::pin!(step());
                 let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
@@ -3206,45 +3247,68 @@ impl OwnConnection {
             let connection = Connection { service, peer, watch: watch.clone(), bound: bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
-            let switched = 'own: {
-                let mut conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
-                    io,
-                    data.service(connection),
-                    http,
-                    send_timeout,
-                    tunnels,
-                    &ending,
-                ));
-                let stopped = until_stopped(conn.as_mut(), &mut stop).await;
-                let closing = match stopped {
-                    Ok(handed) => break 'own handed,
-                    Err(closing) => closing,
-                };
-                ending.store(true, std::sync::atomic::Ordering::Relaxed);
-                // The server gone without a shutdown: close now.
-                let Some(closing) = closing else {
-                    break 'own tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
-                };
-                let until = |settled| closing.until(bound.as_deref(), settled);
-                let mut by = until(false);
-                loop {
-                    match tokio::time::timeout_at(by, conn.as_mut()).await {
-                        Ok(handed) => break 'own handed,
-                        // As in `serve_listener`: a request may give its connection longer.
-                        Err(_) => match until(true) {
-                            later if later > by => by = later,
-                            _ => {
-                                let _ = alive.send(()).await;
-                                break 'own None;
-                            }
-                        },
-                    }
-                }
-            };
-            if let Some((io, read, offer)) = switched {
+            let conn = std::pin::pin!(crate::h1::serve_with_readiness::<_, _, D::Service<Connection<S>>>(
+                io,
+                data.service(connection),
+                http,
+                send_timeout,
+                tunnels,
+                &ending,
+            ));
+            // Awaited once, as the step is, so the two share the task's room (`until_done`).
+            if let Some((io, read, offer)) = until_done(conn, &mut stop, &ending, bound.as_deref(), &alive).await {
                 offer.start(io, read);
             }
         }
+    }
+}
+
+/// `conn` polled until it ends, under the server's shutdown: once shutdown begins the connection
+/// is told by `ending` and polled again, and it has until the closing's bound to end (a request
+/// may give it longer, as in `serve_listener`); then it is cut, counted by `alive`.
+///
+/// The connection's task awaits this once, so the connection, which it lends here, is kept at
+/// one await: a future kept across several awaits has room of its own in the task, beside the
+/// room of every await, where one kept across a single await shares its room with the step's.
+/// An `async` block, not an `async fn`, so the arguments are not moved again into room of their
+/// own; and the drain's deadline (`closing`, `until`, `by`) is in a scope that ends before the cut
+/// is counted, so it is not kept across two awaits either.
+#[allow(clippy::manual_async_fn)]
+fn until_done<'a, C, T>(
+    mut conn: std::pin::Pin<&'a mut C>,
+    stop: &'a mut tokio::sync::watch::Receiver<Option<Closing>>,
+    ending: &'a std::sync::atomic::AtomicBool,
+    bound: Option<&'a Bound>,
+    alive: &'a tokio::sync::mpsc::Sender<()>,
+) -> impl Future<Output = Option<T>> + 'a
+where
+    C: Future<Output = Option<T>>,
+{
+    async move {
+        let closing = match until_stopped(conn.as_mut(), stop).await {
+            Ok(handed) => return handed,
+            Err(closing) => closing,
+        };
+        ending.store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            // The server gone without a shutdown: close now.
+            let Some(closing) = closing else {
+                return tokio::time::timeout_at(tokio::time::Instant::now(), conn.as_mut()).await.ok().flatten();
+            };
+            let until = |settled| closing.until(bound, settled);
+            let mut by = until(false);
+            loop {
+                match tokio::time::timeout_at(by, conn.as_mut()).await {
+                    Ok(handed) => return handed,
+                    Err(_) => match until(true) {
+                        later if later > by => by = later,
+                        _ => break,
+                    },
+                }
+            }
+        }
+        let _ = alive.send(()).await;
+        None
     }
 }
 

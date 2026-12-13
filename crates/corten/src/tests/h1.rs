@@ -4778,6 +4778,163 @@ async fn the_future_a_connection_is_served_in_is_small() {
     own.stop().await;
 }
 
+/// A stream as large as a TLS library's connection (tokio-rustls 0.26's server stream is 1,216
+/// bytes on x86-64 Linux), for the size of a wrapped connection's task.
+struct Wide {
+    io: TcpStream,
+    _state: [u64; 148],
+}
+
+impl AsyncRead for Wide {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Wide {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A step that holds its stream across a wait, as a TLS handshake holds its connection.
+async fn widen(io: TcpStream) -> Result<Wide, std::convert::Infallible> {
+    let wide = Wide { io, _state: [0; 148] };
+    tokio::task::yield_now().await;
+    Ok(wide)
+}
+
+/// [`widen`] for `serve_wrapped_with`, with a value learned in the step.
+async fn widen_with(io: TcpStream) -> Result<(Wide, u8), std::convert::Infallible> {
+    widen(io).await.map(|wide| (wide, 1))
+}
+
+/// The size of the task of a connection served by `serve`, given a listener, a service and the
+/// future that stops it, after one request.
+async fn task_size<S, F>(serve: S) -> usize
+where
+    S: FnOnce(tokio::net::TcpListener, Answers, tokio::sync::oneshot::Receiver<()>) -> F,
+    F: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+{
+    crate::h1::TASK.set(0);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, tower::service_fn(answer as fn(_) -> _), stopped));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let (got, closed) = read(&mut client, SOON).await;
+    assert!(closed && statuses(&got) == [200], "{got}");
+    let _ = stop.send(());
+    tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();
+    crate::h1::TASK.get()
+}
+
+/// The service [`task_size`] serves: every request answered `ok`.
+type Answers = tower::util::ServiceFn<
+    fn(crate::handler::Request) -> std::future::Ready<Result<crate::response::Response, std::convert::Infallible>>,
+>;
+
+fn answer(_: crate::handler::Request) -> std::future::Ready<Result<crate::response::Response, std::convert::Infallible>> {
+    std::future::ready(Ok(crate::response::Response::new("ok".into())))
+}
+
+/// A connection's task is held by every connection from when it is accepted, so its size is part
+/// of a held connection's memory. A wrapping step's state (a handshake holds a whole TLS
+/// connection) and the connection served on the IO it gives are never alive together, so the task
+/// has room for the larger of them, not for both: a wider stream makes the task wider by as much
+/// as the stream, once. Each of `Server::serve_wrapped` and `Server::serve_wrapped_with` is
+/// measured as it adapts the app's step, with a step that gives the TCP stream and one that gives
+/// a wider stream, and so is each of the free `serve_wrapped` and `serve_wrapped_with` through
+/// what serves for it (`run_wrapped` and `run_wrapped_with`), with a stop of the test's: the free
+/// functions stop only on the process's shutdown, which a test in this binary asks for and
+/// nothing takes back.
+#[tokio::test]
+async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
+    let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
+    let stops = |stopped: tokio::sync::oneshot::Receiver<()>| async {
+        let _ = stopped.await;
+    };
+    let tcp = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            service,
+            stops(stopped),
+        )
+    })
+    .await;
+    let wide = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(vec![listener], widen, service, stops(stopped))
+    })
+    .await;
+    let tcp_with = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            service,
+            stops(stopped),
+        )
+    })
+    .await;
+    let wide_with = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped_with(vec![listener], widen_with, service, stops(stopped))
+    })
+    .await;
+    let app = || App::new(Routes::from(Table::new().route("/", get(|| async { "ok" }))));
+    let free = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide = task_size(|listener, _, stopped| crate::app::run_wrapped(vec![listener], widen, app(), stops(stopped))).await;
+    let free_with = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide_with =
+        task_size(|listener, _, stopped| crate::app::run_wrapped_with(vec![listener], widen_with, app(), stops(stopped))).await;
+    eprintln!(
+        "connection task: Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
+    );
+    for (name, tcp, wide) in [
+        ("Server::serve_wrapped", tcp, wide),
+        ("Server::serve_wrapped_with", tcp_with, wide_with),
+        ("serve_wrapped", free, free_wide),
+        ("serve_wrapped_with", free_with, free_wide_with),
+    ] {
+        assert!(tcp > 0 && wide > tcp && wide - tcp <= wider + 64, "{name}: {tcp} bytes over TCP, {wide} over the wider stream");
+    }
+}
+
 /// A service for a test that drives a connection itself: each request is answered by a function.
 struct Does<F>(F);
 
