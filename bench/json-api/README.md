@@ -474,7 +474,7 @@ its own process and each worker samples itself every 500 ms. Replay requires all
 identities across the load, with ticks 450 to 750 ms apart and continuous
 process counters across phases and cases. To prove CPU progress, two readings
 and the tick preceding them must fall inside the load lifetime. Very short runs
-can lack that evidence. Observation ends at least 800 ms after k6 exits.
+can lack that evidence. Observation ends at least 1,300 ms after k6 exits.
 The final, possibly merged interval must start after load so it cannot hide a peak.
 Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
 cannot offset a busy one. A busy upstream row received

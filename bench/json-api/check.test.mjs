@@ -70,6 +70,8 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
       workers: [{ ...common, identity: id(2, "worker-1"), requests, completed: { 200: 8 }, aborted: 0 },
         { ...common, identity: id(3, "worker-2"), requests: {}, completed: {}, aborted: 0 }] };
     counter.body = JSON.stringify(end);
+    raw.events[0].body = JSON.stringify({ ...end, requests: {},
+      workers: end.workers.map(w => ({ ...w, requests: {}, completed: {} })) });
     assert.equal(verify(), true);
     for (const row of [end, ...end.workers]) row.configuration = sha256("stale override");
     counter.body = JSON.stringify(end);
@@ -79,6 +81,10 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
     end.epoch++;
     for (const w of end.workers) w.epoch++;
     assert.throws(verify, /upstream worker/);
+    counter.body = JSON.stringify(end);
+    assert.throws(verify, /upstream coordinator changed/);
+    end.epoch--;
+    for (const w of end.workers) w.epoch--;
     const [first, second] = counter.sweepEnd.upstreamControl.workers;
     first.completed[200]--;
     second.completed[200] = 1;

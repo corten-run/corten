@@ -135,7 +135,7 @@ function processPeaks(raw, identities, start, end) {
     // after load, so no completed in-load sample can disappear into idle time.
     assert.ok(Array.isArray(samples) && samples.length >= 3 && samples.length <= 700
       && samples[0].wallMs >= raw.before.at && samples[0].wallMs <= start
-      && samples.at(-2).wallMs >= end && samples.at(-1).wallMs >= end + 800 && samples.at(-1).wallMs <= raw.after.at,
+      && samples.at(-3).wallMs > end && samples.at(-1).wallMs >= end + 1300 && samples.at(-1).wallMs <= raw.after.at,
       "upstream CPU window incomplete");
     const load = raw.after.liveness.load;
     const born = Date.parse(load.startedAt), exited = Date.parse(load.finishedAt);

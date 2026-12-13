@@ -71,7 +71,7 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
       const rows = r.processes[i].samples;
       for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000; // 85% for 500 ms, then idle
     }),
-    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 3400 * r.clock.k6DurationMs * 800); },
+    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 3900 * r.clock.k6DurationMs * 800); },
   ]) {
     const busy = structuredClone(api); change(busy);
     assert.match(derive(busy).incompleteReasons.join(','), /lacks-observed-headroom/);
@@ -87,7 +87,7 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     r => { for (const row of r.processes[1].samples) row.cpuUsec = row.wallMs <= r.command.clock.finishedAt ? 100 : 101; },
     r => { // First advance is at 2600 ms, indistinguishable from an update after exit.
       const rows = r.processes[1].samples;
-      for (const row of rows.slice(5, 7)) {
+      for (const row of rows.slice(5, 8)) {
         row.wallMs += 100;
         for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + 100000000);
       }

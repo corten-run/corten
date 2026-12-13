@@ -46,6 +46,12 @@ export function verifyFunctionalFailure(failure, events, expected, records, { hi
         assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
           && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
         verifyWorkerReset(end);
+        const initial = JSON.parse(events[0].body);
+        verifyWorkerReset(initial);
+        const empty = workerSnapshot(initial);
+        assert.ok(isDeepStrictEqual(empty.upstreamReads, {}) && successfulUpstream(empty.upstreamResponses, {}),
+          "failed API sweep: upstream reset not empty");
+        joinWorkers({ control: initial }, { control: end });
       }
     }
   }
