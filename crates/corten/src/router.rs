@@ -138,6 +138,27 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
 
     #[cfg(feature = "json")]
     fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        // On the constant alone, so a handler of any other shape compiles no planned write.
+        if H::PLANNED_BODY {
+            self.bind_planned_write(plans)
+        } else {
+            None
+        }
+    }
+
+    fn action_patches(&self) -> bool {
+        H::ACTION_PATCHES
+    }
+
+    fn discards_bare_request(&self) -> bool {
+        H::DISCARDS_BARE_REQUEST
+    }
+}
+
+impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, T, S> {
+    /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
+    #[cfg(feature = "json")]
+    fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_write(H::WRITE)?;
         let bound = Arc::new((self.clone(), plan.clone()));
         let refusing = plan.clone();
@@ -155,14 +176,6 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
                 }) as Answering
             },
         }))
-    }
-
-    fn action_patches(&self) -> bool {
-        H::ACTION_PATCHES
-    }
-
-    fn discards_bare_request(&self) -> bool {
-        H::DISCARDS_BARE_REQUEST
     }
 }
 
