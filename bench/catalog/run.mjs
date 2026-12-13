@@ -10,7 +10,7 @@ import { sampleStats } from "./stats.mjs";
 import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
-import { collectTimedPhase, verifyTimedContinuity } from "./timed.mjs";
+import { collectTimedPhase, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
 import { apparatus, verifyControl, workerCommand } from "./apparatus.mjs";
 import { admission, preflightCases } from "./preflight.mjs";
 import { observeRuntime } from "./runtime-version.mjs";
@@ -285,7 +285,7 @@ const apiBase = `http://${upstreamName}:8080`;
 let upstreamBase;
 async function upstreamControl(value) {
   const response = await fetch(`${upstreamBase}/__catalog/${value?.observation ? "observe" : "control"}`, { method: value === undefined ? "GET" : "POST",
-    ...(value === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) }), signal: AbortSignal.timeout(5000) });
+    ...(value === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) }), signal: AbortSignal.timeout(workerControlTimeoutMs) });
   assert.equal(response.status, 200, "upstream worker administration failed");
   return response.json();
 }

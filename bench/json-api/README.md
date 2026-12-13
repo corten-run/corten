@@ -221,8 +221,20 @@ can lack that evidence. Capture allows 1,800 ms after k6 exits for two delayed
 ticks and the recorder's short tail. The runner requires both ticks and at least 1,300 ms.
 The final, possibly merged interval must start after load so it cannot hide a peak.
 Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
-cannot offset a busy one. A busy upstream row received
+cannot offset a busy one. This per-process bound is what covers an uneven split: Node's cluster
+hands each worker whole connections, not requests, so with few long-lived k6 connections one worker
+can serve most or all reads. That worker then reaches its own bound first. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
+The runner refuses, before it creates a result folder or container, a `JSON_API_API_CPUS`
+naming fewer than two CPUs, or an unpinned host with fewer than two: two workers sharing
+one CPU each stay near 50% of a core and would pass every upstream bound while saturated.
+It also refuses a pin that names a CPU the host does not have.
+A CPU observation still active 49 seconds after the requested load length makes the
+workers throw, and the upstream container exits. The runner begins the observation just
+before k6 and sends its end as soon as k6 settles, before reading CPU counters or draining
+samplers. That end comes after the begin request, k6's 25-second timeout, the runner's
+stop grace, the delayed ticks and the end request (`upstream.test.mjs` checks the sum and
+the order), so a k6 timeout fails only its own cell rather than the payload's shared upstream.
 These observations include
 the instrumented load's added I/O; synthetic fixtures do not establish native headroom.
 Counter windows conservatively include observation overhead; these limits do not prove
@@ -268,7 +280,18 @@ that control.
 The workers count record starts, finished responses by HTTP status and aborts locally.
 Control and health requests are not counted. A control GET freezes both workers and
 sums their per-record counters. A successful reset begins a new epoch on both.
-The runner checks each worker as well as the sum. Before, after and settled phase observations must
+The runner checks each worker as well as the sum, in phase, functional and cold observations.
+Each functional control POST must move both workers exactly one epoch and answer empty,
+with the status and configuration it posted; each counter read stays in that epoch, and
+every worker finished each of its reads with the expected status and no abort. A failed
+functional sweep is checked the same way for either source: an empty opening reset, then
+its counter read on the same processes in the same epoch, and for an API sweep a closing
+reset exactly one epoch later. The cold probe's reads must stay in one epoch at the default
+configuration on the same processes as the previous case and the warmup, and each worker must
+finish every read the probe started with a 200. A read still pending on a worker when the
+probe starts, from an earlier phase in the same epoch, may finish with 200 or abort during
+it; no other status may grow, and no worker may finish more reads than the probe started
+plus those pending. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
 Without a completed 200 for every API request, the failed load remains observed
 but unattributed.

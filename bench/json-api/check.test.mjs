@@ -14,6 +14,7 @@ import { commands } from "./process.mjs";
 import { firstJson } from "./cold.mjs";
 import "./upstream-observer.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
+import { fixtureWorkerIds, workerControl } from "./test-fixtures.mjs";
 
 async function listen(server) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
@@ -64,8 +65,15 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
       workers: [{ ...common, identity: id(2, "worker-1"), requests, completed: { 200: 8 }, aborted: 0 },
         { ...common, identity: id(3, "worker-2"), requests: {}, completed: {}, aborted: 0 }] };
     counter.body = JSON.stringify(end);
-    raw.events[0].body = JSON.stringify({ ...end, requests: {},
-      workers: end.workers.map(w => ({ ...w, requests: {}, completed: {} })) });
+    const reset = (epoch) => JSON.stringify({ ...end, requests: {}, epoch,
+      workers: end.workers.map(w => ({ ...w, requests: {}, completed: {}, epoch })) });
+    raw.events[0].body = reset(1);
+    // The closing reset is the next epoch on the same processes, not any later one.
+    for (const epoch of [1, 3]) {
+      raw.events.at(-1).body = reset(epoch);
+      assert.throws(verify, /closing reset skipped an epoch/);
+    }
+    raw.events.at(-1).body = reset(2);
     assert.equal(verify(), true);
     for (const row of [end, ...end.workers]) row.configuration = sha256("stale override");
     counter.body = JSON.stringify(end);
@@ -119,6 +127,19 @@ test("actual native child exits one with complete negative response bytes for ev
           const changed = structuredClone(observed); mutate(changed); assert.throws(() => verifyFunctionalFailure(changed, events, profile, records));
         }
         const changed = structuredClone(events); changed.pop(); assert.throws(() => verifyFunctionalFailure(observed, changed, profile, records));
+        // With fixed workers, each source's control answers carry both workers' receipts in one epoch.
+        const controlled = (bodies) => events.map((e) => e.kind === "control" ? { ...e, body: bodies.shift() } : e);
+        const workers = (list) => verifyFunctionalFailure(observed, controlled(list), profile, records, { workers: true });
+        if (profile.source === "fixture") {
+          // Summed-only bodies: an empty opening reset and a counter read with no worker receipts.
+          assert.throws(() => workers(["{}", '{"requests":{},"status":200}']), /upstream worker/);
+          const reset = JSON.stringify(workerControl({ epoch: 1 }));
+          assert.equal(workers([reset, reset]), true);
+          for (const bad of [[reset, JSON.stringify(workerControl({ epoch: 2 }))], [JSON.stringify(workerControl({ epoch: 1, aborted: 7 })), reset],
+            [reset, JSON.stringify(workerControl({ epoch: 1, completed: { 503: 1 } }))],
+            [reset, JSON.stringify({ ...workerControl({ epoch: 1 }), coordinator: { ...fixtureWorkerIds[0], pid: 2 } })]])
+            assert.throws(() => workers(bad), /upstream/);
+        }
       } finally { await close(app); await close(upstreamServer); }
     }
   } finally { processIO.dispose(); assert.equal(dirname(folder), join(tmpdir(), ".")); rmSync(folder, { recursive: true, force: true }); }

@@ -2,7 +2,7 @@
 import { gzipSync, gunzipSync } from "node:zlib";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gateFunctional, result, runtimeInfo } from "./test-fixtures.mjs";
+import { fixtureWorkerIds, gateFunctional, result, runtimeInfo, workerControl } from "./test-fixtures.mjs";
 import { fixedFixture } from "./fixed-test-fixtures.mjs";
 import { capturePhase } from "./phase.mjs";
 import { producerProvenance } from "./production.mjs";
@@ -11,6 +11,11 @@ import { timedCaseProjection } from "./timed-outcomes.mjs";
 import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { executeMatrix } from "./matrix.mjs";
 import { loadResourceCaptureSchema } from "./load-resource-proof.mjs";
+
+const completedReads = (reads) => {
+  const n = Object.values(reads).reduce((a, b) => a + b, 0);
+  return n ? { 200: n } : {};
+};
 
 // Retain exact independent path bytes, compressed ONLY inside the test store.
 // get() returns original JSON bytes. No production reader or raw stream is compressed.
@@ -82,7 +87,10 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         status: "running", running: true, oomKilled: false, dead: false, paused: false, restarting: false, restartCount: 0, exitCode: 0, error: "" };
       const before = structuredClone(upstreamCounters[profile.payload]), after = structuredClone(before), first = payloads[profile.payload].first;
       if (profile.source === "api") after[first] = (after[first] ?? 0) + 1;
-      coldRaw.upstreamReads = { before, after }; cold.raw = f.put(coldRaw);
+      coldRaw.upstreamReads = { before, after };
+      coldRaw.upstreamControl = Object.fromEntries(Object.entries(coldRaw.upstreamReads)
+        .map(([at, requests]) => [at, workerControl({ epoch: 1, requests, completed: completedReads(requests) })]));
+      cold.raw = f.put(coldRaw);
       const run = { pass, identity: expected, complete: false, phases: {}, cold: { ...cold, ...cold.result } };
       entry.runs[profile.key].push(run);
       let reads = structuredClone(coldRaw.upstreamReads.after), counter = 1000000, offset = baseOffset, priorTailUnobserved = false;
@@ -96,15 +104,10 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
         const requests = synthetic.summary.metrics.http_reqs.count - (responses?.filter((r) => r === "timeout").length ?? 0);
         const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
-        const ids = ["coordinator", "worker-1", "worker-2"].map((role, i) => ({ role, pid: i + 1, native: true,
-          start: "123", boot: "a".repeat(36), cgroup: "0::/" }));
+        const ids = fixtureWorkerIds;
         const upstream = (reads) => {
-          const n = Object.values(reads).reduce((a, b) => a + b, 0);
-          const snapshot = { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
-            const common = { epoch: 1, status: 200, configuration: sha256(JSON.stringify({ status: 200, override: null })) };
-            snapshot.upstreamControl = { ...common, coordinator: ids[0], requests: reads, workers: [
-              { ...common, identity: ids[1], requests: reads, ...snapshot.upstreamResponses },
-              { ...common, identity: ids[2], requests: {}, completed: {}, aborted: 0 }] };
+          const snapshot = { upstreamReads: reads, upstreamResponses: { status: 200, completed: completedReads(reads), aborted: 0 } };
+          snapshot.upstreamControl = workerControl({ epoch: 1, requests: reads, completed: completedReads(reads) });
           return snapshot;
         };
         const infos = { app: runtimeInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };

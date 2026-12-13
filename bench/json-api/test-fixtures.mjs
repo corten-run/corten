@@ -4,11 +4,35 @@ import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { recordAttemptSchema } from "../catalog/record-attempt.mjs";
 
+export const fixtureWorkerIds = Object.freeze(["coordinator", "worker-1", "worker-2"].map((role, i) => Object.freeze({ role, pid: i + 1, native: true,
+  start: "123", boot: "a".repeat(36), cgroup: "0::/" })));
+
+// The fixed workers' control answer: worker-1 serves every read, as Node's cluster may.
+export function workerControl({ epoch, status = 200, configuration = sha256(JSON.stringify({ status, override: null })), requests = {}, completed = {}, aborted = 0 }) {
+  const common = { epoch, status, configuration }, [coordinator, first, second] = fixtureWorkerIds.map(id => ({ ...id }));
+  return { requests, ...common, workers: [{ ...common, identity: first, requests, completed, aborted },
+    { ...common, identity: second, requests: {}, completed: {}, aborted: 0 }], coordinator };
+}
+
 export function observations(profile, records) {
   const p = payloads[profile.payload], ids = Object.keys(records), first = ids[0], events = [];
-  const app = (id, record, status = 200) => events.push({ kind: "application", method: "GET", path: route(profile, id), status, type: "application/json", body: JSON.stringify(record) });
-  const control = (value) => events.push({ kind: "control", method: "POST", path: `/__${p.path}/control`, value, status: 200, body: "{}" });
-  const counters = (requests) => events.push({ kind: "control", method: "GET", path: `/__${p.path}/control`, status: 200, type: "application/json", body: JSON.stringify({ requests }) });
+  let epoch = 0, status = 200, configuration, finished = {};
+  const app = (id, record, code = 200) => {
+    events.push({ kind: "application", method: "GET", path: route(profile, id), status: code, type: "application/json", body: JSON.stringify(record) });
+    if (profile.source === "api") finished[id] = code === 404 ? 404 : status;
+  };
+  const control = (value) => {
+    status = value.status ?? 200; finished = {}; epoch++;
+    const override = value.record ? { id: value.record.id, body: JSON.stringify(value.record, null, value.pretty ? 2 : undefined) } : null;
+    configuration = sha256(JSON.stringify({ status, override }));
+    events.push({ kind: "control", method: "POST", path: `/__${p.path}/control`, value, status: 200, body: JSON.stringify(workerControl({ epoch, status, configuration })) });
+  };
+  const counters = (requests) => {
+    const completed = {};
+    for (const code of Object.values(finished)) completed[code] = (completed[code] ?? 0) + 1;
+    events.push({ kind: "control", method: "GET", path: `/__${p.path}/control`, status: 200, type: "application/json",
+      body: JSON.stringify(workerControl({ epoch, status, configuration, requests, completed })) });
+  };
   control({});
   for (const id of ids) app(id, records[id]);
   if (profile.source === "api") { counters(Object.fromEntries(ids.map((id) => [id, 1]))); control({}); }
