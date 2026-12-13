@@ -126,8 +126,11 @@ pub const fn of<R: Roots>(_: fn() -> R) -> Fact<R> {
     PhantomData
 }
 
-pub const fn independent<T: Render>() {
-    check_independent(T::__roots)
+// Check at monomorphization of an independent render, not when a concrete
+// part is defined. Its owner can use the very same part through __render_into.
+#[inline(always)]
+pub fn independent<T: Render>() {
+    const { check_independent(T::__roots) }
 }
 
 const fn check_independent<R: Roots>(_: fn() -> R) {

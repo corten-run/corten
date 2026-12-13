@@ -913,7 +913,7 @@ impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: __private::Roots> Ren
 
     #[inline]
     fn render(&self, out: &mut String) {
-        const { __private::independent::<Self>() }
+        __private::independent::<Self>();
         self.__render_into(out, None);
     }
 
@@ -1174,7 +1174,7 @@ impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: __private::Root
 impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: __private::Roots> Document for DocHtml<F> {
     #[inline]
     fn render_part(&self, out: &mut String, part: Part) {
-        const { __private::independent::<Self>() }
+        __private::independent::<Self>();
         self.__render_part_into(out, part, None)
     }
 

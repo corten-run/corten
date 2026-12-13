@@ -582,7 +582,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     if returns_doc {
         let render_part = q(
             "fn render_part(&self, __corten_component_out: &mut ::std::string::String, __corten_part: ::corten::view::Part) {
-                const { ::corten::view::__private::independent::<Self>() }
+                ::corten::view::__private::independent::<Self>();
                 ::corten::view::__private::draw(self, __corten_component_out, __corten_part, Self::__corten_view);
                 __A0
             }",
@@ -610,7 +610,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         "__A1
         #[inline]
         fn render(&self, __corten_component_out: &mut ::std::string::String) {
-            const { ::corten::view::__private::independent::<Self>() }
+            ::corten::view::__private::independent::<Self>();
             self.__render_into(__corten_component_out, ::core::option::Option::None);
         }
         fn __render_into(&self, __corten_component_out: &mut ::std::string::String, _: ::core::option::Option<&'static str>) {
@@ -624,7 +624,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // grown from empty. Never below 256 bytes, as `html!`'s.
     let mut render = render;
     render.extend(q(
-        "fn to_html(&self) -> ::std::string::String {
+        "#[inline] fn to_html(&self) -> ::std::string::String {
             static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
             let mut out = ::std::string::String::with_capacity(SIZE.load(::std::sync::atomic::Ordering::Relaxed).max(256));
             ::corten::view::Render::render(self, &mut out);

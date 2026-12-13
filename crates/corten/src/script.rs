@@ -352,9 +352,9 @@
 //!
 //! ```compile_fail,E0080
 //! use corten::prelude::*;
-//! corten::script::script!(mod shared = "script/shared.js");
+//! corten::script::script!(mod shared = "cart_line.js");
 //! macro_rules! button {
-//!     () => { html! { <button on:document:keydown={shared::run(scope)}></button> } };
+//!     () => { html! { <button on:document:keydown={shared::remove(scope)}></button> } };
 //! }
 //! #[component]
 //! fn Pair() -> impl Render {
@@ -368,7 +368,7 @@
 //!
 //! ```compile_fail,E0308
 //! use corten::prelude::*;
-//! corten::script::script!(mod shared = "script/shared.js");
+//! corten::script::script!(mod shared = "cart_line.js");
 //! #[component(js)]
 //! fn CartLine() -> impl Render {
 //!     let line = refs();
@@ -376,7 +376,7 @@
 //! }
 //! #[component(js = CartLine)]
 //! fn ChosenPart(borrow: bool) -> impl Render {
-//!     let run: fn(_) -> _ = if borrow { js::remove } else { shared::run };
+//!     let run: fn(_) -> _ = if borrow { js::remove } else { shared::remove };
 //!     html! { <button on:sl-change={run(scope)}></button><span></span> }
 //! }
 //! ChosenPart { borrow: false }.to_html();
