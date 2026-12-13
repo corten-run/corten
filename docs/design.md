@@ -2654,15 +2654,17 @@ rules something out.
     (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
 
     Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
-    base that already carries the deferred API policy below): an admitted write went from 15,826
-    to 12,543 instructions with no `Origin`, from 17,967 to 14,746 with a same-origin one, and
-    from 16,388 to 13,140 with a session cookie, which is now admitted, each with 10 allocations
-    instead of 15; a refused cross-site write went from 20,959 to 20,512. A write the plan
-    declines pays for the admission check and the planned stages' entry; compression recognizing
-    an exact `application/json` response type without rescanning it, as it already did for plain
-    text, pays that back. Curl's fields followed by `X-Api-Key`, which the scan declines on its
-    last name, went from 18,016 to 18,015 (-1), and a browser's fetch, which declines on its
-    coding offer before the scan, from 25,710 to 25,619 (-91). Before that shortcut the late
+    base that already carries the deferred API policy below and the planned reads that take a
+    coding offer): an admitted write went from 15,853 to 12,600 instructions with no `Origin`,
+    from 18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session
+    cookie, which is now admitted, each with 10 allocations instead of 15; a refused cross-site
+    write went from 21,018 to 20,440. A write the plan declines pays for the admission check and
+    the planned stages' entry; compression recognizing an exact `application/json` response type
+    without rescanning it, as it already did for plain text, pays that back. Curl's fields
+    followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
+    browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
+    25,692 (-89). The reads the plan declines on a trailing credential, which take the same
+    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163). Before that shortcut the late
     decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
     write through the ordinary stages instance instead, which asks the plan without negotiating a
     coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
@@ -3722,7 +3724,11 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the planned JSON write composed with the deferred policy in the
+    Last checked: 2026-12-13, the planned JSON write composed with the planned reads that take a
+    coding offer: the six `json-write` rows and the `json-read` rows in hosted Request Cost at
+    `b1cb78ffee` against `c8e6b338cc`, all 112 slots answering the same, and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write composed with the deferred policy in the
     original body box and the exact JSON compression shortcut: the six `json-write` rows in hosted
     Request Cost at `2c3b7d3b3e` against `50a0d96e37` and
     `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
