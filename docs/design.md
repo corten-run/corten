@@ -8311,6 +8311,14 @@ rules something out.
     the preceding float to bound the last step. A distant cap must not disable
     the first ten steps. An unrepresentable origin or stride gives no selection.
 
+    The renderer counts leading fractional zeroes for the scale but can skip
+    them when reading the coefficient. At scale one it can round an integer
+    directly to the field's float type. For an ordinary stored prefill, after
+    any grid repair, multiply the binary significand by the power of five and
+    shift by the remaining power of two. Round once, ties to even. Multiplying
+    in floating point first can turn a near tie into a tie. Keep the standard
+    formatter when the short integer calculation does not fit.
+
     The script scales decimal strings to integers. A snap counts as the first
     step. For floats, skip neighbors that read as the current typed value, then
     count the remaining nine steps for a page. If converting a draft to binary64
@@ -8335,8 +8343,13 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
-    Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
+    Last checked: 2026-12-13, release Callgrind 3.26.0 on `9c1f109edc` and
+    `7cc0760f53`, one pair in each order. Rendering a field stored at zero
+    with maximum `1e-9` and step `2.9e-18` went from 9,350 to 8,671 instructions
+    in both pairs, with the same 928 HTML bytes. This counts the whole field,
+    not just the endpoint, and does not measure latency.
+    On the same candidate, UI Gallery's real-key and typed POST controls passed
+    in Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
     both spellings of a negative endpoint, native submissions above a negative
     cap, rounded caps, the last step on a fine grid, adjacent points
     that read as one float, integers near the safe-integer limit, and the
@@ -13000,7 +13013,7 @@ rules something out.
     side closed.
 
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
-    (trailer line ends, simultaneous length and transfer coding, and chunk size lines); capped empty
+    (trailer line ends, simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
     complete answers behind a half-close (the ninth class); narrowly proved answers after
     hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
@@ -13010,6 +13023,25 @@ rules something out.
     unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
+
+    **Request transfer codings.** Revisited for
+    [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
+    The hyper test reference removes the last chunking but passes on the bytes under it.
+    A handler should not have to finish decoding the transport. Corten implements only
+    one bare `chunked`, case-insensitive with surrounding spaces and tabs allowed.
+    [RFC 9112 section 6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) framing checks
+    come first: a length alongside the coding, HTTP/1.0 or a final item other than bare
+    `chunked` (including an empty last item) still gets 400. Otherwise an earlier item,
+    on this line or a previous one, gets [501](https://www.rfc-editor.org/rfc/rfc9112#section-6.1)
+    and a close before dispatch. This covers unknown codings and `identity`, a repeated
+    `chunked` (which senders must not apply twice), and even an empty leading item.
+    We deliberately refuse rather than repair empty entries at a framing boundary:
+    this is stricter than general [list parsing](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.1.2).
+    The gate distinguishes the first item in the captured request: another coding, a
+    `chunked` followed by a comma, a bare `chunked` followed by another field, or an empty item.
+    Each needs the connection's own count of the refusal, identical earlier replies,
+    a complete empty server 501 and closure. The tagged pipeline comparison checks
+    hyper dispatches both requests and Corten dispatches neither.
 
     For the serving connection, parse errors are decided from at most the configured head
     limit, even when a previous body's read brought more. A head still unfinished at the
@@ -13021,8 +13053,9 @@ rules something out.
     match waits under the existing head deadline and a differing byte rules it out.
     At cuts after 12, 18 or 23 bytes hyper already answers 400; Corten waits so that
     splitting the same preface across reads does not change its silent close.
-    If a complete head has already been taken and its fields are refused, both connections
+    If a complete head has already been taken and both connections refuse its fields, they
     close silently when the unread bytes after any line endings begin with the full preface.
+    Unread bytes cannot suppress Corten's 501 for an unsupported transfer coding.
 
     In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
     refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
@@ -13433,7 +13466,8 @@ rules something out.
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
     and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
     a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; `httparse` in hyper's
+    takes the gate's second or third class off its list; hyper refuses or decodes earlier
+    transfer codings, or Corten implements another one; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
     HTTP/2 changes which transport supplies switched streams; body prefetch for an admitted
@@ -13480,7 +13514,12 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-12, `b48f5aaab3` (planned reads for client heads):
+    Last checked: 2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
+    `96bfa341e5`. At `c52a37442e`, the all-feature debug canonical run classified 50, 41,
+    106 and 40 transfer refusals respectively, with no unclassified difference. The earlier
+    head refusal replaces three trailer differences and one half-close difference in the
+    totals. The gate pins each count for both feature sets and at each additional seed;
+    2026-12-12, `b48f5aaab3` (planned reads for client heads):
     `planned_json_wire_heads_match_the_layered_service` compared every admitted and refused client
     head, and a GET and a HEAD with more admitted names than a staged answer's header map holds,
     each followed by another request on the connection, against the ordinary stages with only
@@ -13728,40 +13767,42 @@ rules something out.
     supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
     probe and found the supervisor's socket usable after both shutdown and cancellation.
 
-80. <a id="choice-feed-reconnect"></a>**A live feed gets one prompt retry; failed attempts back off.**
+80. <a id="choice-feed-reconnect"></a>**A live feed gets one immediate retry; spread the retries that follow.**
     `subscribe()` uses `EventSource` to parse SSE, but closes the failed source and reopens at
     its last applied cursor. The native retry waits for the server's `retry: 1000` even on an
     isolated drop. The server still sends that hint for consumers that use native reconnect.
-    A stream that opened gets a prompt retry once. A new patch or at least one second open
-    restores it, so a run of short empty streams cannot keep retrying promptly. An attempt
-    that never opens, and subsequent failures, use the existing 1, 1, 1, 2, 2, 4, 4 s schedule
-    capped at 30 s. A failed snapshot still uses that schedule. A snapshot that loads resets the
-    count before the prompt retry, but does not rearm the prompt retry or reset the backoff after
-    it: an empty stream that drops and reconnects to `sync` cannot start a fast snapshot loop.
-    The subscription's signal owns both the source and the timer.
+    Once a stream has opened, its first drop schedules a zero-delay timer. A new patch or at
+    least one second open restores that retry. A loaded snapshot resets the failure count
+    before the immediate retry, but neither restores that retry nor resets the count after it:
+    empty streams alternating with `sync` cannot start a fast snapshot loop. The subscription's
+    signal owns both the source and the timer.
 
-    The prompt timer is uniform over 20 to 80 ms: its modeled median is 50 ms, not a promise
-    of 50 ms to recovery. A single small spread avoids asking all clients disconnected by a
-    restart to reconnect on the same timer tick. It is not a server load bound: browser timers
-    may be coalesced, and the later waits are still fixed, though they start from the spread
-    first attempts. Not chosen: a zero-delay retry (no spreading), jittering every wait
-    (less predictable outage recovery), or an app option before there is evidence that the
-    default needs tuning.
+    The old 20 to 80 ms spread charged even an isolated drop a median 50 ms of requested
+    delay. We cannot keep it just for restarts: shutdown ends the stream without a distinct
+    event. A `sync` instead means the cursor needs a fresh snapshot and keeps its own handling.
+    If a restart drops N healthy subscriptions, all N can now retry together. If those requests
+    fail, spread the second attempt over 1,000 to 1,250 ms after failure. Keep the existing
+    1, 1, 1, 2, 2, 4, 4 s backoff for stream and snapshot failures, adding a fresh uniform
+    0 to 250 ms only after the immediate retry is spent. Cap the sum at 30 s. This leaves
+    cold starts alone and gives retries a wider spread without adding another fast attempt.
+    Browser timers can coalesce and the cap removes jitter: this is not a server load bound.
 
-    Stands on: measured (the Recoverable Live run in
-    [#3096 Corten's live feed waits about 1 s before its first reconnect, where every other Recoverable Live adapter recovers in 11 to 82 ms](https://github.com/corten-run/corten/issues/3096)
-    reported 1,004.7 ms median recovery at `7a048b8688`. From the stream error to the
-    replayed patch, the local Chromium watchlist smoke took 1,007 ms before and 71 ms
-    after (one drop each, same fixture; not a grouped benchmark). The checked-in smoke verifies
-    that the prompt timer resumes the last applied cursor, and that HTTP failures and a
-    short empty stream keep the longer schedule); reasoned
-    (independent draws spread the first attempts instead of intentionally aligning them).
+    Stands on: measured (12 alternating drops per build in Chromium with a routed Watchlist
+    feed, from stream error to replayed patch: median 51.85 ms at `9c1f109edc` (24.4 to
+    77.3), 0.9 ms at `02cdc5bf7` (0.6 to 1.2). In one simulated shared drop per build,
+    500 subscriptions with stub sources and timers requested at most 93 first retries in a
+    10 ms bin before, all 500 at zero after. With all immediate attempts failing together,
+    the busiest 10 ms bin held 27 second retries. These are requested delays, not arrivals.
+    Separately, one Node process opened 500 idle Watchlist feeds at once over loopback at
+    `02cdc5bf7`. All 500 readers registered in each of three bursts; median time to the
+    last opening frame was 42 ms (38 to 120). This tests local acceptance, not a production
+    restart, snapshot load or a new Recoverable Live result); bet (one burst is worth
+    avoiding the wait on every isolated drop).
 
-    Revisit when: measured first-retry bursts still overwhelm recovery, or real quiet streams
-    repeatedly hit the slow retry despite the server being available for replay.
+    Revisit when: a shared drop overloads a recovering server, shutdown acquires a distinct
+    signal, or quiet streams repeatedly back off despite replay being available.
 
-    Last checked: 2026-12-11, the Chromium watchlist recovery smoke on `de9d1e5108` before
-    and `27b604297` after, with Playwright 1.65.1.
+    Last checked: 2026-12-13, Watchlist at `9c1f109edc` and `02cdc5bf7`, Playwright 1.65.1.
 
 81. <a id="choice-api-security-headers"></a>**An API answer omits framing and referrer headers that need not repeat the browser's policy.**
     A staged API answer (also an early staged Host refusal such as `421`) has no nonce. It
