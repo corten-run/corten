@@ -85,8 +85,7 @@ The machine-readable inventory is authoritative for each app/group mapping. Exam
 | Other selected server apps | their existing release Dockerfile, framework server, native workers and middleware references | A production profile string is not a capability receipt. |
 | Client-heavy apps | `bench/client-heavy/build.mjs` native production builder and `run.mjs` journey/static host | Native source is `bench/client-heavy/apps`; Corten uses `bench/browser/gen/src/bin/client.{rs,js}`, not historical `apps/state`. No application-server performance or isolated ranking is claimed. |
 
-Live selection follows the new dispatched native inventory, not `bench/live/apps.mjs`'s
-historical transport images. Each concrete live manifest includes its own Dockerfile,
+Live selection follows the native inventory. Each concrete live manifest includes its own Dockerfile,
 server/client source, native transport, middleware and bounded reader topology. Corten's
 native Feed/subscribe/keyed-view manifest uses the root-context `Dockerfile.parity`
 (`/app/server`, `LIVE_PARITY=1`) and requires explicit `native-feed` profile for the entire
