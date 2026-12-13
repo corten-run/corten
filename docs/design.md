@@ -3602,7 +3602,8 @@ rules something out.
     it kept what its lines say, or to keep that where a request reads nothing else, which
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
-    deferred field, or the saved work no longer justifies the extra allocation.
+    deferred field, or the saved work no longer justifies the larger box on plain buffered
+    answers that never defer.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
