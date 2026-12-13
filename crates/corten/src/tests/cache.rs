@@ -8065,17 +8065,19 @@ async fn public_json_sends_one_cookie_and_encoding_vary_line_even_on_a_304() {
         let routes = Routes::from(Table::new().route("/items", crate::route::get(items).0));
         let app = App::new(routes);
         let router = if keep { app } else { app.kept_answers(0) }.router();
-        let zstd = ("accept-encoding", "zstd");
+        // zstd where the build has it, gzip without it (`compress-rust` alone).
+        let coding = if cfg!(feature = "compress") { "zstd" } else { "gzip" };
+        let offer = ("accept-encoding", coding);
         let (status, plain, _) = fetch(&router, "GET", "/items", &[("accept-encoding", "identity")]).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!plain.contains_key(header::CONTENT_ENCODING));
         assert!(!plain.contains_key(header::AGE));
-        let (status, coded, _) = fetch(&router, "GET", "/items", &[zstd]).await;
+        let (status, coded, _) = fetch(&router, "GET", "/items", &[offer]).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(coded[header::CONTENT_ENCODING], "zstd");
+        assert_eq!(coded[header::CONTENT_ENCODING], coding);
         assert_eq!(coded.contains_key(header::AGE), keep);
         let tag = coded[header::ETAG].to_str().unwrap();
-        let (status, unchanged, body) = fetch(&router, "GET", "/items", &[zstd, ("if-none-match", tag)]).await;
+        let (status, unchanged, body) = fetch(&router, "GET", "/items", &[offer, ("if-none-match", tag)]).await;
         assert_eq!(status, StatusCode::NOT_MODIFIED);
         assert!(body.is_empty());
         assert_eq!(unchanged.contains_key(header::AGE), keep);
