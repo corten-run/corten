@@ -154,8 +154,10 @@ function processPeaks(raw, identities, start, end) {
       }
       prior = row;
     }
-    const opening = samples.findLast(row => row.wallMs <= start), closing = samples.find(row => row.wallMs >= end);
-    assert.ok(closing.cpuUsec > opening.cpuUsec, "upstream process CPU counter did not advance across load");
+    const load = raw.after.liveness.load;
+    const opening = samples.find(row => row.wallMs >= Date.parse(load.startedAt));
+    const closing = samples.findLast(row => row.wallMs <= Date.parse(load.finishedAt));
+    assert.ok(closing.cpuUsec > opening.cpuUsec, "upstream process CPU counter did not advance during load");
     return { role: identity.role, peak, counted: (prior.cpuUsec - samples[0].cpuUsec) / (duration * 10) };
   });
 }
