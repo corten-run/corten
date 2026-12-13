@@ -1216,6 +1216,9 @@ impl std::ops::Deref for Applied {
 }
 
 const PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
+/// `Strict-Transport-Security` under [`Policy::hsts`]: one year, subdomains. Every answer of such
+/// an app has it, an unstaged route's and the floor's refusals included (`route::Lane`).
+pub(crate) const HSTS: HeaderValue = HeaderValue::from_static("max-age=31536000; includeSubDomains");
 const REPORTING_ENDPOINTS: HeaderName = HeaderName::from_static("reporting-endpoints");
 
 /// Adds `csp`'s endpoint ([`Policy::report_to`]) to an answer's `Reporting-Endpoints`, beside
@@ -1477,7 +1480,7 @@ impl Applied {
         };
         headers.insert(HeaderName::from_static("cross-origin-opener-policy"), opener);
         if self.hsts {
-            headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+            headers.insert(header::STRICT_TRANSPORT_SECURITY, HSTS);
         }
     }
 

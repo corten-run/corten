@@ -2737,7 +2737,11 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   const bytes = requestCost.jobs["requested-bytes"];
   assert.deepEqual(bytes.needs, ["prepare", "request-cost"]);
   assert.equal(bytes["continue-on-error"], true);
-  assert.equal(bytes["timeout-minutes"], 4);
+  assert.equal(bytes["timeout-minutes"], 6);
+  assert.match(JSON.stringify(bytes.steps), /bytes\.mjs/);
+  for (const name of ["prepare", "read", "request-cost"]) {
+    assert.doesNotMatch(JSON.stringify(requestCost.jobs[name]), /bytes\.mjs|requested-bytes|PROBE_REQUESTED_BYTES/);
+  }
   const { prepare, read, "request-cost": verdict } = requestCost.jobs;
   for (const job of [prepare, read, verdict]) {
     assert.equal(job.permissions, undefined);

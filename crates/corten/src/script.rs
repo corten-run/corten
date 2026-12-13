@@ -223,6 +223,105 @@
 //! }
 //! ```
 //!
+//! The same check applies to a document handler:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! Passing the handler through a macro after a `:` still requires the owner's root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! macro_rules! control {
+//!     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:document:keydown={js::remove(scope)})
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! # use corten::prelude::*;
+//!
+//! # macro_rules! control {
+//! #     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! # }
+//!
+//! # #[component(js)]
+//! # pub fn CartLine() -> impl Render {
+//! #     html! { <li><RemoveButton /></li> }
+//! # }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:corten-x={js::remove(scope)})
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! # use corten::prelude::*;
+//!
+//! # macro_rules! control {
+//! #     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! # }
+//!
+//! # #[component(js)]
+//! # pub fn CartLine() -> impl Render {
+//! #     html! { <li><RemoveButton /></li> }
+//! # }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:my-event={js::remove(scope)})
+//! }
+//! ```
+//!
+//! The scan sees even a nested component's direct `js::` call in the part. Define the
+//! component outside the part to keep its handlers out of the owner's check:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! # #[corten::script::event]
+//! # pub struct RowToggled {
+//! #     pub id: String,
+//! #     pub selected: bool,
+//! # }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><Stock /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Stock() -> impl Render {
+//!     #[component(js)]
+//!     fn StockGrid() -> impl Render {
+//!         let grid = refs();
+//!         html! { <div ref={grid} on:x-y={js::clear(scope)}></div> }
+//!     }
+//!     html! { <StockGrid /> }
+//! }
+//! ```
+//!
 //! The owner has a script, or `js = Owner` does not compile:
 //!
 //! ```compile_fail,E0432
