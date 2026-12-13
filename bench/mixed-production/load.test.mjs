@@ -144,7 +144,7 @@ test("qualification findings do not block calibration or steady timing attempts"
         }
         active.set(name, { Id: String(active.size + removed.length + 1).padStart(64, "0"), Image: imageId, RestartCount: 0,
           Config: { Env: ["PROFILE="] }, HostConfig: { Memory: 2 ** 30, NanoCpus: 1e9, CpusetCpus: "", NetworkMode: `${runId}-net` },
-          State: { Running: true, Paused: false, OOMKilled: false, StartedAt: "2026-11-13T00:00:00Z" } });
+          State: { Running: true, ExitCode: 0, Paused: false, OOMKilled: false, StartedAt: "2026-11-13T00:00:00Z" } });
         if (name.endsWith("-worker")) {
           const source = name.includes("-fixture-") ? "fixture" : "api";
           assert.deepEqual(args.slice(0, 3), ["create", "--network", `container:${name.slice(0, -7)}`]);
@@ -153,7 +153,18 @@ test("qualification findings do not block calibration or steady timing attempts"
         return active.get(name).Id;
       },
       inspect: async (name) => { assert.ok(active.has(name)); return active.get(name); },
-      remove: async (name) => { if (name.includes("-calibration-") || name.includes("-steady-")) return; assert.ok(active.has(name), "cleanup requires an actual creation receipt"); active.delete(name); removed.push(name); },
+      remove: async (name) => {
+        if (name.includes("-calibration-") || name.includes("-steady-")) {
+          if (name.endsWith("-worker")) {
+            summary.participants = { [name]: { removed: true } };
+            throw Error("failed window worker exited nonzero before confirmed removal");
+          }
+          return;
+        }
+        assert.ok(active.has(name), "cleanup requires an actual creation receipt");
+        if (name.endsWith("-worker")) assert.equal(summary.timing.cells.corten[name.includes("-fixture-") ? "fixture" : "api"].qualification?.eligible, false);
+        active.delete(name); removed.push(name);
+      },
       docker: async (args) => {
         assert.deepEqual(args.slice(0, 2), ["start", "-a"]);
         const worker = [...active].find(([, { Id }]) => Id === args[2])?.[0];
@@ -179,6 +190,7 @@ test("qualification findings do not block calibration or steady timing attempts"
         assert.equal(q.failure, null); assert.deepEqual(q.missing, ["crossSite"]);
         const evidence = JSON.parse(readFileSync(join(dir, "qualification-evidence.json")));
         assert.equal(replayQualificationEvidence(evidence, q, config).eligible, false);
+        if (source === "api") writeFileSync(join(dir, "qualification-evidence.json"), "{}");
         throw Error("unit worker correctly exits nonzero on rejected qualification");
       } });
     assert.equal(rejected.length, 2); assert.equal(result.qualified, false);
@@ -195,7 +207,8 @@ test("qualification findings do not block calibration or steady timing attempts"
     assert.equal(windowAttempts.length, 8);
     for (const source of ["fixture", "api"]) {
       assert.equal(result.cells.corten[source].qualification.eligible, false);
-      assert.deepEqual(result.cells.corten[source].qualification.missing, ["crossSite"]);
+      if (source === "api") assert.equal(result.cells.corten[source].qualification.failure, "native-qualification-execution-failed");
+      else assert.deepEqual(result.cells.corten[source].qualification.missing, ["crossSite"]);
       assert.equal(result.cells.corten[source].calibration.outcome, "failed");
       assert.ok(result.cells.corten[source].passes.every((pass) => pass.outcome === "failed" && pass.metrics === null));
     }
@@ -243,18 +256,23 @@ async function metricVector(cycles = 3) {
   const { captured } = await goodVector();
   const window = { schema: "mixed-native-window/v1", source: "fixture", complete: true, failure: null, orphans: [],
     seconds: 10, elapsedMs: 10500, startedUnixMs: 100000, finishedUnixMs: 110500,
-    eventLoopLagP99Ms: 2, warmup: { passed: true, cycles: 1 },
+    eventLoopLagP99Ms: 2, warmup: { passed: true, cycles: 1, elapsedMs: 1000 },
     cycles: Array.from({ length: cycles }, (_, cycle) => ({ cycle, passed: true, operations: structuredClone(captured.operations), oracle: captured.oracle })) };
   const input = { window, captures: Array.from({ length: cycles }, () => structuredClone(captured)), warmups: [structuredClone(captured)], plan, records, source: "fixture", stage: "steady",
     quotas: { app: 1, load: 4, upstream: 2 }, counters: { app: { before: 10, after: 100010 }, load: { before: 20, after: 200020 }, upstream: { before: 0, after: 0 } },
     samples: Object.fromEntries(["app", "upstream", "load"].map((r) => [r,
       Array.from({ length: 22 }, (_, i) => ({ t: 100000 + 500 * i, cpu: i ? 20 : 10, mem: i ? 70 : 64 }))])) };
+  for (const [i, capture] of input.captures.entries()) {
+    for (const op of [...window.cycles[i].operations, ...capture.observations.map((o) => o.operation)]) {
+      op.startedMs += i * 1000; op.primaryStartedMs += i * 1000; op.finishedMs += i * 1000;
+    }
+  }
   input.startupObservation = { id: "startup", path: "/marketplace/records/item_1", mode: "normal", requests: 0, completed: 0, cancelled: 0, pending: 0, events: [] };
   const phases = [...input.warmups.map((c, i) => upstreamPhase("warmup", i, c.capture, "fixture")),
     ...input.captures.map((c, i) => upstreamPhase("cycle", i, c.capture, "fixture"))];
   // Unit ledger vectors, not observations of a native app. The real HTTP test
   // below builds its receipts only from the live server's control endpoint.
-  input.admission = { nativePausedUnixMs: 110501, settleMs: 1 };
+  input.admission = { baselineUnixMs: 99999, nativePausedUnixMs: 110501, settleMs: 1 };
   input.finalUpstreamLedger = { schema: "mixed-native-upstream-ledger/v1", wireIdentity: "w3c-trace-id", sealed: true, sealedUnixMs: 110501, snapshotUnixMs: 110502, orphans: [],
     operations: upstreamManifest(plan, "fixture", input.startupObservation, phases).map((op, i) => ({ id: op.id, path: op.path, mode: op.mode, traceId: (i + 1).toString(16).padStart(32, "0"),
       requests: 0, completed: 0, cancelled: 0, pending: 0, events: [] })) };
@@ -323,6 +341,13 @@ for (const [name, mutate] of Object.entries({
   "invented client journey": (x) => { const row = x.window.cycles[0].operations[0]; row.startedMs = 0; row.journeyMs = row.finishedMs; },
   "changed effective request": (x) => { x.captures[0].capture.results[0].request.input.email = "tampered"; },
   "success message without state": (x) => { const r = x.captures[0].capture.results.find((r) => r.request.source === "fixture" && r.request.category === "accepted-write"); r.state.after = []; },
+  "warmup operation outside its phase": (x) => { x.window.warmup.elapsedMs = 1; },
+  "missing operation clock": (x) => { delete x.warmups[0].observations[0].operation; },
+  "overlapping cycles": (x) => { x.captures[1].observations[0].operation.startedMs = 0; },
+  "overlapping client requests": (x) => {
+    const [first, ...rest] = x.warmups[0].observations;
+    rest.find((v) => v.operation.client === first.operation.client).operation.startedMs = first.operation.startedMs;
+  },
   "missing CPU counter": (x) => { delete x.counters.app; },
   "backwards CPU counter": (x) => { x.counters.load.after = 0; },
   "missing memory evidence": (x) => { x.samples.app = []; },
@@ -339,6 +364,8 @@ for (const [name, mutate] of Object.entries({
   "declared warmup without real captures": (x) => { x.warmups = []; },
   "latency without a native receipt": (x) => { x.captures[0].observations[0].evidence.stages[0].elapsedMs = 999; },
   "missing final ledger": (x) => { delete x.finalUpstreamLedger; },
+  "CPU baseline inside window": (x) => { x.admission.baselineUnixMs = 100001; },
+  "producer cutoff inside window": (x) => { x.admission.nativePausedUnixMs = 110499; },
   "missing native producer cutoff": (x) => { delete x.admission; },
   "ledger read before native producer cutoff": (x) => { x.admission.nativePausedUnixMs += 1000; },
   "ledger read without post-cutoff settlement": (x) => { x.admission.settleMs = 1000; },
