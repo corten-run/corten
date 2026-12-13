@@ -14,6 +14,9 @@ const V032 = "124aafa8c937672c9bdc8f856751e51b8bb8a7ec";
 // First commit with the encoded answer, also on the topic branch before the merge.
 const COOKIE_PATH_ENCODING = "3821852f148ef42e227ea80e438f13a457247938";
 const RAW_COOKIE_PATH = "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure";
+// First commit that answers a per-request tie of gzip and Brotli up to 16 KiB with gzip (#3226),
+// also on the topic branch before its merges of main.
+const REQUEST_GZIP_FIRST = "508317952bec6b14627b138865a986fa718ba1df";
 const FILE_MATCH = "1683d7a4ada668264d2e90693a5f42d2d7d8bf93";
 const FILE_REVALIDATE = "db2ee2c88b061a643b5a87ab2d4444242dad486c";
 const wireChanges = {
@@ -120,17 +123,40 @@ const targetStatus = {
   "connect-portless": "HTTP/1.1 400 Bad Request",
 };
 
-/** Hosted PR comparisons also use the measured commits, not the kit checkout or the observed bytes. */
-export function hasHistoricalCookiePath(commit) {
-  assert.match(commit, /^[0-9a-f]{40}$/, "cookie-path answer selection needs the full source commit");
+/** Whether `commit` predates the commit that changed `name`'s answer in a paired pull request run. */
+function predates(name, commit) {
+  const changed = sourceChanges.get(name);
+  assert.ok(changed, `${name}: no answer change selected by source history`);
+  assert.match(commit, /^[0-9a-f]{40}$/, `${name} answer selection needs the full source commit`);
   const repo = ["--no-replace-objects", "-C", fileURLToPath(new URL(".", import.meta.url))];
   assert.equal(execFileSync("git", [...repo, "rev-parse", "--is-shallow-repository"], { encoding: "utf8" }).trim(),
-    "false", "cookie-path answer selection requires complete source history");
+    "false", `${name} answer selection requires complete source history`);
   const peeled = spawnSync("git", [...repo, "rev-parse", "--verify", "--quiet", `${commit}^{commit}`], { encoding: "utf8" });
-  assert.ok(peeled.status === 0 && peeled.stdout.trim() === commit, "cookie-path answer selection needs a commit object, not a tag or tree");
-  const result = spawnSync("git", [...repo, "merge-base", "--is-ancestor", COOKIE_PATH_ENCODING, commit]);
-  assert.ok(result.status === 0 || result.status === 1, "cannot establish cookie-path source history");
+  assert.ok(peeled.status === 0 && peeled.stdout.trim() === commit, `${name} answer selection needs a commit object, not a tag or tree`);
+  const result = spawnSync("git", [...repo, "merge-base", "--is-ancestor", changed.commit, commit]);
+  assert.ok(result.status === 0 || result.status === 1, `cannot establish ${name} source history`);
   return result.status === 1;
+}
+
+/** Hosted PR comparisons also use the measured commits, not the kit checkout or the observed bytes. */
+export function hasHistoricalCookiePath(commit) {
+  return predates("cookie-path", commit);
+}
+
+/** Whether `commit` predates gzip taking a tie with Brotli, so `json-compressed-own` is Brotli. */
+export function hasHistoricalJsonCoding(commit) {
+  return predates("json-compressed-own", commit);
+}
+
+/**
+ * The answers a paired pull request run holds `commit`'s build to where they differ from the
+ * cases', for the named cases whose answer changed at a known commit: chosen from source
+ * history before either probe starts, never from a response.
+ * @param {string[]} names @param {string} commit @param {boolean} native
+ */
+export function sourceExpected(names, commit, native = false) {
+  return new Map(names.filter((name) => sourceChanges.has(name) && predates(name, commit))
+    .map((name) => [name, /** @type {NonNullable<ReturnType<typeof sourceChanges.get>>} */ (sourceChanges.get(name)).before(native)]));
 }
 
 /** Select from source history, before starting either probe. */
@@ -155,6 +181,20 @@ export function differences(identity, mixed = false) {
   }
   return changed;
 }
+
+/** A planned JSON read answered before gzip took the tie: the same rows, as Brotli. */
+function brotliJson(native = false) {
+  const row = casesFor(native)["json-compressed-own"];
+  assert.ok(row && row.own && row.encoding === "gzip" && !row.turnover,
+    "json-compressed-own: unexpected request shape for its pre-gzip answer");
+  return { ...row, encoding: /** @type {const} */ ("br") };
+}
+
+// Ordinary pairs: a case whose answer changed at a commit, and the answer a build before it gives.
+const sourceChanges = new Map([
+  ["cookie-path", { commit: COOKIE_PATH_ENCODING, before: (/** @type {boolean} */ native) => historicalExpected("cookie-path", native) }],
+  ["json-compressed-own", { commit: REQUEST_GZIP_FIRST, before: brotliJson }],
+]);
 
 export function historicalExpected(name, native = false) {
   const row = casesFor(native)[name];
