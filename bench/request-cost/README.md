@@ -249,8 +249,8 @@ Its 2,791-byte body is gzip on a build with
 [#3226 Answer small per-request bodies with a Rust gzip coder before Brotli](https://github.com/corten-run/corten/pull/3226)
 and Brotli on one before it; paired pull request runs choose which from each measured commit's
 ancestry of the commit that made gzip take the tie, as for `cookie-path` below, so both builds are
-counted. No release has planned reads (v0.3.2 is the latest), so a release comparison never
-meets the Brotli answer.
+counted. Release comparisons make no such choice: no release has Corten's own connection
+(v0.3.2 refuses every `-own` slot), and the next release is cut after that change merges.
 `json-read-browser-cookie` is the browser head with `Cookie` after its offer, and
 `json-read-node-auth` and `json-read-node-apikey` Node's head with `Authorization` or
 `X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan
