@@ -8184,6 +8184,38 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
+    **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
+    `min`, `max`, `step` and prefill, including the native limitations above. Without
+    script a number input still has its own arrows and validation. With script, do
+    not delegate even a single step to the browser. Binary64 arithmetic can lose
+    the fractional part of an integer draft, and native decimal precision varies
+    too. For example, Chromium and WebKit can read a fixed `2.9e-18` as `2e-18`.
+    Shortening a step to `0.1` can yield the right first reading but the wrong
+    endpoint. Checking a few points cannot establish that the others work, and
+    checking a whole grid makes rendering depend on the number of steps.
+
+    Use the minimum and step strings already on the input. An integer's native
+    maximum is its last step. For a float, add the last decimal point separately:
+    align the displayed digits, floor the cap at the grid scale, then subtract
+    the remainder of the distance from the minimum modulo the step. Keep the
+    next point if it rounds back to the cap. For a subnormal cap, test that
+    reading directly: spacing no longer shrinks with magnitude. Limit the distance and result by
+    the handler's checked `i128` reconstruction, not by the size of the cap.
+    At that limit, if rounding makes the distance overflow on readback, use
+    the preceding float to bound the last step. A distant cap must not disable
+    the first ten steps. An unrepresentable origin or stride gives no selection.
+
+    The script scales decimal strings to integers. A snap counts as the first
+    step. For floats, skip neighbors that read as the current typed value, then
+    count the remaining nine steps for a page. If converting a draft to binary64
+    lands on a binary32 midpoint, use the original digits to choose the side:
+    rounding twice can skip an `f32` step or invent a change. Compare integer
+    drafts without rounding. At a limit keep the draft and send no event. Native validation can
+    still block a selected point or an equivalent endpoint spelling. Relax only
+    the conflicting hints for that selection. Undo only overrides the app has
+    not changed, on edit or a reset that was not cancelled.
+    Never rewrite a submission. The handler still checks the original bounds.
+
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
     A stepped bound stays off an end by starting one step in.
@@ -8197,7 +8229,12 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
+    Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
+    Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
+    negative and rounded caps, the last step on a fine grid, adjacent points
+    that read as one float, integers near the safe-integer limit, and the
+    browser's own number input without script;
+    2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit
     (Playwright 1.65.1) submitted
