@@ -4,7 +4,7 @@
 use super::h1::{find, undated, Dice};
 use super::h1_fuzz::{
     app, class_by_bytes, exchange, judge, last_request, mix, mutate, serve_app, Outcome, Piped, Sent, Stream, Verdict, BARE_LF,
-    BOTH_FRAMINGS, CHUNK_LINE, WIDE,
+    BOTH_FRAMINGS, CHUNK_LINE, EXTRA_CODING, WIDE,
 };
 use super::{header, http, Duration, OuterFn, Request, ServiceExt, StatusCode};
 use std::io;
@@ -197,6 +197,7 @@ enum Reply {
     TooLarge,
     /// The connection's own refusal of a malformed head.
     BadRequest,
+    UnsupportedCoding,
 }
 
 use Reply::*;
@@ -204,7 +205,7 @@ use Reply::*;
 impl Reply {
     /// The connection's own refusal: no handler runs, and the connection closes behind it.
     fn refused(self) -> bool {
-        matches!(self, UriTooLong | TooLarge | BadRequest)
+        matches!(self, UriTooLong | TooLarge | BadRequest | UnsupportedCoding)
     }
 
     /// The connection closes behind this answer: a refusal, or a body that failed.
@@ -255,6 +256,7 @@ fn check_answers(label: &str, mut wire: &[u8], expected: &[(&str, Reply)]) {
             UriTooLong => (414, Some(b"0".as_slice()), b"".as_slice()),
             TooLarge => (431, Some(b"0".as_slice()), b"".as_slice()),
             BadRequest => (400, Some(b"0".as_slice()), b"".as_slice()),
+            UnsupportedCoding => (501, Some(b"0".as_slice()), b"".as_slice()),
         };
         let mut fields = [httparse::EMPTY_HEADER; 32];
         let mut parsed = httparse::Response::new(&mut fields);
@@ -550,14 +552,22 @@ async fn compare_listed(
 ) {
     let stream = stream(vec![sent.as_bytes().to_vec()]);
     let hyper = exchange(&servers[0].connect, &stream).await;
-    let counts = || (crate::h1::body::BARE_LFS.get(), crate::h1::head::BOTH_FRAMINGS.get(), crate::h1::body::SIZE_LINES.get());
+    let counts = || {
+        (
+            crate::h1::body::BARE_LFS.get(),
+            crate::h1::head::BOTH_FRAMINGS.get(),
+            crate::h1::body::SIZE_LINES.get(),
+            crate::h1::head::UNSUPPORTED_CODINGS.get(),
+        )
+    };
     let before = counts();
     let own = exchange(&servers[1].connect, &stream).await;
     let after = counts();
-    let counted = match (after.0 - before.0, after.1 - before.1, after.2 - before.2) {
-        (1, 0, 0) => Some(BARE_LF),
-        (0, 1, 0) => Some(BOTH_FRAMINGS),
-        (0, 0, 1) => Some(CHUNK_LINE),
+    let counted = match (after.0 - before.0, after.1 - before.1, after.2 - before.2, after.3 - before.3) {
+        (1, 0, 0, 0) => Some(BARE_LF),
+        (0, 1, 0, 0) => Some(BOTH_FRAMINGS),
+        (0, 0, 1, 0) => Some(CHUNK_LINE),
+        (0, 0, 0, 1) => Some(EXTRA_CODING),
         _ => None,
     };
     assert_eq!(counted, Some(class), "{label}: own's count of the class's refusals");
@@ -669,6 +679,19 @@ async fn two_edits_that_each_change_framing_or_refusal() {
         let hyper = [("prior", Json), (tag, read(tag))];
         compare_listed(&servers, label, &post(tag, &fields, chunked), BOTH_FRAMINGS, (&hyper, true), refused).await;
     }
+    // hyper passes the dechunked bytes unchanged and dispatches the request behind them.
+    // Own must dispatch neither, even with the entire pipeline already buffered.
+    let fields = [("host", "localhost"), (TAG, "a5"), ("transfer-encoding", "gzip, chunked")];
+    let read = ReadFive(fingerprint("POST", "/seen", &fields, b"hello"));
+    compare_listed(
+        &servers,
+        "gzip before chunked",
+        &post("a5", "transfer-encoding: gzip, chunked\r\n", chunked),
+        EXTRA_CODING,
+        (&[("prior", Json), ("a5", read), ("behind", Text)], false),
+        &[("prior", Json), ("", UnsupportedCoding)],
+    )
+    .await;
     // A bare LF among the trailers, behind an extension of a control byte: Corten's connection
     // fails the body at that size line, which RFC 9112 7.1.1's grammar does not have, and closes,
     // and hyper's takes the extension and reads the request behind it as trailers (the sixth

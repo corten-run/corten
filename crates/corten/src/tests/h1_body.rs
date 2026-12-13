@@ -1,7 +1,7 @@
 //! Request bodies on Corten's own HTTP/1.1 connection ([`crate::h1::body`]):
 //! every test here sends the same bytes to one app served by hyper's connection and by Corten's
 //! own, over pipes in memory with tokio's time paused, says what each must answer, and, but for
-//! the one rule on which the two are meant to differ, holds them to the same bytes. `h1_fuzz`
+//! the listed differences, holds them to the same bytes. `h1_fuzz`
 //! sends bodies made at random to both.
 
 use super::h1::{dateless, find};
@@ -400,8 +400,8 @@ const HELLO: &str = "5\r\nhello\r\n0\r\n\r\n";
 
 /// How a request frames its body, in its head: every line a client can say it with, and get it
 /// wrong with. Both connections read a head's framing by the same rules (hyper 1.12's
-/// `Server::parse`), but for a head with both lines, so each case is one expectation and the
-/// same bytes from both. RFC 9112, section 6.3: a `Transfer-Encoding` whose last coding is
+/// `Server::parse`), but for conflicting framing and extra codings (tested separately).
+/// RFC 9112, section 6.3: a `Transfer-Encoding` whose last coding is
 /// `chunked` frames the body; one whose last coding is not `chunked` is a 400; a
 /// `Content-Length` that is not one number, or two that differ, is a 400; and on HTTP/1.0 a
 /// `Transfer-Encoding` is a 400.
@@ -451,15 +451,6 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
             Does::Refuses(400),
             "",
         ),
-        // A coding before `chunked` is not undone: the app is given the chunks' bytes as sent.
-        ("gzip, then chunked", coded("transfer-encoding: gzip, chunked\r\n"), Does::Answers, "te=[\"gzip, chunked\"] body=5"),
-        ("chunked twice", coded("transfer-encoding: chunked, chunked\r\n"), Does::Answers, "body=5"),
-        (
-            "gzip and chunked on two lines",
-            coded("transfer-encoding: gzip\r\ntransfer-encoding: chunked\r\n"),
-            Does::Answers,
-            "body=5",
-        ),
         (
             "chunked and gzip on two lines",
             coded("transfer-encoding: chunked\r\ntransfer-encoding: gzip\r\n"),
@@ -495,7 +486,39 @@ async fn a_bodys_framing_is_read_from_its_head_as_hyper_reads_it() {
     }
     wrong.none();
     // Count the bodies Corten's connection read.
-    assert_eq!(crate::h1::BODIES.get(), 14, "the bodies Corten's connection read: every one of a request that was answered");
+    assert_eq!(crate::h1::BODIES.get(), 11, "the bodies Corten's connection read: every one of a request that was answered");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsupported_transfer_codings_stop_at_the_head_where_hyper_only_dechunks() {
+    let pair = pair();
+    crate::h1::BODIES.set(0);
+    for coding in [
+        "gzip, chunked",
+        "chunked, chunked",
+        "identity, chunked",
+        "x-custom,\tCHUNKED",
+        ",chunked",
+        "gzip,, chunked",
+        "gzip\r\ntransfer-encoding: chunked",
+        "chunked\r\nTransfer-Encoding: chunked",
+        "gzip, chunked\r\nTransfer-Encoding: chunked",
+    ] {
+        let request = format!("{POST}transfer-encoding: {coding}\r\n\r\n{HELLO}");
+        let (theirs, ours) = pair.send(&[&request], false).await;
+        assert_eq!(did(&theirs), Does::Answers.did(), "{coding:?}");
+        assert!(find(&theirs.before.0, b"body=5").is_some(), "{coding:?}");
+        assert_eq!(did(&ours), Does::Refuses(501).did(), "{coding:?}");
+        assert!(ours.closed);
+    }
+    let head = format!("{POST}transfer-encoding: gzip, chunked\r\nexpect: 100-continue\r\n\r\n");
+    let (wire, closed) = dialogue(&pair.own, &[&head]).await;
+    assert!(closed && wire[0].starts_with("HTTP/1.1 501 "), "{wire:?}");
+    let (_, ours) = pair.send(&[&head, HELLO], false).await;
+    assert_eq!(did(&ours), Does::Refuses(501).did());
+    let (_, ours) = pair.send(&[&format!("{head}PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")], false).await;
+    assert_eq!(did(&ours), Does::Refuses(501).did());
+    assert_eq!(crate::h1::BODIES.get(), 0);
 }
 
 /// **A head with both a `Content-Length` and a `Transfer-Encoding` is refused by Corten's
