@@ -1,6 +1,7 @@
 // Synthetic saved evidence for validator tests only, never benchmark results.
 import { createHash } from "node:crypto";
 import { locales, workload } from "./contract.mjs";
+import { evidenceVersion } from "./raw-contract.mjs";
 import { records } from "./fixtures.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
 import { appUpstreamSysctls, cpuSettings, passPlan, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
@@ -10,7 +11,7 @@ import { boundedQualificationProbes } from "./qualification-fixture.mjs";
 export function summaryFixture(commit = "a".repeat(40)) {
   const group = "localized-marketplace", apps = selectedApps(group);
   const measured = apps.slice(0, 3);
-  const s = { schema: resultSchema, workload, round: "w1", runId: "marketplace-w1-0123456789", commit, dirty: false,
+  const s = { schema: resultSchema, evidenceVersion, workload, round: "w1", runId: "marketplace-w1-0123456789", commit, dirty: false,
     finishedCommit: commit, finishedDirty: false, complete: true, checksPassed: true, failures: [], cleanupFailures: [],
     startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T02:00:00.000Z",
     options: { round: "w1", build: true, group,
@@ -41,7 +42,7 @@ export function summaryFixture(commit = "a".repeat(40)) {
         cold: { containerStartedAt: "2026-01-01T00:02:00.000Z", first200At: "2026-01-01T00:02:01.000Z", first200MsFromContainerStart: 1000,
           measuredBeforeReadinessOrWarmup: true, path: target === "json" ? "/api/marketplace/item_1" : `/marketplace/${locales[0]}/item_1`, attempts: 1, bytes: 100, successfulRequestMs: 1 },
         warmup: { ...metric, requests: 1000 },
-        phases: Object.fromEntries(["fixed", "sat64", "sat256"].map((p) => [p, { ...metric, ...stats, requests: 1000 + pass, rps: 1000 + pass, perCpuSecond: 1000 + pass,
+        phases: Object.fromEntries(["fixed", "sat64", "sat256"].map((p) => [p, { ...metric, ...stats, requests: 1000 + pass, rps: (1000 + pass) / s.options.duration, perCpuSecond: 1000 + pass,
           upstream: source === "api" ? { ...stats, highCpu: true, interpretation: "single-process upstream; a busy API may be the throughput limit, not the app" } : null }])) }));
       a.phases[key] = Object.fromEntries(["fixed", "sat64", "sat256"].map((p) => [p, stageAggregate(a.runs[key], p, 3)]));
     }

@@ -5,7 +5,7 @@ import { apps as inventoryApps, locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { aggregateCold, appUpstreamSysctls, cpuSettings, inventory, loadPhases, parseArgs, passPlan, phases, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
-import { maxStatsSamples } from "./raw-contract.mjs";
+import { evidenceVersion, maxStatsSamples } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
 const time = (s) => { const n = Date.parse(s); assert.ok(Number.isFinite(n), "missing/invalid timestamp"); return n; };
 /**
@@ -22,10 +22,11 @@ export function validateColdStart(cold, path, startupTimeout) {
   assert.ok(Number.isSafeInteger(cold.attempts) && cold.attempts > 0);
   finite(cold.successfulRequestMs); assert.ok(Number.isSafeInteger(cold.bytes) && cold.bytes > 0);
 }
-function loadEvidence(p) {
+function loadEvidence(p, seconds) {
   assert.ok(!Object.hasOwn(p, "codingCounts") && !Object.hasOwn(p, "unobserved200s"), "unexpected encoding counts");
   assert.ok(Number.isSafeInteger(p.requests) && p.requests > 0);
   finite(p.rps, Number.MIN_VALUE);
+  assert.ok(p.requests / p.rps >= seconds - 1e-9, "throughput exceeds the configured window");
   for (const key of ["p50", "p95", "p99"]) finite(p[key]);
   assert.ok(p.p50 <= p.p95 && p.p95 <= p.p99);
   // What the app could not serve is a result (#1128), but it must agree with itself.
@@ -80,7 +81,7 @@ function statsEvidence(p) {
   assert.ok(Number.isSafeInteger(p.cpuUsec) && p.cpuUsec > 0);
 }
 function hostEvidence(host, tools) {
-  assert.ok(typeof host.cpu === "string" && host.cpu.length > 0);
+  assert.ok(typeof host.cpu === "string" && host.cpu.length > 0 && !/[\r\n]/.test(host.cpu));
   assert.match(host.onlineCpus, /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/);
   for (const tool of ["upstream", "checker", "k6"]) assert.match(tools[tool].imageId, /^sha256:[a-f0-9]{64}$/);
 }
@@ -126,11 +127,11 @@ function validateApp(s, a, start, end) {
       assert.ok(coldStart >= runStart && first >= coldStart && first <= runEnd);
       assert.equal(cold.measuredBeforeReadinessOrWarmup, true);
       validateColdStart(cold, target === "json" ? "/api/marketplace/item_1" : `/marketplace/${locales[0]}/item_1`, s.options.startupTimeout);
-      if (run.stopped?.phase !== "warmup") loadEvidence(run.warmup);
+      if (run.stopped?.phase !== "warmup") loadEvidence(run.warmup, s.options.warmup);
       if (!run.stopped) assert.deepEqual(Object.keys(run.phases).sort(), [...phases].sort(), "unexpected/missing run phases");
       for (const phase of Object.keys(run.phases)) {
         const p = run.phases[phase];
-        loadEvidence(p); statsEvidence(p); finite(p.perCpuSecond, Number.MIN_VALUE);
+        loadEvidence(p, s.options.duration); statsEvidence(p); finite(p.perCpuSecond, Number.MIN_VALUE);
         assert.ok(Math.abs(p.perCpuSecond - p.requests / (p.cpuUsec / 1e6)) < 1e-6, "CPU efficiency contradicts raw counter");
         if (source === "api") { statsEvidence(p.upstream); assert.equal(p.upstream.highCpu, p.upstream.cpuAvgPct >= 80); }
         else assert.equal(p.upstream, null);
@@ -147,6 +148,7 @@ function validateApp(s, a, start, end) {
 
 export function validateSummary(s) {
   assert.equal(s.schema, resultSchema);
+  assert.equal(s.evidenceVersion, evidenceVersion);
   assert.equal(s.workload, workload);
   assert.ok(!Object.hasOwn(s, "split"), "expected one Marketplace host");
   const args = [s.round, "--group", "localized-marketplace", ...(s.options.build ? ["--build"] : [])];
@@ -168,7 +170,7 @@ export function validateSummary(s) {
   assert.equal(s.measurement.appMemoryBytes, 2 ** 30); assert.equal(s.measurement.upstreamMemoryBytes, 512 * 2 ** 20);
   const cpus = cpuSettings(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`MARKETPLACE_${role}_CPUS`, s.measurement.cpus[role.toLowerCase()].cpuset])));
   assert.deepEqual(s.measurement.cpus, cpus);
-  for (const key of ["upstream", "cpuWindow", "coldClock"]) assert.ok(typeof s.measurement[key] === "string" && s.measurement[key].length > 0);
+  for (const key of ["upstream", "cpuWindow", "coldClock"]) assert.ok(typeof s.measurement[key] === "string" && s.measurement[key].length > 0 && !/[\r\n]/.test(s.measurement[key]));
   hostEvidence(s.host, s.tools);
   const selected = s.options.apps;
   assert.deepEqual(Object.keys(s.apps).sort(), [...selected].sort());

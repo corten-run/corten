@@ -46,6 +46,11 @@ const receipt = async (name) => {
   assert.equal(c.owner, runId);
   assert.equal(c.name, name);
   assert.ok(created.some((item) => item.name === name && item.id === c.id), "container not created by this run");
+  if (name.endsWith("-qualification") || name.endsWith("-check")) {
+    assert.equal(c.imageId, summary.tools.checker.imageId, "gate used a different checker image");
+    assert.ok(c.state.Running === false && c.state.OOMKilled === false && c.state.ExitCode === 0 &&
+      !c.state.Error && !c.state.Restarting, "checker did not exit cleanly");
+  }
   return c;
 };
 let tree;

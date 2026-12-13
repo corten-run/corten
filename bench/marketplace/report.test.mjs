@@ -37,6 +37,11 @@ test("read-only reporter requires every app, locale, source and three complete p
 test("strict report rejects missing or duplicate JSON runs, profiles, phases and parity evidence", () => {
   const s = summaryFixture();
   for (const change of [
+    (v) => { delete v.evidenceVersion; },
+    (v) => { v.evidenceVersion = "marketplace-raw/v99"; },
+    (v) => { v.apps.corten.runs["api-neutral-json"][0].warmup.rps = 1001; },
+    (v) => { v.host.cpu = "fixture\n| Framework | req/s |"; },
+    (v) => { v.measurement.cpuWindow = "fixture\n| Framework | req/s |"; },
     (v) => { v.schema = "marketplace-results/v5"; },
     (v) => { v.schema = "marketplace-results/v7"; },
     (v) => { v.options.part = { index: 1, of: 2 }; },
@@ -104,6 +109,7 @@ test("report shows all phases and cost/latency ranges without locale-duplicated 
   assert.equal(text.match(/^#### Fixed 150 req\/s$/gm).length, 4);
   for (const users of [64, 256]) assert.equal(text.match(new RegExp(`^#### ${users}-user closed loop$`, "gm")).length, 4);
   for (const heading of ["p50 ms", "p95 ms", "p99 ms", "CPU %", "CPU us/request", "Steady MiB", "Peak MiB", "Requests/CPU-second"]) assert.ok(text.includes(heading));
+  assert.ok(text.includes("66.80 [66.73-66.87]"));
   assert.ok(text.includes("1002.00 [1001.00-1003.00]"));
   assert.ok(text.includes("busy single-process upstream"));
   assert.ok(text.includes("not proven maximum capacity"));
@@ -175,10 +181,10 @@ test("an app whose container stops under load is that app's recorded outcome, an
   // fewer than three passes say what the number is: of two the lower value in each column on its
   // own (spread), so not one pass's numbers; of one, that pass
   assert.ok(pages.includes("| nextjs (stopped: 2 of 3 passes) | 1000.00 [1000.00-1000.00] |"), "the cold starts keep the passes before the stop, marked");
-  assert.ok(pages.includes("| nextjs (stopped: 2 of 3 passes) | 1001.00 [1001.00-1002.00] |"), "so does the fixed stage");
+  assert.ok(pages.includes("| nextjs (stopped: 2 of 3 passes) | 66.73 [66.73-66.80] |"), "so does the fixed stage");
   assert.doesNotMatch(text, /lower pass/, "the mark does not say the numbers come from one pass");
   assert.ok(text.includes("of two passes each number is the lower of the two values in its column"));
-  assert.ok(pages.includes("| nextjs (stopped: 1 of 3 passes) | 1001.00 [1001.00-1001.00] |"));
+  assert.ok(pages.includes("| nextjs (stopped: 1 of 3 passes) | 66.73 [66.73-66.73] |"));
   assert.ok(text.includes("except in a row marked stopped, which has fewer"), "the header does not call every number a three-pass median");
   assert.ok(pages.includes("App stopped: nextjs fixture-rotating-page sat64: its container was OOM-killed (exit code 137) during sat64 in pass 2."));
   assert.doesNotMatch(text, /GiB limit/, "OOMKilled does not say whose limit was hit");
