@@ -148,8 +148,7 @@ for remote groups, or run each group’s own local entry point.
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
 (`bench/fullstack/server-refresh.md`), the workload overview
-(`bench/workloads/README.md`), the standalone Fullstack build script
-(`bench/fullstack/build.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/workloads/README.md`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. Changes to the workload registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
@@ -690,9 +689,8 @@ available in custody for later authorized reviews. This exception changes only g
 publication, not collection, validation, or any other benchmark's publishing procedure.
 
 A benchmark's `.gitignore` keeps part of its default raw output out of `git add`, not all of it.
-`bench/fullstack` ignores a round's packed `raw.tar.xz`, but not the loose raw files of a round
-not yet packed; `node bench/fullstack/pack.mjs <round>` packs them and prints the archive's
-SHA-256, and does not publish it or write the round's `raw.txt`. `bench/live` and
+`bench/fullstack` ignores historical packed archives but not loose counter output.
+The standalone round packer is retired. `bench/live` and
 `bench/recoverable-live` ignore the gzip files `parity.mjs` writes under their `results/`,
 leaving its `coverage.json`, `plan.json` and other JSON visible. Catalog and Marketplace ignore
 their results directories. An output path given explicitly is used as given.
@@ -771,12 +769,11 @@ establish a general ranking.
       request under callgrind (`valgrind --tool=callgrind`). Count a test that sends 1,200
       requests through the router in process with `oneshot` and one that
       sends 200: the difference over 1,000 leaves out startup and setup. Over a real socket,
-      `bench/fullstack/count.mjs` counts with `perf stat`, and three count the whole request
-      under callgrind (reading it, the connection and writing the answer, which the in-process
-      test leaves out): `bench/fullstack/cost-by-crate.sh` and `cost-by-default.sh` for
-      card-market's page and JSON, and [`bench/request-cost`](bench/request-cost/README.md) for
-      a small probe built against a named commit, with its allocations and the memory an idle
-      connection holds; its page says which to use. A count barely moves with other load
+      `bench/fullstack/count.mjs` counts with `perf stat`. The optional per-crate and
+      per-default tools are retired. Use [Request Cost](bench/request-cost/README.md)
+      for the whole request under callgrind, allocations and idle memory, or the
+      [paired counter](bench/fullstack/README.md#the-catalog-count-and-its-aa) for the item page
+      and JSON. Neither attributes costs by crate or by removing defaults. A count barely moves with other load
       on the machine, so it shows a difference of a few percent that times on a laptop or
       Docker Desktop hide. Reading JSON: `read_cost` in `examples/card-market` reads the
       fixture's 500 item API responses once each, and its doc comment gives the command.
@@ -1530,13 +1527,15 @@ establish a general ranking.
       in the Linux container, with the fixture `bench/fullstack/fixtures/fetch.mjs` writes from
       the item API on `:18400`.
    3. Waiting and concurrency (I/O, locks, channels, timers, feeds, streaming, startup): time,
-      because a count does not see waiting or how well work overlaps. `bench/fullstack/ab.mjs`
-      runs the two builds' images on one CPU for latency and throughput under load, and
-      `bench/fullstack/cold-start.mjs` times cold start. Take these on a quiet Linux host: on
+      because a count does not see waiting or how well work overlaps. The standalone latency
+      A/B and cold-start tools are retired. Use comparable [group results](bench/results/README.md)
+      for load and cold start, and [placement](bench/placement/README.md) for weekly and release
+      trends instead of the retired Fullstack trend. Take times on a quiet Linux host: on
       Docker Desktop one image's throughput moved by up to 25% between rounds.
    4. What the client receives: bytes shipped (the document, patches, the minified runtime,
       assets), raw and compressed. `render_cost` gives the page's per encoding, and
-      `bench/fullstack/bytes.mjs` every script and stylesheet a page loads.
+      [Fullstack Browser](bench/fullstack-browser/README.md) records encoded and decoded
+      resource sizes where available. The standalone asset byte tool is retired.
 
    Measure release builds and alternate runs of the two. Give the tool, the number of runs and
    their median and range; when one build's runs vary more than the two builds differ, say so

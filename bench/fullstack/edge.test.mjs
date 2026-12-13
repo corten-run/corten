@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { request } from "node:http";
 import { test } from "node:test";
 import { allApps } from "./apps.mjs";
-import { edgeBase, edgeBound, edgeCores, edgeOffset, nginxConf } from "./edge.mjs";
+import { edgeCores, edgeOffset, nginxConf } from "./edge.mjs";
 import { productionServer } from "./apps/nextjs/server-profile.mjs";
 
 const apps = /** @type {[string, { port: number }][]} */ ([["corten", { port: 18410 }], ["axum-maud", { port: 18427 }]]);
@@ -31,26 +31,18 @@ test("a worker a core, no access log, compression, cache or HTTP/3 of its own", 
   assert.doesNotMatch(text, /gzip|proxy_cache|quic|http3/);
 });
 
-test("k6 reaches an app at the edge's name on the network, Chromium at localhost, both at its edge port", () => {
-  assert.equal(edgeBase({ port: 18410 }, "inside"), "https://fsw-edge:19410");
-  assert.equal(edgeBase({ port: 18410 }, "outside"), "https://localhost:19410");
-});
-
-test("the edge's cores are counted from BENCH_EDGE_CPUS, and a phase that used 90% of them measured the edge", () => {
+test("the edge's cores are counted from BENCH_EDGE_CPUS", () => {
   assert.equal(edgeCores("4-7"), 4);
   assert.equal(edgeCores("4,6"), 2);
   assert.equal(edgeCores("4-5,8"), 3);
   assert.equal(edgeCores(""), 4, "off a bench host, four CPUs' time");
-  assert.equal(edgeBound(359, 4), false);
-  assert.equal(edgeBound(360, 4), true);
-  assert.equal(edgeBound(null, 4), null, "a phase reached directly says nothing");
 });
 
 test("Next.js's matched build allows the origin a browser posts its server action from through the edge", () => {
   // Next.js fixes serverActions.allowedOrigins when it builds, so its Dockerfile names the edge's host
   // and passes it to the build, whose config lists it only under the profile.
   const dockerfile = readFileSync(new URL("apps/nextjs/Dockerfile", import.meta.url), "utf8");
-  const host = new URL(edgeBase(allApps.nextjs, "outside")).host;
+  const host = `localhost:${allApps.nextjs.port + edgeOffset}`;
   assert.equal(/^ARG EDGE_HOST=(\S+)$/m.exec(dockerfile)?.[1], host);
   // A build argument is in the environment of the RUN lines after it, so the build reads both.
   assert.match(dockerfile, /^ARG PROFILE=\nARG EDGE_HOST=\S+\nRUN npm run build$/m);
@@ -101,3 +93,55 @@ for (const PROFILE of ["", "matched"]) {
     }
   });
 }
+
+/** apps.mjs's exports under an environment, from a fresh process. @param {Record<string, string>} env */
+const appsUnder = (env) => {
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", 'const a = await import("./apps.mjs"); console.log(JSON.stringify({ apps: Object.keys(a.apps), pageApps: Object.keys(a.pageApps), tierApps: Object.keys(a.tierApps), tierEnv: a.tierEnv, run: a.runArgs("corten", a.allApps.corten, "api", "/f") }))'], { cwd: import.meta.dirname, encoding: "utf8", env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "BENCH_TIER" && k !== "BENCH_APPS")), ...env } });
+  return { status: r.status, stderr: r.stderr, ...(r.status === 0 ? JSON.parse(r.stdout) : {}) };
+};
+
+test("BENCH_APPS keeps catalog order and excludes JSON-only apps from the page list", () => {
+  const picked = appsUnder({ BENCH_APPS: "aspnet-aot, corten,aspnet" });
+  assert.equal(picked.status, 0, picked.stderr);
+  assert.deepEqual(picked.apps, ["corten", "aspnet", "aspnet-aot"]);
+  assert.deepEqual(picked.pageApps, ["corten", "aspnet"]);
+  assert.match(appsUnder({ BENCH_APPS: "aspnet" }).stderr, /must include corten/);
+  assert.match(appsUnder({ BENCH_APPS: "corten,nope" }).stderr, /names nope, which is not an app/);
+});
+
+test("the matched tier starts its apps with the profile and only its apps; the defaults tier is as before", () => {
+  const defaults = appsUnder({});
+  assert.equal(defaults.status, 0, defaults.stderr);
+  assert.deepEqual(defaults.tierEnv, []);
+  assert.ok(!defaults.run.some((/** @type {string} */ a) => /^(PROFILE|MAX_CONNECTIONS)=/.test(a)), "no profile in the defaults tier");
+  assert.equal(defaults.apps.length, Object.keys(allApps).length);
+  const matched = appsUnder({ BENCH_TIER: "matched" });
+  assert.equal(matched.status, 0, matched.stderr);
+  assert.deepEqual(matched.tierEnv, ["-e", "PROFILE=matched", "-e", "MAX_CONNECTIONS=1000"]);
+  const run = matched.run;
+  assert.ok(run.indexOf("PROFILE=matched") > 0 && run.indexOf("PROFILE=matched") < run.indexOf("cb-corten"), "set before the image");
+  for (const name of ["corten", "axum-maud"]) assert.ok(matched.tierApps.includes(name), name);
+  assert.deepEqual(matched.apps, matched.tierApps);
+  assert.ok(matched.tierApps.every((/** @type {string} */ n) => /** @type {{ matched?: boolean }} */ (allApps[/** @type {keyof typeof allApps} */ (n)]).matched), "only the tier's apps");
+  assert.deepEqual(appsUnder({ BENCH_TIER: "matched", BENCH_APPS: "axum-maud,corten" }).apps, ["corten", "axum-maud"]);
+  assert.match(appsUnder({ BENCH_TIER: "matched", BENCH_APPS: "corten,gin" }).stderr, /names gin, which is not in the matched tier/);
+  assert.match(appsUnder({ BENCH_TIER: "fast" }).stderr, /BENCH_TIER is defaults or matched/);
+});
+
+test("an app whose config is fixed at build runs its own image in the matched tier, built with the profile", async () => {
+  const under = (/** @type {Record<string, string>} */ env) => {
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", 'const a = await import("./apps.mjs"); console.log(JSON.stringify({ image: a.tierApps.nextjs.image, run: a.runArgs("nextjs", a.tierApps.nextjs, "api", "/f").at(-1), build: a.buildArgs("nextjs", a.tier), other: a.buildArgs("axum-maud", a.tier) }))'], { cwd: import.meta.dirname, encoding: "utf8", env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "BENCH_TIER" && k !== "BENCH_APPS")), ...env } });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const defaults = under({});
+  assert.equal(defaults.image, "cb-nextjs");
+  assert.deepEqual(defaults.build, ["build", "-q", "-t", "cb-nextjs", "bench/fullstack/apps/nextjs"]);
+  const matched = under({ BENCH_TIER: "matched" });
+  assert.equal(matched.image, "cb-nextjs-matched");
+  assert.equal(matched.run, "cb-nextjs-matched");
+  assert.deepEqual(matched.build, ["build", "-q", "--build-arg", "PROFILE=matched", "-t", "cb-nextjs-matched", "bench/fullstack/apps/nextjs"]);
+  assert.deepEqual(matched.other, ["build", "-q", "-t", "cb-axum-maud", "bench/fullstack/apps/axum-maud"], "an app without a matched image builds as before");
+  const corten = spawnSync(process.execPath, ["--input-type=module", "-e", 'const a = await import("./apps.mjs"); a.buildArgs("corten", "matched")'], { cwd: import.meta.dirname, encoding: "utf8" });
+  assert.match(corten.stderr, /examples\/card-market's, not built by buildArgs/);
+});
