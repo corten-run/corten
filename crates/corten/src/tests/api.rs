@@ -1782,7 +1782,8 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
             assert_eq!(plans, usize::from(admitted && !personal), "{label}: a refused write reached the plan's handler");
             // A host the app does not answer to is the stages' refusal; an origin the same-origin
             // check refuses, past that, is the plan's, with the stages' bytes (below).
-            let host_refused = *host == "elsewhere.test" || target.contains("elsewhere");
+            // The host check reads an absolute target's authority, and the Host line otherwise.
+            let host_refused = if target.starts_with("http") { target.contains("elsewhere") } else { *host == "elsewhere.test" };
             assert_eq!(refusals, usize::from(!admitted && !personal && !host_refused), "{label}: planned refusals");
             if admitted {
                 assert_eq!(got.status(), StatusCode::OK, "{label}");
