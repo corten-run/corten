@@ -1239,7 +1239,7 @@ mod tests {
         assert_eq!(read("content-length: 0\r\n").unwrap(), (Framing::None, true, false, 1));
         assert_eq!(read("content-length: 5\r\n").unwrap(), (Framing::Length(5), true, false, 1));
         assert_eq!(read("content-length: 5\r\nContent-Length: 05\r\n").unwrap(), (Framing::Length(5), true, false, 1));
-        assert_eq!(read("transfer-encoding: gzip, Chunked \r\n").unwrap(), (Framing::Chunked, true, false, 0));
+        assert_eq!(read("transfer-encoding: gzip, Chunked \r\n").err(), Some(Refusal::NotImplemented));
         // Both, in either order and whatever either says: refused, where hyper reads the chunks.
         for both in [
             "content-length: 5\r\ntransfer-encoding: chunked\r\n",
