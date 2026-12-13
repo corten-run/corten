@@ -2449,6 +2449,21 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     use crate::{h1::DEFERRED, security::Policy};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    // serve_wrapped_with installs process-wide logging and shutdown handlers.
+    const CHILD: &str = "CORTEN_TEST_WRAPPED_POLICY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_native_api_s_policy_is_identical_with_and_without_deferral");
+        let (_, test) = test.split_once("::").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"), "child must actually run the test");
+        return;
+    }
+
     let capture = async |addr, request: &str| {
         let before = DEFERRED.get();
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -2510,6 +2525,20 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
             if name == "alternating scopes" {
                 // Only the nested scope sets a stricter referrer policy.
                 assert_eq!(wire.matches("\r\nreferrer-policy: no-referrer\r\n").count(), 1, "{wire}");
+                // ConnectionInfo selects Informed, which must resolve each index through its inner router.
+                let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+                let addr = listeners[0].local_addr().unwrap();
+                let wrapped = crate::serve_wrapped_with(
+                    listeners,
+                    |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, "http/1.1"))),
+                    app(),
+                );
+                let (informed, used) = tokio::select! {
+                    result = wrapped => panic!("wrapped server stopped: {result:?}"),
+                    answer = capture(addr, request) => answer,
+                };
+                assert_eq!(used, deferred, "ConnectionInfo: deferred answers");
+                assert_eq!(informed, expected, "ConnectionInfo: {wire}");
             }
             if name == "buffer without Content-Type" {
                 let head_end = find(&actual, b"\r\n\r\n").unwrap();
