@@ -76,6 +76,11 @@ const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
 const hosted = (path, name) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, `Host: ${name}:${port}`, "", ""].join("\r\n"), "latin1");
+/** A JSON write to the `json-read` API, `Params` and a `Json<u32>` body in and `Json<u32>` out,
+ * with `fields` after `Host`. @param {(port: number) => string[]} fields */
+const jsonWrite = (fields) => (/** @type {number} */ port) => Buffer.from([
+  "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2", "", "20",
+].join("\r\n"), "latin1");
 const post = (path, type, body, absolute = false) => (port) => {
   const origin = `http://localhost:${port}`;
   return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
@@ -169,10 +174,11 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
+const jsonWritten = { configuration: "json-read", type: "application/json", body: "27" };
 const browserEncoding = "gzip, deflate, br, zstd";
 
 /** @type {Record<string, Case>} */
@@ -251,6 +257,17 @@ const off = {
     "Sec-Fetch-Site: same-origin", "Sec-Fetch-User: ?1", "Sec-CH-UA: \"Chromium\"", "Sec-CH-UA-Mobile: ?0",
     "Sec-CH-UA-Platform: \"Windows\"", "X-Forwarded-For: 192.0.2.7",
   ]) },
+  // A buffered JSON write: a client with no Origin (not a browser), then a same-origin page's
+  // Origin, which the same-origin check compares with Host. The stages check both on every write.
+  "json-write": { ...jsonWritten, request: jsonWrite(() => []) },
+  "json-write-origin": { ...jsonWritten, request: jsonWrite((port) => [`Origin: http://localhost:${port}`]) },
+  // Another site's write, which the same-origin check refuses (403): the stages answer it.
+  "json-write-cross-site": {
+    configuration: "json-read", status: 403, body: /Cross-site request refused/,
+    request: jsonWrite(() => ["Origin: https://elsewhere.test"]),
+  },
+  // A cookie makes the write the stages' to answer.
+  "json-write-cookie": { ...jsonWritten, request: jsonWrite(() => ["Cookie: probe=1"]) },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",

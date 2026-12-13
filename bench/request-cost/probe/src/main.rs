@@ -460,10 +460,20 @@ mod json_reads {
     pub struct Read {
         pub id: u32,
     }
+
+    #[route("/read/sum/{id}", post = crate::json_write)]
+    pub struct Sum {
+        pub id: u32,
+    }
 }
 
 async fn json_read(Params(at): Params<json_reads::Read>) -> Json<u32> {
     Json(at.id)
+}
+
+/// The id plus the number in the JSON body.
+async fn json_write(Params(at): Params<json_reads::Sum>, Json(n): Json<u32>) -> Json<u32> {
+    Json(at.id + n)
 }
 
 #[corten::routes]

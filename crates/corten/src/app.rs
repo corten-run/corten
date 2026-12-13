@@ -3651,7 +3651,7 @@ struct At<S, const PLANNED: bool> {
 /// selects this plan. The public router (including any outer service) takes the ordinary path.
 #[derive(Clone)]
 #[doc(hidden)]
-pub(crate) struct ReadFields(Arc<CompiledRead>);
+pub struct ReadFields(Arc<CompiledRead>);
 
 struct CompiledRead {
     encoded: Box<[u8]>,
