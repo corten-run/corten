@@ -7056,7 +7056,11 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
         )));
         let server = Served::start(app, own).await;
         let near = ["Sec-CH-UA", "Sec-Fetch-Sit", "sec-fetch-sites"];
-        for spelling in usual_name_spellings().chain(near.map(str::to_owned)) {
+        // The framing names' values frame the request, not the app's lines: the test of the
+        // names that frame a request reads them in every spelling.
+        let framing =
+            |spelling: &String| matches!(spelling.to_ascii_lowercase().as_str(), "content-length" | "transfer-encoding");
+        for spelling in usual_name_spellings().filter(|spelling| !framing(spelling)).chain(near.map(str::to_owned)) {
             let name = ::http::HeaderName::from_bytes(spelling.as_bytes()).unwrap();
             // Host must occur exactly once. The other names can be repeated with distinct values.
             let (fields, expected): (String, &[&[u8]]) = if name == header::HOST {
