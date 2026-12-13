@@ -2630,12 +2630,19 @@ rules something out.
     conversion, with the policy's headers and settled private, its unread body dropped. The
     handler never sees a refused write on either path. The same-origin check is not moved or
     weakened: it runs after the host check and before the handler on both paths, and the wire
-    tests compare the refusal's bytes with the stages'. The body reader is given the scope's limit instead of reading it from a request
-    signal, which no reader on the plan can observe; the scope's deadline polls the read and the
-    handler, so the 408 and 413 marks, panics and the JSON failures are the stages'. A body the
-    handler never reads is left to the connection as after the stages.
+    tests compare the refusal's bytes with the stages'. The body reader is given the scope's
+    limit instead of reading it from a request signal, which no reader on the plan can observe;
+    the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
+    JSON failures are the stages'. A body the handler never reads is left to the connection as
+    after the stages.
 
-    MEASURE_PLACEHOLDER
+    Counted by Request Cost's `json-write` rows (callgrind medians a request): an admitted write
+    went from 16,766 to 12,519 instructions and 15 to 10 allocations with no `Origin`, and from
+    18,905 to 14,718 with a same-origin one; a refused cross-site write from 20,860 to 20,440, its
+    16 allocations unchanged. A write the plan declines pays for the admission check and the
+    planned stages' entry: one with a session cookie went from 17,327 to 17,467 (+0.81%), its 15
+    allocations unchanged. That is over the counted budget, so the change is not counted as free
+    on that path; it claims no cycle, time or throughput change on any.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
@@ -3524,8 +3531,7 @@ rules something out.
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
     Corten's own failure), a write stage other than the host and same-origin checks comes to run
     before an API handler (a planned write would skip it), another reader enters the fixed
-    response path, its scope's
-    lines change, an admitted field starts to affect a stage, or a different answer class wins a
+    response path, its scope's lines change, an admitted field starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
@@ -3597,9 +3603,9 @@ rules something out.
     Last checked: 2026-12-12, the planned JSON write: `planned_json_write_never_runs_its_handler_for_a_refused_write`
     (no handler run and no plan for any refused write, under both HTTPS settings and both target
     forms), `planned_json_write_wire_matches_the_layered_service`, its pipeline, deadline and
-    client-leaves tests (only `Date` masked), and the `json-write` and `json-write-origin`
-    Request Cost rows counted at `103af147ff` against `438f3c461b`, both builds counted the same
-    way;
+    client-leaves tests (only `Date` masked), and the four `json-write` Request Cost rows
+    counted locally at `6cbb482add` (the code of `17c4f7bb61`) against `438f3c461b`, both
+    builds counted the same way;
     2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
     `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
     case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's

@@ -1457,9 +1457,9 @@ A JSON API `POST` whose handler takes `Params` (or nothing) and then `Json<T>`, 
 host check and then the same-origin check the stages make for every write, with the app's
 allowed origins and its HTTPS-only setting. A write the host check refuses takes the ordinary
 stages; one the same-origin check refuses gets the same 403 the stages send. Its handler never
-runs. The body is read with the scope's
-limit and deadline, so a body over the limit is still a 413, one that stops arriving a 408 and
-one that is not JSON a 415, 400 or 422, answered as on the stages. Besides the read's fields the
+runs. The body is read with the scope's limit and deadline, so a body over the limit is still a
+413, one that stops arriving a 408 and one that is not JSON a 415, 400 or 422, answered as on
+the stages. Besides the read's fields the
 plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`; `Cookie`,
 `Authorization`, `Expect` and coding offers take the stages. An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
