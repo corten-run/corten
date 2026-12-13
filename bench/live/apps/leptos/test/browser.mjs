@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
+import { validateLiveCapture } from '../../../../workloads/live.mjs';
 import { browserJourney } from '../../../parity.mjs';
 import { scenarios, settingsFor, workloadFor } from '../../../native.mjs';
 import { wireEvents, wireSnapshots } from '../wire.mjs';
@@ -24,10 +25,14 @@ try {
   } finally { await plain.close(); }
   for (const scenario of selection?.split(',') ?? scenarios('recoverable-live')) {
     assert.ok(scenarios('recoverable-live').includes(scenario));
+    const workload = workloadFor(profile), settings = settingsFor('recoverable-live', scenario, profile);
     let journey;
     try {
-      journey = await browserJourney(browser, base, workloadFor(profile), settingsFor('recoverable-live', scenario, profile));
+      journey = await browserJourney(browser, base, workload, settings);
+      assert.ok(wireEvents(journey.network).length > 0);
+      journey.summary = validateLiveCapture(workload, journey.capture, settings);
     } catch (error) {
+      error.evidence ??= journey ?? { error: error.message };
       console.error('Actual browser errors:', error.evidence?.failures);
       console.error('Last native records:', JSON.stringify(error.evidence?.capture?.records.slice(-5)));
       if (process.env.LIVE_EVIDENCE) {
@@ -40,7 +45,6 @@ try {
     assert.deepEqual(journey.capture.records.filter(r => r.kind === 'event').map(r => r.event), wireEvents(journey.network));
     assert.deepEqual(journey.capture.records.filter(r => r.kind === 'snapshot').map(({ through, rows, work }) => ({ through, rows, work })), wireSnapshots(journey.network));
     const writes = journey.network.filter(r => r.kind === 'request' && new URL(r.url).pathname === '/parity/publish');
-    const workload = workloadFor(profile);
     let cursor = 0;
     for (const record of journey.capture.records) {
       if (record.kind === 'snapshot') cursor = record.through;
