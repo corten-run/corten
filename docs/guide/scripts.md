@@ -453,8 +453,13 @@ The handler keeps the parent's refs and scope wherever the child renders it:
 If the prop takes a callback, as in `<Pane on:go={|| shared::run(scope)} />`,
 the explicit `scope` still names the caller's root, even when `Pane` calls the
 callback from inside its own root. The same holds for a `Bind` that defers the call.
-If that callback builds a new view with `html!` inside `Pane`, the new view's own
-handlers get `Pane`'s scope, whether written inline or built by a helper.
+
+There is one exception to the rule that a view keeps the scope where it was built.
+If you write `html!` inside the closure you pass as a handler prop, a `scope` keyword
+in that nested markup still names the component that supplied the closure, not
+`Pane`. To target `Pane` when it calls the closure, put the markup in a helper
+function and call it from the closure. See
+[#3240 A nested html! inside a closure handler prop binds its scope keyword to the supplier](https://github.com/corten-run/corten/issues/3240).
 
 A handler passed as a prop is typed by the prop, not by the element the child puts it on: its
 `event` is an `Event` and its `target` an `HTMLElement`, whatever the `on:` name, so its JSDoc

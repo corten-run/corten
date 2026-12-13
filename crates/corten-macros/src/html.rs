@@ -3343,8 +3343,8 @@ fn is_keyword_at(tokens: &[TokenTree], i: usize) -> bool {
     !(after_dot || used_otherwise)
 }
 
-/// The component root scan counts keywords even in nested markup. Only the
-/// rewrite below leaves nested markup to its own expansion.
+/// True when a handler value (the `{..}` of an `on:`) passes the keyword `kw`, as `keywords`
+/// would replace it.
 pub(crate) fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     tokens.iter().enumerate().any(|(i, token)| match token {
@@ -3381,11 +3381,6 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     t.set_span(id.span());
                     t
                 }));
-            }
-            // A nested html! builds its own view, possibly when a callback runs
-            // in another component. Its handlers get their keywords there.
-            TokenTree::Group(_) if i >= 2 && is_punct(tokens.get(i - 1), '!') && is_ident(tokens.get(i - 2), "html") => {
-                out.extend([token.clone()]);
             }
             TokenTree::Group(g) => {
                 let mut copy = Group::new(g.delimiter(), keywords(g.stream(), event_ty, target_ty));
