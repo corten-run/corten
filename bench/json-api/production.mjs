@@ -145,9 +145,9 @@ function processPeaks(raw, identities, start, end) {
         && /^\d{1,20}$/.test(row.beginNs) && /^\d{1,20}$/.test(row.endNs), "invalid upstream process sample");
       const begin = BigInt(row.beginNs), elapsed = BigInt(row.endNs) - begin;
       assert.ok(elapsed >= 0n && elapsed <= 100000000n, "invalid upstream sample duration");
-      // wallMs follows the read. Don't admit a read straddling startup or in
-      // the millisecond of exit, where Docker's finer clock cannot order it.
-      if (row.wallMs - Number(elapsed) / 1e6 > born && row.wallMs < exited) {
+      // wallMs follows the CPU read. The previous tick must already be inside
+      // the lifetime; exclude both boundary milliseconds of Docker's finer clock.
+      if (prior?.wallMs > born && row.wallMs < exited) {
         opening ??= row;
         closing = row;
       }

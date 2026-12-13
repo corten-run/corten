@@ -80,6 +80,10 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     r => r.processes.pop(), r => r.processes[1].samples.shift(),
     r => { for (const row of r.processes[1].samples) row.cpuUsec = 100; },
     r => { for (const row of r.processes[1].samples.slice(0, -1)) row.cpuUsec = 100; },
+    r => { // Only the first tick after startup differs from the later flat readings.
+      const rows = r.processes[1].samples;
+      for (const row of rows.slice(2)) row.cpuUsec = rows[1].cpuUsec + 1;
+    },
     r => { for (const row of r.processes[1].samples) row.cpuUsec = row.wallMs <= r.command.clock.finishedAt ? 100 : 101; },
     r => { // First advance is at 2600 ms, indistinguishable from an update after exit.
       const rows = r.processes[1].samples;
