@@ -2655,13 +2655,16 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
         let mut bytes = Vec::new();
         tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
         let mut bytes = undated(&bytes);
-        // A nonce differs on every request, so it is blanked where one was taken.
-        let mut from = 0;
-        while let Some(at) = find(&bytes[from..], b"'nonce-") {
-            let start = from + at + 7;
-            let end = start + bytes[start..].iter().position(|&b| b == b'\'').unwrap();
-            bytes[start..end].fill(b'-');
-            from = end;
+        // A nonce differs on every request, so it is blanked where one was taken: in the policy
+        // and in the page.
+        for (mark, ends) in [(&b"'nonce-"[..], b'\''), (b"nonce=\"", b'"')] {
+            let mut from = 0;
+            while let Some(at) = find(&bytes[from..], mark) {
+                let start = from + at + mark.len();
+                let end = start + bytes[start..].iter().position(|&b| b == ends).unwrap();
+                bytes[start..end].fill(b'-');
+                from = end;
+            }
         }
         (bytes, DEFERRED.get() - before)
     };
@@ -2720,7 +2723,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             if let Some(expected_statuses) = expected_statuses {
                 assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{said}: {wire}");
             }
-            assert_eq!(actual, expected, "{said}:\n{wire}\n!=\n{}", String::from_utf8_lossy(&expected));
+            assert_eq!(wire, String::from_utf8_lossy(&expected), "{said}");
             deferred_total += used;
             compared += 1;
         }
