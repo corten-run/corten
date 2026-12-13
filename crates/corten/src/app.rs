@@ -3080,6 +3080,29 @@ impl std::task::Wake for Heard {
 
 const ACCEPTS_PER_TURN: usize = 8;
 
+// Keep the permit and socket selects in the listener poll, including on the caller's
+// runtime where there is no batch to track.
+#[inline(always)]
+async fn admit<L: Listener>(
+    listener: &mut L,
+    open: Option<&Arc<tokio::sync::Semaphore>>,
+    stop: &mut ClosingWatch,
+) -> Option<(Option<tokio::sync::OwnedSemaphorePermit>, (L::Io, L::Addr))> {
+    let permit = match open {
+        None => None,
+        Some(open) => tokio::select! {
+            permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
+            _ = stop.wait_for(Option::is_some) => return None,
+        },
+    };
+    tokio::select! {
+        // `serve` can stop the listening socket as soon as it sends this notification.
+        biased;
+        _ = stop.wait_for(Option::is_some) => None,
+        accepted = listener.accept() => Some((permit, accepted)),
+    }
+}
+
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
 /// stops accepting, lets each connection finish the request it is in (an idle one closes) until
 /// the time it gives that connection, closes those still open then, and returns once all have
@@ -3110,21 +3133,7 @@ where
     let (alive, mut closed) = tokio::sync::mpsc::channel::<()>(1);
     let mut accepts = 0;
     loop {
-        let next = async {
-            let permit = match &held.open {
-                None => None,
-                Some(open) => tokio::select! {
-                    permit = open.clone().acquire_owned() => Some(permit.expect("the semaphore is never closed")),
-                    _ = stop.wait_for(Option::is_some) => return None,
-                },
-            };
-            tokio::select! {
-                // `serve` can stop the listening socket as soon as it sends this notification.
-                biased;
-                _ = stop.wait_for(Option::is_some) => None,
-                accepted = listener.accept() => Some((permit, accepted)),
-            }
-        };
+        let next = admit(&mut listener, held.open.as_ref(), &mut stop);
         let next = if per_core {
             // Leave the worker to its connection tasks before taking more ready accepts.
             if accepts == ACCEPTS_PER_TURN {
