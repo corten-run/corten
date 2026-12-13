@@ -222,10 +222,7 @@ rules something out.
    The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
    `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
-   as `node_modules/.bin/tsc`, as it finds an app's. The benchmark harness's consumers of the
-   classic compiler API (`createSourceFile`, `forEachChild`, `transpileModule`) in
-   `bench/fullstack-browser` and `bench/workloads` have their own package, `bench/package.json`,
-   pinned exactly to TypeScript 6.0.3, the newest release with that API);
+   as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
    component behavior is exported functions, not classes; the runtime has two hand-written
    classes, `<corten-live>` (its fields `source` and `applied`) and `corten/read`'s `ReadError`
@@ -245,9 +242,8 @@ rules something out.
    was read, and none's value is used as a type it is not; the unstable parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
    maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The benchmark package's own install keeps the harness's classic API without holding Corten's
-   checks or the CLI's compiler lookup to an older compiler. The exact pin and negative parser
-   fixtures bound this dependency, but do not make the API stable); measured (deck-builder's and
+   The exact pin and negative parser fixtures bound this dependency, but do not make the API
+   stable); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -272,9 +268,7 @@ rules something out.
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
    show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or benchmark tooling moves
-   off the classic compiler API, so `bench/package.json` can be removed; or a TypeScript release
-   newer than 6.0.3 still ships that API, for the benchmark package to move to; or the
+   update changes the unstable sync, filesystem or AST APIs they use; or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
@@ -322,8 +316,7 @@ rules something out.
    root module exports inspected at `e8d4165cd`: only version information is stable, and all
    parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
-   2026-11-14, at `face427ab` and the change: browser evidence's classic-API failure reproduced
-   in `binding-effects.test.mjs`. Root `typescript` 5.9.3 restored solely for those benchmark
+   2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
    and AST checks. This corrects the earlier assumption that app-local pins covered all bench
    consumers: the evidence harness also imports the root compiler;
@@ -343,29 +336,8 @@ rules something out.
    stable 6.0.0, while 6.0.1 and 7.0.0 prereleases are above it. The CLI's version-boundary
    regression was reproduced with 6.0.0-dev.20250801 and the boundary cases checked at
    `f46913f75` and the change;
-   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: the harness's classic API
-   consumers moved to `bench/package.json`, pinned exactly to TypeScript 6.0.3 (npm's newest
-   6.x, whose `lib/typescript.d.ts` declares `createSourceFile`, `forEachChild` and
-   `transpileModule`), installed by `npm --prefix bench ci`, and the root `typescript` became
-   7.0.2, npm's `latest` that day, so the checkout's compiler alias and the CLI's lookup for it
-   were removed. Node's resolver gave 6.0.3 for `typescript` from the harness importers checked,
-   `bindings.mjs`, `binding-artifact.mjs`, `binding-effects.mjs`, `binding-links.mjs`,
-   `binding-modules.mjs`, `scopes.mjs` and four tests in `bench/fullstack-browser`, and 7.0.2
-   from `scripts/`. Apps under `bench/fullstack/apps` were not checked and keep their own
-   packages' compilers. Those importers now load the compiler by path through
-   `bench/typescript.mjs`, which fails with the install hint (`npm --prefix bench ci`) when the
-   compiler is absent. The cloud validator's worker resolves imports only against the captured
-   allowlist, without filesystem or package lookup: its own loader maps `typescript` to
-   `bench/node_modules/typescript/lib/typescript.js`, pinned by SHA-256 to the bytes of the npm
-   archive matching the bench lock's integrity, and capture also requires the measured commit's
-   bench manifest and lock to pin that version, archive and integrity. The browser binding
-   extraction with 5.9.3 (main's locked archive) and with 6.0.3 gave identical output on the
-   same inputs: the emitted scripts of two local production Next.js images (21 scripts each,
-   5,185 and 5,193 functions: inventory and locations, module registrations, React contracts and
-   their closures, free names, form handler discovery and URL resolution), and the 12,526 calls
-   the browser evidence tests made to the extractor's exported functions. Of those calls' inputs,
-   2,593 were seen under both compilers, all with the same output. Another 338 per run carry
-   per-run random values, so they never recur across runs and were not compared;
+   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: separating the benchmark
+   parser let the root move to 7.0.2 and removed the compiler alias and CLI lookup for it;
    2026-11-22, at `06d7a766a` and the change, with TypeScript 6.0.3 and 7.0.2 on `jsconfig.json`:
    the scripts it checks, searched for a class with 7.0.2's parser (`scripts/escapes.mjs`), have
    `<corten-live>` and `ReadError`, besides the typing fixture's two and the declarations of
@@ -378,7 +350,10 @@ rules something out.
    class's plain write fails the scan at that line). `tsc` also accepted
    `Object.assign(this, { redirecetd: redirected })` in `ReadError`'s constructor, after which a
    redirect's error had `redirected` false, and the scan refuses that form too. 7.0.2 refused the fields declared with no value
-   (TS2564), 6.0.3 accepted them.
+   (TS2564), 6.0.3 accepted them;
+   2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
+   parser removed the last benchmark harness import of the classic API. Its separate package
+   and install steps are gone. The framework still checks both supported compilers.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -2617,6 +2592,64 @@ rules something out.
     Credentials, `Origin`, validators, ranges, framing fields, upgrades and unknown fields go
     through the ordinary stages, as do encoding offers other than `identity` without `compress`.
 
+    The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
+    followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
+    app with no kept answers (only the stages count a write against them). Admission adds
+    `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
+    `Authorization` to the read's list, and takes `Accept-Encoding` only as `identity`: a write
+    that offers a coding the stages can apply goes to them before its fields are read, so the
+    plan never compresses; the parser has already checked the framing. Credentials
+    do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
+    can read them, and no stage answers this shape differently for them. With no CORS origins the
+    same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
+    that carries one, and the plan never runs where an API has any). The caller, a redirect's
+    notice and the visitor's zone are read only through readers this shape cannot take
+    (`Caller`, `Req`, `ClientZone`), and the zone the stages put on the request's signal reaches
+    only a page's render and a streamed answer's fragments. `Cache-Control` and `Vary: cookie`
+    depend on a request's credentials only for an answer with a `Cache` mark, which `Json<T>`
+    does not carry, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
+    that carries the visitor's credentials is the case the same-origin check exists for, and it
+    is refused before any of the app's code like any other. It then runs
+    the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
+    app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
+    code. A refused host, like any field off the list, takes the stages, which answer it there. A
+    refused origin is answered by the plan with what the stages send an API with no CORS origins
+    for it: the same 403 (`security::cross_site_refusal`), shaped by the same JSON failure
+    conversion, with the policy's headers and settled private, its unread body dropped. The
+    handler never sees a refused write on either path. The same-origin check is not moved or
+    weakened: it runs after the host check and before the handler on both paths, and the wire
+    tests compare the refusal's bytes with the stages'. The body reader is given the scope's
+    limit instead of reading it from a request signal, which no reader on the plan can observe;
+    the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
+    JSON failures are the stages'. A body the handler never reads is left to the connection as
+    after the stages. An admitted write is written with the plan's compiled fields, as a planned
+    read is, and those carry the scope's same policy lines, so it is never deferred; a write the
+    plan declines takes the ordinary stages, which may still defer the scope's fixed API policy
+    lines under the separate gate below, from the same router dispatch
+    (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
+
+    Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
+    base that already carries the deferred API policy below and the planned reads that take a
+    coding offer): an admitted write went from 15,853 to 12,600 instructions with no `Origin`,
+    from 18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session
+    cookie, which is now admitted, each with 10 allocations instead of 15; a refused cross-site
+    write went from 21,018 to 20,440. A write the plan declines pays for the admission check and
+    the planned stages' entry; compression recognizing an exact `application/json` response type
+    without rescanning it, as it already did for plain text, pays that back. Curl's fields
+    followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
+    browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
+    25,692 (-89). The reads the plan declines on a trailing credential, which take the same
+    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163). Before that shortcut the late
+    decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
+    write through the ordinary stages instance instead, which asks the plan without negotiating a
+    coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
+    count on an earlier head (from 18,066 and 25,619 on its base), so it was not kept. It claims
+    no cycle, time or throughput change on any path. A handler neither plan can bind compiles
+    neither planned future: each binding hangs on a constant of the handler's own
+    (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
+    planned write, and the release build of the crate's tests no longer fit the hosted runner's
+    memory.
+
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
     `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
@@ -2884,8 +2917,8 @@ rules something out.
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
-    `ReadPlans::for_scope` (the ordinary stages a declined planned read takes) and `Wire::of`
-    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
     through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
@@ -3586,7 +3619,10 @@ rules something out.
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed response path, its scope's
+    Corten's own failure), a write stage other than the host and same-origin checks comes to run
+    before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
+    `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
+    rule or a `Vary` on credentials), another reader enters the fixed response path, its scope's
     lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
     planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
@@ -3688,6 +3724,20 @@ rules something out.
     `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
     bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-13, the planned JSON write composed with the planned reads that take a
+    coding offer: the six `json-write` rows and the `json-read` rows in hosted Request Cost at
+    `b1cb78ffee` against `c8e6b338cc`, all 112 slots answering the same, and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write composed with the deferred policy in the
+    original body box and the exact JSON compression shortcut: the six `json-write` rows in hosted
+    Request Cost at `2c3b7d3b3e` against `50a0d96e37` and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write with credentials, after main's deferred API
+    policy: `planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler`,
+    `planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies`,
+    `planned_json_write_or_its_stages_write_the_scope_s_policy`, and the six `json-write` Request
+    Cost rows counted locally at `b14e8e5869` against `9c1f109edc`, both builds counted the same
+    way, and the ordinary-stages variant counted the same way on that head, not kept;
     2026-12-13, the head's names given to the guard that notes them, and `Expect`
     taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
     instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
@@ -3707,6 +3757,12 @@ rules something out.
     `build` cost `get` 2 instructions, and passing `build` the guard instead cost it 3. The byte
     sits in room `Head` had: it and the `Result` that `build` returns stay 232 bytes on x86-64
     Linux, as a struct without the byte measures there;
+    2026-12-12, the planned JSON write: `planned_json_write_never_runs_its_handler_for_a_refused_write`
+    (no handler run and no plan for any refused write, under both HTTPS settings and both target
+    forms), `planned_json_write_wire_matches_the_layered_service`, its pipeline, deadline and
+    client-leaves tests (only `Date` masked), and the four `json-write` Request Cost rows
+    counted locally at `6cbb482add` (the code of `17c4f7bb61`) against `438f3c461b`, both
+    builds counted the same way;
     2026-12-12, every name classed for the plan as the connection reads the head,
     counted by the new `json-read-node-apikey` row (Node `fetch`'s head with a trailing
     `X-Api-Key`): at `495e81b986` against `a09ef9220b`, `bench/request-cost` (Callgrind 3.24.0,
@@ -11487,8 +11543,9 @@ rules something out.
     across placements, which that Choice estimates at about 4.1 to 8.4 hours of turns for one
     workload on a setup with no eligible A/A. A count is the other way about.
     [`bench/request-cost`](../bench/request-cost/README.md) counts the serving thread's
-    instructions for a kept connection and all probe threads' instructions for a turnover case.
-    On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
+    instructions for a kept connection and all probe threads' instructions for a turnover case,
+    except for `abandoned-upload-cap-own`, which counts only its connection task's polls on the
+    serving thread (below). On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
     at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
     probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
     counts were up to 4 apart. Those kept-connection counts repeated to a few instructions,
@@ -11578,6 +11635,19 @@ rules something out.
     through the reset on one build. Keep the within-build refusal: that check does not bound
     spread on hosted runners or on either build in a future comparison. The budget and the
     measured way are unchanged.
+
+    For [#3251 Make Request Cost's abandoned-upload-cap-own windows count the same work, so timer noise stops failing unrelated changes](https://github.com/corten-run/corten/issues/3251),
+    the Intel gap's measured standard deviation was 178 instructions against a budget of
+    about 186. A real timer still has to expire to exercise this case. Count the inclusive
+    [connection task polls](../bench/request-cost/README.md#how-a-number-is-read) instead of
+    charging the request for a variable number of reactor turns. Hold the head through the
+    first would-block read so the task starts the same way. This gives up seeing work
+    outside that task in this instruction row, not the wire, cleanup or all-thread allocation
+    checks. Moving work across the boundary is not evidence of a saving: the count refuses a
+    profile whose timer arm or last write is not made inside those polls, and a window where
+    a socket splits or retries either reply's send. Both builds use
+    the new scope and the same +0.5% rule, not a larger allowance for a noisy case.
+
     The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
@@ -12182,7 +12252,31 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
+    Last checked: 2026-12-13, `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
+    timer arm or last write outside the task's polls and a split or retried reply, read the
+    [PR's identical base and head probe](https://github.com/corten-run/corten/actions/runs/49141403824)
+    (`sha256:3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe`) as three
+    successive pairs of three-window medians on each of four hosted runners. Second minus
+    first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675604)
+    -1, -1, +1 (sample standard deviation 1.15),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675665)
+    0, +1, 0 (0.58),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675240)
+    0, +1, 0 (0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675689)
+    -1, 0, -1 (0.58), against 131 allowed. Observations on one runner each, not bounds;
+    2026-12-13, `parked-upload-task/v1` at `9f7090ebd`, the
+    [same head probe](https://github.com/corten-run/corten/actions/runs/49134952284)
+    (`sha256:f8185b07489edc1eb51833d22bb1b4949a6559205e21b9ddf653afc26ca9dad9`),
+    three successive pairs of three-window medians on each hosted runner.
+    Second minus first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982289)
+    +1, 0, +1 (sample standard deviation 0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982556)
+    -1, +1, 0 (1.00), against 132 allowed. These are observations on one runner each,
+    not bounds or a comparison of server versions;
+    2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
     cases, the strict +0.5% boundary and same-head rows that leave earlier readings intact, without
     a PMU run;
     2026-12-11, checked the standing row's scope on `ac299f4fc8` against release

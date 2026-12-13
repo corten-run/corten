@@ -730,6 +730,429 @@ async fn planned_json_writes_connection_close_when_draining() {
     assert_eq!(replies[0], replies[1]);
 }
 
+/// A JSON write's reply and side effects through native connections on both sides, the planned
+/// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
+/// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
+/// waits for the reply's first byte before it half-closes, so no case probes a waiting handler.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_wire_matches_the_layered_service() {
+    use super::api::planned_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    use crate::h1::head::PLANNED_WRITES;
+    let policy = || crate::security::Policy::new().host("localhost").allow_origin("https://partner.example");
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(planned_write_app(planned.clone(), policy()), true).await;
+    let eager = Served::start(
+        planned_write_app(staged.clone(), policy())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let json = "Content-Type: application/json\r\n";
+    let fixed = |line: &str, fields: &str, body: &str| {
+        format!("{line} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let chunked = |fields: &str, chunks: &str| {
+        format!("POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Transfer-Encoding: chunked\r\n\r\n{chunks}")
+    };
+    let post = "POST /api/write/7";
+    let browser = "Origin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\n";
+    // Label, request, status, whether the plan takes it, and whether the handler runs.
+    let cases = [
+        ("fixed body", fixed(post, json, "20"), 200, true, true),
+        ("absolute target", fixed("POST http://localhost/api/write/7", json, "20"), 200, true, true),
+        ("chunked body", chunked(json, "2\r\n20\r\n0\r\n\r\n"), 200, true, true),
+        ("chunked in pieces", chunked(json, "1\r\n2\r\n1\r\n0\r\n0\r\n\r\n"), 200, true, true),
+        ("chunked with extensions", chunked(json, "2;a=b\r\n20\r\n0\r\n\r\n"), 200, true, true),
+        ("JSON type with a charset", fixed(post, "Content-Type: application/json; charset=utf-8\r\n", "20"), 200, true, true),
+        ("same-origin page", fixed(post, &format!("{json}Origin: http://localhost\r\n"), "20"), 200, true, true),
+        ("same-origin browser fetch", fixed(post, &format!("{json}{browser}"), "20"), 200, true, true),
+        (
+            "same-origin absolute",
+            fixed("POST http://localhost/api/write/7", &format!("{json}Origin: http://localhost\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("forwarded", fixed(post, &format!("{json}X-Forwarded-For: 192.0.2.7\r\n"), "20"), 200, true, true),
+        ("allowed partner origin", fixed(post, &format!("{json}Origin: https://partner.example\r\n"), "20"), 200, true, true),
+        (
+            "allowed partner fetch",
+            fixed(post, &format!("{json}Origin: https://partner.example\r\nSec-Fetch-Site: cross-site\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("empty fixed body", fixed(post, json, ""), 400, true, false),
+        ("empty chunked body", chunked(json, "0\r\n\r\n"), 400, true, false),
+        ("not JSON", fixed(post, json, "xx"), 400, true, false),
+        ("not the type", fixed(post, json, "\"a\""), 422, true, false),
+        ("over the limit", fixed(post, json, "11111111111111111111"), 413, true, false),
+        ("chunked over the limit", chunked(json, "14\r\n11111111111111111111\r\n0\r\n\r\n"), 413, true, false),
+        ("text type", fixed(post, "Content-Type: text/plain\r\n", "20"), 415, true, false),
+        ("no type", fixed(post, "", "20"), 415, true, false),
+        ("unreadable parameter", fixed("POST /api/write/x", json, "20"), 400, true, false),
+        ("handler past its deadline", fixed("POST /api/write/0", json, "20"), 503, true, true),
+        ("handler panics", fixed("POST /api/write/1", json, "20"), 500, true, true),
+        ("cross-site origin", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), "20"), 403, false, false),
+        (
+            "cross-site absolute",
+            fixed("POST http://localhost/api/write/7", &format!("{json}Origin: https://elsewhere.test\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
+            "cross-site chunked",
+            chunked(&format!("{json}Origin: https://elsewhere.test\r\n"), "2\r\n20\r\n0\r\n\r\n"),
+            403,
+            false,
+            false,
+        ),
+        ("cross-site empty", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), ""), 403, false, false),
+        ("null origin", fixed(post, &format!("{json}Origin: null\r\n"), "20"), 403, false, false),
+        ("cross-site fetch", fixed(post, &format!("{json}Sec-Fetch-Site: cross-site\r\n"), "20"), 403, false, false),
+        (
+            "cross-site with a cookie",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nCookie: a=b\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        ("disallowed Host", fixed(post, json, "20").replace("Host: localhost", "Host: elsewhere.test"), 421, false, false),
+        ("absolute target elsewhere", fixed("POST http://elsewhere.test/api/write/7", json, "20"), 421, false, false),
+        (
+            "cross-site with authorization",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nAuthorization: Bearer test\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
+            "cross-site fetch with a cookie",
+            fixed(post, &format!("{json}Sec-Fetch-Site: cross-site\r\nCookie: session=1\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        ("cookie", fixed(post, &format!("{json}Cookie: a=b\r\n"), "20"), 200, true, true),
+        ("authorization", fixed(post, &format!("{json}Authorization: Bearer test\r\n"), "20"), 200, true, true),
+        (
+            "both credentials",
+            fixed(post, &format!("{json}Cookie: session=1; corten-zone=America/Chicago\r\nAuthorization: Bearer test\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("credentialed browser fetch", fixed(post, &format!("{json}{browser}Cookie: session=1\r\n"), "20"), 200, true, true),
+        (
+            "partner with a cookie",
+            fixed(post, &format!("{json}Origin: https://partner.example\r\nCookie: a=b\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("cookie, not JSON", fixed(post, &format!("{json}Cookie: a=b\r\n"), "xx"), 400, true, false),
+        ("cookie, not the type", fixed(post, &format!("{json}Cookie: a=b\r\n"), "\"a\""), 422, true, false),
+        ("cookie, over the limit", fixed(post, &format!("{json}Cookie: a=b\r\n"), "11111111111111111111"), 413, true, false),
+        ("cookie, text type", fixed(post, "Content-Type: text/plain\r\nCookie: a=b\r\n", "20"), 415, true, false),
+        ("cookie, past its deadline", fixed("POST /api/write/0", &format!("{json}Cookie: a=b\r\n"), "20"), 503, true, true),
+        (
+            "authorization, panics",
+            fixed("POST /api/write/1", &format!("{json}Authorization: Bearer t\r\n"), "20"),
+            500,
+            true,
+            true,
+        ),
+        (
+            "cookie, disallowed Host",
+            fixed(post, &format!("{json}Cookie: a=b\r\n"), "20").replace("Host: localhost", "Host: elsewhere.test"),
+            421,
+            false,
+            false,
+        ),
+        ("coding offer", fixed(post, &format!("{json}Accept-Encoding: gzip\r\n"), "20"), 200, false, true),
+        ("expect", fixed(post, &format!("{json}Expect: 100-continue\r\n"), "20"), 200, false, true),
+        ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
+        ("HTTP/1.0", fixed(post, json, "20").replace("HTTP/1.1", "HTTP/1.0"), 200, false, true),
+    ];
+    for (label, request, status, plan, runs) in cases {
+        let mut replies = Vec::new();
+        for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+            let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+            let refusals = PLANNED_REFUSALS.get();
+            let mut client = TcpStream::connect(server.addr).await.unwrap();
+            client.write_all(request.as_bytes()).await.unwrap();
+            assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+            client.shutdown().await.unwrap();
+            let (reply, closed) = read(&mut client, SOON).await;
+            assert!(closed, "{label}: {reply:?}");
+            assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+            let planned_here = ran && plan;
+            assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
+            assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
+            // The plan answers the same-origin check's refusals itself, credentials or not, with
+            // the stages' bytes; a refused host is the stages' to answer.
+            let refused_here = ran && status == 403;
+            assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
+            assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+            if status == 200 {
+                assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
+            }
+            replies.push(undated(reply.as_bytes()));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// Credentials change nothing the stages send for a `Params` and `Json` write, so the plan admits
+/// them: with the visitor's zone learned and written (`client_zone`, `zoned_dates`), trusted
+/// proxies, and the app HTTPS only or not, each kind of `Cookie` (a session, the zone's alone or
+/// beside one, a notice for this path, two lines) and `Authorization` gets the layered service's
+/// bytes on every status, with the handler run as often. Past the same-origin check's refusal,
+/// none of them reaches the handler on either path.
+#[cfg(all(feature = "json", feature = "zones"))]
+#[tokio::test]
+async fn planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies() {
+    use super::api::planned_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    let credentials = [
+        "Cookie: session=1\r\n",
+        "Cookie: corten-zone=America/Chicago\r\n",
+        "Cookie: corten-zone=America/Chicago; session=1\r\n",
+        "Cookie: __Host-corten-notice=p=/api/write/7&m=saved\r\n",
+        "Cookie: corten-notice=p=/api/write/7&m=saved\r\nOrigin: http://localhost\r\n",
+        "Cookie: session=1\r\nCookie: corten-zone=Europe/Paris\r\n",
+        "Authorization: Bearer test\r\n",
+        "Authorization: Basic dTpw\r\nCookie: session=1\r\nX-Forwarded-For: 192.0.2.7\r\n",
+        "Cookie: session=1\r\nOrigin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nAccept-Language: fr\r\n",
+    ];
+    let json = "Content-Type: application/json\r\n";
+    // Target, type, body, status, whether the handler runs.
+    let shapes = [
+        ("/api/write/7", json, "20", 200, true),
+        ("/api/write/7", json, "xx", 400, false),
+        ("/api/write/7", json, "", 400, false),
+        ("/api/write/7", json, "\"a\"", 422, false),
+        ("/api/write/7", json, "11111111111111111111", 413, false),
+        ("/api/write/7", "Content-Type: text/plain\r\n", "20", 415, false),
+        ("/api/write/x", json, "20", 400, false),
+        ("/api/write/0", json, "20", 503, true),
+        ("/api/write/1", json, "20", 500, true),
+    ];
+    for hsts in [false, true] {
+        let policy = || {
+            let policy = crate::security::Policy::new()
+                .host("localhost")
+                .allow_origin("https://partner.example")
+                .proxy("127.0.0.0/8")
+                .proxy("::1");
+            if hsts {
+                policy.hsts()
+            } else {
+                policy
+            }
+        };
+        let app = |runs| planned_write_app(runs, policy()).zoned_dates();
+        let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let native = Served::start(app(planned.clone()), true).await;
+        let eager = Served::start(
+            app(staged.clone()).layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        let mut cases = Vec::new();
+        for credential in credentials {
+            for (target, kind, body, status, runs) in shapes {
+                cases.push((credential, target, format!("{kind}{credential}"), body, status, true, runs));
+            }
+            // The same credentials from another site's page.
+            let refused = credential.replace("Origin: http://localhost\r\n", "").replace("same-origin", "cross-site");
+            cases.push((
+                credential,
+                "/api/write/7",
+                format!("{json}{refused}Origin: https://elsewhere.test\r\n"),
+                "20",
+                403,
+                false,
+                false,
+            ));
+        }
+        for (credential, target, fields, body, status, admitted, runs) in cases {
+            let label = format!("hsts {hsts}: {target} {status} with {credential:?}");
+            let request =
+                format!("POST {target} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n{body}", body.len());
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (plans, refusals, before) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get(), count.load(SeqCst));
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(ran && admitted), "{label}: planned");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(ran && !admitted), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+                assert!(!reply.to_ascii_lowercase().contains("set-cookie"), "{label}: {reply:?}");
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
+/// Bodies the handler never reads (a refused write's, a 415's) leave the next request on the
+/// connection whole after a planned write, as after the stages.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_pipeline_matches_the_layered_service() {
+    use super::api::planned_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    use crate::h1::head::PLANNED_WRITES;
+    let app = |runs| planned_write_app(runs, crate::security::Policy::new().host("localhost"));
+    let native = Served::start(app(Arc::new(AtomicUsize::new(0))), true).await;
+    let eager = Served::start(
+        app(Arc::new(AtomicUsize::new(0)))
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let post = |fields: &str, body: &str| {
+        format!(
+            "POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n{fields}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let request = [
+        post("", "20"),
+        "POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n20\r\n0\r\n\r\n".to_owned(),
+        post("Origin: https://elsewhere.test\r\n", "20"),
+        post("", "20").replace("application/json", "text/plain"),
+        "GET /api/missing HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(),
+        post("Connection: close\r\n", "21"),
+    ]
+    .concat();
+    let (writes, plans, refusals) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+    let got = native.closed(&request).await;
+    let taken =
+        || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
+    assert_eq!(taken(), (3, 4, 1));
+    let expected = eager.closed(&request).await;
+    assert_eq!(taken(), (3, 4, 1), "the layer took the stages");
+    assert_eq!(statuses(&got), [200, 200, 403, 415, 404, 200]);
+    assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// A body that stops arriving is the stages' 408 at the scope's deadline, and a handler that
+/// waits past it their 503, on the plan as on the stages; the connection ends as it does there.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_deadline_matches_the_layered_service() {
+    use super::api::planned_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    let app = |runs| planned_write_app(runs, crate::security::Policy::new().host("localhost"));
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(app(planned.clone()), true).await;
+    let eager = Served::start(
+        app(staged.clone()).layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let head = "POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n";
+    for (label, request, status, runs) in [
+        ("stalled fixed body", format!("{head}Content-Length: 2\r\n\r\n2"), 408, 0),
+        ("stalled chunked body", format!("{head}Transfer-Encoding: chunked\r\n\r\n2\r\n2"), 408, 0),
+        ("stalled same-origin body", format!("{head}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), 408, 0),
+        (
+            "handler past its deadline",
+            "POST /api/write/0 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20"
+                .to_owned(),
+            503,
+            1,
+        ),
+    ] {
+        let mut replies = Vec::new();
+        for (server, count) in [(&native, &planned), (&eager, &staged)] {
+            let (plans, before) = (PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+            // No half-close: the client is still there, sending nothing more.
+            let (reply, closed) = server.within(&request, Duration::from_secs(2)).await;
+            assert_eq!(statuses(&reply), [status], "{label}: {reply:?}");
+            assert_eq!(count.load(SeqCst) - before, runs, "{label}");
+            if std::ptr::eq(server, &native) {
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, 1, "{label}: the plan answered");
+            }
+            replies.push((undated(reply.as_bytes()), closed));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// A client that leaves while the planned write's handler runs drops the handler, as the stages do.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_drops_its_handler_when_the_client_leaves() {
+    use crate::app::PLANNED_WRITE_RUNS;
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    struct Dropped(tokio::sync::mpsc::UnboundedSender<()>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    for planned in [true, false] {
+        let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let (dropped, mut gone) = tokio::sync::mpsc::unbounded_channel();
+        let app =
+            App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(
+                    move |crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| {
+                        let (entered, guard) = (entered.clone(), Dropped(dropped.clone()));
+                        async move {
+                            let _guard = guard;
+                            entered.send(()).unwrap();
+                            std::future::pending::<()>().await;
+                            crate::Json(i64::from(at.id) + n)
+                        }
+                    },
+                ))
+            });
+        let served = if planned {
+            Served::start(app, true).await
+        } else {
+            Served::start(app.layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+                .await
+        };
+        let plans = PLANNED_WRITE_RUNS.get();
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client
+            .write_all(
+                b"POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20",
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(SOON, running.recv()).await.unwrap().unwrap();
+        assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned));
+        drop(client);
+        tokio::time::timeout(SOON, gone.recv()).await.expect("the handler is dropped").unwrap();
+        served.stop().await;
+    }
+}
+
 /// One answer that says its length, as `client` receives it.
 async fn one(client: &mut TcpStream) -> String {
     several(client, 1).await

@@ -346,6 +346,12 @@ function serve() {
           body = "7";
           type = "content-type: application/json\r\n";
         }
+        if (configuration === "json-read" && line === "POST /read/sum/7") {
+          const refused = head.split("\r\n").includes("Origin: https://elsewhere.test");
+          body = refused ? '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}' : "27";
+          if (refused) found = "403 Forbidden";
+          type = `content-type: application/${refused ? "problem+json" : "json"}\r\n`;
+        }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
           body = "42";
           type = "content-type: application/json\r\n";

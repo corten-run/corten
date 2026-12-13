@@ -20,7 +20,7 @@
 // on each connection and report the cost per connection, not per individual request.
 // Each window has a callgrind dump before those 1,000 and one after (`counted` in probe.mjs).
 // Kept cases count the serving thread alone and refuse work off it beyond the clock's ticks.
-// Turnover cases count all threads, including the clock forgetting closed connections. A run
+// Turnover cases count all threads except the upload cap's task-only instruction count. A run
 // where the first thread did not serve is always refused. Some work is done once a second, so a
 // longer window counts a little more a request: the seconds are printed to compare (README.md).
 // `--allocations` reads the calls into the allocator from the same kind of dump.
@@ -119,7 +119,8 @@ async function count() {
     }
     const turnover = cases[name]?.turnover;
     const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
+      instructions: discardReads ? discardReads.counted.instructions : turnover ? serving + others : serving,
+      seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
       ...(feedClose && { feedClose }), ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }),
@@ -130,7 +131,8 @@ async function count() {
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    const scope = cases[name]?.discardUpload ? " (task only; thread totals for context)" : "";
+    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + scope + split);
   });
 }
 

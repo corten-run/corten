@@ -41,7 +41,7 @@ export const groups = freeze({
     sources.flatMap((source) => locales.map((locale) => ({ key: `${source}-${locale}-mix`, source, locale, target: "mix" })))),
   "fullstack-browser": group("Full-stack browser experience", ["nextjs", "nuxt", "react-router", "rails", "laravel"],
     ["sveltekit", "astro", "tanstack-start", "leptos"],
-    ["ssr", "native-navigation", "filter-sort", "valid-invalid-forms", "js-and-no-js", "desktop-mobile", "readiness-actions-bytes"],
+    ["localized-items", "links", "filter-sort-show-all", "valid-invalid-forms", "missing-item-404", "js-and-no-js", "desktop-mobile"],
     sources.flatMap((source) => locales.flatMap((locale) => ["desktop", "mobile"].flatMap((device) => [true, false].map((js) =>
       ({ key: `${source}-${locale}-${device}-${js ? "js" : "no-js"}`, source, locale, device, js, target: "journey" })))))),
   "client-heavy": group("Client-heavy screens", ["react", "vue"], ["solid", "svelte", "remix"],

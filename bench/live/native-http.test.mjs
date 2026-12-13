@@ -2,18 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { captureHttp, livewireUpdate, livewireRequest, livewireResponse } from "./native-http.mjs";
-import { inventory, portFor, recordedInventory } from "./native.mjs";
+import { inventory, nativePorts } from "./native.mjs";
 import { wireEvents, wireSnapshots, wireResources } from "./wire.mjs";
 
-test("native registrations retain missing historical candidates and exact wire bindings", () => {
+test("native registrations retain exact wire bindings", () => {
   for (const app of ["rails", "phoenix", "laravel"]) {
-    const port = portFor(app);
+    const port = nativePorts[app];
     assert.equal(port.directory, app);
     assert.equal(port.wireModule, `./apps/${app}/wire.mjs`);
-    assert.ok(portFor(app, "native-feed"));
-    const old = inventory("recoverable-live", "bounded", 1);
-    assert.equal(old.find(row => row.app === app).implementation, "not-implemented");
-    assert.deepEqual(recordedInventory("recoverable-live", old, "bounded", 2), old);
     assert.equal(inventory("recoverable-live").find(row => row.app === app).implementation, "implemented");
   }
 });

@@ -88,6 +88,13 @@ const nodeRead = (more = []) => get("/read/7", [
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
 const hosted = (path, name) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, `Host: ${name}:${port}`, "", ""].join("\r\n"), "latin1");
+/** A JSON write to the `json-read` API, `Params` and a `Json<u32>` body in and `Json<u32>` out,
+ * with `fields` after `Host` and `after` after its type and length.
+ * @param {(port: number) => string[]} fields @param {(port: number) => string[]} [after] */
+const jsonWrite = (fields, after = () => []) => (/** @type {number} */ port) => Buffer.from([
+  "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2",
+  ...after(port), "", "20",
+].join("\r\n"), "latin1");
 const post = (path, type, body, absolute = false) => (port) => {
   const origin = `http://localhost:${port}`;
   return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
@@ -183,10 +190,11 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
+const jsonWritten = { configuration: "json-read", type: "application/json", body: "27" };
 const browserEncoding = "gzip, deflate, br, zstd";
 
 /** @type {Record<string, Case>} */
@@ -276,6 +284,34 @@ const off = {
     "Referer: http://localhost/", "Priority: u=4", "Sec-Fetch-Dest: empty", "Sec-Fetch-Mode: cors",
     "Sec-Fetch-Site: same-origin", "Sec-Fetch-User: ?1", "Sec-CH-UA: \"Chromium\"", "Sec-CH-UA-Mobile: ?0",
     "Sec-CH-UA-Platform: \"Windows\"", "X-Forwarded-For: 192.0.2.7",
+  ]) },
+  // A buffered JSON write: a client with no Origin (not a browser), then a same-origin page's
+  // Origin, which the same-origin check compares with Host. The stages check both on every write.
+  "json-write": { ...jsonWritten, request: jsonWrite(() => []) },
+  "json-write-origin": { ...jsonWritten, request: jsonWrite((port) => [`Origin: http://localhost:${port}`]) },
+  // Another site's write, which the same-origin check refuses (403): the stages answer it.
+  "json-write-cross-site": {
+    configuration: "json-read", status: 403, type: "application/problem+json",
+    body: '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}',
+    request: jsonWrite(() => ["Origin: https://elsewhere.test"]),
+  },
+  // A session cookie, which neither reader can read: the write plan admits it.
+  "json-write-cookie": { ...jsonWritten, request: jsonWrite(() => ["Cookie: probe=1"]) },
+  // curl's fields, the write's own, then one outside the admitted list: the plan reads every
+  // field before it declines and takes the ordinary stages, the declined control.
+  "json-write-api-key": {
+    ...jsonWritten, request: jsonWrite(() => ["User-Agent: curl/8.23.0", "Accept: */*"], () => ["X-Api-Key: probe"]),
+  },
+  // A same-origin `fetch` POST with a session cookie, in Firefox's field order, with the
+  // read rows' Firefox 159 fields: its coding offer declines the plan before admission is
+  // read, and the ordinary stages answer it (the two-byte body is below the compression
+  // threshold).
+  "json-write-browser": { ...jsonWritten, request: jsonWrite((port) => [
+    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+    "Accept: */*", "Accept-Language: en-US", `Accept-Encoding: ${browserEncoding}`, `Referer: http://localhost:${port}/`,
+  ], (port) => [
+    `Origin: http://localhost:${port}`, "Connection: keep-alive", "Cookie: probe=1", "Sec-Fetch-Dest: empty",
+    "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
   ]) },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",

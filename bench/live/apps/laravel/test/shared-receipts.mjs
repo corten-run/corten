@@ -2,16 +2,22 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { resolve, join } from 'node:path';
+import { selectedApps } from '../../../../workloads/registry.mjs';
 import { verifyArtifact } from '../../../parity.mjs';
-import { verifyRound } from '../../../verify.mjs';
 
 const directory = resolve(process.argv[2]);
-const round = await verifyRound(directory);
-assert.deepEqual(round.passed, ['laravel']);
-assert.equal(round.readyForLoad, false, 'a partial diagnostic cannot qualify the group');
+const round = JSON.parse(await readFile(join(directory, 'coverage.json')));
+assert.equal(round.group, 'recoverable-live');
+assert.deepEqual(round.cells.map(c => c.app), selectedApps(round.group));
+assert.equal(round.cells.find(c => c.app === 'laravel').parity, 'passed');
+if (round.cells.some(c => c.parity !== 'passed' || c.measurement !== 'complete')) assert.equal(round.readyForLoad, false);
 const read = async scenario => JSON.parse(gunzipSync(await readFile(join(directory, `laravel-${scenario}.json.gz`))));
-const check = artifact => verifyArtifact(artifact, { app: artifact.app, group: artifact.group, scenario: artifact.scenario });
+const check = (artifact, scenario) => assert.deepEqual(artifact.summary,
+  verifyArtifact(artifact, { app: 'laravel', group: round.group, scenario }));
 const original = await read('normal');
+const plan = JSON.parse(await readFile(join(directory, 'plan.json')));
+assert.equal(plan.group, round.group);
+for (const key of ['commit', 'diffSha256', 'contractSha256', 'code']) assert.deepEqual(original.provenance[key], plan[key]);
 const mutations = [
   ['borrowed HTTP origin', a => { a.network.find(r => r.kind === 'native-livewire-response').url = 'http://wrong.example/livewire/update'; }],
   ['borrowed socket origin', a => { a.network.find(r => r.kind === 'native-websocket-created').url = 'ws://wrong.example/app/key'; }],
@@ -24,11 +30,12 @@ const mutations = [
   ['borrowed inspected container', a => { const instance = JSON.parse(a.provenance.instance.stdout); instance.Image = 'sha256:' + '0'.repeat(64); a.provenance.instance.stdout = JSON.stringify(instance); }],
 ];
 for (const [name, mutate] of mutations) {
-  const copy = structuredClone(original); mutate(copy); assert.throws(() => check(copy), name);
+  const copy = structuredClone(original); mutate(copy); assert.throws(() => check(copy, 'normal'), name);
   console.log('Laravel shared real-capture mutation rejected: ' + name);
 }
 for (const scenario of ['normal', 'disconnect', 'missed-updates', 'expired-cursor', 'gap', 'slow-reader']) {
-  const artifact = await read(scenario); check(artifact);
+  const artifact = await read(scenario); check(artifact, scenario);
+  assert.deepEqual(artifact.provenance, original.provenance);
   const text = JSON.stringify(artifact);
   assert.doesNotMatch(text, /"(?:checksum|_token|csrf|set-cookie)"\s*:/i, 'reusable credentials retained');
   assert.doesNotMatch(artifact.html, /wire:snapshot=|name="csrf-token"|livewireScriptConfig/i);
