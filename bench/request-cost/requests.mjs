@@ -77,9 +77,11 @@ const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER
 /** A GET whose `Host` is `name` and the port. */
 const hosted = (path, name) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, `Host: ${name}:${port}`, "", ""].join("\r\n"), "latin1");
 /** A JSON write to the `json-read` API, `Params` and a `Json<u32>` body in and `Json<u32>` out,
- * with `fields` after `Host`. @param {(port: number) => string[]} fields */
-const jsonWrite = (fields) => (/** @type {number} */ port) => Buffer.from([
-  "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2", "", "20",
+ * with `fields` after `Host` and `after` after its type and length.
+ * @param {(port: number) => string[]} fields @param {(port: number) => string[]} [after] */
+const jsonWrite = (fields, after = () => []) => (/** @type {number} */ port) => Buffer.from([
+  "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2",
+  ...after(port), "", "20",
 ].join("\r\n"), "latin1");
 const post = (path, type, body, absolute = false) => (port) => {
   const origin = `http://localhost:${port}`;
@@ -267,8 +269,24 @@ const off = {
     body: '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}',
     request: jsonWrite(() => ["Origin: https://elsewhere.test"]),
   },
-  // A cookie makes the write the stages' to answer.
+  // A session cookie, which neither reader can read: the write plan admits it.
   "json-write-cookie": { ...jsonWritten, request: jsonWrite(() => ["Cookie: probe=1"]) },
+  // curl's fields, the write's own, then one outside the admitted list: the plan reads every
+  // field before it declines and takes the ordinary stages, the declined control.
+  "json-write-api-key": {
+    ...jsonWritten, request: jsonWrite(() => ["User-Agent: curl/8.23.0", "Accept: */*"], () => ["X-Api-Key: probe"]),
+  },
+  // A same-origin `fetch` POST with a session cookie, in Firefox's field order, with the
+  // read rows' Firefox 159 fields: its coding offer declines the plan before admission is
+  // read, and the ordinary stages answer it (the two-byte body is below the compression
+  // threshold).
+  "json-write-browser": { ...jsonWritten, request: jsonWrite((port) => [
+    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+    "Accept: */*", "Accept-Language: en-US", `Accept-Encoding: ${browserEncoding}`, `Referer: http://localhost:${port}/`,
+  ], (port) => [
+    `Origin: http://localhost:${port}`, "Connection: keep-alive", "Cookie: probe=1", "Sec-Fetch-Dest: empty",
+    "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
+  ]) },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
     setCookie: "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure",

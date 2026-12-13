@@ -1745,6 +1745,18 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
         (local, "localhost", &[("sec-fetch-site", "cross-site")], [false; 2]),
         (local, "localhost", &[("sec-fetch-site", "same-site"), ("origin", "http://localhost")], [false; 2]),
         (local, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test"), ("authorization", "Bearer t")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "cross-site"), ("cookie", "session=1")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "same-site"), ("origin", "http://localhost"), ("cookie", "session=1")], [false; 2]),
+        (local, "localhost", &[("origin", "null"), ("cookie", "session=1"), ("authorization", "Bearer t")], [false; 2]),
+        (absolute, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        // Credentials change no check: a write that passes both carries them to the handler's plan.
+        (local, "localhost", &[("cookie", "session=1")], [true; 2]),
+        (local, "localhost", &[("authorization", "Bearer t")], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin"), ("cookie", "session=1")], [true; 2]),
+        // An origin the app's policy allows writes with cookies on both paths, as before.
+        (local, "localhost", &[("origin", "https://partner.example"), ("cookie", "session=1")], [true; 2]),
+        (local, "elsewhere.test", &[("cookie", "session=1")], [false; 2]),
         // The target's authority is the one both checks read, not the Host line.
         ("http://elsewhere.test/api/write/7", "localhost", &[], [false; 2]),
         ("http://localhost/api/write/7", "elsewhere.test", &[("origin", "http://elsewhere.test")], [false; 2]),
@@ -1776,15 +1788,13 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
             let expected = public.clone().oneshot(request()).await.unwrap();
             let ran = (planned.load(SeqCst) - before.0, staged.load(SeqCst) - before.1);
             assert_eq!(got.status(), expected.status(), "{label}");
-            // The plan cannot answer a cookie's write; the stages decide it as before.
-            let personal = fields.iter().any(|(name, _)| *name == "cookie");
-            assert_eq!(got.body().read_fields().is_some(), admitted && !personal, "{label}");
-            assert_eq!(plans, usize::from(admitted && !personal), "{label}: a refused write reached the plan's handler");
+            assert_eq!(got.body().read_fields().is_some(), admitted, "{label}");
+            assert_eq!(plans, usize::from(admitted), "{label}: a refused write reached the plan's handler");
             // A host the app does not answer to is the stages' refusal; an origin the same-origin
             // check refuses, past that, is the plan's, with the stages' bytes (below).
             // The host check reads an absolute target's authority, and the Host line otherwise.
             let host_refused = if target.starts_with("http") { target.contains("elsewhere") } else { *host == "elsewhere.test" };
-            assert_eq!(refusals, usize::from(!admitted && !personal && !host_refused), "{label}: planned refusals");
+            assert_eq!(refusals, usize::from(!admitted && !host_refused), "{label}: planned refusals");
             if admitted {
                 assert_eq!(got.status(), StatusCode::OK, "{label}");
                 assert_eq!(ran, (1, 1), "{label}");
@@ -1803,6 +1813,58 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
                 assert_eq!(&got[..], b"27", "{label}");
             }
         }
+    }
+}
+
+/// The plan admits a write's credentials, so a cross-site write that carries them (a page on
+/// another site posting with the visitor's session cookie, or a token) is the CSRF case the
+/// same-origin check exists for: it is refused with the stages' 403 before any of the app's code,
+/// and its handler never runs, with or without HTTPS only.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let credentials: &[&[(&str, &str)]] = &[
+        &[("cookie", "session=1")],
+        &[("authorization", "Bearer t")],
+        &[("cookie", "session=1"), ("authorization", "Bearer t")],
+        &[("cookie", "corten-zone=America/Chicago; session=1"), ("cookie", "b=2")],
+    ];
+    let sites: &[&[(&str, &str)]] = &[
+        &[("origin", "https://elsewhere.test")],
+        &[("origin", "https://elsewhere.test"), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "cors")],
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site"), ("origin", "https://shop.localhost")],
+        &[("origin", "null")],
+    ];
+    for hsts in [false, true] {
+        let policy = crate::security::Policy::new().host("localhost");
+        let policy = if hsts { policy.hsts() } else { policy };
+        let runs = Arc::new(AtomicUsize::new(0));
+        let native = planned_write_app(runs.clone(), policy).build_router(true);
+        for credential in credentials {
+            for site in sites {
+                let label = format!("hsts {hsts}: {credential:?} from {site:?}");
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/write/7")
+                    .header(header::HOST, "localhost")
+                    .header(header::CONTENT_TYPE, "application/json");
+                for (name, value) in credential.iter().chain(site.iter()) {
+                    req = req.header(*name, *value);
+                }
+                let (plans, refusals) = (crate::app::PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+                let res = native.clone().oneshot(req.body(Body::from("20")).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::FORBIDDEN, "{label}");
+                assert_eq!(crate::app::PLANNED_REFUSALS.get() - refusals, 1, "{label}: the plan's refusal");
+                assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{label}: the plan's handler");
+                assert!(!res.headers().contains_key(header::SET_COOKIE), "{label}");
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                assert!(std::str::from_utf8(&body).unwrap().contains("Cross-site request refused."), "{label}");
+            }
+        }
+        assert_eq!(runs.load(SeqCst), 0, "hsts {hsts}: the handler ran for a cross-site write");
     }
 }
 

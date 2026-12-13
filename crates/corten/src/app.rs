@@ -4005,9 +4005,14 @@ impl PlannedWrite {
     }
 
     /// The read's closed list, and the fields a JSON write brings: its type and framing, which
-    /// the native parser has already checked and the body reader reads, and `Origin`, which the
-    /// same-origin check reads. `Cookie` and `Authorization` make the answer personal; `Expect`,
-    /// `Upgrade` and every name off the list take the stages.
+    /// the native parser has already checked and the body reader reads, `Origin`, which the
+    /// same-origin check reads, and the credentials a browser or a client sends with a write.
+    /// Neither `Params` nor `Json` can read `Cookie` or `Authorization`, and no stage before or
+    /// after this handler shape answers differently for them: with no CORS origins the
+    /// same-origin check does not read them, a buffered `Json<T>` carries no `Cache` mark, so
+    /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
+    /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
+    /// and every name off the list take the stages.
     #[inline(always)]
     fn accepts_fields(headers: &http::HeaderMap) -> bool {
         let (mut encoding, mut accept, mut connection) = (false, false, false);
@@ -4022,11 +4027,12 @@ impl PlannedWrite {
                 | header::ACCEPT_LANGUAGE
                 | header::CACHE_CONTROL
                 | header::PRAGMA
-                | header::REFERER => {}
+                | header::REFERER
+                | header::COOKIE
+                | header::AUTHORIZATION => {}
                 header::ACCEPT_ENCODING => encoding = true,
                 header::ACCEPT => accept = true,
                 header::CONNECTION => connection = true,
-                header::COOKIE | header::AUTHORIZATION => return false,
                 _ if PlannedRead::accepts_other(name) => {}
                 _ => return false,
             }
