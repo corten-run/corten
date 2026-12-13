@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { browserDockerGateEnv } from "../fullstack-browser/docker-gate.mjs";
+import { browserDockerGateEnv } from "./docker-gate.mjs";
 import { removeOwnedLiveContainer, runLiveAdapters } from "./parity.mjs";
 
 test("cleanup checks the original full container ID and ownership before removing", () => {

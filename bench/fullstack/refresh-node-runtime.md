@@ -28,8 +28,7 @@ The standalone Fullstack Browser driver also moves from Node 26.13.1 to 26.15.0.
 The [remote launcher](../remote.mjs) reads `.node-version` from the selected commit.
 Rendering the job without launching selected `node-v26.15.0-linux-x64.tar.xz` (previously
 `node-v26.13.1-linux-x64.tar.xz`) for `node bench/fullstack-browser/run.mjs w1 --build`.
-[Browser native evidence](../fullstack-browser/native-source.mjs) records the running Node
-executable. Comparisons across this boundary must name the driver version, even when
+Comparisons across this boundary must name the driver version, even when
 the app and upstream pins are unchanged.
 
 Fullstack Browser builds Astro, Next.js, Nuxt, React Router, SvelteKit Marketplace,
@@ -39,10 +38,7 @@ upstream stay on 26.13.1. The driver update does not change the app asset inputs
 The rendered job still pulls
 `node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067`
 for the upstream.
-Before refreshing those recipes, check emitted asset paths and bytes against the
-Browser verifier's bindings using the exact production builds, and run the
-corresponding production Chromium controls. The Debian 12 pin remains only as a
-historical replay-test input.
+Check future recipe changes with the [Browser journeys](../fullstack-browser/README.md).
 
 **Comparison note.** New builds and runs using the refreshed inputs have a different
 Node runtime and base layers. The Alpine probes also move to Alpine 3.25, changing

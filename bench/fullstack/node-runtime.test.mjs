@@ -17,16 +17,15 @@ test("CI and refreshed application stages use the verified Node runtime", () => 
   }
 });
 
-test("Browser-related app stages retain their Node pins pending an exact asset comparison", () => {
+test("Browser-related app stages retain their Node pins for the Marketplace journeys", () => {
   const apps = ["astro", "nextjs", "nuxt", "react-router", "sveltekit", "tanstack-start"];
   const files = [...apps.map((app) => `bench/fullstack/apps/${app}/Dockerfile`),
     "bench/fullstack/apps/sveltekit/Dockerfile.marketplace"];
   for (const file of files) assert.deepEqual(nodeStages(file), [browserTrixie, browserTrixie], file);
   assert.deepEqual(nodeStages("bench/fullstack/apps/laravel/Dockerfile"),
     ["node:26.13.1-trixie@sha256:f8e5d4bb28fa55c74f1345166a082a10b7c68f22304350c1ce0d18358ae94996"]);
-  for (const file of ["bench/fullstack-browser/run.mjs", "bench/fullstack-browser/native-controls.test.mjs"]) {
-    assert.deepEqual(source(file).match(/\bnode:\d[^"'\s]*/g), [browserTrixie], file);
-  }
+  const file = "bench/fullstack-browser/run.mjs";
+  assert.deepEqual(source(file).match(/\bnode:\d[^"'\s]*/g), [browserTrixie], file);
 });
 
 test("eligible benchmark helpers use exact stable image digests", () => {

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
@@ -217,9 +217,7 @@ test("Benchmark Evidence uses a verified main Git install only on direct PRs, or
   assert.equal(downloadMain.with["digest-mismatch"], "warn");
   const build = steps.findIndex((entry) => entry.run?.includes("benchmark-evidence-tools.sh reuse"));
   const install = steps.findIndex((entry) => entry.run === "npm ci");
-  // Tool replay also reads the bench package's locked classic TypeScript archive.
-  const bench = steps.findIndex((entry) => entry.run === "npm --prefix bench ci");
-  assert.ok(install >= 0 && bench > install && bench < build);
+  assert.ok(install >= 0 && install < build);
   assert.equal(steps[build].env.MAIN_TOOL_SHA256, '${{ needs.evidence-tools.outputs.main-sha256 }}');
   assert.match(steps[build].run, /reuse-main .* "\$MAIN_TOOL_KEY" "\$MAIN_TOOL_SHA256"\n/);
   assert.match(steps[build].run, /if \[\[ "\$MAIN_DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse-main [^\n]+\nelif \[\[ "\$DOWNLOAD_OUTCOME" == success \]\]; then\n[^\n]+ reuse [^\n]+\nelse\n[^\n]+\n[^\n]+ cold\nfi/);
@@ -395,46 +393,4 @@ test("Django qualification checks its Playwright install and resource cleanup wi
   const run = spawnSync(process.execPath, ["--experimental-vm-modules", "--test", suite], { encoding: "utf8", timeout: 30000 });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-});
-
-test("the harness's classic compiler loads only from the bench install, and its absence names the install", async (t) => {
-  const repo = fileURLToPath(new URL("../../", import.meta.url));
-  // Every harness importer goes through bench/typescript.mjs: a bare import beside only the
-  // root install would load 7.0.2, which has no classic API. Nested apps have their own
-  // packages; this test's own probe below shows the fallback.
-  const nested = spawnSync("git", ["-C", repo, "ls-files", "bench/**/package.json"], { encoding: "utf8" }).stdout.split("\n")
-    .filter((path) => path && path !== "bench/package.json").map((path) => dirname(path) + "/");
-  const grep = spawnSync("git", ["-C", repo, "grep", "-l", "-E", "(from |import\\(|require\\()[\"']typescript[\"']", "--", "bench"], { encoding: "utf8" });
-  assert.ok([0, 1].includes(grep.status));
-  assert.deepEqual(grep.stdout.split("\n").filter((path) => path && !nested.some((dir) => path.startsWith(dir))),
-    ["bench/workloads/tooling.test.mjs"]);
-
-  const temp = mkdtempSync(join(tmpdir(), "bench-classic-compiler-")), links = [];
-  t.after(() => {
-    // Remove only our links, nonrecursively, so neither real install can be touched.
-    for (const link of links) { assert.ok(lstatSync(link).isSymbolicLink()); if (process.platform === "win32") rmdirSync(link); else unlinkSync(link); }
-    rmSync(temp, { recursive: true, force: true });
-  });
-  const link = (target, path) => { mkdirSync(dirname(path), { recursive: true }); symlinkSync(target, path, "junction"); links.push(path); };
-  const root7 = realpathSync(join(repo, "node_modules/typescript")), bench6 = realpathSync(join(repo, "bench/node_modules/typescript"));
-  // Each case is its own checkout layout with the root's 7.0.2 installed and the real entry point.
-  const layout = (name, benchCompiler) => {
-    const checkout = join(temp, name);
-    link(root7, join(checkout, "node_modules/typescript"));
-    if (benchCompiler) link(benchCompiler, join(checkout, "bench/node_modules/typescript"));
-    mkdirSync(join(checkout, "bench"), { recursive: true });
-    copyFileSync(join(repo, "bench/typescript.mjs"), join(checkout, "bench/typescript.mjs"));
-    return pathToFileURL(join(checkout, "bench/typescript.mjs")).href;
-  };
-  const absent = layout("absent");
-  // The control is real: from bench/, a bare import resolves the root's compiler.
-  const probe = spawnSync(process.execPath, ["--input-type=module", "-e", 'import ts from "typescript"; console.log(ts.version, typeof ts.createSourceFile);'],
-    { cwd: join(temp, "absent/bench"), encoding: "utf8" });
-  assert.equal(probe.stdout.trim(), "7.0.2 undefined");
-  const install = /run npm --prefix bench ci/;
-  await assert.rejects(import(absent), install);
-  await assert.rejects(import(layout("root-compiler-at-bench-path", root7)), install);
-  const ts = (await import(layout("installed", bench6))).default;
-  assert.equal(ts.version, JSON.parse(readFileSync(join(repo, "bench/package-lock.json"), "utf8")).packages["node_modules/typescript"].version);
-  assert.equal(ts.createSourceFile("probe.js", "let x = 1;", ts.ScriptTarget.Latest).statements.length, 1);
 });

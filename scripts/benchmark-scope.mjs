@@ -7,7 +7,7 @@ const tooling = [".node-version", "package.json", "package-lock.json", ".dockeri
   "scripts/benchmark-scope.mjs", "scripts/steady.mjs"];
 const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates"];
 const kernelInputs = [...tooling, ".github/workflows/benchmark-evidence.yml", "bench", "scripts"];
-// Portable native evidence also binds committed framework and documentation inputs.
+// Client Heavy binds committed framework inputs. Keep guides and shared tooling in Evidence scope too.
 const evidenceInputs = [...kernelInputs, ...rustInputs,
   "README.md", "CONTRIBUTING.md", "AGENTS.md", "docs", "examples/card-market"];
 // What the Request Cost job counts, and what it counts with: the crates the request path is built

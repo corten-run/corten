@@ -222,10 +222,7 @@ rules something out.
    The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
    `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
-   as `node_modules/.bin/tsc`, as it finds an app's. The benchmark harness's consumers of the
-   classic compiler API (`createSourceFile`, `forEachChild`, `transpileModule`) in
-   `bench/fullstack-browser` and `bench/workloads` have their own package, `bench/package.json`,
-   pinned exactly to TypeScript 6.0.3, the newest release with that API);
+   as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
    component behavior is exported functions, not classes; the runtime has two hand-written
    classes, `<corten-live>` (its fields `source` and `applied`) and `corten/read`'s `ReadError`
@@ -245,9 +242,8 @@ rules something out.
    was read, and none's value is used as a type it is not; the unstable parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
    maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The benchmark package's own install keeps the harness's classic API without holding Corten's
-   checks or the CLI's compiler lookup to an older compiler. The exact pin and negative parser
-   fixtures bound this dependency, but do not make the API stable); measured (deck-builder's and
+   The exact pin and negative parser fixtures bound this dependency, but do not make the API
+   stable); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -272,9 +268,7 @@ rules something out.
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
    show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or benchmark tooling moves
-   off the classic compiler API, so `bench/package.json` can be removed; or a TypeScript release
-   newer than 6.0.3 still ships that API, for the benchmark package to move to; or the
+   update changes the unstable sync, filesystem or AST APIs they use; or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
@@ -322,8 +316,7 @@ rules something out.
    root module exports inspected at `e8d4165cd`: only version information is stable, and all
    parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
-   2026-11-14, at `face427ab` and the change: browser evidence's classic-API failure reproduced
-   in `binding-effects.test.mjs`. Root `typescript` 5.9.3 restored solely for those benchmark
+   2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
    and AST checks. This corrects the earlier assumption that app-local pins covered all bench
    consumers: the evidence harness also imports the root compiler;
@@ -343,29 +336,8 @@ rules something out.
    stable 6.0.0, while 6.0.1 and 7.0.0 prereleases are above it. The CLI's version-boundary
    regression was reproduced with 6.0.0-dev.20250801 and the boundary cases checked at
    `f46913f75` and the change;
-   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: the harness's classic API
-   consumers moved to `bench/package.json`, pinned exactly to TypeScript 6.0.3 (npm's newest
-   6.x, whose `lib/typescript.d.ts` declares `createSourceFile`, `forEachChild` and
-   `transpileModule`), installed by `npm --prefix bench ci`, and the root `typescript` became
-   7.0.2, npm's `latest` that day, so the checkout's compiler alias and the CLI's lookup for it
-   were removed. Node's resolver gave 6.0.3 for `typescript` from the harness importers checked,
-   `bindings.mjs`, `binding-artifact.mjs`, `binding-effects.mjs`, `binding-links.mjs`,
-   `binding-modules.mjs`, `scopes.mjs` and four tests in `bench/fullstack-browser`, and 7.0.2
-   from `scripts/`. Apps under `bench/fullstack/apps` were not checked and keep their own
-   packages' compilers. Those importers now load the compiler by path through
-   `bench/typescript.mjs`, which fails with the install hint (`npm --prefix bench ci`) when the
-   compiler is absent. The cloud validator's worker resolves imports only against the captured
-   allowlist, without filesystem or package lookup: its own loader maps `typescript` to
-   `bench/node_modules/typescript/lib/typescript.js`, pinned by SHA-256 to the bytes of the npm
-   archive matching the bench lock's integrity, and capture also requires the measured commit's
-   bench manifest and lock to pin that version, archive and integrity. The browser binding
-   extraction with 5.9.3 (main's locked archive) and with 6.0.3 gave identical output on the
-   same inputs: the emitted scripts of two local production Next.js images (21 scripts each,
-   5,185 and 5,193 functions: inventory and locations, module registrations, React contracts and
-   their closures, free names, form handler discovery and URL resolution), and the 12,526 calls
-   the browser evidence tests made to the extractor's exported functions. Of those calls' inputs,
-   2,593 were seen under both compilers, all with the same output. Another 338 per run carry
-   per-run random values, so they never recur across runs and were not compared;
+   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: separating the benchmark
+   parser let the root move to 7.0.2 and removed the compiler alias and CLI lookup for it;
    2026-11-22, at `06d7a766a` and the change, with TypeScript 6.0.3 and 7.0.2 on `jsconfig.json`:
    the scripts it checks, searched for a class with 7.0.2's parser (`scripts/escapes.mjs`), have
    `<corten-live>` and `ReadError`, besides the typing fixture's two and the declarations of
@@ -378,7 +350,10 @@ rules something out.
    class's plain write fails the scan at that line). `tsc` also accepted
    `Object.assign(this, { redirecetd: redirected })` in `ReadError`'s constructor, after which a
    redirect's error had `redirected` false, and the scan refuses that form too. 7.0.2 refused the fields declared with no value
-   (TS2564), 6.0.3 accepted them.
+   (TS2564), 6.0.3 accepted them;
+   2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
+   parser removed the last benchmark harness import of the classic API. Its separate package
+   and install steps are gone. The framework still checks both supported compilers.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in

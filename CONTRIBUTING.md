@@ -56,11 +56,6 @@ npm's `latest` verified on 2026-11-20, and also type-checks `jsconfig.json` with
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
 7.0.2's unstable native API ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
-The benchmark harness's classic compiler API consumers (`bench/fullstack-browser` and
-`bench/workloads`) use TypeScript 6.0.3 from `bench/package.json`, loaded only through
-`bench/typescript.mjs`: run `npm --prefix bench ci` before `npm run check:workloads`,
-`check:catalog`, `check:json-api` and the `check:groups` suites, which otherwise stop at import
-naming that command.
 
 After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
 type-check the browser benchmark's view apps with the repository's pinned
@@ -138,14 +133,14 @@ checks and portable evidence suites, but do not start the native benchmark fixtu
 A push that reaches scope with no usable base commit runs all Evidence jobs.
 Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
-the full repository history and the integrity-checked npm cache used by `npm ci` and
-`npm --prefix bench ci`.
+and the full repository history.
 The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
 existing Git-capable Noble Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. The separate native
 Linux job checks Mixed source mounts and JSON resource reads on disposable Docker fixtures.
 Editing the author-side Request Cost reader or its unit test selects portable evidence but not
-that native job. Browser CI excludes only the optional historical `retained real w28` capture.
+that native job. The browser suite runs a [Fullstack Browser](bench/fullstack-browser/README.md)
+journey against a local test page and checks Client Heavy.
 Neither portable nor kernel fixtures qualify a benchmark. Use the [remote runner guide](bench/REMOTE.md)
 for remote groups, or run each group’s own local entry point.
 

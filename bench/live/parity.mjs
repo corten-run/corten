@@ -19,7 +19,7 @@ import { inspectFormat, kernelCommand } from "./measurement.mjs";
 import { verifyResources } from "./resources.mjs";
 import { fanoutJourney, fanoutProfile, kernelObservation, verifyFanout, waitForFanoutDrain } from "./fanout.mjs";
 import { liveActorCpus, liveApplication, liveGroup } from "../workloads/native-cpus.mjs";
-import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker } from "../fullstack-browser/docker-gate.mjs";
+import { browserDockerGateChildFd, browserDockerGateEnv, browserDockerGateIdentity, containerState, lockBrowserDocker } from "./docker-gate.mjs";
 import { requireNativeCommandCpuSet, requireNativeContainerCpuSet } from "../workloads/native-host.mjs";
 import { liveWorkloadClock, liveWorkloadEndFile, liveWorkloadEndSchema } from "../workloads/native-process.mjs";
 
@@ -90,7 +90,7 @@ export function removeOwnedLiveContainer(docker, id, dockerGate, spawn = spawnSy
   inspectOwnedLiveContainer(docker, id);
   const args = ["rm", "-f", "-v", id];
   if (!dockerGate) { docker(args); return; }
-  const unlock = lockBrowserDocker(dockerGate, true);
+  const unlock = lockBrowserDocker(dockerGate);
   // Keep the existing deadline, but do not wait indefinitely for a client
   // that ignores spawnSync's default SIGTERM. Keep the gate until it settles.
   try { command("docker", args, { killSignal: "SIGKILL" }, spawn, true); }
