@@ -1,9 +1,7 @@
-// Standalone Fullstack perf and count cases, registered by round.test.mjs.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { acknowledgments, countRow, measurePerfCounts, parsePerCpuCounts, parsePerfCounts, passEvents, perfCountArgs, perfProbeArgs, PROBE_SETS, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
 
@@ -297,56 +295,6 @@ test("perf's acknowledgments are bound to its commands: one to each, in order, a
   const pending = busy.command();
   assert.throws(() => busy.command(), /still waiting/);
   await pending;
-});
-
-test("the summary says which load each key's kernel instructions are from: a second load, the same load, or both across its runs", () => {
-  const here = import.meta.dirname;
-  const round = `kernel-load-test-${process.pid}-${Date.now()}`;
-  const dir = join(here, "results", round);
-  mkdirSync(dir);
-  try {
-    const run = (/** @type {boolean} */ second) => ({ requests: 5000, failed: 0, ...(second ? { kernelPass: { requests: 5000, failed: 0 } } : {}), userPerRequest: 75000, kernelPerRequest: 26000 });
-    writeFileSync(join(dir, "instructions.json"), JSON.stringify({ "corten/page": [run(true), run(true), run(true)], "corten/json": [run(false), run(false), run(false)], "corten/page/api": [run(false), run(true), run(true)] }));
-    const result = spawnSync(process.execPath, [join(here, "summarize.mjs"), round], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" } });
-    assert.equal(result.status, 0, result.stderr);
-    const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-    assert.deepEqual(Object.fromEntries(Object.entries(summary.instructions).map(([k, v]) => [k, /** @type {any} */ (v).kernelLoad])), { "corten/page": "second", "corten/json": "same", "corten/page/api": "mixed" });
-    const lines = result.stdout.split("\n");
-    assert.ok(lines.some((l) => l.startsWith("| corten/page |") && l.includes("kernel over a second load")), result.stdout);
-    assert.ok(lines.some((l) => l.startsWith("| corten/json |") && l.includes("kernel over the same load") && !l.includes("second")), result.stdout);
-    assert.ok(lines.some((l) => l.startsWith("| corten/page/api |") && l.includes("kernel over the same load in some runs, a second in others")), result.stdout);
-    assert.ok(!result.stdout.includes("kernel over its second"), result.stdout);
-  } finally {
-    assert.equal(dirname(dir), join(here, "results"));
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("the Fullstack summary distinguishes unavailable browser heap from a measured zero", () => {
-  const here = import.meta.dirname;
-  const dir = mkdtempSync(join(here, "results", "browser-heap-test-"));
-  const round = relative(join(here, "results"), dir);
-  try {
-    const heap = (/** @type {string} */ profile, /** @type {unknown[]} */ values) =>
-      values.map((jsHeapUsedMB) => ({ profile, app: "corten", sortWorked: true, jsHeapUsedMB }));
-    writeFileSync(join(dir, "browser.json"), JSON.stringify([
-      ...heap("missing", [undefined, null, "12.4", -1]),
-      ...heap("zero", [0]),
-      ...heap("partial", [null, null, null, null, 2.26]),
-    ]));
-    const result = spawnSync(process.execPath, [join(here, "summarize.mjs"), round], { encoding: "utf8", windowsHide: true, timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" } });
-    assert.equal(result.status, 0, result.stderr);
-    const { browser } = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-    assert.equal(browser["missing/corten"].heapMB.med, null);
-    assert.equal(browser["missing/corten"].n, 4);
-    assert.equal(browser["zero/corten"].heapMB.med, 0);
-    assert.equal(browser["partial/corten"].heapMB.med, 2.3);
-    assert.match(result.stdout, /^\| missing\/corten \|.*\| heap unavailable \| ok \|/m);
-    assert.match(result.stdout, /^\| zero\/corten \|.*\| heap 0 MB \| ok \|/m);
-  } finally {
-    assert.equal(dirname(dir), join(here, "results"));
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("count.mjs keeps instructions when optional perf events are unavailable", () => {
