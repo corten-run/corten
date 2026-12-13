@@ -411,7 +411,11 @@ pub(crate) fn build(
     if framing != Framing::None {
         *body = Some(Said { framing, expects, switches: may_switch });
     }
+    // Taken before the parts are made: a call between making them and filling them in, which
+    // could unwind, would keep their defaults made and dropped.
+    let extensions = spare_extensions();
     let (mut parts, ()) = http::Request::new(()).into_parts();
+    parts.extensions = extensions;
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
@@ -440,6 +444,40 @@ fn switch_request(switch: &mut Option<super::SwitchRequest>, parts: &mut http::r
     } else {
         None
     };
+}
+
+std::thread_local! {
+    /// An empty extension map whose table a request's extractors gave back, for the next request
+    /// read on this thread: the router puts the route it matched in every routed request's map,
+    /// and a map made for each request is two allocations and a table filled from nothing.
+    static SPARE_EXTENSIONS: std::cell::Cell<http::Extensions> = std::cell::Cell::new(http::Extensions::new());
+}
+
+/// The thread's spare extension map, or a new one, which allocates nothing until it is used.
+#[inline]
+pub(crate) fn spare_extensions() -> http::Extensions {
+    SPARE_EXTENSIONS.try_with(std::cell::Cell::take).unwrap_or_default()
+}
+
+/// Gives back a request's extension map once nothing reads it, emptied, for the next request read
+/// on this thread. Only a map that holds one to three entries as it is given back is kept: that
+/// bounds its entries then, not its table's room, so a map whose extractors put more values in
+/// and took them out again keeps its larger table on the thread from one request to the next.
+#[inline]
+pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
+    if extensions.is_empty() || extensions.len() > 3 {
+        return;
+    }
+    extensions.clear();
+    let _ = SPARE_EXTENSIONS.try_with(|spare| spare.set(extensions));
+    #[cfg(test)]
+    KEPT_EXTENSIONS.with(|kept| kept.set(kept.get() + 1));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many extension maps this thread has kept for its next request.
+    pub(crate) static KEPT_EXTENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

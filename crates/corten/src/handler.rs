@@ -140,7 +140,11 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> f
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
-        async move { T::from_request_parts(&mut parts, state).await }
+        async move {
+            let value = T::from_request_parts(&mut parts, state).await;
+            crate::h1::head::give_back_extensions(std::mem::take(&mut parts.extensions));
+            value
+        }
     }
 }
 
