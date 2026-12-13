@@ -91,8 +91,7 @@ export function ownedContainerRecorder({ folder, runId, command, cell, tools }) 
     record.removed = !!record.removal && record.removal.exitCode === 0 && !!record.absence && !record.absence.stdout.trim();
     record.removedAt = now(); save(record); active.delete(name); byName.delete(name);
   };
-  const seal = () => writeFileSync(join(folder, "owned-containers.json"), JSON.stringify({ schema: "native-hardening-owned-containers/v1", files: records.map(file) }, null, 2) + "\n");
-  return { owned, remove, docker, active, records, seal };
+  return { owned, remove, docker, active, records };
 }
 
 export function requireCommandAcknowledgement(row, extra = []) {

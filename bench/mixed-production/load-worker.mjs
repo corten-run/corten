@@ -9,8 +9,9 @@ import { responseSourceWriter } from "./response-evidence.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
+config.records = JSON.parse(readFileSync("/out/marketplace.json"));
 const { folder, seconds, tailSeconds, maxCycles, upstream, settings, observeFindings } = config, token = process.env.MIXED_CONTROL_TOKEN;
-const save = (path, value) => { writeFileSync(`${path}.tmp`, JSON.stringify(value, null, 2)); renameSync(`${path}.tmp`, path); };
+const save = (path, value) => { writeFileSync(`${path}.tmp`, JSON.stringify(value)); renameSync(`${path}.tmp`, path); };
 const result = { schema: "mixed-native-window/v1", app: config.app, source: config.source, seconds, cycles: [], complete: false, failure: null };
 let browser, watchdog;
 const phases = [];
@@ -27,7 +28,7 @@ try {
         save: async (request, value) => save(join(dir, `${request.id}.json`), value),
       });
       phases.push(upstreamPhase(phase, cycle, captured.capture, config.source));
-      save(join(dir, "capture.json"), captured); return captured;
+      return captured;
     } finally { await transport.close(); }
   }
   const warmStart = performance.now(), warmup = { cycles: 0, elapsedMs: 0, passed: true };

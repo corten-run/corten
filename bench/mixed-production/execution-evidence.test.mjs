@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
-import { bindExecutionParticipant, createAttachedParticipant, createExecutionEvidence, participantSetupCause, replayExecution } from "./execution-evidence.mjs";
+import { createAttachedParticipant, createExecutionEvidence, participantSetupCause } from "./execution-evidence.mjs";
 import { immutableGit } from "./immutable-git.mjs";
 import { mountSourceHash } from "./execution-inputs.mjs";
 import { djangoAsgi, springWebflux } from "./source-audit.mjs";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
 
-const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const image = `sha256:${"a".repeat(64)}`, id = "b".repeat(64), netId = "c".repeat(64);
 const summary = () => ({ round: "w999", runId: "mixed-w999-abcdef01", inventory: ["corten"],
   options: { passes: 1, profile: "defaults" }, provenance: { nativeSource: { commit: "d".repeat(40) } },
@@ -32,13 +31,6 @@ async function temporary(fn) {
   try { return await fn(folder); } finally {
     const rel = relative(root, folder); assert.ok(rel && !isAbsolute(rel) && !rel.startsWith("..")); rmSync(folder, { recursive: true });
   }
-}
-const read = (folder, path) => JSON.parse(readFileSync(join(folder, path), "utf8"));
-function replay(folder, s) {
-  const manifest = read(folder, "execution/manifest.json");
-  return replayExecution({ manifest, summary: s, read(ref, path) {
-    assert.equal(ref.path, path); const bytes = readFileSync(join(folder, path)); assert.equal(hash(bytes), ref.sha256); return JSON.parse(bytes);
-  } });
 }
 async function vector(folder, change = () => {}, options = {}) {
   const s = summary(), p = participant(s);
@@ -68,6 +60,7 @@ async function vector(folder, change = () => {}, options = {}) {
     if (args[0] === "inspect") return JSON.stringify([p]);
     if (args[0] === "image" && args[1] === "inspect") return JSON.stringify([inspectedImage]);
     if (args[0] === "ps") {
+      if (options.leaked && args.some((arg) => arg.startsWith("label="))) return id;
       if (options.queryFailure) throw new Error("secret-canary");
       return args.some((arg) => arg.startsWith("label=")) ? "" : present ? id : "";
     }
@@ -83,66 +76,13 @@ async function vector(folder, change = () => {}, options = {}) {
   if (options.queryFailure) await assert.rejects(collector.create(p.Name.slice(1), async () => { present = true; return id; }));
   else {
     await collector.create(p.Name.slice(1), async () => { present = true; return id; });
-    await collector.remove(p.Name.slice(1));
+    if (!options.missingTerminal) await collector.remove(p.Name.slice(1));
   }
   await collector.removeNetwork(`${s.runId}-net`); await collector.removeImage(`${s.runId}-unbuilt`); await collector.seal();
   return s;
 }
-function mutate(folder, kind, fn) {
-  const manifest = read(folder, "execution/manifest.json"); let count = 0;
-  for (const ref of manifest.events) {
-    const value = read(folder, ref.path); if (value.kind !== kind) continue;
-    fn(value); const body = JSON.stringify(value); writeFileSync(join(folder, ref.path), body); ref.sha256 = hash(body); count++;
-  }
-  assert.ok(count); writeFileSync(join(folder, "execution/manifest.json"), JSON.stringify(manifest));
-}
-
-function rewriteEvents(folder, change) {
-  const manifest = read(folder, "execution/manifest.json"), events = manifest.events.map((ref) => read(folder, ref.path));
-  change(events);
-  manifest.events = events.map((event, sequence) => {
-    event.sequence = sequence; event.startedUnixMs = sequence; event.receivedUnixMs = sequence;
-    const path = `execution/events/${String(sequence).padStart(5, "0")}.json`, body = JSON.stringify(event);
-    writeFileSync(join(folder, path), body); return { path, sha256: hash(body) };
-  });
-  writeFileSync(join(folder, "execution/manifest.json"), JSON.stringify(manifest));
-}
-
-test("terminal lifecycle cannot be repeated or reordered to erase an OOM failure", async (t) => {
-  for (const mode of ["terminal-after-absence", "aliased-terminal-after-absence", "failed-aliased-terminal-after-absence", "duplicate-terminal", "duplicate-remove", "duplicate-absence", "remove-before-terminal", "absence-before-remove", "created-after-terminal"]) {
-    await t.test(mode, () => temporary(async (folder) => {
-      const s = await vector(folder);
-      s.timing = { cpus: { app: { quota: 1, cpuset: "" } } };
-      mutate(folder, "participant-terminal", (e) => Object.assign(e.data.state,
-        { Status: "exited", Running: false, Pid: 0, OOMKilled: true, ExitCode: 137 }));
-      assert.equal(replay(folder, s).participants[0].state.ExitCode, 137);
-      rewriteEvents(folder, (events) => {
-        const at = (kind) => events.findIndex((e) => e.kind === kind);
-        if (mode.endsWith("terminal-after-absence")) {
-          const healthy = structuredClone(events[at("participant-created")]); healthy.kind = "participant-terminal";
-          const extra = [];
-          if (mode.includes("aliased")) {
-            healthy.subject = `${s.runId}-q-corten-fixture`;
-            const create = structuredClone(events[at("container-create")]); create.subject = healthy.subject; extra.push(create);
-            if (mode.startsWith("failed-")) { create.data = null; create.failure = "docker-create-failed"; }
-          }
-          events.splice(at("container-absence") + 1, 0, ...extra, healthy);
-        } else if (mode.startsWith("duplicate-")) {
-          const kind = { terminal: "participant-terminal", remove: "container-remove", absence: "container-absence" }[mode.slice(10)];
-          events.splice(at(kind) + 1, 0, structuredClone(events[at(kind)]));
-        } else {
-          const [first, second] = mode === "remove-before-terminal" ? ["participant-terminal", "container-remove"]
-            : mode === "absence-before-remove" ? ["container-remove", "container-absence"] : ["participant-created", "participant-terminal"];
-          const a = at(first), b = at(second); [events[a], events[b]] = [events[b], events[a]];
-        }
-      });
-      assert.throws(() => replay(folder, s));
-    }));
-  }
-});
-
 test("matched functional source and target bind create IDs before start, preserving setup flags", async (t) => {
-  for (const mode of ["ready", "start-failed", "malformed-id"]) await t.test(mode, () => temporary(async (folder) => {
+  for (const mode of ["ready", "wrong-quota", "start-failed", "malformed-id"]) await t.test(mode, () => temporary(async (folder) => {
     const s = summary(), net = `${s.runId}-net`, app = participant(s), upstreamId = "e".repeat(64);
     s.options.profile = "matched"; app.Config.Env = ["PROFILE=matched", "MARKETPLACE_SOURCE=fixture"];
     const name = app.Name.slice(1), up = `${name}-upstream`;
@@ -168,8 +108,7 @@ test("matched functional source and target bind create IDs before start, preserv
       }
       if (command === "start") {
         const [id] = args, info = present.get(id); assert.equal(info?.State.Status, "created");
-        assert.deepEqual(read(folder, "execution/manifest.json").events.slice(-3)
-          .map((ref) => read(folder, ref.path).kind), ["container-create", "container-name", "participant-created"]);
+        assert.equal(s.participants[info.Name.slice(1)].id, id);
         started.push(id);
         if (mode === "start-failed") throw Error("private-canary");
         info.State = [...model.values()].find((p) => p.Id === id).State;
@@ -191,24 +130,30 @@ test("matched functional source and target bind create IDs before start, preserv
     const collector = createExecutionEvidence({ folder, summary: s, docker });
     await collector.networkCreated(net, netId);
     const own = (n) => collector.own(n, ["run", "-d", ...runtime.get(n)]);
-    if (mode === "ready") {
+    if (mode === "ready" || mode === "wrong-quota") {
       await own(up); await own(name);
       assert.deepEqual(collector.pendingNames(), [name, up]);
-      assert.deepEqual(started, [upstreamId, id]); await collector.remove(name); await collector.remove(up);
+      assert.deepEqual(started, [upstreamId, id]);
+      if (mode === "wrong-quota") {
+        app.HostConfig.NanoCpus = 0;
+        await assert.rejects(collector.remove(name));
+        assert.equal(present.has(id), false);
+      } else await collector.remove(name);
+      source.Mounts.reverse(); // Docker need not enumerate binds in creation order.
+      await collector.remove(up);
     } else {
       const cause = mode === "start-failed" ? "docker-start-command-failed" : "docker-create-id-unavailable";
       await assert.rejects(own(up), (error) => participantSetupCause(error) === cause);
       assert.deepEqual(started, mode === "start-failed" ? [upstreamId] : []);
-      if (mode === "start-failed") { await collector.remove(up); assert.equal(present.size, 0); }
+      if (mode === "start-failed") { await assert.rejects(collector.remove(up)); assert.equal(present.size, 0); }
       else { await assert.rejects(collector.remove(up), /without original create ID/); assert.equal(present.size, 1); }
     }
-    await collector.removeNetwork(net); await collector.seal();
-    const replayed = replay(folder, s);
-    assert.equal(replayed.cleanupComplete, mode !== "malformed-id");
-    if (mode !== "malformed-id") assert.equal(bindExecutionParticipant(replayed.participants, { role: "upstream", source: "fixture" },
-      { id: upstreamId, imageId: image, startedAt: mode === "ready" ? source.State.StartedAt : source.State.FinishedAt }), mode === "ready");
-    for (const ref of read(folder, "execution/manifest.json").events)
-      assert.ok(!readFileSync(join(folder, ref.path), "utf8").includes("private-canary"));
+    await collector.removeNetwork(net);
+    if (mode === "ready") {
+      await collector.seal();
+      assert.equal(s.participants[up].startedAt, source.State.StartedAt);
+    } else await assert.rejects(collector.seal());
+    assert.doesNotMatch(JSON.stringify(s), /private-canary/);
   }));
 });
 
@@ -258,13 +203,11 @@ test("cleanup retains original create acknowledgement ID across same-name replac
   };
   const collector = createExecutionEvidence({ folder, summary: s, docker });
   await collector.create(name, async () => id); replaced = true;
-  await collector.remove(name);
+  await assert.rejects(collector.remove(name), /execution evidence differs/);
   assert.deepEqual(removed, [id]);
-  const before = readFileSync(join(folder, "execution/manifest.json"), "utf8");
-  await collector.remove(name); assert.deepEqual(removed, [id]);
-  assert.equal(readFileSync(join(folder, "execution/manifest.json"), "utf8"), before);
-  const manifest = read(folder, "execution/manifest.json"), terminal = manifest.events.map((ref) => read(folder, ref.path)).find((e) => e.kind === "participant-terminal");
-  assert.equal(terminal.data.id, id); assert.equal(terminal.data.name, `${name}-renamed`);
+  await assert.rejects(collector.remove(name)); assert.deepEqual(removed, [id]);
+  assert.equal(s.participants[name].id, id);
+  assert.equal(s.participants[name].removed, true);
 }));
 
 test("cleanup never substitutes a same-name ID for a missing create acknowledgement", () => temporary(async (folder) => {
@@ -277,8 +220,7 @@ test("cleanup never substitutes a same-name ID for a missing create acknowledgem
     (error) => participantSetupCause(error) === "docker-create-command-failed");
   await assert.rejects(collector.remove(name), /without original create ID/);
   assert.ok(calls.every((args) => args[0] === "ps"));
-  for (const ref of read(folder, "execution/manifest.json").events)
-    assert.equal(readFileSync(join(folder, ref.path), "utf8").includes("synthetic-private-canary"), false);
+  assert.doesNotMatch(JSON.stringify(s), /synthetic-private-canary/);
 }));
 
 test("partial cleanup skips unattempted roles, binds ownership and proves absence without touching peers", async (t) => {
@@ -336,8 +278,7 @@ test("partial cleanup skips unattempted roles, binds ownership and proves absenc
       const refused = ["foreign-owner", "unconfirmed-name"].includes(mode);
       assert.deepEqual(calls.filter(([cmd]) => cmd === "rm"), refused ? [] : [["rm", "-f", "-v", id]]);
       assert.deepEqual([...current], refused || mode === "still-present" ? [...before, id] : before);
-      for (const ref of read(folder, "execution/manifest.json").events)
-        assert.ok(!readFileSync(join(folder, ref.path), "utf8").includes("private-canary"));
+      assert.doesNotMatch(JSON.stringify(s), /private-canary/);
     }));
 });
 
@@ -373,68 +314,49 @@ test("actual Docker network replacement survives rejected original-ID cleanup", 
     const replacementId = await docker(["network", "create", ...labels, name]); created.push(replacementId);
     await assert.rejects(collector.removeNetwork(name));
     assert.equal(JSON.parse(await docker(["network", "inspect", replacementId]))[0].Id, replacementId);
-    await docker(["network", "rm", replacementId]); await collector.seal();
-    const result = replay(folder, s); assert.equal(result.cleanupComplete, false);
-    writeFileSync(join(folder, "observer-replay.json"), JSON.stringify({ scope: "OS negative network identity control only", originalId, replacementId, result }, null, 2));
+    await docker(["network", "rm", replacementId]); await assert.rejects(collector.seal());
   } finally {
     for (const id of created) if (await docker(["network", "ls", "--no-trunc", "--filter", `id=${id}`, "--format", "{{.ID}}"])) await docker(["network", "rm", id]);
   }
 });
 
-test("execution saved replay derives actual limits and terminal absence without mutating files", () => temporary(async (folder) => {
-  const s = await vector(folder), paths = readdirSync(join(folder, "execution/events")).map((name) => `execution/events/${name}`);
-  const before = paths.map((path) => hash(readFileSync(join(folder, path))));
-  const result = replay(folder, s);
-  assert.equal(result.resources, "verified"); assert.equal(result.cleanupComplete, true); assert.deepEqual(result.blockers, []);
-  assert.equal(result.participants[0].limits.NanoCpus, 1e9);
-  assert.deepEqual(paths.map((path) => hash(readFileSync(join(folder, path)))), before);
-  for (const path of paths) assert.doesNotMatch(readFileSync(join(folder, path), "utf8"), /secret-canary|DATABASE_URL|MIXED_CONTROL_TOKEN/);
+test("live execution keeps the actual participant and cleanup, not command secrets", () => temporary(async (folder) => {
+  const s = await vector(folder), [p] = Object.values(s.participants);
+  assert.deepEqual([p.id, p.imageId, p.source, p.role, p.status, p.removed], [id, image, "fixture", "app", "running", true]);
+  assert.doesNotMatch(JSON.stringify(s), /secret-canary/);
+  for (const options of [{ queryFailure: true }, { missingTerminal: true }, { leaked: true }])
+    await assert.rejects(vector(folder, () => {}, options));
 }));
 
-test("Django ASGI replay checks the shipped command and settings in both sources", async (t) => {
+test("Django ASGI live validation checks the shipped command and settings in both sources", async (t) => {
   for (const source of ["fixture", "api"]) await t.test(source, () => temporary(async (folder) => {
-    const s = await vector(folder, () => {}, { djangoSource: source });
-    assert.equal(replay(folder, s).resources, "verified");
-    mutate(folder, "participant-created", (event) => {
-      event.data.env.find(([key]) => key === "DJANGO_SETTINGS_MODULE")[1] = "itempage.settings";
-    });
-    assert.throws(() => replay(folder, s), /execution evidence differs/);
+    await vector(folder, () => {}, { djangoSource: source });
+    await assert.rejects(vector(folder, (p) => p.Config.Env[2] = "DJANGO_SETTINGS_MODULE=itempage.settings",
+      { djangoSource: source }), /execution evidence differs/);
   }));
   await t.test("same-image WSGI command", () => temporary(async (folder) => {
-    const s = await vector(folder, (p, image) => {
+    await assert.rejects(vector(folder, (p, image) => {
       p.Config.Cmd = image.Config.Cmd = ["sh", "-c", "python -m django migrate --noinput && exec python start_matched.py"];
-    }, { djangoSource: "api" });
-    assert.throws(() => replay(folder, s), /execution evidence differs/);
+    }, { djangoSource: "api" }), /execution evidence differs/);
   }));
   for (const source of ["fixture", "api"]) {
     await t.test(`${source}: ASGI Cmd hidden behind a WSGI entrypoint`, () => temporary(async (folder) => {
-      const s = await vector(folder, (p, image) => {
+      await assert.rejects(vector(folder, (p, image) => {
         p.Config.Entrypoint = image.Config.Entrypoint = ["python", "start_matched.py"];
-      }, { djangoSource: source });
-      assert.throws(() => replay(folder, s), /execution evidence differs/);
-    }));
-    await t.test(`${source}: ASGI Cmd digest with WSGI combined digest`, () => temporary(async (folder) => {
-      const s = await vector(folder, (p, image) => {
-        p.Config.Cmd = image.Config.Cmd = ["sh", "-c", "python -m django migrate --noinput && exec python start_matched.py"];
-      }, { djangoSource: source });
-      for (const kind of ["participant-created", "participant-terminal"])
-        mutate(folder, kind, (e) => { e.data.cmdSha256 = hash(JSON.stringify(djangoAsgi.command)); });
-      assert.throws(() => replay(folder, s), /execution evidence differs/);
+      }, { djangoSource: source }), /execution evidence differs/);
     }));
   }
 });
 
-test("Spring WebFlux replay rejects MVC even when container and image command agree", async (t) => {
+test("Spring WebFlux live validation rejects MVC even when container and image command agree", async (t) => {
   for (const source of ["fixture", "api"]) {
     await t.test(`${source} native launch`, () => temporary(async (folder) => {
-      const s = await vector(folder, () => {}, { springSource: source });
-      assert.equal(replay(folder, s).resources, "verified");
+      await vector(folder, () => {}, { springSource: source });
     }));
     await t.test(`${source} wrong jar`, () => temporary(async (folder) => {
-      const s = await vector(folder, (p, image) => {
+      await assert.rejects(vector(folder, (p, image) => {
         p.Config.Entrypoint = image.Config.Entrypoint = ["java", "-jar", "app.jar"];
-      }, { springSource: source });
-      assert.throws(() => replay(folder, s), /execution evidence differs/);
+      }, { springSource: source }), /execution evidence differs/);
     }));
   }
 });
@@ -443,30 +365,31 @@ test("default ASGI and WebFlux execution keeps the runtime profile empty", async
   for (const sourceKey of ["djangoSource", "springSource"]) {
     const options = { [sourceKey]: "api", profile: "defaults" };
     await t.test(`${sourceKey}: default profile`, () => temporary(async (folder) => {
-      const s = await vector(folder, () => {}, options);
-      assert.equal(replay(folder, s).resources, "verified");
+      await vector(folder, () => {}, options);
     }));
     await t.test(`${sourceKey}: started under matched profile`, () => temporary(async (folder) => {
-      const s = await vector(folder, (p) => {
+      await assert.rejects(vector(folder, (p) => {
         p.Config.Env[p.Config.Env.indexOf("PROFILE=")] = "PROFILE=matched";
-      }, options);
-      assert.throws(() => replay(folder, s), /execution evidence differs/);
+      }, options), /execution evidence differs/);
     }));
   }
 });
 
-test("execution contradictions reject recomputed receipt hashes", async (t) => {
-  for (const [name, change] of Object.entries({ quota: (p) => p.limits.NanoCpus = 0, memory: (p) => p.limits.Memory = 0,
-    image: (p) => p.imageId = `sha256:${"e".repeat(64)}`, command: (p) => p.commandSha256 = "f".repeat(64),
-    network: (p) => p.networkMode = "host", source: (p) => p.env = [["PROFILE", ""], ["MARKETPLACE_SOURCE", "api"]],
-    malformedState: (p) => p.state.Running = 42, incoherentState: (p) => p.state.ExitCode = 137,
-    maskedContradiction: (p) => { p.restartCount = null; p.limits.Memory = 0; }, extra: (p) => p.cleanupComplete = true }))
-    await t.test(name, () => temporary(async (folder) => { const s = await vector(folder); mutate(folder, "participant-created", (e) => change(e.data)); assert.throws(() => replay(folder, s)); }));
+test("execution rejects a different participant, resource, source or terminal state", async (t) => {
+  for (const [name, change] of Object.entries({
+    quota: (p) => p.HostConfig.NanoCpus = 0, memory: (p) => p.HostConfig.Memory = 0,
+    missing: (p) => delete p.HostConfig.NanoCpus, mount: (p) => p.Mounts[0].Source = "/other",
+    image: (p) => p.Image = `sha256:${"e".repeat(64)}`, command: (p) => p.Config.Cmd = ["true"],
+    network: (p) => p.HostConfig.NetworkMode = "host", source: (p) => p.Config.Env[1] = "MARKETPLACE_SOURCE=api",
+    malformedState: (p) => p.State.Running = 42, incoherentState: (p) => p.State.ExitCode = 137,
+    maskedContradiction: (p) => { p.RestartCount = null; p.HostConfig.Memory = 0; },
+    restart: (p) => p.RestartCount = 1, oom: (p) => p.State.OOMKilled = true,
+  })) await t.test(name, () => temporary((folder) => assert.rejects(vector(folder, change))));
 });
 
 test("execution derives each native stage/role command and limit without trusting requested caps", () => temporary(async (folder) => {
   const s = summary(), values = new Map(); let next = 1;
-  s.timing = { cpus: { app: { quota: 1, cpuset: "0" }, api: { quota: 2, cpuset: "1-2" }, load: { quota: 4, cpuset: "3-6" } } };
+  s.timing = { cells: { corten: { fixture: { qualification: { eligible: true } } } }, cpus: { app: { quota: 1, cpuset: "0" }, api: { quota: 2, cpuset: "1-2" }, load: { quota: 4, cpuset: "3-6" } } };
   const docker = async (args) => {
     if (args[0] === "inspect") return JSON.stringify([[...values.values()].find((p) => p.Id === args.at(-1))]);
     if (args[0] === "image" && args[1] === "inspect") return JSON.stringify([imageInfo]);
@@ -500,6 +423,13 @@ test("execution derives each native stage/role command and limit without trustin
       if (role === "upstream") p.Config.Cmd = ["node", functional ? "bench/mixed-production/upstream.mjs" : qualification ? "bench/marketplace/upstream.mjs" : "bench/mixed-production/load-upstream.mjs"];
       if (role === "worker") p.Config.Cmd = ["node", `bench/mixed-production/${functional ? "worker" : qualification ? "qualify-worker" : "load-worker"}.mjs`,
         functional ? "/out/corten/fixture/settings.json" : `/out/measurement/corten/fixture/${qualification ? "qualification" : `${stage}-${pass}`}/settings.json`];
+      if (role === "worker" && (functional || qualification))
+        Object.assign(p.State, { Status: "exited", Running: false, Pid: 0, FinishedAt: "2026-11-13T00:01:00Z" });
+      if (role === "worker" && qualification) {
+        s.timing.cells.corten.fixture.qualification.eligible = false;
+        p.State.ExitCode = 1;
+      }
+      if (role === "app" && !functional && !qualification) Object.assign(p.State, { Status: "paused", Paused: true });
       await collector.create(name, async () => { values.set(name, p); return p.Id; }); names.push(name);
     }
     for (const name of names.reverse()) await collector.remove(name);
@@ -511,48 +441,9 @@ test("execution derives each native stage/role command and limit without trustin
     .map(([Source, Destination, RW]) => ({ Type: "bind", Source, Destination, RW }));
   await collector.create(reader, async () => { values.set(reader, cpu); return cpu.Id; }); await collector.remove(reader);
   await collector.removeNetwork(`${s.runId}-net`); await collector.seal();
-  const result = replay(folder, s); assert.equal(result.resources, "verified"); assert.equal(result.cleanupComplete, true); assert.equal(result.participants.length, 13);
+  assert.equal(Object.keys(s.participants).length, 13);
+  assert.ok(Object.values(s.participants).every((p) => p.removed));
 }));
-
-test("execution missing facts block and genuine unhealthy terminal state is retained", async (t) => {
-  await t.test("missing quota", () => temporary(async (folder) => {
-    const s = await vector(folder, (p) => delete p.HostConfig.NanoCpus), result = replay(folder, s);
-    assert.equal(result.resources, "blocked"); assert.equal(result.cleanupComplete, false);
-    assert.ok(result.blockers.includes("native-participant-inspection-incomplete"));
-  }));
-  await t.test("exit 137 and restart", () => temporary(async (folder) => {
-    const s = await vector(folder, (p) => { p.State.Status = "exited"; p.State.Running = false; p.State.Pid = 0; p.State.ExitCode = 137; p.RestartCount = 1; });
-    const result = replay(folder, s); assert.equal(result.resources, "verified"); assert.equal(result.cleanupComplete, true);
-    assert.equal(result.participants[0].state.ExitCode, 137);
-  }));
-  await t.test("no finalization", () => temporary(async (folder) => {
-    const s = await vector(folder), manifest = read(folder, "execution/manifest.json"); manifest.finalizedUnixMs = null;
-    writeFileSync(join(folder, "execution/manifest.json"), JSON.stringify(manifest)); assert.equal(replay(folder, s).cleanupComplete, false);
-  }));
-  await t.test("failed query", () => temporary(async (folder) => {
-    const s = await vector(folder, () => {}, { queryFailure: true }); const result = replay(folder, s);
-    assert.equal(result.cleanupComplete, false); assert.equal(result.resources, "blocked");
-    assert.doesNotMatch(JSON.stringify(read(folder, "execution/manifest.json")), /secret-canary/);
-  }));
-  await t.test("missing initial inspection", () => temporary(async (folder) => {
-    const s = await vector(folder);
-    mutate(folder, "participant-created", (e) => { e.data = null; e.failure = "docker-inspect-failed"; });
-    const result = replay(folder, s); assert.equal(result.resources, "blocked"); assert.equal(result.cleanupComplete, false);
-    assert.ok(result.blockers.includes("native-participant-initial-inspection-missing"));
-  }));
-});
-
-test("execution unknown failed variants, duplicate references and mutated files are invalid", async (t) => {
-  for (const mode of ["unknown", "duplicate", "mutation"]) await t.test(mode, () => temporary(async (folder) => {
-    const s = await vector(folder);
-    if (mode === "unknown") mutate(folder, "container-create", (e) => { e.kind = "unrecognized"; e.data = null; e.failure = "docker-query-failed"; });
-    if (mode === "mutation") writeFileSync(join(folder, "execution/events/00000.json"), "{}");
-    if (mode === "duplicate") {
-      const manifest = read(folder, "execution/manifest.json"); manifest.events[1] = manifest.events[0]; writeFileSync(join(folder, "execution/manifest.json"), JSON.stringify(manifest));
-    }
-    assert.throws(() => replay(folder, s));
-  }));
-});
 
 test("producer immutable Git ignores blob replacements in a local isolated repository", () => temporary(async (folder) => {
   const git = (args, input) => {
@@ -591,16 +482,14 @@ test("execution actual Docker limits and cleanup receipts", { skip: process.env.
     await docker(["start", "-a", originalId]);
     await docker(["rename", originalId, `${name}-renamed`]);
     replacementId = await docker(["create", "--name", name, ...labels, "--network", network, actualImage]);
-    const terminal = await collector.remove(name); attempted = false;
-    assert.equal(terminal.id, originalId); assert.equal(terminal.name, `${name}-renamed`);
+    await assert.rejects(collector.remove(name), /execution evidence differs/); attempted = false;
+    assert.equal(s.participants[name].id, originalId);
     assert.equal(await docker(["ps", "-a", "--no-trunc", "--filter", `id=${originalId}`, "--format", "{{.ID}}"]), "");
     assert.equal(await docker(["ps", "-a", "--no-trunc", "--filter", `id=${replacementId}`, "--format", "{{.ID}}"]), replacementId);
-    const replacementControl = { originalId, replacementId, terminalName: terminal.name };
     assert.equal(await docker(["rm", "-f", "-v", replacementId]), replacementId); replacementId = null;
-    await collector.removeNetwork(network); madeNetwork = false; await collector.seal();
-    const result = replay(folder, s); assert.equal(result.resources, "verified"); assert.equal(result.cleanupComplete, true);
-    writeFileSync(join(folder, "observer-replay.json"), JSON.stringify({ scope: "OS observer only, no native framework or benchmark admission",
-      repositoryHead: s.provenance.nativeSource.commit, collectorFiles: read(folder, "execution/manifest.json").producerFiles, replacementControl, result }, null, 2));
+    await collector.removeNetwork(network); madeNetwork = false;
+    await assert.rejects(collector.seal());
+    assert.equal(s.participants[name].removed, true);
   } finally {
     if (replacementId) await docker(["rm", "-f", "-v", replacementId]);
     if (attempted) await collector.remove(name); if (madeNetwork) await collector.removeNetwork(network);

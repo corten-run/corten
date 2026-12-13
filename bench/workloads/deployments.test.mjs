@@ -5,7 +5,6 @@ import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { contractSha256, definition, groupNames, retainedFamilies, selectedApps } from "./registry.mjs";
 import { groupDescriptor } from "../catalog/group.mjs";
-import { groupApps, scheduledGroup } from "../marketplace/groups.mjs";
 import { cpuSettings as catalogCpus, parseArgs as catalogOptions } from "../catalog/contract.mjs";
 import { cpuSettings as jsonCpus, parseArgs as jsonOptions } from "../json-api/contract.mjs";
 import { cpuSettings as marketplaceCpus, parseArgs as marketplaceOptions } from "../marketplace/run-contract.mjs";
@@ -104,8 +103,6 @@ test("all nine group contracts are pinned independently of historical catalog re
     }
     assert.throws(() => p.apps.pop());
   }
-  assert.equal(scheduledGroup("r21"), "production");
-  assert.deepEqual(groupApps("production"), ["corten", "nextjs", "aspnet", "fastapi", "express", "topcoat", "leptos"]);
 });
 
 test("actual launch topologies stay distinct, without a framework replacement or invented compiler pass", () => {

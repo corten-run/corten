@@ -64,7 +64,7 @@ import { COUNTED, FLOOR_WORD, TURNOVER_ALLOCATION_PACE, WARM, checkIdleSample, i
 import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
 import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
@@ -190,6 +190,12 @@ export function figure(text, expect, refused) {
         refusal.drained === connections;
     }
     if (refusal !== undefined) return false;
+    if (scenario?.configuration === "idle-feed") {
+      const feed = reading.feedClose;
+      return feed?.case === expect.case && validPort(feed.port) &&
+        feed.sequence === FEED_CLOSE_SEQUENCE && feed.requestBytes === scenario.request(feed.port).length &&
+        feed.connections === connections && feed.released?.warm === WARM && feed.released?.counted === found.requests;
+    }
     const receipt = scenario?.stalledOffer ? reading.offerReads : scenario?.bodyReset ? reading.resetReads : scenario?.closingDrain ? reading.drainReads : scenario?.discardUpload ? reading.discardReads
       : fin ? reading.finReply : scenario?.afterPost ? reading.postReads : null;
     if (!scenario?.afterPost && !fin && !scenario?.discardUpload && !scenario?.closingDrain && !scenario?.bodyReset && !scenario?.stalledOffer) return true;
