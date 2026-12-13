@@ -131,8 +131,9 @@ test("a child ID declared twice or equal to the root cannot stand for two lifeti
   }
 });
 
+const skipPython = process.platform !== "linux" || spawnSync("python3", ["--version"]).status !== 0;
 test("aborting a stopped tracer reaps it and its probe before the next case", {
-  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3") ||
+  skip: skipPython ||
     spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0,
 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "stalled-tracer-"));
@@ -140,7 +141,7 @@ test("aborting a stopped tracer reaps it and its probe before the next case", {
   const binary = join(dir, "probe");
   const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
   const options = { cpu, port: 8080, syscallLog: join(dir, "trace") };
-  writeFileSync(binary, `#!/usr/bin/python3
+  writeFileSync(binary, `#!/usr/bin/env python3
 import os, signal, sys
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 if os.path.exists(__file__ + ".ids"):
@@ -181,9 +182,8 @@ signal.pause()
   await next.stop();
 });
 
-test("a successful probe cannot hide a failed detached tracer", {
-  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3"),
-}, async (t) => {
+/** @param {import("node:test").TestContext} t @param {string} script */
+async function fakeTracer(t, script) {
   const dir = mkdtempSync(join(tmpdir(), "failed-tracer-"));
   const path = process.env.PATH;
   t.after(() => {
@@ -191,18 +191,43 @@ test("a successful probe cannot hide a failed detached tracer", {
     rmSync(dir, { recursive: true, force: true });
   });
   process.env.PATH = dir + ":" + path;
-  // The original PID becomes the probe; its adopted child is the tracer.
-  writeFileSync(join(dir, "strace"), `#!/usr/bin/python3
+  writeFileSync(join(dir, "strace"), `#!/usr/bin/env python3\n${script}`, { mode: 0o755 });
+  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
+  const probe = await start("unused", "api", { cpu, port: 8080, syscallLog: join(dir, "trace"), deadline: AbortSignal.timeout(5000) });
+  return { dir, probe };
+}
+
+test("a successful probe cannot hide a failed tracer", { skip: skipPython }, async (t) => {
+  // Like strace -I 3, the parent ignores the group's normal stop signal.
+  const { probe } = await fakeTracer(t, `
 import os, signal, sys
-if os.fork() == 0:
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork() != 0:
+    assert os.wait()[1] == 0
     sys.exit(7)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 print("READY api on 8080", file=sys.stderr)
 signal.pause()
-`, { mode: 0o755 });
-  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
-  const probe = await start("unused", "api", { cpu, port: 8080, syscallLog: join(dir, "trace"), deadline: AbortSignal.timeout(5000) });
+`);
   await assert.rejects(probe.stop(), /probe and tracer/);
+});
+
+test("a tracer that exits without its probe cannot hold the supervisor open", { skip: skipPython }, async (t) => {
+  const { dir, probe } = await fakeTracer(t, `
+import os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+if os.fork() == 0:
+    signal.alarm(15)
+    with open(__file__ + ".pid", "w") as out:
+        print(os.getpid(), file=out)
+    print("READY api on 8080", file=sys.stderr)
+    signal.pause()
+else:
+    signal.sigwait({signal.SIGTERM})
+`);
+  const pid = readFileSync(join(dir, "strace.pid"), "utf8").trim();
+  await assert.rejects(probe.stop(), /probe and tracer/);
+  assert.ok(!existsSync(`/proc/${pid}`));
 });
 
 test("the abandoned-upload fixture never finishes its HTTP body and straddles the discard cap by one byte", () => {
