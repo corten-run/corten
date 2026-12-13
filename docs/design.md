@@ -14172,11 +14172,14 @@ rules something out.
     +0.52%) controls passed the +2% margin, so those answers are unchanged within it. The
     catalog's page and JSON were inside the band, not decided. These are fewer cycles on that
     host and probe, not lower latency, and say nothing of other sizes, offers, worker counts or
-    TLS. The reading ran before main's planned reads
-    ([#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136))
-    were merged into this change; a planned read now takes the same order and coder, its one-byte
-    winner settled by the body's length ([Choice 28](#choice-fixed-stages)), which this reading
-    did not run.
+    TLS. Neither build had main's planned reads
+    ([#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)),
+    so each JSON and text gate above was read as an ordinary-path request. A planned read now
+    takes the same order, its one-byte winner settled by the body's length
+    ([Choice 28](#choice-fixed-stages)), and calls the same `encode(.., Level::Fast)`, so the
+    saving is expected to carry to it, but no cycle reading has run on that path. Request Cost's
+    planned JSON (`json-compressed-own`, 2,791 bytes of 50 near-identical rows) is one body this
+    gzip makes larger: 210 bytes against Brotli 1's 184 (+14.1%).
 
     What it costs: about 840 lines of safe Rust to own (`compress/deflate.rs`, the libdeflate
     notice included), which must stay valid deflate for every input; the tests above decode every

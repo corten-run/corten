@@ -759,10 +759,13 @@ Measured across placements on one host at one CPU, this change at `9480ab38dd` a
 `438f3c461b` ([result](https://github.com/corten-run/corten/pull/3226#issuecomment-7676318199)):
 JSON and text answers of 1.4 to 16 KB that went from Brotli 1 (through that scratch) to gzip 1
 took 19.9% to 23.8% fewer user plus kernel cycles a request at the median, with upper bounds of
--19.7% to -23.2%, each past the 2% reduction declared for them. An answer to a client that offers
-gzip alone, now Corten's gzip in place of flate2's, took 11.5% fewer (bound -10.8%, no reduction
-declared), and zstd and uncompressed answers were unchanged within the +2% margin. These are
-cycles on that host, not latency, and do not cover other sizes, offers or TLS.
+-19.7% to -23.7%, each past the 2% reduction declared for them. These were read as
+ordinary-path requests; a planned text or JSON read calls the same coder, so the saving is
+expected to carry to it but was not read ([Choice 82](../design.md#choice-request-gzip-first)).
+An answer to a client that offers gzip alone, now Corten's gzip in place of flate2's, took 11.5%
+fewer (bound -10.8%, no reduction declared), and zstd and uncompressed answers were unchanged
+within the +2% margin. These are cycles on that host, not latency, and do not cover other sizes,
+offers, worker counts or TLS.
 
 Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
 a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom
