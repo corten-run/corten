@@ -465,7 +465,8 @@ Smallest first, each pull request reviewable and readable alone.
    answers byte-identical; cycles for a claim of speed. The two historical rows do not isolate
    the benefit: staged `get` costs 5,032 instructions and two allocations more than `unstaged`
    at `c6d973c068` (measured), but its handler also takes a body. The kit uses `text-planned`
-   to measure item 1 and `text-planned-cookie` to measure its declined path. The JSON read took
+   to measure item 1, `text-planned-cookie` to measure it for a request that carries a cookie,
+   and the JSON `X-Api-Key` rows to measure its declined path. The JSON read took
    5,356 of its 17,119 instructions (measured). Cost: a planned path for each answer class,
    kept equal by its test, and larger probes: 0.83% for JSON in its pull request and 1.17% for
    text at `5d305f092a` against `68decebf5d` (measured).
