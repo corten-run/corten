@@ -1,8 +1,7 @@
 //! Names the commit the site was built from, for its certificate and its plates, and whether
-//! what it is built from (the site, the crates, the workspace's manifests, the changelog and the
-//! published benchmark results) had changes that
-//! commit does not hold. `CORTEN_SITE_HEAT` in the environment names
-//! the commit where there is no checkout to ask (an image build).
+//! what it is built from (the site, the crates, the workspace's manifests and the changelog) had
+//! changes that commit does not hold. `CORTEN_SITE_HEAT` in the environment names the commit
+//! where there is no checkout to ask (an image build).
 use std::process::Command;
 
 fn git(args: &[&str]) -> Option<String> {
@@ -12,8 +11,7 @@ fn git(args: &[&str]) -> Option<String> {
 
 /// What a build of the site is made of, from the repository's root. A tree that is partial
 /// elsewhere, as an image's build context is, has not changed it.
-const BUILT_FROM: [&str; 6] =
-    [":/examples/corten-site", ":/crates", ":/Cargo.toml", ":/Cargo.lock", ":/CHANGELOG.md", ":/bench/results"];
+const BUILT_FROM: [&str; 5] = [":/examples/corten-site", ":/crates", ":/Cargo.toml", ":/Cargo.lock", ":/CHANGELOG.md"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -22,7 +20,7 @@ fn main() {
         println!("cargo:rerun-if-changed={own}");
     }
     // And the rest of what it is built from.
-    for shared in ["../../crates", "../../Cargo.toml", "../../Cargo.lock", "../../CHANGELOG.md", "../../bench/results"] {
+    for shared in ["../../crates", "../../Cargo.toml", "../../Cargo.lock", "../../CHANGELOG.md"] {
         println!("cargo:rerun-if-changed={shared}");
     }
     println!("cargo:rerun-if-env-changed=CORTEN_SITE_HEAT");

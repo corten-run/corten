@@ -79,8 +79,8 @@ sans on a Linux desktop), the text face the system's.
 Tests tie what the page says to where it comes from, so one cannot change without the other:
 
 - the certificate's workload groups to `bench/results/README.md` and each group's report
-  (`src/cert.rs`): every group of the index in its order, the commit, day and host the page reads
-  of it, every number and count said of it, who is first where the page says Corten is, and every
+  (`src/cert.rs`): every group of the index in its order, its commit, day and host, every number
+  and count said of it, who is first where the page says Corten is, and every
   column where another app did better than Corten in the live groups and Localized Marketplace,
   each worked out from the reports;
 - the current release to the newest heading of `CHANGELOG.md`, which the page reads at its build,
@@ -105,10 +105,11 @@ Tests tie what the page says to where it comes from, so one cannot change withou
 - `types/app.d.ts`, the declarations the scripts are type-checked against, to the Rust types
   (`script_types_match_the_server` rewrites it).
 
-Change a number in the README or `docs/performance.md` first, then in `src/cert.rs`. The page reads
-each group's commit, date, description and host from `bench/results/`, so a republished group
-needs an edit only where a number it gives changed or another app moved ahead of Corten: the
-tests fail there until `GROUPS` or `TRAILING` in `src/cert.rs` says it. The
+Change a number in the README or `docs/performance.md` first, then in `src/cert.rs`. A group
+republished in `bench/results/` fails these tests until `GROUPS` in `src/cert.rs` has its run (one
+`Run` for the groups that share one), and where a number Corten's result gives changed or another
+app moved ahead of Corten, until its result or `TRAILING` says so. The image is built without
+`bench/`, so the page carries each run rather than reading it. The
 compiler output in the seam exhibit (`src/cuts.rs`) was captured from real builds of this crate
 with the one line broken as shown: `cargo build -p corten-site` from the repository's root, on
 Linux. An edit that moves a cited line fails the test there until the answer is captured again.

@@ -270,7 +270,7 @@ impl<'a> Sheet<'a> {
             workload_groups: cert::GROUPS
                 .iter()
                 .map(|group| {
-                    let run = group.run();
+                    let run = group.run;
                     WorkloadGroup {
                         name: group.name,
                         measures: run.measures,
@@ -469,7 +469,7 @@ mod tests {
             assert!(data.contains(what) && data.contains(result), "the JSON lacks {what}");
         }
         for group in &cert::GROUPS {
-            assert!(data.contains(&format!(r#""commit":"{}""#, group.run().commit)), "the JSON lacks {}", group.name);
+            assert!(data.contains(&format!(r#""commit":"{}""#, group.run.commit)), "the JSON lacks {}", group.name);
             assert!(data.contains(&group.corten.replace('"', "\\\"")), "the JSON lacks {}'s result", group.name);
         }
         let (version, date) = cert::RELEASE.expect("a release");

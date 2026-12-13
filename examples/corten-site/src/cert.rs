@@ -30,7 +30,7 @@ pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::n
     })
 });
 
-/// A workload group of `bench/results/`, each with its published report.
+/// A workload group of `bench/results/`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workload {
     CatalogPage,
@@ -44,103 +44,10 @@ pub enum Workload {
     RecoverableLive,
 }
 
-impl Workload {
-    /// Its directory under `bench/results/`, as the results index names it.
-    pub fn dir(self) -> &'static str {
-        match self {
-            Workload::CatalogPage => "catalog-page",
-            Workload::LocalizedMarketplace => "localized-marketplace",
-            Workload::Hardening => "hardening",
-            Workload::JsonApi => "json-api",
-            Workload::MixedProduction => "mixed-production",
-            Workload::FullstackBrowser => "fullstack-browser",
-            Workload::ClientHeavy => "client-heavy",
-            Workload::LiveDelivery => "live-delivery",
-            Workload::RecoverableLive => "recoverable-live",
-        }
-    }
-
-    /// Its published report.
-    pub fn report(self) -> &'static str {
-        match self {
-            Workload::CatalogPage => include_str!("../../../bench/results/catalog-page/report.md"),
-            Workload::LocalizedMarketplace => include_str!("../../../bench/results/localized-marketplace/report.md"),
-            Workload::Hardening => include_str!("../../../bench/results/hardening/report.md"),
-            Workload::JsonApi => include_str!("../../../bench/results/json-api/report.md"),
-            Workload::MixedProduction => include_str!("../../../bench/results/mixed-production/report.md"),
-            Workload::FullstackBrowser => include_str!("../../../bench/results/fullstack-browser/report.md"),
-            Workload::ClientHeavy => include_str!("../../../bench/results/client-heavy/report.md"),
-            Workload::LiveDelivery => include_str!("../../../bench/results/live-delivery/report.md"),
-            Workload::RecoverableLive => include_str!("../../../bench/results/recoverable-live/report.md"),
-        }
-    }
-}
-
-/// One workload group: its name and Corten's result in its latest run, the README's words for
-/// it. Each number in the result is its report's, measured, none estimated, and the tests below
-/// hold them to it; where and when the run was is read from the results (`Group::run`).
-pub struct Group {
-    pub workload: Workload,
-    pub name: &'static str,
-    pub corten: &'static str,
-}
-
-/// Every group of the results index, in its order.
-pub const GROUPS: [Group; 9] = [
-    Group {
-        workload: Workload::CatalogPage,
-        name: "Catalog Page",
-        corten: "At 64 users, 41,451 successful requests a second from memory and 12,601 over HTTP, ahead of axum + Maud's 36,059 and 11,608. FastAPI's failures leave the baseline incomplete.",
-    },
-    Group {
-        workload: Workload::LocalizedMarketplace,
-        name: "Localized Marketplace",
-        corten: "At 64 users, the highest median requests a second in all four cases, with Topcoat second in each: HTML from memory 25,132 against 6,445, HTML over HTTP 6,957 against 3,942, JSON from memory 30,197 against 23,246, JSON over HTTP 12,070 against 6,459. The report marks other adapters' failed 256-user profiles.",
-    },
-    Group {
-        workload: Workload::Hardening,
-        name: "Hardening",
-        corten: "Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.",
-    },
-    Group {
-        workload: Workload::JsonApi,
-        name: "JSON API",
-        corten: "At 64 users, ahead from memory (catalog-v1 51,459 requests a second against ntex's 48,832; marketplace-v2 41,091 against ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 against ASP.NET's 7,854; marketplace-v2 3,557 against 5,062). FastAPI's results were incomplete and are excluded.",
-    },
-    Group {
-        workload: Workload::MixedProduction,
-        name: "Mixed Production",
-        corten: "53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons.",
-    },
-    Group {
-        workload: Workload::FullstackBrowser,
-        name: "Fullstack Browser",
-        corten: "24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed.",
-    },
-    Group {
-        workload: Workload::ClientHeavy,
-        name: "Client Heavy",
-        corten: "The lowest diagnostic medians for mount-ready (41.0 ms against React's 42.1 ms) and for creating 1000 rows (57.8 ms against Solid's 60.2 ms). Three samples per adapter, not a ranking.",
-    },
-    Group {
-        workload: Workload::LiveDelivery,
-        name: "Live Delivery",
-        corten: "At four clients, the lowest container CPU time (53.9 ms against Leptos's 55.1 ms); p95 27.5 ms against Leptos's 22.7 ms. One run per fan-out level, so small gaps are not conclusive.",
-    },
-    Group {
-        workload: Workload::RecoverableLive,
-        name: "Recoverable Live",
-        corten: "6/6 journeys; recovered from a disconnect in 30.2 ms (other adapters 9.9 to 77.5 ms). One run per fan-out level.",
-    },
-];
-
-/// The results index, which lists each group's latest run.
-const RESULTS: &str = include_str!("../../../bench/results/README.md");
-
 /// Where and when a group's latest run was: what the group measures, the commit it measured and
 /// the day it started (UTC), as the results index lists them, and the size of its host, as its
-/// report gives it. Empty where the index or the report does not say (a test fails there).
-#[derive(Clone, Copy, Default)]
+/// report gives it. The tests hold each to those files.
+#[derive(Clone, Copy)]
 pub struct Run {
     pub measures: &'static str,
     pub commit: &'static str,
@@ -148,40 +55,90 @@ pub struct Run {
     pub host: &'static str,
 }
 
-/// Each group's run, read from the results once, in the order of `GROUPS`.
-static RUNS: LazyLock<[Run; 9]> = LazyLock::new(|| GROUPS.each_ref().map(|group| read_run(group.workload)));
-
-/// A row of a Markdown table, its cells trimmed.
-fn row_cells(line: &str) -> Vec<&str> {
-    line.trim().trim_matches('|').split('|').map(str::trim).collect()
+/// One workload group: its name, its latest run and Corten's result in it, the README's words
+/// for it. Each number in the result is its report's, measured, none estimated, and the tests
+/// below hold them to it, and every other claim of the page about the group to the report.
+pub struct Group {
+    pub workload: Workload,
+    pub name: &'static str,
+    pub run: Run,
+    pub corten: &'static str,
 }
 
-fn read_run(workload: Workload) -> Run {
-    let row = RESULTS
-        .lines()
-        .skip_while(|line| !line.starts_with("<!-- Group index -->"))
-        .take_while(|line| !line.starts_with("<!-- End group index -->"))
-        .map(row_cells)
-        .find(|cells| cells.len() >= 4 && cells[0] == workload.dir());
-    let host = workload.report().lines().find_map(|line| line.strip_prefix("Host: `")?.split_once('`').map(|(host, _)| host));
-    let Some(row) = row else { return Run { host: host.unwrap_or(""), ..Run::default() } };
-    Run { measures: row[1], commit: row[2].trim_matches('`'), date: row[3], host: host.unwrap_or("") }
-}
+/// The run most groups' latest results come from.
+const SHARED_RUN: Run = Run { measures: "", commit: "12de6b2574ff", date: "2026-12-13", host: "c-8" };
 
-impl Group {
-    /// Where and when this group's latest run was.
-    pub fn run(&self) -> Run {
-        let at = GROUPS.iter().position(|group| group.workload == self.workload).unwrap_or(0);
-        RUNS[at]
-    }
-}
+/// Every group of the results index, in its order. A group republished in `bench/results/`
+/// fails the tests until its run here is the index's, which is the one edit a republish whose
+/// numbers did not change needs.
+pub const GROUPS: [Group; 9] = [
+    Group {
+        workload: Workload::CatalogPage,
+        name: "Catalog Page",
+        run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..SHARED_RUN },
+        corten: "At 64 users, 41,451 successful requests a second from memory and 12,601 over HTTP, ahead of axum + Maud's 36,059 and 11,608. FastAPI's failures leave the baseline incomplete.",
+    },
+    Group {
+        workload: Workload::LocalizedMarketplace,
+        name: "Localized Marketplace",
+        run: Run { measures: "Localized HTML and neutral JSON under production load", ..SHARED_RUN },
+        corten: "At 64 users, the highest median requests a second in all four cases, with Topcoat second in each: HTML from memory 25,132 against 6,445, HTML over HTTP 6,957 against 3,942, JSON from memory 30,197 against 23,246, JSON over HTTP 12,070 against 6,459. The report marks other adapters' failed 256-user profiles.",
+    },
+    Group {
+        workload: Workload::Hardening,
+        name: "Hardening",
+        run: Run { measures: "Bounded HTTP resilience, directly and through a deployed edge", ..SHARED_RUN },
+        corten: "Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.",
+    },
+    Group {
+        workload: Workload::JsonApi,
+        name: "JSON API",
+        run: Run {
+            measures: "JSON API throughput, request latency, and server cost",
+            commit: "ac299f4fc886",
+            date: "2026-12-11",
+            host: "c-32",
+        },
+        corten: "At 64 users, ahead from memory (catalog-v1 51,459 requests a second against ntex's 48,832; marketplace-v2 41,091 against ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 against ASP.NET's 7,854; marketplace-v2 3,557 against 5,062). FastAPI's results were incomplete and are excluded.",
+    },
+    Group {
+        workload: Workload::MixedProduction,
+        name: "Mixed Production",
+        run: Run { measures: "Mixed production journeys and steady operation rates", ..SHARED_RUN },
+        corten: "53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons.",
+    },
+    Group {
+        workload: Workload::FullstackBrowser,
+        name: "Fullstack Browser",
+        run: Run { measures: "Native Marketplace journeys across browser profiles", ..SHARED_RUN },
+        corten: "24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed.",
+    },
+    Group {
+        workload: Workload::ClientHeavy,
+        name: "Client Heavy",
+        run: Run { measures: "Mounting and updating interactive browser screens", ..SHARED_RUN },
+        corten: "The lowest diagnostic medians for mount-ready (41.0 ms against React's 42.1 ms) and for creating 1000 rows (57.8 ms against Solid's 60.2 ms). Three samples per adapter, not a ranking.",
+    },
+    Group {
+        workload: Workload::LiveDelivery,
+        name: "Live Delivery",
+        run: Run { measures: "Delivery and slow-reader behavior with bounded browser fan-out", ..SHARED_RUN },
+        corten: "At four clients, the lowest container CPU time (53.9 ms against Leptos's 55.1 ms); p95 27.5 ms against Leptos's 22.7 ms. One run per fan-out level, so small gaps are not conclusive.",
+    },
+    Group {
+        workload: Workload::RecoverableLive,
+        name: "Recoverable Live",
+        run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..SHARED_RUN },
+        corten: "6/6 journeys; recovered from a disconnect in 30.2 ms (other adapters 9.9 to 77.5 ms). One run per fan-out level.",
+    },
+];
 
 /// The runs the groups' results come from, as the sheet's header lists them: each commit, the
 /// day it ran and how many groups it measured, in the order the groups first name them.
 pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
     let mut runs: Vec<(&str, &str, usize)> = Vec::new();
     for group in &GROUPS {
-        let run = group.run();
+        let run = group.run;
         match runs.iter_mut().find(|counted| counted.0 == run.commit && counted.1 == run.date) {
             Some(counted) => counted.2 += 1,
             None => runs.push((run.commit, run.date, 1)),
@@ -193,7 +150,7 @@ pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
 /// A later run than the JSON API's own whose HTTP-upstream timing was not verified, so the JSON
 /// API's figures stay at its earlier run: the latest of the other groups' runs, where it is later.
 fn json_rerun() -> Option<(&'static str, &'static str)> {
-    let json = GROUPS.iter().find(|group| group.workload == Workload::JsonApi)?.run();
+    let json = GROUPS.iter().find(|group| group.workload == Workload::JsonApi)?.run;
     runs().into_iter().filter(|run| run.1 > json.date).max_by_key(|run| run.1).map(|(commit, date, _)| (commit, date))
 }
 
@@ -495,7 +452,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                         </thead>
                         <tbody>
                             for group in &GROUPS {
-                                let run = group.run();
+                                let run = group.run;
                                 <tr>
                                     <th scope="row">
                                         <a href={links::report(group.workload)}>{group.name}</a>
@@ -726,31 +683,74 @@ mod tests {
         include_str!("cert.rs").split_once("#[cfg(test)]").expect("the tests come last").0
     }
 
-    /// The groups of the results index, by directory, in its order.
-    fn index() -> Vec<String> {
+    const RESULTS: &str = include_str!("../../../bench/results/README.md");
+
+    /// The groups' published results, which only the tests read: the site's image is built
+    /// without `bench/` (the repository's `.dockerignore`), so the page carries what it shows.
+    impl Workload {
+        /// Its directory under `bench/results/`, as the results index names it.
+        pub fn dir(self) -> &'static str {
+            match self {
+                Workload::CatalogPage => "catalog-page",
+                Workload::LocalizedMarketplace => "localized-marketplace",
+                Workload::Hardening => "hardening",
+                Workload::JsonApi => "json-api",
+                Workload::MixedProduction => "mixed-production",
+                Workload::FullstackBrowser => "fullstack-browser",
+                Workload::ClientHeavy => "client-heavy",
+                Workload::LiveDelivery => "live-delivery",
+                Workload::RecoverableLive => "recoverable-live",
+            }
+        }
+
+        /// Its published report.
+        pub fn report(self) -> &'static str {
+            match self {
+                Workload::CatalogPage => include_str!("../../../bench/results/catalog-page/report.md"),
+                Workload::LocalizedMarketplace => include_str!("../../../bench/results/localized-marketplace/report.md"),
+                Workload::Hardening => include_str!("../../../bench/results/hardening/report.md"),
+                Workload::JsonApi => include_str!("../../../bench/results/json-api/report.md"),
+                Workload::MixedProduction => include_str!("../../../bench/results/mixed-production/report.md"),
+                Workload::FullstackBrowser => include_str!("../../../bench/results/fullstack-browser/report.md"),
+                Workload::ClientHeavy => include_str!("../../../bench/results/client-heavy/report.md"),
+                Workload::LiveDelivery => include_str!("../../../bench/results/live-delivery/report.md"),
+                Workload::RecoverableLive => include_str!("../../../bench/results/recoverable-live/report.md"),
+            }
+        }
+    }
+
+    /// The rows of the results index: the group's directory, what it measures, the measured
+    /// commit and the day, in its order.
+    fn index() -> Vec<Vec<String>> {
         RESULTS
             .lines()
             .skip_while(|line| !line.starts_with("<!-- Group index -->"))
             .take_while(|line| !line.starts_with("<!-- End group index -->"))
             .filter(|line| line.starts_with("| ") && !line.starts_with("| Group |"))
-            .map(|line| cells(line)[0].clone())
+            .map(cells)
             .collect()
     }
 
-    /// The certificate lists every group of the results index, in its order, and what it reads of
-    /// each run is there: the index's commit and day, and the report's, with the report's host.
+    /// The certificate lists every group of the results index, in its order, with the run the
+    /// index gives it, and each group's report says the same commit and day and the host.
     #[test]
     fn the_groups_are_the_results_index() {
         let dirs: Vec<&str> = GROUPS.iter().map(|group| group.workload.dir()).collect();
-        assert_eq!(index(), dirs, "a group was added to or left out of the results index, or moved in it");
-        for group in &GROUPS {
-            let run = group.run();
-            let report = group.workload.report();
-            assert!(
-                [run.measures, run.commit, run.date, run.host].iter().all(|read| !read.is_empty()),
-                "{}: the index or the report no longer says where and when it ran",
+        let index = index();
+        assert_eq!(
+            index.iter().map(|row| row[0].as_str()).collect::<Vec<_>>(),
+            dirs,
+            "a group was added to or left out of the results index, or moved in it"
+        );
+        for (group, row) in GROUPS.iter().zip(&index) {
+            let run = group.run;
+            assert_eq!(
+                (row[1].as_str(), row[2].as_str(), row[3].as_str()),
+                (run.measures, format!("`{}`", run.commit).as_str(), run.date),
+                "{}: republished? Give it the index's run in GROUPS",
                 group.name
             );
+            let report = group.workload.report();
             assert!(report.contains(&format!("Measured commit: `{}", run.commit)), "{}: commit", group.name);
             assert!(report.contains(&format!("Host: `{}`", run.host)), "{}: host", group.name);
             assert!(report.contains(&format!("Started (UTC): {}T", run.date)), "{}: date", group.name);
