@@ -123,7 +123,7 @@ test("Chromium rejects misleading visible results", async t => {
   ]);
 });
 
-test("Chromium rejects zero-width prices and partially clipped tables", async t => {
+test("Chromium rejects invisible prices and partially clipped tables", async t => {
   const browser = await chromium.launch({ executablePath: chromium.executablePath() });
   t.after(() => browser.close());
   const styled = css => fixture(browser, {
@@ -132,6 +132,7 @@ test("Chromium rejects zero-width prices and partially clipped tables", async t 
   const short = (table, overflow) => `.marketplace__${table} tbody { display: block; height: 4em; overflow: ${overflow} }`;
   await Promise.all([
     styled(short("listings", "auto") + short("offers", "auto")),
+    assert.rejects(styled(".marketplace__listings td:nth-child(5) { font-size: 0 }"), /Open first item/),
     assert.rejects(styled(".marketplace__listings td:nth-child(5) { transform: scaleX(0) }"), /Open first item/),
     assert.rejects(styled(".marketplace__offers td:nth-child(4) { transform: scaleX(0) }"), /Open first item/),
     assert.rejects(styled(short("listings", "hidden")), /Open first item/),

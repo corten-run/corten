@@ -56,6 +56,12 @@ function checkVisible(landing) {
     if (!width || !height || !element.checkVisibility({ opacityProperty: true })
       || !element.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
       throw Error("Result not visible");
+    if (element.matches("th, td") && element.textContent.trim()) {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      if (![...range.getClientRects()].some(rect => rect.width > 0 && rect.height > 0))
+        throw Error("Cell text not visible");
+    }
   }
 }
 
