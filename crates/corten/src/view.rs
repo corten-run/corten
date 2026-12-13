@@ -2780,38 +2780,6 @@ pub mod __private {
         view.render(out)
     }
 
-    /// Literal markup needs the one-shot check but no construction scope.
-    pub struct Literal<F> {
-        render: std::cell::Cell<Option<F>>,
-        size: &'static std::sync::atomic::AtomicUsize,
-    }
-
-    impl<F> Literal<F> {
-        pub fn new(size: &'static std::sync::atomic::AtomicUsize, render: F) -> Self {
-            Self { render: std::cell::Cell::new(Some(render)), size }
-        }
-
-        pub fn child(render: F) -> Self {
-            Self::new(&super::NO_SIZE, render)
-        }
-    }
-
-    impl<F: FnOnce(&mut String) -> S, S> Render for Literal<F> {
-        #[inline]
-        fn render(&self, out: &mut String) {
-            let render = self.render.take().expect("a view from html! renders once; call the function that builds it again");
-            render(out);
-        }
-
-        fn to_html(&self) -> String {
-            use std::sync::atomic::Ordering;
-            let mut out = String::with_capacity(self.size.load(Ordering::Relaxed).max(256));
-            self.render(&mut out);
-            self.size.store(out.len() + out.len() / 8, Ordering::Relaxed);
-            out
-        }
-    }
-
     /// A single component's props are already built. Run its body with the same
     /// construction scope as a component following a `let`, without deferring the props.
     pub struct Built<T>(pub T, pub crate::script::__private::Owner);
@@ -2843,8 +2811,19 @@ pub mod __private {
         }
     }
 
-    impl<T: super::Patch> PatchSealed for Built<T> {}
+    impl<T: super::Patch> PatchSealed for Built<T> {
+        #[inline(always)]
+        fn __check_whole_patch(&self) {
+            self.0.__check_whole_patch();
+        }
+    }
     impl<T: super::Patch> super::Patch for Built<T> {}
+
+    impl<T: crate::style::ClassList> crate::style::ClassList for Built<T> {
+        fn write_classes(&self, out: &mut String) {
+            crate::script::__private::with_markup_scope(self.1, || self.0.write_classes(out));
+        }
+    }
 
     /// `html!` that is `let`s and then one component: built when it renders, as any view is, so
     /// its props may borrow what the `let`s made. The closure returns [`IsDoc`] when the

@@ -167,8 +167,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let mut gen = Gen::default();
             // The closure returns the view's shape, which says whether it is a patch (see
             // `corten::view::Patch`). A view with a part that cannot be one is written as before.
-            let patch = could_patch(&nodes);
-            let body = if patch {
+            let body = if could_patch(&nodes) {
                 let mut slots = Slots::default();
                 let mut shape = gen.top_nodes(&nodes, &mut slots);
                 if let Some(why) = lost_if_whole(&nodes) {
@@ -198,11 +197,11 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             };
             let draw = render_closure(inside, None, body);
             q(
-                "__A1::new({
+                "::corten::view::Html::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
                 }, __A0)",
-                &[draw, fragment(&nodes, patch)],
+                &[draw],
             )
         }
         Err((span, message)) => compile_error(span, &message),
@@ -2186,25 +2185,6 @@ impl Slots {
     }
 }
 
-// Only literal fragments have no code that can build a handler or another view.
-// Keep the usual shape proof even for an empty patch.
-fn fragment(nodes: &[Node], patch: bool) -> TokenStream {
-    fn literal(node: &Node) -> bool {
-        match node {
-            Node::Text(_) | Node::Markup(_) => true,
-            Node::Element { attrs, children, .. } => {
-                attrs.iter().all(|a| matches!(a, Attr::Bare(_) | Attr::Static(..))) && children.iter().all(literal)
-            }
-            _ => false,
-        }
-    }
-    if !patch && nodes.iter().all(literal) {
-        q("::corten::view::__private::Literal", &[])
-    } else {
-        q("::corten::view::Html", &[])
-    }
-}
-
 /// Whether a view's top level could be a patch: no text, no `<!DOCTYPE>` and no element without
 /// `id={..}` at its top level or in the bodies of its blocks. Anything else is settled by types.
 fn could_patch(nodes: &[Node]) -> bool {
@@ -2685,7 +2665,7 @@ impl Gen {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
             let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| __A0"), &[body]);
-            fields.extend(q("children: __A1::child(__A0),", &[draw, fragment(children, false)]));
+            fields.extend(q("children: ::corten::view::Html::child(__A0),", &[draw]));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
         let mut out = path.clone();
