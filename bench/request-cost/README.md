@@ -889,8 +889,15 @@ its ID returned by a successful fork, vfork, clone or clone3. The probe and ever
 child ID need a clean exit, even if the child ran before the parent resumed.
 
 The report requires one accepted socket, both exact byte cuts and a complete trace.
-A Linux child subreaper waits for both probe and tracer to exit successfully. On timeout
-it kills their process group and reaps the children before the next case starts.
+A Linux child subreaper starts a guard as the leader of a fresh process group, then
+starts the tracer in that group. On a normal stop the subreaper records
+the tracer's only direct child from `/proc` as the probe and asks the group to finish.
+The guard ignores that signal; the tracer blocks it and waits for the probe. On timeout or loss of the Node
+driver the subreaper kills the group and reaps the children. It never signals the group
+after reaping its leader. If the subreaper itself dies, the guard sees EOF on a private
+socket and kills its own group. That covers even the initial stop, before strace attaches
+to its child and `--kill-on-exit` takes effect. The tracer also has the byte window's
+parent-death check. The guard runs outside the trace.
 A zero is an observed difference, never a substitute for a missing name or trace.
 Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
 window give no figure. The gated verdict does not wait for this table or use it to decide.
@@ -1472,7 +1479,8 @@ and not of the other page size or of four bytes a connection over as few as 4,09
 `node --test bench/request-cost/*.test.mjs`, which `npm run check` runs file by file. No test
 runs the probe, valgrind or cargo: [`stand-in.mjs`](stand-in.mjs) and scripts on `PATH` stand in
 for them. On Linux with strace and Python 3, a stand-in probe under a real tracer also
-checks that cancellation works while the tracer is stopped.
+checks cancellation while the tracer is stopped and cleanup after supervisor death.
+A stand-in tracer holds its child stopped before attachment to test that interval too.
 
 | File | What it holds |
 | --- | --- |

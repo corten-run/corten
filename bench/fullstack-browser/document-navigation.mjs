@@ -53,8 +53,8 @@ export function exactReplacementHome(journal, requests, retiring, path, at, land
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
 const leptosBootstrap = {
   glue: "6f5de0257901a4e571ebcb700ed2fde6cc302763a421b97bb31526446194766e",
-  wasm: "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c",
-  sites: [1497, 20694, 1475, 799028, 531543, 470406, 470755, 1071740, 1676],
+  wasm: "4757d5c84e54fce51cd5fd5b0872f0f89ddbfa04d7d0005fd5ed79f94a671b51",
+  sites: [1497, 20694, 1475, 799160, 531550, 470412, 470761, 1071888, 1676],
 };
 export const unattributedCleanup = "Unattributed native resources prevent page-ownership qualification";
 

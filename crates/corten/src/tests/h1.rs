@@ -301,7 +301,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
             let wrote =
                 Output { out: &mut got, parts: &mut actual, asked }.planned(fields, body.size_hint().exact().unwrap()).unwrap();
             let known = if is_head { Known::Nothing } else { Known::Exactly(eager_body.size_hint().exact().unwrap()) };
-            assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
+            assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked, None).unwrap());
             assert_eq!(PLANNED_WRITES.get(), before);
             assert_eq!(undated(&got), undated(&want), "{offer:?} {status} {version:?} {is_head} {extra}");
         }
@@ -334,7 +334,7 @@ async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_
         // Supply a positive body length deliberately: only the header can describe those bytes.
         let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(body.read_fields().unwrap(), 2).ok();
         let ordinary =
-            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
+            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked, None).ok();
         assert_eq!(wrote, ordinary);
         if planned {
             assert_eq!(wrote, Some((Coding::Length(0), false)));
@@ -891,6 +891,29 @@ pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
 /// [`undated`], for what a test holds as text.
 pub(super) fn dateless(got: &str) -> String {
     String::from_utf8_lossy(&undated(got.as_bytes())).into_owned()
+}
+
+#[tokio::test]
+#[should_panic(expected = "the answer lost its deferred security policy")]
+async fn the_native_writer_rejects_a_missing_deferred_policy() {
+    use crate::security::{Applied, Lines, Policy, Wire};
+    let (mut client, server) = tokio::io::duplex(4096);
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let service = tower::service_fn(|_: Request<Body>| {
+        let inner = Box::pin(async {
+            let applied = Applied::new(Policy::new(), "", &[]);
+            let lines = Lines::from(&applied.lines(&applied.csp, false));
+            let wire = Wire::of(&lines).unwrap();
+            let mut res = "original".into_response();
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+            assert!(res.body().policy().is_some());
+            *res.body_mut() = Body::from("replacement");
+            Ok::<_, std::convert::Infallible>(res)
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    let ending = AtomicBool::new(false);
+    assert!(crate::h1::serve(server, service, HTTP, None, false, &ending).await.is_none());
 }
 
 /// A `Date` is taken out of an answer's head and from nowhere else.
@@ -1593,6 +1616,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
             &mut headers,
             Known::Exactly(2),
             Asked { head: false, http11: false, keep_alive: keeps },
+            None,
         )
         .unwrap();
         assert_eq!(framing, (Coding::Length(2), true));
@@ -1614,9 +1638,16 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
             headers.append(header::CONNECTION, HeaderValue::from_static(value));
         }
         let mut bytes = Vec::new();
-        let framing =
-            head::write(&mut bytes, status, Version::HTTP_11, &mut headers, known, Asked { head, http11, keep_alive: keeps })
-                .unwrap();
+        let framing = head::write(
+            &mut bytes,
+            status,
+            Version::HTTP_11,
+            &mut headers,
+            known,
+            Asked { head, http11, keep_alive: keeps },
+            None,
+        )
+        .unwrap();
         (dateless(std::str::from_utf8(&bytes).unwrap()), framing)
     };
     let ok = StatusCode::OK;
@@ -1901,7 +1932,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
         let mut wire = Vec::new();
         let mut headers = ::http::HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
-        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
         (coded, String::from_utf8(wire).unwrap())
     };
     let (coded, wire) = encode(StatusCode::OK);
@@ -1923,7 +1954,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut headers = ::http::HeaderMap::new();
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
-                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
                 if http11 || decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();
@@ -1974,7 +2005,7 @@ fn native_head_groups_interleaved_values_by_name() {
             headers.append(name, ::http::HeaderValue::from_static(value));
         }
         let mut wire = Vec::new();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked, None);
         assert_eq!(coded.unwrap(), (Coding::Chunked, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
@@ -2011,7 +2042,7 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
     expected.extend_from_slice(b"\r\n");
     let mut wire = Vec::new();
     let asked = Asked { head: true, http11: true, keep_alive: true };
-    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked).unwrap();
+    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked, None).unwrap();
     assert_eq!(wire, expected);
 }
 
@@ -2038,7 +2069,7 @@ fn refused_native_head_rolls_back_and_empties_the_map() {
         headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
         let capacity = headers.capacity();
         let mut wire = b"before".to_vec();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked, None);
         assert!(coded.is_err(), "{fields:?}");
         assert_eq!(wire, b"before", "{fields:?}");
         assert!(headers.is_empty(), "{fields:?}");
@@ -4597,6 +4628,201 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     assert!(most <= KEPT_READ + OUT_KEPT, "{most} bytes of room after long heads");
     assert!(lines <= LINES_KEPT, "room for the places of {lines} lines after a head of a hundred");
     own.stop().await;
+}
+
+/// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
+/// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
+/// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
+/// reads, two moves and three parses from its first byte.)
+#[tokio::test]
+async fn repeated_cookie_heads_are_parsed_once_after_the_first_read_grows() {
+    use crate::h1::{FIRST, HELD, KEPT_READ, MOVED, PARSED};
+    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let long = format!("GET / HTTP/1.1\r\n{HOST}cookie: {}\r\n\r\n", "a=1; ".repeat(1_300));
+    assert!((FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    HELD.set(0);
+    client.write_all(long.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    // The first grew the read buffer past what a waiting connection keeps.
+    assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
+    PARSED.set(0);
+    MOVED.set((0, 0));
+    for _ in 0..8 {
+        client.write_all(long.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+    }
+    assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
+    own.stop().await;
+}
+
+/// A head can exceed the first read without growing past what an empty wait keeps. The next
+/// head starts in the space left by the first, even when that means another read and move.
+#[tokio::test]
+async fn intermediate_heads_reuse_space_left_in_the_first_read_buffer() {
+    use crate::h1::{Inbox, FIRST, MOVED};
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 3_000];
+    for (room, reads) in [(0, [FIRST, 440]), (5_888 - head.len(), [2_888, 112])] {
+        assert_eq!(inbox.room(), room);
+        let mut sent = &head[..];
+        MOVED.set((0, 0));
+        for expected in reads {
+            let read = std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+            assert_eq!(read, expected);
+        }
+        assert_eq!(MOVED.get(), (1, reads[0]));
+        assert_eq!(&inbox.take_head(head.len())[..], &head);
+        inbox.settle();
+    }
+}
+
+#[tokio::test]
+async fn one_byte_after_a_long_head_keeps_the_larger_first_read_while_waiting() {
+    use crate::h1::{Inbox, FIRST};
+    async fn paused_room(mut inbox: Inbox) -> usize {
+        let mut next = &b"G"[..];
+        assert_eq!(std::future::poll_fn(|cx| inbox.poll_fill(&mut next, cx, usize::MAX)).await.unwrap(), 1);
+        inbox.settle();
+        inbox.room()
+    }
+    assert_eq!(paused_room(Inbox::new()).await, FIRST);
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 6_500];
+    let mut sent = &head[..];
+    while !sent.is_empty() {
+        std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+    }
+    drop(inbox.take_head(head.len()));
+    inbox.settle();
+    assert_eq!(inbox.room(), 0);
+    assert_eq!(paused_room(inbox).await, 8_192);
+}
+
+/// Once a buffer grows past what an empty wait keeps, the larger first read lasts while the
+/// heads stay long, through a pipeline of them and a body that grew the buffer. An empty wait
+/// releases the allocation; a wait partway through the next head does not.
+#[tokio::test]
+async fn the_read_room_after_a_long_head_lasts_while_the_heads_stay_long() {
+    use crate::h1::{Inbox, FIRST};
+    /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
+    async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
+        let mut reads = Vec::new();
+        while inbox.len() < length {
+            reads.push(std::future::poll_fn(|cx| inbox.poll_fill(sent, cx, usize::MAX)).await.unwrap());
+        }
+        reads
+    }
+    /// Takes heads of these lengths, each dropped as a request's are when it is answered, and
+    /// waits for the next request.
+    fn answer(inbox: &mut Inbox, heads: &[usize]) {
+        for &length in heads {
+            drop(inbox.take_head(length));
+        }
+        inbox.settle();
+    }
+    /// Takes the body `sent` behind a head, in the pieces it is read in.
+    async fn body(inbox: &mut Inbox, mut sent: &[u8]) {
+        while !sent.is_empty() {
+            fill(inbox, &mut sent, 1).await;
+            drop(inbox.take(inbox.len()));
+        }
+    }
+    let (long, short) = (6_500, 300);
+    let (bytes, payload) = (vec![b'h'; 4 * long], vec![b'b'; 100_000]);
+    // A connection's first long head grows the buffer past what a waiting connection keeps, which
+    // is given up when it waits.
+    let mut inbox = Inbox::new();
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [FIRST, 3_328, 612]);
+    answer(&mut inbox, &[long]);
+    assert_eq!(inbox.room(), 0, "given up");
+    // The next long head is read whole, and its allocation is given up when the connection waits.
+    for _ in 0..3 {
+        assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [long]);
+        answer(&mut inbox, &[long]);
+        assert_eq!(inbox.room(), 0, "given up after a long head");
+    }
+    // A short head is offered that room too; the next read after it is a first read's.
+    assert_eq!(fill(&mut inbox, &mut &bytes[..short], short).await, [short]);
+    answer(&mut inbox, &[short]);
+    assert_eq!(inbox.room(), 0, "given up after a short head");
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await[0], FIRST);
+    answer(&mut inbox, &[long]);
+    // A pipeline of long heads keeps the room while it ends with one, and gives it up when it ends
+    // with a short one.
+    for (heads, raised) in [(&[long, long][..], true), (&[long, long, short][..], false), (&[long, short, long][..], true)] {
+        // From the room a long head leaves.
+        fill(&mut inbox, &mut &bytes[..long], long).await;
+        answer(&mut inbox, &[long]);
+        let total = heads.iter().sum();
+        fill(&mut inbox, &mut &bytes[..total], total).await;
+        answer(&mut inbox, heads);
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "{heads:?}");
+        answer(&mut inbox, &[long]);
+    }
+    // A body that grows the buffer behind a head: the room follows the head it came behind.
+    for (head, raised) in [(long, true), (short, false)] {
+        fill(&mut inbox, &mut &bytes[..head], head).await;
+        drop(inbox.take_head(head));
+        body(&mut inbox, &payload).await;
+        inbox.settle();
+        assert_eq!(inbox.room(), 0, "a grown buffer is given up behind a {head}-byte head");
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "behind a {head}-byte head");
+        answer(&mut inbox, &[long]);
+    }
+}
+
+/// A connection whose heads are longer than a first read answers as hyper's does whatever comes
+/// after them: pipelines of long heads and short ones, a body that grows the read buffer behind a
+/// long head and behind a short one, short heads again, and last a long head with a byte no value
+/// may have past a first read's room and inside hyper's first read, which both refuse alike and
+/// close on. Each write waits for the answers to the one before it.
+#[tokio::test]
+async fn a_connection_after_long_heads_answers_as_hypers() {
+    use crate::h1::{FIRST, KEPT_READ};
+    let cookie = format!("cookie: {}\r\n", "a=1; ".repeat(1_300));
+    let long = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{cookie}\r\n");
+    let short = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}\r\n");
+    let post = |extra: &str| format!("POST /read HTTP/1.1\r\n{HOST}{extra}content-length: 100000\r\n\r\n{}", "b".repeat(100_000));
+    let steps = [
+        (long("/"), 1),
+        (long("/json") + &long("/") + &short("/json"), 3),
+        (long("/"), 1),
+        (long("/") + &long("/json"), 2),
+        (short("/") + &long("/json"), 2),
+        (post(&cookie), 1),
+        (long("/"), 1),
+        (post(""), 1),
+        (long("/"), 1),
+        (short("/json"), 1),
+        (long("/"), 1),
+    ];
+    let mut refused = long("/").into_bytes();
+    let at = 4_000;
+    assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
+    assert!(FIRST < at && at < KEPT_READ);
+    refused[at] = 0;
+    let mut answers = Vec::new();
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let mut got = Vec::new();
+        for (step, count) in &steps {
+            client.write_all(step.as_bytes()).await.unwrap();
+            let answer = several(&mut client, *count).await;
+            assert_eq!(statuses(&answer), vec![200; *count], "own: {own}: {step:.40}");
+            got.push(dateless(&answer));
+        }
+        client.write_all(&refused).await.unwrap();
+        let (answer, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answer) == [400], "own: {own}: {answer}");
+        got.push(dateless(&answer));
+        answers.push(got);
+        served.stop().await;
+    }
+    assert_eq!(answers[0], answers[1]);
 }
 
 /// A read buffer that grew is freed when its connection waits for a request, however little of
