@@ -15,7 +15,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     for method in ["GET", "HEAD"] {
         let make = || request(method).body(Body::empty()).unwrap();
         let eager = public.clone().oneshot(make()).await.unwrap();
-        assert!(eager.body().json_fields().is_none());
+        assert!(eager.body().read_fields().is_none());
         let mut expected = Vec::new();
         for (name, value) in eager.headers().iter().filter(|(name, _)| *name != http::header::CONTENT_LENGTH) {
             expected.extend_from_slice(name.as_str().as_bytes());
@@ -24,12 +24,12 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             expected.extend_from_slice(b"\r\n");
         }
         let native = router.clone().oneshot(make()).await.unwrap();
-        assert_eq!(native.body().json_fields().unwrap().bytes(), expected);
+        assert_eq!(native.body().read_fields().unwrap().bytes(), expected);
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
     let eager = |res: &crate::http::Response| {
-        assert!(res.body().json_fields().is_none());
+        assert!(res.body().read_fields().is_none());
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
@@ -78,6 +78,81 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     }
 }
 
+/// The connection decodes its next request in the answer's map, so a planned answer gives back
+/// the request's map only up to a staged answer's starting room.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
+    let router = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+        .build_router(true);
+    let wide = [
+        "user-agent",
+        "accept-language",
+        "cache-control",
+        "pragma",
+        "referer",
+        "priority",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "x-forwarded-for",
+    ];
+    // With `Host`, eleven names fill the twelve slots exactly and twelve need a larger map.
+    for (names, kept) in [(&wide[..2], true), (&wide[..11], true), (&wide[..12], false), (&wide[..], false)] {
+        let mut req = Request::builder().uri("/api/slow").header(header::HOST, "localhost");
+        for name in names {
+            req = req.header(*name, "1");
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let room = req.headers().capacity();
+        assert_eq!(room <= crate::response::APP_HEADERS, kept, "{room} slots");
+        let got = router.clone().oneshot(req).await.unwrap();
+        assert!(got.body().read_fields().is_some(), "{} fields", names.len() + 1);
+        assert!(got.headers().is_empty());
+        if kept {
+            assert_eq!(got.headers().capacity(), room, "the request's map is reused");
+        } else {
+            assert_eq!(got.headers().capacity(), 0, "a map with {room} slots went with the request");
+        }
+    }
+}
+
+#[cfg(all(feature = "json", feature = "compress"))]
+#[tokio::test]
+async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json("data".repeat(1024)) })))
+    };
+    let native = app().build_router(true);
+    let staged = app().router();
+    for (first, second) in [("gzip", "identity"), ("identity", "gzip"), ("br;q=0.5", "gzip")] {
+        let req = || {
+            Request::builder()
+                .uri("/api/slow")
+                .header(header::HOST, "localhost")
+                .header(header::ACCEPT_ENCODING, first)
+                .header(header::ACCEPT_ENCODING, second)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = staged.clone().oneshot(req()).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "{first}, {second}");
+        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_leaves_scoped_middleware_on_the_native_path() {
@@ -102,7 +177,7 @@ async fn planned_json_leaves_scoped_middleware_on_the_native_path() {
         let req = Request::builder().uri("/zone/api/ping").header("host", "localhost").body(Body::empty()).unwrap();
         let res = app.dev(false).build_router(true).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(res.body().json_fields().is_none());
+        assert!(res.body().read_fields().is_none());
         assert_eq!(res.headers()["x-ran"], marker);
         assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
     }
@@ -125,7 +200,7 @@ async fn planned_json_declines_dev_stored_and_fallible_answers() {
         let req = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
         let res = app.build_router(true).oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        assert!(res.body().json_fields().is_none());
+        assert!(res.body().read_fields().is_none());
         assert_eq!(res.headers()[header::CONTENT_TYPE], crate::api::JSON);
         assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
     }
@@ -154,7 +229,7 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
     };
     let (native, eager) = (app().build_router(true), app().router());
     let get = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
-    assert!(native.clone().oneshot(get).await.unwrap().body().json_fields().is_some());
+    assert!(native.clone().oneshot(get).await.unwrap().body().read_fields().is_some());
     for (method, path, host) in [
         ("POST", "/api/slow", "localhost"),
         ("GET", "/api/slow", "elsewhere.test"),
@@ -164,7 +239,7 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
         let request = || Request::builder().method(method).uri(path).header("host", host).body(Body::empty()).unwrap();
         let got = native.clone().oneshot(request()).await.unwrap();
         let expected = eager.clone().oneshot(request()).await.unwrap();
-        assert!(got.body().json_fields().is_none(), "{method} {path} {host}");
+        assert!(got.body().read_fields().is_none(), "{method} {path} {host}");
         assert_eq!(got.status(), expected.status());
         if host == "elsewhere.test" {
             assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
@@ -187,9 +262,9 @@ async fn planned_json_classifies_an_explicit_head_separately() {
             .build_router(true);
         let req =
             |method| Request::builder().method(method).uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
-        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().json_fields().is_some());
+        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().read_fields().is_some());
         let res = router.oneshot(req("HEAD")).await.unwrap();
-        assert_eq!(res.body().json_fields().is_some(), planned);
+        assert_eq!(res.body().read_fields().is_some(), planned);
         assert_eq!(res.headers()[http::header::CONTENT_LENGTH], "4");
         assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
     }
@@ -220,9 +295,9 @@ async fn planned_json_failures_match_the_stages() {
     let public = planned_read_app().router();
     let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
     let native = router.clone().oneshot(success()).await.unwrap();
-    assert!(native.body().json_fields().is_some(), "the successful Params route really was planned");
+    assert!(native.body().read_fields().is_some(), "the successful Params route really was planned");
     let eager = public.clone().oneshot(success()).await.unwrap();
-    assert!(eager.body().json_fields().is_none());
+    assert!(eager.body().read_fields().is_none());
     assert_eq!(native.status(), eager.status());
     let bytes = native.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], b"7");
@@ -238,7 +313,7 @@ async fn planned_json_failures_match_the_stages() {
         assert_eq!(native.status(), expected);
         assert_eq!(eager.status(), expected);
         assert!(native.extensions().get::<crate::cache::Unshared>().is_some());
-        assert!(native.body().json_fields().is_none());
+        assert!(native.body().read_fields().is_none());
         assert_eq!(native.headers(), eager.headers());
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }

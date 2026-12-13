@@ -1847,6 +1847,7 @@ async fn a_success_without_this_requests_acceptance_is_refused_even_after_admiss
             if res.status() == StatusCode::FORBIDDEN {
                 *res.status_mut() = StatusCode::CREATED;
             }
+            res.headers_mut().append(http::header::SET_COOKIE, HeaderValue::from_static("discarded=1"));
             res
         }
     }
@@ -1878,6 +1879,11 @@ async fn a_success_without_this_requests_acceptance_is_refused_even_after_admiss
         let answer = head(&mut client).await;
         let case = format!("own={own}, replaced={replaced}");
         assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "{case}: {answer}");
+        assert!(
+            answer.contains("cache-control: private, no-store\r\n") && answer.contains("content-length: 0\r\n"),
+            "{case}: {answer}"
+        );
+        assert!(!answer.contains("set-cookie:") && !answer.contains("content-type:"), "{case}: {answer}");
         assert!(tail(&mut client).await.is_empty(), "{case}: no content and nothing read after it");
         assert_eq!(dispatches.load(SeqCst), 0, "{case}");
         server.stop().await;

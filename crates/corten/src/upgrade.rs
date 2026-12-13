@@ -4,7 +4,7 @@
 use std::{
     future::Future,
     io,
-    pin::{pin, Pin},
+    pin::Pin,
     sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
 };
@@ -27,7 +27,7 @@ pub(crate) mod oracle;
 use oracle::{HyperCommit, HyperRequest, OnUpgrade, TokioIo, TunnelHyper, Upgraded};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::{Abort, Error, Signal};
+use crate::{Error, Signal};
 
 /// A request that asks to switch protocols (`Connection: upgrade`, `Upgrade: websocket`): the
 /// handler answers it with a [`Switch`], and its work then runs on the connection's [`Stream`].
@@ -38,7 +38,8 @@ use crate::{Abort, Error, Signal};
 /// switches. An offer with no protocol or an invalid protocol name or version
 /// also gets a 400. A URL that is both a page (or a relayed answer) and a socket takes
 /// `Option<Upgrade>`, which is `None` for a request that does not ask, and answers
-/// [`SwitchOr`].
+/// [`SwitchOr`]. A switch cannot check its origin without the deadline stage's policy context;
+/// missing context is a 500.
 ///
 /// Corten reads the handshake and hands over the bytes; frames are the app's to read, for
 /// example with `tokio_tungstenite::WebSocketStream::from_raw_socket(stream, Role::Server, config)`,
@@ -157,12 +158,13 @@ impl Upgrade {
         // it is held to what a write is: the app's own pages, an origin the policy allows, or a
         // client that is not a browser. Checked here, where it costs other requests nothing:
         // looking for `Upgrade` on every GET cost 130 instructions a request, hyper's mark 50.
-        let shared = parts.extensions.get::<Signal>().and_then(Signal::shared);
-        let allowed = shared.map_or(&[][..], |s| &s.allowed_origins[..]);
-        let https_only = shared.is_some_and(|s| s.https_only);
+        let shared =
+            parts.extensions.get::<Signal>().and_then(Signal::shared).ok_or_else(|| {
+                Error::corten("corten::Upgrade: missing the deadline stage's allowed origins and HTTPS setting")
+            })?;
         // Under an API, the sites its `allow_origin` names too, as for its writes.
-        let api = shared.and_then(|s| s.scopes.as_ref()?.mount(parts.uri.path()));
-        if !crate::security::write_allowed(allowed, https_only, &parts.uri, &parts.headers)
+        let api = shared.scopes.as_ref().and_then(|scopes| scopes.mount(parts.uri.path()));
+        if !crate::security::write_allowed(&shared.allowed_origins, shared.https_only, &parts.uri, &parts.headers)
             && !api.is_some_and(|mount| crate::security::allowed(&parts.headers, mount.origins()))
         {
             return Err(Error::corten("a switch from another site's page is refused, as a cross-site write is")
@@ -289,7 +291,7 @@ impl Upgrade {
                 let start: oracle::StartHyper = Box::new(|on| {
                     tokio::spawn(async move {
                         let Ok(upgraded) = on.await else { return };
-                        work(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), run).await;
+                        run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff()).await;
                     });
                 });
                 request.0.register((on, start)).then_some(Registered::Hyper(request))
@@ -297,25 +299,11 @@ impl Upgrade {
             On::Native(native) => native
                 .0
                 .register(Box::new(|stream| {
-                    tokio::spawn(work(stream, run));
+                    tokio::spawn(async move { run(stream, Signal::handoff()).await });
                 }))
                 .then_some(Registered::Native(native)),
         };
         Switch { res, registered, websocket }
-    }
-}
-
-async fn work<F, Fut>(stream: Stream, run: F)
-where
-    F: FnOnce(Stream, Signal) -> Fut,
-    Fut: Future<Output = ()>,
-{
-    let signal = Signal::untied();
-    let mut work = pin!(run(stream, signal.clone()));
-    let draining = pin!(crate::draining());
-    if let futures_util::future::Either::Right(((), work)) = futures_util::future::select(work.as_mut(), draining).await {
-        signal.abort(Abort::Shutdown);
-        work.await;
     }
 }
 
@@ -362,6 +350,19 @@ impl TunnelRefusal {
     pub(crate) fn response(self) -> Response {
         crate::cache::unshared(self.status().into_response())
     }
+}
+
+/// Replace the head after the switch decision, when none of the app's fields or markers may
+/// survive. Clearing both maps keeps their storage for the wire refusal. The caller discards
+/// the body and applies the connection's closing rules.
+#[cold]
+pub(crate) fn refuse_switch<B>(res: &mut http::Response<B>, status: StatusCode) {
+    *res.status_mut() = status;
+    *res.version_mut() = Version::HTTP_11;
+    res.headers_mut().clear();
+    res.headers_mut().insert(header::CACHE_CONTROL, crate::cache::PRIVATE_NO_STORE);
+    res.extensions_mut().clear();
+    res.extensions_mut().insert(crate::cache::Unshared);
 }
 
 /// A CONNECT has no content (RFC 9110 9.3.6). Any transfer coding or nonzero or invalid
@@ -412,9 +413,8 @@ pub(crate) fn admit_tunnel(req: &mut http::Request<impl Sized>) -> Result<(), Tu
 /// final successful answer still carries this request's acceptance, after sending its head.
 /// Middleware can edit the head; replacing the body discards the acceptance. A `2xx` without
 /// it, including one from a handler that never called this, becomes a closing `501`.
-/// The stream holds the connection permit and includes bytes read ahead. Like a protocol
-/// switch, the callback gets its own [`Signal`], aborted with [`Abort::Shutdown`] at drain.
-/// A retained clone still observes drain after the callback returns.
+/// The stream holds the connection permit and includes bytes read ahead. The callback gets
+/// the same shutdown [`Signal`] contract as a [`Switch`], including for retained clones.
 pub fn tunnel<F, Fut>(req: &mut crate::http::Request, run: F) -> crate::Result<Response>
 where
     F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
@@ -425,7 +425,7 @@ where
             let mut pending = offer.0.pending.lock().expect("never poisoned");
             if matches!(*pending, Pending::Admitted(())) {
                 *pending = Pending::Work(Box::new(move |stream| {
-                    tokio::spawn(async move { run(stream, Signal::tunnel()).await });
+                    tokio::spawn(async move { run(stream, Signal::handoff()).await });
                 }));
                 return Ok(Response::new(crate::body::Body::tunnel(TunnelCommit(Registered::Native(offer.clone())))));
             }
@@ -440,7 +440,7 @@ where
                         Box::new(move |on| {
                             tokio::spawn(async move {
                                 let Ok(upgraded) = on.await else { return };
-                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::tunnel()).await;
+                                run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff()).await;
                             });
                         }),
                     ));
@@ -895,6 +895,8 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 ///
 /// The connection starts the work only once the request's end is known and the 101 has been
 /// flushed through the transport (`docs/design.md#limit-protocol-switch`).
+/// The callback gets its own [`Signal`]. It and its clones observe [`crate::Abort::Shutdown`]
+/// at process drain, even after the callback returns. Shutdown does not wait for the callback.
 pub struct Switch {
     res: Response,
     registered: Option<Registered>,
@@ -1000,9 +1002,9 @@ impl<A: crate::Answer> crate::Answer for SwitchOr<A> {
 
 /// The connection after a protocol switch or a successful CONNECT: bytes both ways
 /// (`tokio::io::AsyncRead` and `AsyncWrite`). An EOF is a read of zero bytes. The socket's
-/// connection permit is held until it is dropped. A [`Switch`] callback receives a [`Signal`]
-/// that aborts with [`Abort::Shutdown`] at process drain; a CONNECT task selects
-/// [`crate::draining`] itself. Neither task is waited for at shutdown.
+/// connection permit is held until it is dropped. Both [`Switch`] and [`tunnel`] callbacks
+/// receive a [`Signal`] that aborts at process drain, even if only a retained clone remains.
+/// Shutdown waits for neither callback.
 pub struct Stream(StreamIo);
 
 enum StreamIo {
@@ -1113,6 +1115,37 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Switched<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuse_switch_replaces_the_entire_response_head() {
+        let mut res = http::Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .version(Version::HTTP_10)
+            .header(header::SET_COOKIE, "a=1")
+            .header(header::SET_COOKIE, "b=2")
+            .header(header::CONTENT_TYPE, "text/plain")
+            .header(header::CONTENT_LENGTH, "7")
+            .header(header::TRANSFER_ENCODING, "chunked")
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::CACHE_CONTROL, "public")
+            .body(())
+            .unwrap();
+        let native = Native(Arc::new(Offer::new(res.headers())));
+        res.extensions_mut().insert(Commit(native, Selection::WebSocket, Subprotocol::None));
+        res.extensions_mut().insert(crate::cache::Typed::for_test());
+
+        refuse_switch(&mut res, StatusCode::NOT_IMPLEMENTED);
+
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(res.version(), Version::HTTP_11);
+        assert_eq!(res.headers().len(), 1);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+        assert!(res.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(res.extensions().get::<Commit>().is_none());
+        assert!(res.extensions().get::<crate::cache::Typed>().is_none());
+        assert_eq!(res.extensions().len(), 1);
+    }
 
     #[test]
     fn the_accept_key_is_the_rfcs() {

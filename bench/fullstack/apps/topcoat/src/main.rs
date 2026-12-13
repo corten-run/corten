@@ -92,8 +92,10 @@ fn router() -> Router {
         builder
             .route(live)
             .layer(LayerFn::new(None::<&str>, marketplace_view::matched_responses))
-            .layer(profile_layer())
+            .layer(profile_layer(true))
             .layer(hosts::AllowedHosts::from_env())
+    } else if std::env::var("MIXED_PRODUCTION").as_deref() == Ok("1") {
+        builder.layer(profile_layer(false))
     } else {
         builder
     };
@@ -111,20 +113,20 @@ async fn live(cx: &Cx) -> Result<&'static str> {
     Ok("ok\n")
 }
 
-/// The matched tier's security and cache headers and deadline, run by Topcoat's `TowerLayer` around
-/// every request. The security headers, `Cache-Control: private, no-cache` on an answer that sets
-/// none (the assets keep Topcoat's `public, max-age=31536000, immutable`), and a 503 past a 10
-/// second deadline (card-market's). An answer still returned as an `Error` (such as a 413) goes
+/// Mixed defaults and the matched tier return 503 at the ten-second deadline. The matched
+/// tier also sets security headers and `Cache-Control: private, no-cache` on an answer that sets
+/// none (the assets keep Topcoat's `public, max-age=31536000, immutable`). An answer still
+/// returned as an `Error` (such as a 413) goes
 /// without these headers: `TowerLayer` passes the error through and the router makes its answer
 /// after every layer; a cross-site request is refused before any layer runs. Topcoat's defaults
 /// already refuse a body over 2 MiB (413) and a cross-site form post
 /// (403, its origin policy), compress, and close a request head left unfinished at 30 s. Its
 /// runtime compiles expressions from page markup with `new Function`. Keep that allowance in the
 /// fallback policy; the native Marketplace page uses only ordinary links and forms.
-fn profile_layer() -> impl Layer {
+fn profile_layer(matched: bool) -> impl Layer {
     let header =
         |name: HeaderName, value: &'static str| SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value));
-    TowerLayer::new(
+    let matched_headers = matched.then(|| {
         ServiceBuilder::new()
             .layer(header(header::CONTENT_SECURITY_POLICY, MATCHED_RUNTIME_CSP))
             .layer(header(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
@@ -136,26 +138,27 @@ fn profile_layer() -> impl Layer {
                 "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()",
             ))
             .layer(header(header::CACHE_CONTROL, "private, no-cache"))
-            .layer_fn(|mut inner: TowerNext| {
-                service_fn(move |request| {
-                    let deadline = tokio::time::sleep(Duration::from_secs(10));
-                    let reply = inner.call(request);
-                    async move {
-                        // Keep the deadline-first poll order of tower-http's timeout. Dropping
-                        // the reply lets Topcoat cancel the still-running handler and upstream read.
-                        tokio::select! {
-                            biased;
-                            _ = deadline => Ok(Response::builder()
-                                .status(StatusCode::SERVICE_UNAVAILABLE)
-                                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                                .body(Body::from("Request deadline exceeded\n"))
-                                .expect("static deadline response")),
-                            response = reply => response,
-                        }
-                    }
-                })
-            }),
-    )
+            .into_inner()
+    });
+    TowerLayer::new(ServiceBuilder::new().option_layer(matched_headers).layer_fn(|mut inner: TowerNext| {
+        service_fn(move |request| {
+            let deadline = tokio::time::sleep(Duration::from_secs(10));
+            let reply = inner.call(request);
+            async move {
+                // Keep the deadline-first poll order of tower-http's timeout. Dropping
+                // the reply lets Topcoat cancel the still-running handler and upstream read.
+                tokio::select! {
+                    biased;
+                    _ = deadline => Ok(Response::builder()
+                        .status(StatusCode::SERVICE_UNAVAILABLE)
+                        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                        .body(Body::from("Request deadline exceeded\n"))
+                        .expect("static deadline response")),
+                    response = reply => response,
+                }
+            }
+        })
+    }))
 }
 
 /// The document every page shares, as card-market's layout writes it.

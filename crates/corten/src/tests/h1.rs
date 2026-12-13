@@ -81,6 +81,133 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
     (String::from_utf8_lossy(&got).into_owned(), closed)
 }
 
+/// Freeze only Date, not the order or spelling of any other wire field, or the raw body.
+#[tokio::test]
+async fn planned_text_matches_staged_wire_answers() {
+    use crate::h1::head::PLANNED_WRITES;
+    use crate::security::{Policy, Referrer};
+    paths! {
+        PlannedArea = "/planned",
+        PlannedApi = "/planned/api",
+        ExplicitHead = "/planned/api/explicit-head",
+        WithState = "/planned/api/with-state",
+        Fallible = "/planned/api/fallible",
+        Unstored = "/planned/api/no-store",
+        PlannedEmpty = "/planned/api/empty",
+        PlannedWithBody = "/planned/api/with-body",
+    }
+    #[derive(crate::Route)]
+    #[route("/planned/api/text/{id}")]
+    struct TypedText {
+        id: u32,
+    }
+    async fn typed_text(crate::Params(at): crate::Params<TypedText>) -> String {
+        match at.id {
+            0 => std::future::pending().await,
+            1 => panic!("planned text failed"),
+            id => id.to_string(),
+        }
+    }
+    let policy = || Policy::new().host("localhost");
+    let reports = crate::http::Uri::from_static("https://example.test/csp");
+    for (policy, inherit) in [
+        (policy(), false),
+        (policy().hsts(), false),
+        (policy().report_only().report_to(&reports), false),
+        (policy().allow_popups().referrer(Referrer::SameOrigin), false),
+        (policy().hsts().report_only().allow_popups(), true),
+    ] {
+        let app = || {
+            // POST is known to the app, but not to the planned GET route.
+            let outside = crate::route::get(|| async { "outside" }).__merge(crate::route::post(|| async { "outside" }));
+            let routes = Table::new().route("/outside", outside.0);
+            let app = App::new(Routes::from(routes)).dev(false).policy(policy.clone());
+            let app = if inherit {
+                app.area::<PlannedArea>(|area| {
+                    area.policy(|sources| sources.referrer(Referrer::NoReferrer).frame_ancestors("https://example.test"))
+                })
+            } else {
+                app
+            };
+            app.api::<PlannedApi>(|api| {
+                let api = api
+                    .deadline(Duration::ZERO)
+                    .body_limit(0)
+                    .route::<TypedText>(crate::route::get(typed_text))
+                    .route::<ExplicitHead>(
+                        crate::route::get(|| async { "the GET" }).__merge(crate::route::head(|| async { "separate head" })),
+                    )
+                    .route::<PlannedEmpty>(crate::route::get(|| async { "" }))
+                    .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }))
+                    .route::<WithState>(crate::route::get(|_: crate::extract::State<()>| async { "app state" }))
+                    .route::<Fallible>(crate::route::get(|| async { Ok::<String, crate::Error>(String::from("fallible")) }))
+                    .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(String::from("no store")) }));
+                #[cfg(feature = "json")]
+                let api = if inherit { api.errors(|status, _| status.as_u16().to_string()) } else { api };
+                api
+            })
+        };
+        let native = Served::start(app(), true).await;
+        let eager = Served::start(
+            app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        for (method, suffix, host, extra, status, count, expected_body) in [
+            ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
+            ("POST", "text/7", "localhost", "", 405, 0, None),
+            ("GET", "explicit-head", "localhost", "", 200, 1, Some(&b"the GET"[..])),
+            ("HEAD", "explicit-head", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "empty", "localhost", "", 200, 1, Some(&b""[..])),
+            ("HEAD", "empty", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "text/0", "localhost", "", 503, 0, None),
+            ("GET", "text/1", "localhost", "", 500, 0, None),
+            ("GET", "text/x", "localhost", "", 400, 0, None),
+            ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
+            ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
+            // The JSON read's admitted client fields apply to fixed text as well.
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
+            ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
+            ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
+            ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
+            ("GET", "fallible", "localhost", "", 200, 0, Some(&b"fallible"[..])),
+            ("GET", "no-store", "localhost", "", 200, 0, Some(&b"no store"[..])),
+            ("GET", "/outside", "localhost", "", 200, 0, Some(&b"outside"[..])),
+        ] {
+            let path = if suffix.starts_with('/') { suffix.to_owned() } else { format!("/planned/api/{suffix}") };
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+            let mut replies = Vec::new();
+            for (server, expected_writes) in [(&native, count), (&eager, 0)] {
+                let before = PLANNED_WRITES.get();
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
+                client.shutdown().await.unwrap();
+                let mut reply = Vec::new();
+                tokio::time::timeout(SOON, client.read_to_end(&mut reply)).await.unwrap().unwrap();
+                assert_eq!(PLANNED_WRITES.get() - before, expected_writes, "{request:?}");
+                assert!(reply.starts_with(format!("HTTP/1.1 {status} ").as_bytes()), "{request:?}: {reply:?}");
+                if let Some(expected_body) = expected_body {
+                    let cut = find(&reply, b"\r\n\r\n").unwrap();
+                    assert_eq!(&reply[cut + 4..], expected_body, "{request:?}");
+                }
+                replies.push(undated(&reply));
+            }
+            assert_eq!(replies[0], replies[1], "{request:?}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
 /// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
 /// The next GET must retain its own framing and no recycled request fields.
 #[cfg(feature = "json")]
@@ -104,9 +231,9 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
     use crate::h1::head::PLANNED_WRITES;
     let before = PLANNED_WRITES.get();
     let got = planned.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3);
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
     let expected = eager.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3, "the layer saw ordinary headers on all four");
+    assert_eq!(PLANNED_WRITES.get() - before, 4, "the layer saw ordinary headers on all four");
     assert_eq!(statuses(&got), [200; 4]);
     assert_eq!(got.matches("content-length: 2\r\n").count(), 4);
     assert_eq!(got.matches("\r\n\r\n42").count(), 3);
@@ -145,7 +272,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         };
         let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
         let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
-        let fields = body.json_fields().expect("fixture used the planned handler");
+        let fields = body.read_fields().expect("fixture used the planned handler");
         for parts in [&mut actual, &mut expected] {
             parts.status = status;
             parts.version = version;
@@ -159,7 +286,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
         let (mut got, mut want) = (Vec::new(), Vec::new());
         let before = PLANNED_WRITES.get();
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(fields, if is_head { 0 } else { 2 }).unwrap();
         let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
         assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
         assert_eq!(PLANNED_WRITES.get(), before);
@@ -191,7 +318,7 @@ async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_
         let (mut got, mut want) = (Vec::new(), Vec::new());
         let before = PLANNED_WRITES.get();
         // Supply a positive body length deliberately: only the header can describe those bytes.
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(body.json_fields().unwrap(), 2).ok();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(body.read_fields().unwrap(), 2).ok();
         let ordinary =
             head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
         assert_eq!(wrote, ordinary);
@@ -222,7 +349,61 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let many = format!("Host: localhost\r\n{}", (0..64).map(|i| format!("X-Test-{i}: v\r\n")).collect::<String>());
     let host = "Host: localhost\r\n";
     let get = "GET /api/slow HTTP/1.1";
-    for (label, line, fields, body, planned) in [
+    let curl = "User-Agent: curl/8.23.0\r\nAccept: */*\r\n";
+    let runtime_read = "User-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
+    let admitted = [
+        "User-Agent: curl/8.23.0\r\n",
+        "Accept: */*\r\n",
+        "Accept: Application/JSON\r\n",
+        "Accept: */*\r\nAccept: application/json\r\n",
+        "Accept-Language: en-US,fr;q=0.5\r\n",
+        "Accept-Encoding: Identity\r\n",
+        "Connection: Keep-Alive\r\n",
+        "Connection: close\r\n",
+        "Connection: Close\r\n",
+        "X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n",
+        "Cache-Control: no-cache, no-transform\r\n",
+        "Pragma: no-cache\r\n",
+        "Referer: https://elsewhere.test/\r\n",
+        "Priority: u=4\r\n",
+        "Sec-Fetch-Dest: empty\r\n",
+        "Sec-Fetch-Mode: cors\r\n",
+        "Sec-Fetch-Site: cross-site\r\n",
+        "Sec-Fetch-User: ?1\r\n",
+        "Sec-CH-UA: \"Chromium\";v=\"159\"\r\n",
+        "Sec-CH-UA-Mobile: ?0\r\n",
+        "Sec-CH-UA-Platform: \"Windows\"\r\n",
+        curl,
+        runtime_read,
+    ];
+    let staged = [
+        "Cookie: session=test\r\n",
+        "Authorization: Bearer test\r\n",
+        "Origin: https://elsewhere.test\r\n",
+        "If-Match: *\r\n",
+        "If-None-Match: *\r\n",
+        "If-Modified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
+        "If-Unmodified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
+        "If-Range: \"test\"\r\n",
+        "Range: bytes=0-0\r\n",
+        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
+        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
+        "Accept-Encoding: identity, gzip\r\n",
+        "Accept-Encoding: gzip;q=0\r\n",
+        "Accept: text/html\r\n",
+        "Accept: */*\r\nAccept: application/json;q=0\r\n",
+        "Connection: keep-alive, X-Marker\r\n",
+        "Connection: keep-alive\r\nConnection: close\r\n",
+        "Connection: close, keep-alive\r\n",
+        "X-Forwarded-Proto: https\r\n",
+        "X-Forwarded-Host: localhost\r\n",
+        "Forwarded: for=192.0.2.7\r\n",
+        "Trailer: X-Final\r\n",
+        "Corten: patch\r\n",
+        "X-Unknown: test\r\n",
+        "Sec-Fetch-Other: test\r\n",
+    ];
+    let usual = [
         ("admitted GET", get, host, "", 1),
         ("admitted HEAD", "HEAD /api/slow HTTP/1.1", host, "", 1),
         ("older version", "GET /api/slow HTTP/1.0", host, "", 0),
@@ -238,8 +419,27 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("chunked", get, "Host: localhost\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n", 0),
         ("expect", get, "Host: localhost\r\nExpect: 100-continue\r\n", "", 0),
         ("upgrade", get, "Host: localhost\r\nConnection: upgrade\r\nUpgrade: example\r\n", "", 0),
-        ("many fields", get, &many, "", 0),
-    ] {
+        ("many fields", get, many.as_str(), "", 0),
+    ];
+    let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
+    let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
+    let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
+    let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
+    let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
+    // More admitted names than a staged answer's map has room for: the reply leaves that map with
+    // the request, and the next request on the connection is decoded in a new one.
+    let wide = concat!(
+        "User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\nCache-Control: no-cache\r\n",
+        "Pragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n",
+        "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: \"Chromium\"\r\n",
+        "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
+    );
+    let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let wide = [
+        ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
+        ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+    ];
+    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]).chain(wide) {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
@@ -269,15 +469,17 @@ async fn planned_json_failure_bytes_match_the_layered_service() {
         true,
     )
     .await;
-    for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
-        // Close on the second request, leaving the first eligible even when the handler waits.
-        let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        let before = PLANNED_WRITES.get();
-        let got = native.closed(&req).await;
-        let expected = eager.closed(&req).await;
-        assert_eq!(statuses(&got), [status, 200], "{id}");
-        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200));
-        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}");
+    for fields in ["", "Accept: application/json\r\nAccept-Encoding: identity\r\nAccept-Language: fr\r\n"] {
+        for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
+            // Close on the second request, leaving the first eligible even when the handler waits.
+            let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let before = PLANNED_WRITES.get();
+            let got = native.closed(&req).await;
+            let expected = eager.closed(&req).await;
+            assert_eq!(statuses(&got), [status, 200], "{id}: {fields:?}");
+            assert_eq!(PLANNED_WRITES.get() - before, 1 + usize::from(status == 200), "{id}: {fields:?}");
+            assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}: {fields:?}");
+        }
     }
     native.stop().await;
     eager.stop().await;

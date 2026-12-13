@@ -26,7 +26,7 @@ pub struct Chosen<I, V> {
 }
 
 /// One choice whose value shows and hides parts anywhere on the page: a performance window that
-/// both the figures and, below a chart, the list worded from them follow. [`TabGroup`](crate::TabGroup)
+/// both the figures and, below a chart, the list worded from them follow. [`TabGroup`](struct@crate::TabGroup)
 /// switches only the panels inside it; this switches every [`ShownFor`] of its choice, wherever
 /// the page draws it, also one a patch puts in later.
 ///

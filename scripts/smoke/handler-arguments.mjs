@@ -29,6 +29,10 @@ export async function opaqueHandlerScope(browser) {
     check("a shared handler in opaque markup acts on its parent, not the nested scope",
       (await parent.getAttribute("title")) === "Shared handler ran" &&
       (await child.getAttribute("title")) === null && (await parents.nth(0).getAttribute("title")) === null);
+    await page.keyboard.press("Escape");
+    check("a document key handler acts on its own root, not the surrounding component",
+      (await child.locator('[data-scope="document-key"][title="Shared handler ran"]').count()) === 1 &&
+      (await child.getAttribute("title")) === null);
   } finally {
     await page.close();
   }

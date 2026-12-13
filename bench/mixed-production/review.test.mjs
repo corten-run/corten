@@ -11,7 +11,7 @@ import { nativeTransport } from "./native.mjs";
 import { mergeResourceSamples } from "./resources.mjs";
 import { referenceHtml } from "../marketplace/reference.mjs";
 import { expectedPage } from "../marketplace/records.mjs";
-import { buildInputPaths, sourceSnapshot, nativeDeployment, springWebflux, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
+import { buildInputPaths, sourceSnapshot, djangoAsgi, nativeDeployment, springWebflux, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
 import { parseArgs } from "./run.mjs";
 
 const records = fixture(), path = "/marketplace/records/item_1", token = "review-private";
@@ -105,7 +105,34 @@ test("Mixed accepts a timed build without a bundle, and preserves build input bo
   assert.throws(() => sourceSnapshot(process.cwd(), ["../outside"]));
 });
 
-test("Spring WebFlux requires a fresh matched Spring build and cannot accept the MVC entrypoint", () => {
+test("fresh default Mixed builds bind ASGI and WebFlux without selecting matched settings", () => {
+  const args = ["w123", "--build", "--apps", "django,spring,topcoat"];
+  const defaults = parseArgs(args);
+  assert.equal(defaults.profile, "defaults");
+  const django = nativeDeployment(defaults, "django");
+  const spring = nativeDeployment(defaults, "spring");
+  assert.deepEqual(django, { ...djangoAsgi, buildProfile: "defaults-asgi" });
+  assert.deepEqual(spring, { ...springWebflux, buildProfile: "defaults-webflux" });
+  assert.equal(nativeDeployment(defaults, "topcoat"), null);
+  verifyDeploymentCommand({ Cmd: django.command, Env: [`DJANGO_SETTINGS_MODULE=${django.settings}`] }, django);
+  verifyDeploymentCommand({ Entrypoint: spring.entrypoint, Cmd: null }, spring);
+  assert.throws(() => verifyImageDeployment({ nativeDeployment: django.deployment, buildProfile: "matched-asgi" }, django));
+  assert.throws(() => verifyImageDeployment({ nativeDeployment: spring.deployment, buildProfile: "matched-webflux" }, spring));
+  for (const historical of [
+    { profile: "defaults", build: true },
+    parseArgs([...args, "--build-ref", "2e2e6fd0fe"]),
+    parseArgs(["w123", "--apps", "django,spring"]),
+    parseArgs([...args, "--profile", "matched"]),
+  ]) {
+    assert.equal(nativeDeployment(historical, "django"), null);
+    assert.equal(nativeDeployment(historical, "spring"), null);
+  }
+  const djangoOnly = parseArgs(["w123", "--build", "--apps", "django"]);
+  assert.equal(nativeDeployment(djangoOnly, "django"), django);
+  assert.equal(nativeDeployment(djangoOnly, "spring"), null);
+});
+
+test("Explicit Spring WebFlux requires a fresh matched Spring build and cannot accept the MVC entrypoint", () => {
   const flag = ["--spring-deployment", "spring-webflux"], matched = ["w123", "--build", "--profile", "matched"];
   assert.ok(!Object.hasOwn(parseArgs(matched), "springDeployment"));
   const options = parseArgs([...matched, "--apps", "spring", ...flag]);

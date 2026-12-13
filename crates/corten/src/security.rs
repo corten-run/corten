@@ -17,7 +17,6 @@
 
 use std::{
     cell::RefCell,
-    convert::Infallible,
     sync::{Arc, OnceLock},
 };
 
@@ -70,17 +69,21 @@ impl ReportTo for http::Uri {
 
 /// The CSP nonce for this request: `req.nonce()` in a layout, or `nonce: Nonce` as an
 /// extractor in a handler that writes HTML itself. Asking for it is what puts it in the
-/// response's CSP.
+/// response's CSP. Without the deadline stage's CSP nonce slot (for example, under `App::api`), the
+/// extractor rejects with a 500.
 #[derive(Clone, Debug)]
 pub struct Nonce(pub Arc<str>);
 
 impl<S: Send + Sync> FromRequestParts<S> for Nonce {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = Response;
 
-    /// Without a [`Policy`] nothing checks a nonce, so any fresh one is as good.
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        Ok(parts.extensions.get::<NonceSlot>().map_or_else(Nonce::generate, |slot| slot.get().clone()))
+        let slot = parts.extensions.get::<NonceSlot>().ok_or_else(|| {
+            crate::Error::corten("corten::Nonce: missing the deadline stage's CSP nonce slot (not made under App::api)")
+                .into_response()
+        })?;
+        Ok(slot.get().clone())
     }
 }
 
@@ -1213,6 +1216,9 @@ impl std::ops::Deref for Applied {
 }
 
 const PERMISSIONS_POLICY: HeaderName = HeaderName::from_static("permissions-policy");
+/// `Strict-Transport-Security` under [`Policy::hsts`]: one year, subdomains. Every answer of such
+/// an app has it, an unstaged route's and the floor's refusals included (`route::Lane`).
+pub(crate) const HSTS: HeaderValue = HeaderValue::from_static("max-age=31536000; includeSubDomains");
 const REPORTING_ENDPOINTS: HeaderName = HeaderName::from_static("reporting-endpoints");
 
 /// Adds `csp`'s endpoint ([`Policy::report_to`]) to an answer's `Reporting-Endpoints`, beside
@@ -1474,7 +1480,7 @@ impl Applied {
         };
         headers.insert(HeaderName::from_static("cross-origin-opener-policy"), opener);
         if self.hsts {
-            headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+            headers.insert(header::STRICT_TRANSPORT_SECURITY, HSTS);
         }
     }
 
