@@ -152,12 +152,11 @@ for remote groups, or run each group’s own local entry point.
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
-(`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
-(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the standalone Fullstack build script
+(`bench/fullstack/server-refresh.md`), the workload overview
+(`bench/workloads/README.md`), the standalone Fullstack build script
 (`bench/fullstack/build.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. The offline plan test still runs in
-`check:workloads`. Changes to the actual workload plan or registry still select all adapters.
+app builds. Changes to the workload registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
@@ -320,10 +319,8 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
 pull request's own would be readable by that pull request alone and would push `main`'s out of
 the repository's cache. The required checks `rust` and `browser` normally pass only when every
-job under them ran and passed. For a pull
-request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
-plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
-A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
+job under them ran and passed. A `codex/bench-input-` branch can ask CI to reuse Rust coverage
+for edits to existing regular dependency files
 in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
 for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
 `requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.
