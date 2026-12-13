@@ -71,6 +71,27 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
+    // With compression the plan answers a coding offer, so a declined read that offers one needs
+    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // read without the offer and must not defer it with one.
+    #[cfg(feature = "compress")]
+    {
+        let req = |offer: Option<&'static str>| {
+            let mut req = request("GET").header("cookie", "a=b");
+            if let Some(offer) = offer {
+                req = req.header("accept-encoding", offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let plain = router.clone().oneshot(req(None)).await.unwrap();
+        assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
+        let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "the cookie declines the plan");
+        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
+    }
     for method in ["GET", "HEAD", "POST"] {
         let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
