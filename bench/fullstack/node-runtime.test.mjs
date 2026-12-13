@@ -31,7 +31,7 @@ test("Browser-related app stages retain their Node pins pending an exact asset c
 
 test("eligible benchmark helpers use exact stable image digests", () => {
   const files = ["bench/catalog/raw.mjs", "bench/catalog/cleanup.test.mjs", "bench/json-api/contract.mjs",
-    "bench/marketplace/raw-contract.mjs", "bench/live/run.mjs", "bench/nodelay/run.mjs",
+    "bench/marketplace/raw-contract.mjs", "bench/nodelay/run.mjs",
     ".github/workflows/benchmark-evidence.yml", "bench/deployments/express-bun/pins.json",
     "bench/fullstack/apps/django/qualify-production.mjs", "examples/listings-feed/bench/run.mjs",
     ...["alloc-faults", "conform", "flood-memory", "harden", "run-all"].map((name) => `bench/fullstack/${name}.mjs`)];

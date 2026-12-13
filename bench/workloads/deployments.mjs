@@ -245,11 +245,6 @@ function candidates(group, app, baseline) {
     choices.at(-1).configuration = { ...baseline.configuration, server: native.django.server, workers: native.django.workers, command: native.django.command,
       profile: "framework-default", environment: { PROFILE: "" }, builds: { app: { context: appRoot(app), dockerfile: `${appRoot(app)}/Dockerfile`, args: {} } } };
   }
-  if (app === "django") {
-    candidate("django-uvicorn-asgi", { server: "Uvicorn ASGI", command: ["uvicorn", "itempage.asgi:application", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"], sourceRefs: ["bench/live/apps.mjs"], scope: "existing live launch override; not qualified for other groups" }, [optionSources.pythonServers], "source-present");
-    choices.at(-1).configuration = { ...baseline.configuration, server: "Uvicorn ASGI", command: choices.at(-1).change.command,
-      workers: "one application process; Uvicorn loop/http auto selection must be captured", sourceRefs: [...baseline.configuration.sourceRefs, "bench/live/apps.mjs"] };
-  }
   if (app === "django" && group === "mixed-production") {
     candidate("django-granian-asgi", { scope: "dedicated Mixed Production only", buildProfile: "matched-asgi",
       productionParity: "requires full native Mixed qualification before timing" }, [optionSources.granian], "source-present");
