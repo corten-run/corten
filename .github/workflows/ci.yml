@@ -615,7 +615,6 @@ jobs:
           node --test bench/remote.test.mjs bench/load-tool.test.mjs bench/fullstack/load-tool.test.mjs
           mapfile -t marketplace_tests < <(find bench/marketplace -maxdepth 1 -name '*.test.mjs' ! -name check.test.mjs -print | sort)
           node --test --test-concurrency=1 "${marketplace_tests[@]}"
-          node --test bench/client-heavy/verify.test.mjs
           echo npm-check >> "$RUNNER_TEMP/ran"
       # The smoke tests run in Playwright's image, which has the three browsers and the system
       # libraries they need, for the @playwright/test version in package.json. Installing them on

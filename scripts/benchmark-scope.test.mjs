@@ -1811,7 +1811,7 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
   assert.match(workload.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
   assert.match(workload.run, /else\n[^\n]*\n  CORTEN_REQUIRE_PYTHON=1 npm run check:workloads\nfi/);
   for (const check of ["check:groups:host", "bench/load-tool.test.mjs", "bench/fullstack/load-tool.test.mjs",
-    "bench/marketplace", "bench/client-heavy/verify.test.mjs", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
+    "bench/marketplace", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
     assert.ok(remaining.run.includes(check), check);
   }
 });

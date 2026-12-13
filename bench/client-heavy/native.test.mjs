@@ -3,11 +3,11 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { chromium } from "playwright";
-import { journey, serve, qualifyAndMeasure } from "./run.mjs";
+import { journey, serve, captureComparison } from "./run.mjs";
 import { socketFixture } from "./socket-fixture.mjs";
+import { measurementOrder } from "./contract.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
 import { closeObserved } from "./evidence.mjs";
-import { replayV2 } from "./replay-v2.mjs";
 import { launchBrowser } from "./launch.mjs";
 import { readLatestStable } from "./build.mjs";
 
@@ -29,11 +29,7 @@ test("real browser deadline interruption observes context, browser and server cl
   assert.equal(pass.lifecycle.deadline.aborted, true); assert.ok(pass.lifecycle.deadline.firedAt !== null);
   assert.equal(pass.lifecycle.close.returned, true); assert.equal(pass.lifecycle.close.observed, true);
   assert.equal(pass.readyMs, null); assert.equal(pass.actions, null);
-  assert.equal(replayV2(pass, "react", "measurement", workload, { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 3000, performance.timeOrigin).timings, null);
   assert.ok(terminal.every((r) => r.returned && r.observed && r.failure === null));
-  // Actual diagnostic receipts, not a campaign attempt, source/build review or
-  // a claim that this test received an OS SIGINT/SIGTERM.
-  t.diagnostic(JSON.stringify({ schema: "client-heavy-native-interruption-diagnostic/v1", pass, terminal }));
 });
 test("all six clients retain their disposition and supported native assets pass a separate measured journey", { skip: !directory && "Set CLIENT_NATIVE_DIR to a runner's native build directory", timeout: 180000 }, async (t) => {
   const dir = resolve(directory), workload = JSON.parse(await readFile(join(dir, "workload.json"), "utf8"));
@@ -43,7 +39,11 @@ test("all six clients retain their disposition and supported native assets pass 
   let browser, launched;
   try {
     launched = await launchBrowser(chromium); browser = launched.browser;
-    for (const app of selectedApps("client-heavy")) await t.test(app, async () => {
+    const output = { selectedApps: selectedApps("client-heavy"), builds, cells: {}, effectiveWorkload: workload };
+    await captureComparison(output, measurementOrder(), (app, phase) =>
+      journey(browser, server.url, app, workload, { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 15000, undefined, phase === "measurement"),
+      () => {});
+    for (const app of output.selectedApps) await t.test(app, async () => {
       const disposition = policy.candidates.find((row) => row.app === app);
       if (disposition.status === "unsupported") {
         assert.deepEqual(builds[app], { outcome: "not-run", reason: disposition.reason });
@@ -51,15 +51,15 @@ test("all six clients retain their disposition and supported native assets pass 
         return;
       }
       assert.equal(builds[app].outcome, "built");
-      const calls = [];
-      const result = await qualifyAndMeasure((phase) => {
-        calls.push(phase);
-        return journey(browser, server.url, app, workload, { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 15000, undefined, phase === "measurement");
-      });
-      assert.deepEqual(calls, ["qualification", "measurement"], JSON.stringify(result.qualification.failure));
-      assert.equal(result.readyForMeasurement, true, JSON.stringify(result.measurement?.failure));
-      assert.equal(result.qualification.actions, null);
-      assert.equal(result.measurement.actions.length, workload.operations.length);
+      const cell = output.cells[app];
+      assert.equal(cell.qualification.oracle.functionalPassed, true, cell.qualification.failure?.phase);
+      assert.equal(cell.qualification.actions, null);
+      assert.equal(cell.measurements.length, 3);
+      for (const pass of cell.measurements) {
+        assert.equal(pass.oracle.functionalPassed, true, pass.failure?.phase);
+        assert.equal(pass.actions.length, workload.operations.length);
+      }
+      assert.equal(cell.outcome, "passed");
     });
   } finally { try { await launched?.close(); } finally { await server.close(); } }
   assert.equal(browser.isConnected(), false);
@@ -72,16 +72,15 @@ test("an invisible measured journey releases no timings after a clean qualificat
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
-    const result = await qualifyAndMeasure((phase) => journey(browser, server.url, "react", workload,
-      { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 15000,
-      phase === "measurement" ? (page) => page.evaluate(() => { document.getElementById("screen").style.opacity = "0"; }) : undefined,
-      phase === "measurement"));
-    assert.equal(result.qualification.oracle.functionalPassed, true);
-    assert.equal(result.measurement.oracle.functionalPassed, false);
-    assert.equal(result.measurement.failure.phase, "operation-0");
-    assert.equal(result.measurement.actions, null);
-    assert.equal(result.measurement.readyMs, null);
-    assert.equal(result.readyForMeasurement, false);
+    const settings = { maxCleanupMs: 2000, cleanupObservationMs: 100 };
+    const qualification = await journey(browser, server.url, "react", workload, settings, 15000);
+    assert.equal(qualification.oracle.functionalPassed, true);
+    const measurement = await journey(browser, server.url, "react", workload, settings, 15000,
+      (page) => page.evaluate(() => { document.getElementById("screen").style.opacity = "0"; }), true);
+    assert.equal(measurement.oracle.functionalPassed, false);
+    assert.equal(measurement.failure.phase, "operation-0");
+    assert.equal(measurement.actions, null);
+    assert.equal(measurement.readyMs, null);
   } finally { try { await browser?.close(); } finally { await server.close(); } }
 });
 
@@ -91,6 +90,10 @@ test("native hostile mutations are rejected before a measurement pass", { skip: 
   let browser;
   const settings = { maxCleanupMs: 2000, cleanupObservationMs: 100 };
   const attacks = {
+    "monotonic clock outside context": () => {
+      const now = performance.now.bind(performance);
+      document.getElementById("create-large").addEventListener("click", () => { performance.now = () => now() + 60000; }, { once: true });
+    },
     "static shell with real ready DOM": () => document.getElementById("screen").addEventListener("click", (e) => e.stopImmediatePropagation(), true),
     "ignored filter": () => document.getElementById("filter").addEventListener("input", (e) => e.stopImmediatePropagation(), true),
     "ignored sort": () => document.getElementById("sort-desc").addEventListener("click", (e) => e.stopImmediatePropagation(), true),
@@ -122,18 +125,12 @@ test("native hostile mutations are rejected before a measurement pass", { skip: 
     const cases = Object.entries(attacks).map(([name, attack]) => ({ app: "react", name, attack }));
     for (const name of ["leaked subscription", "leaked global input listener", "leaked global input property", "leaked global property retaining detached screen", "visibility-hidden screen", "transparent screen"]) cases.push({ app: "corten", name, attack: attacks[name] });
     for (const { app, name, attack } of cases) await t.test(`${app}: ${name}`, async () => {
-      const calls = [];
-      const result = await qualifyAndMeasure(async (phase) => {
-        calls.push(phase);
-        return journey(browser, server.url, app, workload, settings, 15000, (page) => page.evaluate(attack));
-      });
-      assert.deepEqual(calls, ["qualification"]);
-      assert.equal(result.readyForMeasurement, false);
-      assert.equal(result.qualification.capture.outcome, "failed");
-      assert.equal(result.measurement, null);
-      assert.equal(result.qualification.actions, null);
+      const result = await journey(browser, server.url, app, workload, settings, 15000, (page) => page.evaluate(attack));
+      assert.equal(result.capture.outcome, "failed");
+      assert.equal(result.oracle.functionalPassed, false);
+      assert.equal(result.actions, null);
       const invisibleContent = /screen|row label|card value|card label|dashboard total/.test(name) && /hidden|transparent/.test(name);
-      assert.equal(result.qualification.failure.phase, invisibleContent ? "operation-0" : "oracle", JSON.stringify(result.qualification.failure));
+      assert.equal(result.failure.phase, invisibleContent ? "operation-0" : "oracle", JSON.stringify(result.failure));
     });
   } finally { try { await browser?.close(); } finally { await server.close(); } }
 });
@@ -145,7 +142,7 @@ test("bootstrap sockets send during operations and cleanup but never qualify for
   try {
     server = await serve(dir);
     browser = await chromium.launch({ headless: true });
-    const code = await readFile(join(dir, "react/app.js"), "utf8"), sent = [], calls = [];
+    const code = await readFile(join(dir, "react/app.js"), "utf8"), sent = [];
     const bootstrap = `\nwindow.reviewSocket = new WebSocket(${JSON.stringify(peer.url)});
       await new Promise((ok, reject) => { reviewSocket.onopen = ok; reviewSocket.onerror = reject; });
       window.clientSource.addEventListener("tick", () => reviewSocket.send(document.getElementById("screen") ? "operation" : "cleanup"));`;
@@ -155,16 +152,11 @@ test("bootstrap sockets send during operations and cleanup but never qualify for
       await context.route("**/react/app.js", (route) => route.fulfill({ contentType: "text/javascript", body: code + bootstrap }));
       return context;
     } };
-    const result = await qualifyAndMeasure((phase) => {
-      calls.push(phase);
-      return journey(decorated, server.url, "react", workload, { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 15000);
-    });
-    assert.deepEqual(calls, ["qualification"]);
-    assert.equal(result.readyForMeasurement, false);
-    assert.equal(result.measurement, null);
-    assert.equal(result.qualification.actions, null);
-    assert.equal(result.qualification.failure.phase, "oracle");
-    const records = result.qualification.failure.records, baseline = records[0].owned, final = records.at(-1);
+    const result = await journey(decorated, server.url, "react", workload, { maxCleanupMs: 2000, cleanupObservationMs: 100 }, 15000);
+    assert.equal(result.oracle.functionalPassed, false);
+    assert.equal(result.actions, null);
+    assert.equal(result.failure.phase, "oracle");
+    const records = result.failure.records, baseline = records[0].owned, final = records.at(-1);
     assert.equal(baseline.subscriptions, 1);
     assert.equal(baseline.connections, 1);
     assert.equal(final.owned.subscriptions, 1);

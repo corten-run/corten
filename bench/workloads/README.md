@@ -75,8 +75,8 @@ assess it. Historical controller state is not input to the new launcher.
 
 The [client-heavy runner](../client-heavy/README.md) builds all selected native
 applications, observes their actual DOM and resources, and gates a separate
-measured journey on correctness. Its defaults are bounded local verification,
-not an isolated ranking or a cloud/nightly integration. Other native groups
+measured journey on correctness. Use `node bench/remote.mjs --group client-heavy`
+for this comparison. It is diagnostic, not an isolated ranking. Other native groups
 retain their independently reported implementation and qualification states.
 
 `registry.mjs` is the versioned selection and functional-work matrix. `evidence.mjs` keeps
@@ -126,7 +126,6 @@ pass it. For example, for local use:
 
 ```sh
 node bench/catalog/run.mjs c3 --group catalog-page --check-only
-node bench/client-heavy/run.mjs local-client
 node bench/fullstack-browser/run.mjs w1 --build --out bench/fullstack-browser/work/w1
 ```
 
@@ -268,7 +267,6 @@ results distinct from measured zero, and use the registry at the measured commit
 | `distributed-reliability` | [run.mjs](../../examples/listings-feed/bench/run.mjs) | Corten-only diagnostic |
 | `distributed-failover` | [failover.mjs](../../examples/listings-feed/bench/failover.mjs) | Corten-only diagnostic |
 | `paired-save-to-reload` | [paired-reload.mjs](../fullstack/paired-reload.mjs) | Standalone; not part of grouped runs |
-| `client-heavy-repeat-mount` | [retention.mjs](../client-heavy/retention.mjs) | Standalone; not part of grouped runs |
 <!-- retained:end -->
 
 Use the [Fullstack command guide](../fullstack/README.md#running-it) and its
@@ -281,10 +279,7 @@ per-group commands in [Implementation status](#implementation-status), not these
 
 No grouped `save-to-reload` implementation or qualified result is recorded. The
 [standalone paired probe](../fullstack/README.md#paired-save-to-visible-reload) covers one warm
-source edit in Corten Card Market and Next.js. The
-[Client Heavy repeat-mount diagnostic](../client-heavy/README.md#repeated-lifecycle-diagnostic)
-checks resource and DOM retention over repeated mounts in the same document, not load or
-navigation performance. The read-only `plan.mjs` output lists both in
+source edit in Corten Card Market and Next.js. The read-only `plan.mjs` output lists it in
 `standaloneDiagnostics`, not as group coverage or results. Its
 `retainedFamiliesNote` marks the historical wording in both copies of the group inventory,
 which is unchanged for compatible replay. The registry lists the

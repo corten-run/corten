@@ -23,11 +23,7 @@ const nativeScope = {
 const cellFields = new Set(["app", "case", "implementation", "parity", "measurement", "reason", "artifact", "measurementArtifact", "metrics"]);
 
 // Discoverable commands only. Keep additions out of the source-bound campaign registry.
-export const standaloneDiagnostics = Object.freeze([
-  ...registryDiagnostics,
-  Object.freeze({ id: "client-heavy-repeat-mount", entry: "bench/client-heavy/retention.mjs",
-    apps: Object.freeze(selectedApps("client-heavy")) }),
-]);
+export const standaloneDiagnostics = registryDiagnostics;
 
 function coverageRows(name, evidence, apps, cases) {
   assert.ok(evidence && !Array.isArray(evidence) && Array.isArray(evidence.cells),
