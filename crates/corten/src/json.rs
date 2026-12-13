@@ -1486,7 +1486,10 @@ impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
 fn json_body(kind: Option<&HeaderValue>) -> Result<(), BodyRejection> {
     // The content type every client sends compared whole first, so most bodies skip the parse.
     if !kind.is_some_and(|kind| kind.as_bytes() == crate::api::JSON.as_bytes() || kind.to_str().is_ok_and(is_json)) {
-        return Err(BodyRejection::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected request with `Content-Type: application/json`"));
+        return Err(BodyRejection::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected request with `Content-Type: application/json`",
+        ));
     }
     Ok(())
 }

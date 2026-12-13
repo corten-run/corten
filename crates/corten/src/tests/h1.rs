@@ -567,7 +567,13 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("JSON type with a charset", fixed(post, "Content-Type: application/json; charset=utf-8\r\n", "20"), 200, true, true),
         ("same-origin page", fixed(post, &format!("{json}Origin: http://localhost\r\n"), "20"), 200, true, true),
         ("same-origin browser fetch", fixed(post, &format!("{json}{browser}"), "20"), 200, true, true),
-        ("same-origin absolute", fixed("POST http://localhost/api/write/7", &format!("{json}Origin: http://localhost\r\n"), "20"), 200, true, true),
+        (
+            "same-origin absolute",
+            fixed("POST http://localhost/api/write/7", &format!("{json}Origin: http://localhost\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
         ("forwarded", fixed(post, &format!("{json}X-Forwarded-For: 192.0.2.7\r\n"), "20"), 200, true, true),
         ("empty fixed body", fixed(post, json, ""), 400, true, false),
         ("empty chunked body", chunked(json, "0\r\n\r\n"), 400, true, false),
@@ -581,12 +587,30 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         ("handler past its deadline", fixed("POST /api/write/0", json, "20"), 503, true, true),
         ("handler panics", fixed("POST /api/write/1", json, "20"), 500, true, true),
         ("cross-site origin", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), "20"), 403, false, false),
-        ("cross-site absolute", fixed("POST http://localhost/api/write/7", &format!("{json}Origin: https://elsewhere.test\r\n"), "20"), 403, false, false),
-        ("cross-site chunked", chunked(&format!("{json}Origin: https://elsewhere.test\r\n"), "2\r\n20\r\n0\r\n\r\n"), 403, false, false),
+        (
+            "cross-site absolute",
+            fixed("POST http://localhost/api/write/7", &format!("{json}Origin: https://elsewhere.test\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
+            "cross-site chunked",
+            chunked(&format!("{json}Origin: https://elsewhere.test\r\n"), "2\r\n20\r\n0\r\n\r\n"),
+            403,
+            false,
+            false,
+        ),
         ("cross-site empty", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), ""), 403, false, false),
         ("null origin", fixed(post, &format!("{json}Origin: null\r\n"), "20"), 403, false, false),
         ("cross-site fetch", fixed(post, &format!("{json}Sec-Fetch-Site: cross-site\r\n"), "20"), 403, false, false),
-        ("cross-site with a cookie", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nCookie: a=b\r\n"), "20"), 403, false, false),
+        (
+            "cross-site with a cookie",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nCookie: a=b\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
         ("disallowed Host", fixed(post, json, "20").replace("Host: localhost", "Host: elsewhere.test"), 421, false, false),
         ("absolute target elsewhere", fixed("POST http://elsewhere.test/api/write/7", json, "20"), 421, false, false),
         ("cookie", fixed(post, &format!("{json}Cookie: a=b\r\n"), "20"), 200, false, true),
@@ -686,7 +710,8 @@ async fn planned_json_write_deadline_matches_the_layered_service() {
         ("stalled same-origin body", format!("{head}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), 408, 0),
         (
             "handler past its deadline",
-            "POST /api/write/0 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20".to_owned(),
+            "POST /api/write/0 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20"
+                .to_owned(),
             503,
             1,
         ),
@@ -728,8 +753,8 @@ async fn planned_json_write_drops_its_handler_when_the_client_leaves() {
     for planned in [true, false] {
         let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
         let (dropped, mut gone) = tokio::sync::mpsc::unbounded_channel();
-        let app = App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(
-            |api| {
+        let app =
+            App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
                 api.route::<Write>(crate::route::post(
                     move |crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| {
                         let (entered, guard) = (entered.clone(), Dropped(dropped.clone()));
@@ -741,8 +766,7 @@ async fn planned_json_write_drops_its_handler_when_the_client_leaves() {
                         }
                     },
                 ))
-            },
-        );
+            });
         let served = if planned {
             Served::start(app, true).await
         } else {
@@ -752,7 +776,9 @@ async fn planned_json_write_drops_its_handler_when_the_client_leaves() {
         let plans = PLANNED_WRITE_RUNS.get();
         let mut client = TcpStream::connect(served.addr).await.unwrap();
         client
-            .write_all(b"POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20")
+            .write_all(
+                b"POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20",
+            )
             .await
             .unwrap();
         tokio::time::timeout(SOON, running.recv()).await.unwrap().unwrap();

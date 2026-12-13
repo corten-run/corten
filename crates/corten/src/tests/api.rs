@@ -1712,7 +1712,8 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::Arc;
     let policy = |hsts: bool| {
-        let policy = crate::security::Policy::new().host("localhost").host("shop.example").allow_origin("https://partner.example");
+        let policy =
+            crate::security::Policy::new().host("localhost").host("shop.example").allow_origin("https://partner.example");
         if hsts {
             policy.hsts()
         } else {
@@ -1814,9 +1815,11 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
     }
     let kept = || Table::new().route("/kept", crate::route::get(kept_answer).0);
     assert!(kept().keeps(), "the control keeps answers");
-    let post = || crate::route::post(|crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
-        crate::Json(i64::from(at.id) + n)
-    });
+    let post = || {
+        crate::route::post(|crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+            crate::Json(i64::from(at.id) + n)
+        })
+    };
     let base = || App::new(Routes::new()).dev(false);
     let planned = base().api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true);
     let request = || {
@@ -1832,7 +1835,9 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
     let routers = [
         base()
             .api::<ApiRoot>(|api| {
-                api.route::<Write>(crate::route::post(|_: Signal, crate::Json(n): crate::Json<i64>| async move { crate::Json(n) }))
+                api.route::<Write>(crate::route::post(
+                    |_: Signal, crate::Json(n): crate::Json<i64>| async move { crate::Json(n) },
+                ))
             })
             .build_router(true),
         base()
@@ -1864,10 +1869,7 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
         base().dev(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
         base().access_log(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
         // Only the stages count a write.
-        App::new(Routes::from(kept()))
-            .dev(false)
-            .api::<ApiRoot>(|api| api.route::<Write>(post()))
-            .build_router(true),
+        App::new(Routes::from(kept())).dev(false).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
         base().api::<ApiRoot>(|api| api.route::<Write>(post())).router(),
     ];
     for (at, router) in routers.into_iter().enumerate() {
