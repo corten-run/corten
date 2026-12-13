@@ -573,14 +573,16 @@ fn float_bounds<T: Float, const WIDGET: bool>(
         }
         out.push('"');
     }
-    if hi.len() > "-0.".len() + NATIVE_DECIMAL_PLACES
-        && let Some(last) = negative_native_max(&out[lo.clone()], &out[hi.clone()], &out[spacing.clone()])
-    {
-        out.replace_range(hi, last.text());
-        return None;
+    if hi.len() > NATIVE_NEGATIVE_LEN {
+        if let Some(last) = negative_native_max(&out[lo.clone()], &out[hi.clone()], &out[spacing.clone()]) {
+            out.replace_range(hi, last.text());
+            return None;
+        }
     }
     Some([lo, hi, spacing])
 }
+
+const NATIVE_NEGATIVE_LEN: usize = "-0.".len() + NATIVE_DECIMAL_PLACES;
 
 // A native input can drop fractional digits after the 18th. For a negative
 // cap this rounds *up*. Tighten max only if that shorter spelling is a step:
@@ -595,7 +597,7 @@ fn negative_native_max(min: &str, max: &str, step: &str) -> Option<Buf> {
     if exponent < -(NATIVE_DECIMAL_PLACES as i32) {
         return None;
     }
-    let upper = Decimal::hint(&max[.."-0.".len() + NATIVE_DECIMAL_PLACES])?.at(exponent)?;
+    let upper = Decimal::hint(&max[..NATIVE_NEGATIVE_LEN])?.at(exponent)?;
     let from = from.at(exponent)?;
     let gap = gap.at(exponent)?;
     // With a nonpositive upper step the preceding step also fits between

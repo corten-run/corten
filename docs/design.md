@@ -8184,6 +8184,15 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
+    A negative maximum can round *up* when the browser drops fractional digits
+    past the 18th. With a minimum of `-0.01` and step `0.001`, all three engines
+    let a native arrow reach `-0.001` above `-0.0010000000000000002`. If truncating
+    the shortest cap this way lands exactly on a step, draw the preceding step as
+    `max`, within the same native precision limits. No legal step is lost: a shorter
+    spelling would already have been used if it read as the cap. A truncated cap
+    between steps needs no change. Keep the original bound for the handler and
+    for computing the widget's endpoint.
+
     **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
     `min`, `max`, `step` and prefill, including the native limitations above. Without
     script a number input still has its own arrows and validation. With script, do

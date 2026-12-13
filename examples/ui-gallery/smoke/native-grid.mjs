@@ -127,6 +127,10 @@ async function sample(page, draft, key, caret = "") {
   const input = page.locator("input[type=number]");
   await input.fill(draft);
   if (caret) await input.press(caret);
+  return observe(input, key);
+}
+
+async function observe(input, key) {
   const trace = await input.evaluateHandle(i => {
     const events = [];
     const log = e => events.push(e.type);
@@ -175,15 +179,18 @@ async function negativeCap(bare, oracle, url, [min, max, step, last]) {
   const field = bare.locator("input[type=number]");
   const drawn = await field.getAttribute("max");
   check("Native maximum at " + max, drawn === (below ? last : max), drawn);
-  await field.fill(prior);
-  await field.press("ArrowUp");
-  check("Native arrow reaches " + last + " at " + max, await field.inputValue() === last);
   // Script-disabled pages cannot run event listeners. Observe the same native
   // hints on an unenhanced input too, where listeners can record a false event.
   await oracle.evaluate(reference, [min, drawn, step, last, false]);
+  await field.fill(prior);
+  await field.press("ArrowUp");
+  const [reached, changes] = await sample(oracle, prior, "ArrowUp");
+  check("Native arrow reaches " + last + " at " + max,
+    await field.inputValue() === last && reached === last && changes.includes("input"), JSON.stringify({reached, changes}));
+  // Do not fill again: the arrow can commit that edit, even when it cannot step.
   for (const key of ["ArrowUp", "PageUp"]) {
     await field.press(key);
-    const [value, events, valid] = await sample(oracle, last, key);
+    const [value, events, valid] = await observe(oracle.locator("input[type=number]"), key);
     check("Native " + key + " stops silently at " + last + " for " + max,
       await field.inputValue() === last && value === last && !events && valid, JSON.stringify({value, events, valid}));
   }

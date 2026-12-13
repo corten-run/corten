@@ -54,8 +54,11 @@ you edit or reset the field. A cancelled reset keeps the selection. Restoring
 the hints leaves changes made by your app alone. The handler always checks
 the submitted text with the original `Bounds`.
 
-Without JavaScript the input keeps its native arrows and validation. Browsers
-can round a step or reject a decimal the handler would accept. A stored float
+Without JavaScript the input keeps its native arrows and validation. If a browser
+would truncate a negative maximum onto a forbidden step, the input shows the
+last legal step as `max` when the grid fits native precision. For example, from
+`-0.01` by `0.001` up to `-0.0010000000000000002`, the arrows stop at `-0.002`.
+Browsers can still round a step or reject a decimal the handler would accept. A stored float
 can use the minimum's extra decimal places or another spelling of the same
 `f32` to fit the native grid. For example, from 0.5 by 1 the form can show and
 submit 1.5 unchanged. Text from a rejected submission stays as sent.
