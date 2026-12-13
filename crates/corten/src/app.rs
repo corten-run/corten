@@ -3978,16 +3978,23 @@ impl PlannedWrite {
     /// handler, `Some(false)` for the same-origin check's refusal.
     #[inline(always)]
     pub(crate) fn admits(&self, req: &Request) -> Option<bool> {
+        // The scan inline, the checks out of line: a write the scan declines (a cookie's, the
+        // common one) keeps the planned method small.
+        if *req.method() == http::Method::POST && req.version() == http::Version::HTTP_11 && Self::accepts_fields(req.headers()) {
+            self.checks(req)
+        } else {
+            None
+        }
+    }
+
+    #[inline(never)]
+    fn checks(&self, req: &Request) -> Option<bool> {
         let headers = req.headers();
-        let planned = *req.method() == http::Method::POST
-            && req.version() == http::Version::HTTP_11
-            && Self::accepts_fields(headers)
-            // The ordinary host check also rejects repeated Host lines.
-            && headers.contains_key(header::HOST)
-            && self.read.host.asked(req) == crate::security::Asked::Here;
+        // The ordinary host check also rejects repeated Host lines.
+        let here = headers.contains_key(header::HOST) && self.read.host.asked(req) == crate::security::Asked::Here;
         // The stages' same-origin check (`Applied::refuse`), with the same origins, after the
         // host check and before any of the app's code runs.
-        planned.then(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers))
+        here.then(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers))
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
