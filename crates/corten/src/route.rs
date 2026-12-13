@@ -4656,20 +4656,46 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
         }
-        // Only a `GET`'s answer reaches the writer with the body the block rides on: the router
-        // empties a `HEAD`'s (`crate::router::Fix`), the other read a route here answers.
-        let wire = if HSTS { self.wire.filter(|_| *req.method() == http::Method::GET) } else { None };
-        Box::pin(laned(self, route.call(req), wire))
+        if HSTS {
+            // Only a `GET`'s answer reaches the writer with the body the block rides on: the
+            // router empties a `HEAD`'s (`crate::router::Fix`), the other read a route here answers.
+            if let Some(wire) = self.wire.filter(|_| *req.method() == http::Method::GET) {
+                return Box::pin(laned(self, route.call(req), wire));
+            }
+        }
+        Box::pin(laned(self, route.call(req), ()))
     }
 }
 
-/// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
-/// panics, and under an API's prefix a failure as the API's JSON; with `wire`, the lane's block
-/// in their place when the answer can take it ([`wired`]).
-async fn laned<F, const HSTS: bool>(
+/// How [`laned`] gives an answer the lane's lines: inserted by [`unstaged_headers`] (`()`), or as
+/// the lane's block where the answer can take it ([`wired`], the block's index). A type, not a
+/// value read for each answer, so a lane that never writes the block (every lane without `hsts`)
+/// has the future it had before there was one: a step or a field in `laned` cost the kit's
+/// `unstaged` and `pipeline` cases 26 to 29 instructions a request (counted).
+trait LaneLines: Send + 'static {
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response;
+}
+
+impl LaneLines for () {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        unstaged_headers::<HSTS>(res)
+    }
+}
+
+impl LaneLines for crate::security::PolicyIndex {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        wired::<HSTS>(res, self)
+    }
+}
+
+/// `answering` in `lane`: its answer with the lane's lines as `lines` gives them ([`LaneLines`]),
+/// or a `500` when the handler panics, and under an API's prefix a failure as the API's JSON.
+async fn laned<F, L: LaneLines, const HSTS: bool>(
     lane: std::sync::Arc<Lane<HSTS>>,
     answering: F,
-    wire: Option<crate::security::PolicyIndex>,
+    lines: L,
 ) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
@@ -4692,10 +4718,7 @@ where
             "Internal Server Error",
         )))
     });
-    let res = match wire.filter(|_| HSTS) {
-        Some(wire) => wired::<HSTS>(res, wire),
-        None => unstaged_headers::<HSTS>(res),
-    };
+    let res = lines.give::<HSTS>(res);
     match &lane.json {
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
             crate::api::json_failure(res, *dev, shape.as_ref())
