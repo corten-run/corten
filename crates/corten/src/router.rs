@@ -838,7 +838,7 @@ enum Through {
     App,
     /// Its lane in their place: a route that says `unstaged`, which keeps the host check and
     /// the few headers every answer needs ([`crate::route::Lane`]).
-    Lane(Arc<crate::route::Lane>),
+    Lane(Arc<dyn Stages>),
 }
 
 impl<S> Default for Table<S> {
@@ -866,13 +866,7 @@ impl<S: Clone + Send + Sync + 'static> Table<S> {
     /// `methods` at `path`, written `written`, going through `lane` in place of the app's stages
     /// (a route that says `unstaged`): its handler's answer, its `404` for a segment without the
     /// text after a parameter, its `405` and the router's `501` at its path all meet it.
-    pub(crate) fn unstaged(
-        self,
-        path: &str,
-        written: &'static str,
-        methods: MethodSet<S>,
-        lane: Arc<crate::route::Lane>,
-    ) -> Self {
+    pub(crate) fn unstaged(self, path: &str, written: &'static str, methods: MethodSet<S>, lane: Arc<dyn Stages>) -> Self {
         self.place(path, methods, (written != path).then_some(written), Through::Lane(lane))
     }
 
@@ -1078,7 +1072,7 @@ impl Router {
             };
             let (around, plan) = match through {
                 Through::App => at(&path).map_or_else(|| (stages.clone(), None), |(stages, plan)| (Some(stages), plan)),
-                Through::Lane(lane) => (Some(lane as Arc<dyn Stages>), None),
+                Through::Lane(lane) => (Some(lane), None),
             };
             let mut slots = methods.slots.map(|slot| slot.map(Slot::route));
             // A page's named posts: its `POST` handler chooses among them by the post's `do`, so

@@ -4602,11 +4602,15 @@ fn written_checked<R: Route + ?Sized>() {
 /// visitor's, as a staged one is, for an app that relays it inline. A handler that panics
 /// is logged with the route's path and answered `500`, as a staged one is, rather than dropping
 /// the connection. A handler whose answer may be `Public` is watched for a form's new submit key
-/// ([`Watched`]), and an answer whose handler drew one is shared with no cache either. Under an
-/// API's prefix a failure after the host check is the API's JSON, as every failure there is. It
-/// wraps the handler's boxed future in one box of its own ([`laned`]); only a failure under an API
-/// boxes the JSON it writes.
-pub(crate) struct Lane {
+/// ([`Watched`]), and an answer whose handler drew one is shared with no cache either. In an app
+/// whose policy says [`crate::security::Policy::hsts`] (`HSTS`, fixed when the app is built, so a
+/// lane without it tests nothing), every answer the router makes at its path, the host check's
+/// refusal, the router's `404`, `405` and `501` and a panic's `500` included, carries
+/// `Strict-Transport-Security`, as a staged answer does. Under an API's
+/// prefix a failure after the host check is the API's JSON, as every failure there is. It wraps
+/// the handler's boxed future in one box of its own ([`laned`]); only a failure under an API boxes
+/// the JSON it writes.
+pub(crate) struct Lane<const HSTS: bool> {
     pub(crate) hosts: crate::security::HostCheck,
     /// Under an API's prefix: how the API writes a failure, and whether the app runs under
     /// `corten dev`, where a 5xx's detail is shown.
@@ -4615,12 +4619,27 @@ pub(crate) struct Lane {
     pub(crate) written: &'static str,
 }
 
-impl crate::router::Stages for Lane {
+/// The lane of an unstaged route: one that adds `Strict-Transport-Security` when `hsts` (the app's
+/// policy says [`crate::security::Policy::hsts`]), and one that has no step for it when not.
+pub(crate) fn lane(
+    hosts: crate::security::HostCheck,
+    json: Option<(Option<crate::api::ErrorShape>, bool)>,
+    written: &'static str,
+    hsts: bool,
+) -> std::sync::Arc<dyn crate::router::Stages> {
+    if hsts {
+        std::sync::Arc::new(Lane::<true> { hosts, json, written })
+    } else {
+        std::sync::Arc::new(Lane::<false> { hosts, json, written })
+    }
+}
+
+impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     #[inline]
     fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
-            return Box::pin(std::future::ready(unstaged_headers(res)));
+            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
         }
         Box::pin(laned(self, route.call(req)))
     }
@@ -4628,7 +4647,7 @@ impl crate::router::Stages for Lane {
 
 /// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
 /// panics, and under an API's prefix a failure as the API's JSON.
-async fn laned<F>(lane: std::sync::Arc<Lane>, answering: F) -> crate::response::Response
+async fn laned<F, const HSTS: bool>(lane: std::sync::Arc<Lane<HSTS>>, answering: F) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
 {
@@ -4650,7 +4669,7 @@ where
             "Internal Server Error",
         )))
     });
-    let res = unstaged_headers(res);
+    let res = unstaged_headers::<HSTS>(res);
     match &lane.json {
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
             crate::api::json_failure(res, *dev, shape.as_ref())
@@ -4659,12 +4678,13 @@ where
     }
 }
 
-/// `res` with `nosniff`, `sandbox`, and no shared caching when it sets a cookie or is a
+/// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says
+/// [`crate::security::Policy::hsts`] (`HSTS`), and no shared caching when it sets a cookie or is a
 /// [`crate::NoStore`] answer (a relayed upstream's caching headers included). One that sets a
 /// cookie is marked [`crate::cache::Personal`] too, as a staged answer that sets one is: a staged
 /// middleware of another Corten app that relays it inline and takes the cookie off still settles it
 /// as one visitor's.
-fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Response {
+fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response) -> crate::response::Response {
     use http::header;
     use http::HeaderValue;
     let kept_out = crate::cache::Typed::is_no_store(&res);
@@ -4672,6 +4692,12 @@ fn unstaged_headers(mut res: crate::response::Response) -> crate::response::Resp
     let headers = res.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    // A const, so a lane without it has no step for it: a flag read for each answer, or a step in
+    // `laned` itself, cost the kit's `unstaged` cases, which set no `hsts`, instructions on every
+    // request (counted in https://github.com/corten-run/corten/pull/3219).
+    if HSTS {
+        headers.insert(header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS);
+    }
     if kept_out || cookie {
         unshared(headers, kept_out);
     }
