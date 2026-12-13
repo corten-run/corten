@@ -3215,6 +3215,7 @@ impl OwnConnection {
 /// An `async` block, not an `async fn`, so the arguments are not moved again into room of their
 /// own; and the drain's deadline (`closing`, `until`, `by`) is in a scope that ends before the cut
 /// is counted, so it is not kept across two awaits either.
+#[allow(clippy::manual_async_fn)]
 fn until_done<'a, C, T>(
     mut conn: std::pin::Pin<&'a mut C>,
     stop: &'a mut tokio::sync::watch::Receiver<Option<Closing>>,
