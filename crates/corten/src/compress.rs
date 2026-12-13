@@ -14,8 +14,8 @@
 //! 9,804-byte item page, one thread's CPU time); the kept scratch below, which those bodies took
 //! before, was not timed there. Across placements on one host, JSON and text answers of 1.4 to
 //! 16 KB took 19.9% to 23.8% fewer cycles a request as this gzip than through that scratch
-//! (medians; measured at `9480ab38dd` against `438f3c461b`, Choice 82). brotli's longer window
-//! wins on longer bodies that repeat (`docs/design.md#choice-request-gzip-first`). brotli's other
+//! (medians; measured at `9480ab38dd` against `438f3c461b`). brotli's longer window wins on longer
+//! bodies that repeat (`docs/design.md#choice-request-gzip-first`, which gives both). brotli's other
 //! fast levels cost more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the
 //! body) adds 745,000 for 2,492.
 //! The runtime and [`crate::assets`] files never change, so they are compressed once, at brotli 11
