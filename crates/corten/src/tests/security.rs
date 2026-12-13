@@ -2006,6 +2006,11 @@ struct AreaAnswer<'a> {
     kind: &'a str,
 }
 
+/// A document in that area at a path no other scope's can be, so its route's scope is fixed.
+#[derive(crate::Route)]
+#[route("/walled/document")]
+struct AreaDocument;
+
 /// The same in an API inside that area, which sends the area's referrer policy and not the app's.
 #[derive(crate::Route)]
 #[route("/walled/api/{kind}")]
@@ -2244,7 +2249,11 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .api::<LinesOpen>(|api| {
             api.route::<OpenAnswer>(crate::Methods::reads(get(lines_named))).allow_origin("https://partner.example")
         })
-        .area::<LinesArea>(|area| area.route::<AreaAnswer>(crate::Methods::reads(get(lines_named))).policy(lines_area_policy))
+        .area::<LinesArea>(|area| {
+            area.route::<AreaAnswer>(crate::Methods::reads(get(lines_named)))
+                .route::<AreaDocument>(crate::Methods::reads(get(|| async { lines_answer("html") })))
+                .policy(lines_area_policy)
+        })
         .api::<LinesWalled>(|api| api.route::<WalledAnswer>(crate::Methods::reads(get(lines_named))))
 }
 
@@ -2675,7 +2684,9 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("a browser's navigation, uncompressed", get("/", browser), Some(ok), page),
             ("a cookie", get("/", "Cookie: viewer=ann\r\n"), Some(ok), page),
             ("a handler's document", get("/a/html", ""), Some(ok), alone),
-            ("an area's document", get("/walled/html", ""), Some(ok), alone),
+            ("an area's document", get("/walled/document", ""), Some(ok), alone),
+            // A route whose requests may be in the API inside the area finds its scope by path.
+            ("an area's route by path", get("/walled/html", ""), Some(ok), 0),
             ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), Some(&[200, 200]), 2 * page),
             ("pipeline", format!("{}{}{}", kept("/"), kept("/a/text"), get("/big", "")), Some(&[200, 200, 200]), 2 * page),
             ("HEAD", "HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), Some(ok), 0),
@@ -2746,7 +2757,7 @@ async fn a_native_page_s_policy_is_the_public_routers_even_through_an_outer_laye
     }));
     let (addr, stop, server) = on_the_wire(layered).await;
     let mut wire = Wire::to(addr).await;
-    for path in ["/", "/big", "/walled/html"] {
+    for path in ["/", "/big", "/walled/document"] {
         let (_, mut expected, body) = lines_sent(&router, "GET", path, &[("host", "localhost")]).await;
         assert!(expected.iter().any(|(name, _)| name == "content-security-policy"), "{path}");
         expected.iter_mut().find(|(n, _)| n == "strict-transport-security").unwrap().1 = b"max-age=60".to_vec();
