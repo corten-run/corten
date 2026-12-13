@@ -8250,6 +8250,14 @@ rules something out.
     the preceding float to bound the last step. A distant cap must not disable
     the first ten steps. An unrepresentable origin or stride gives no selection.
 
+    The renderer counts leading fractional zeroes for the scale but can skip
+    them when reading the coefficient. At scale one it can round an integer
+    directly to the field's float type. For an ordinary stored prefill, after
+    any grid repair, multiply the binary significand by the power of five and
+    shift by the remaining power of two. Round once, ties to even. Multiplying
+    in floating point first can turn a near tie into a tie. Keep the standard
+    formatter when the short integer calculation does not fit.
+
     The script scales decimal strings to integers. A snap counts as the first
     step. For floats, skip neighbors that read as the current typed value, then
     count the remaining nine steps for a page. If converting a draft to binary64
@@ -8274,8 +8282,13 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
-    Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
+    Last checked: 2026-12-13, release Callgrind 3.26.0 on `9c1f109edc` and
+    `7cc0760f53`, one pair in each order. Rendering a field stored at zero
+    with maximum `1e-9` and step `2.9e-18` went from 9,350 to 8,671 instructions
+    in both pairs, with the same 928 HTML bytes. This counts the whole field,
+    not just the endpoint, and does not measure latency.
+    On the same candidate, UI Gallery's real-key and typed POST controls passed
+    in Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
     both spellings of a negative endpoint, native submissions above a negative
     cap, rounded caps, the last step on a fine grid, adjacent points
     that read as one float, integers near the safe-integer limit, and the
