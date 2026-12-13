@@ -814,7 +814,7 @@ function stalledTrace(t) {
   t.after(stand.remove);
   writeFileSync(`${stand.probe}.own-http1`, "with\n");
   // Hold only the first real trace, well beyond the observation grace.
-  writeFileSync(stand.probe, `#!/usr/bin/python3
+  writeFileSync(stand.probe, `#!/usr/bin/env python3
 import json, os, signal
 signal.alarm(30)
 if not os.path.exists(__file__ + ".ids"):
@@ -837,6 +837,52 @@ async function traceProcesses(stand, driver) {
   assert.equal(parentPid(owner), String(driver));
   return { owner, tracer, probe };
 }
+
+test("syscall supervisor death before attach stops the stopped child and closes stderr", { skip }, t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  // Hold strace between the initial child stop and attaching with EXITKILL.
+  writeFileSync(join(stand.directory, "strace"), `#!/usr/bin/env python3
+import os, signal, sys
+child = os.fork()
+if not child:
+    os.kill(os.getpid(), signal.SIGSTOP)
+    os._exit(1)
+_, status = os.waitpid(child, os.WUNTRACED)
+assert os.WSTOPSIG(status) == signal.SIGSTOP
+print(os.getpid(), child, file=sys.stderr, flush=True)
+signal.pause()
+`, { mode: 0o755 });
+  // An outer subreaper can clean up even a permanently stopped orphan on
+  // failure. Only signal direct children, never IDs from the fixture's output.
+  const result = spawnSync("python3", ["-I", "-c", `
+import ctypes, os, select, signal, subprocess, sys
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+owner = subprocess.Popen([sys.executable, "-I", sys.argv[1], "unused", "probe"],
+                         stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+try:
+    assert select.select([owner.stderr], [], [], 5)[0]
+    tracer, child = map(int, owner.stderr.readline().split())
+    assert "TracerPid:\\t0\\n" in open(f"/proc/{child}/status").read()
+    owner.kill()
+    assert owner.wait(timeout=5) == -signal.SIGKILL
+    # Node's close event also needs EOF, not just the supervisor's exit.
+    assert select.select([owner.stderr], [], [], 5)[0], "orphan still holds stderr"
+    assert not owner.stderr.read(1)
+    assert os.waitpid(tracer, 0)[1] == signal.SIGKILL
+    assert os.waitpid(child, 0)[1] == signal.SIGKILL
+finally:
+    while True:
+        children = open("/proc/thread-self/children").read().split()
+        if not children:
+            break
+        for pid in children:
+            os.kill(int(pid), signal.SIGKILL)
+        os.wait()
+`, join(kit, "trace-probe.py")], { env: stand.env, encoding: "utf8", timeout: 20_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 const skipTrace = skip || spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0;
 for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM"])) {

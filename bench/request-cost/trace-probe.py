@@ -4,7 +4,19 @@ import ctypes
 import os
 import select
 import signal
+import socket
 import sys
+
+
+def guard():
+    # strace stops its fork child *before* attaching, so neither EXITKILL
+    # nor a launcher exec'd by that child could protect the initial stop.
+    # Only the supervisor holds the other end. Kill our own group on EOF,
+    # never a group looked up after losing its leader.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.write(0, b"r")
+    if os.read(0, 1) != b"d":
+        os.killpg(0, signal.SIGKILL)
 
 
 def supervise(log, probe):
@@ -16,13 +28,31 @@ def supervise(log, probe):
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     if not os.access("/proc/thread-self/children", os.R_OK):
         return 1
+    owner, peer = socket.socketpair()
+    with peer:
+        leader = os.posix_spawn(sys.executable, [sys.executable, "-I", __file__, "--guard"],
+                                os.environ, setpgroup=0,
+                                file_actions=[(os.POSIX_SPAWN_DUP2, peer.fileno(), 0)])
+    try:
+        with owner:
+            if owner.recv(1) != b"r":
+                return 1
+            result = trace(log, probe, leader)
+            if result == 0:
+                owner.sendall(b"d")
+    finally:
+        _, status = os.waitpid(leader, 0)
+    return result if status == 0 else 1
+
+
+def trace(log, probe, leader):
     # Keep strace itself as our child: -D would fork away from the death
     # signal armed by --exec. The tracer in turn owns the probe via EXITKILL.
     launcher = os.path.join(os.path.dirname(__file__), "byte-window.py")
     args = [sys.executable, "-I", launcher, "--exec", str(os.getpid()),
             "strace", "-I", "3", "-f", "-q", "--kill-on-exit", "-e", "raw=all",
             "-e", "signal=none", "-o", log, *probe]
-    tracer = os.posix_spawn(sys.executable, args, os.environ, setpgroup=0,
+    tracer = os.posix_spawn(sys.executable, args, os.environ, setpgroup=leader,
                            file_actions=[(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0)])
     pid = None
     cancelled = False
@@ -39,24 +69,25 @@ def supervise(log, probe):
             # while the probe handles it and finishes its trace normally.
             with open(f"/proc/{tracer}/task/{tracer}/children") as children:
                 pid, = map(int, children.read().split())
-            os.killpg(tracer, signal.SIGTERM)
+            os.killpg(leader, signal.SIGTERM)
     except (OSError, ValueError):
         cancelled = True
-        os.killpg(tracer, signal.SIGKILL)
+        os.killpg(leader, signal.SIGKILL)
     # strace returns the tracee's status. Any adopted child means that
     # strace did not finish the job itself, even if it exited successfully.
     _, status = os.waitpid(tracer, 0)
-    try:
-        while True:
-            # The group leader is gone. As in byte-window.py, stop only
-            # direct, unreaped children, including any newly adopted ones.
-            with open("/proc/thread-self/children") as children:
-                for child in children.read().split():
-                    os.kill(int(child), signal.SIGKILL)
-            os.wait()
-            cancelled = True
-    except ChildProcessError:
-        pass
+    while True:
+        # Leave the guard in place through cleanup. As in byte-window.py,
+        # stop only direct, unreaped children, including newly adopted ones.
+        with open("/proc/thread-self/children") as children:
+            adopted = [pid for pid in map(int, children.read().split()) if pid != leader]
+        if not adopted:
+            break
+        cancelled = True
+        for child in adopted:
+            os.kill(child, signal.SIGKILL)
+        for child in adopted:
+            os.waitpid(child, 0)
     if cancelled or pid is None or status != 0:
         return 1
     with open(log + ".pid", "x") as receipt:
@@ -65,4 +96,6 @@ def supervise(log, probe):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--guard":
+        sys.exit(guard())
     sys.exit(supervise(sys.argv[1], sys.argv[2:]))

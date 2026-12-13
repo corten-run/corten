@@ -131,8 +131,9 @@ test("a child ID declared twice or equal to the root cannot stand for two lifeti
   }
 });
 
+const skipPython = process.platform !== "linux" || spawnSync("python3", ["--version"]).status !== 0;
 test("aborting a stopped tracer reaps it and its probe before the next case", {
-  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3") ||
+  skip: skipPython ||
     spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0,
 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "stalled-tracer-"));
@@ -140,7 +141,7 @@ test("aborting a stopped tracer reaps it and its probe before the next case", {
   const binary = join(dir, "probe");
   const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
   const options = { cpu, port: 8080, syscallLog: join(dir, "trace") };
-  writeFileSync(binary, `#!/usr/bin/python3
+  writeFileSync(binary, `#!/usr/bin/env python3
 import os, signal, sys
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 if os.path.exists(__file__ + ".ids"):
@@ -190,15 +191,13 @@ async function fakeTracer(t, script) {
     rmSync(dir, { recursive: true, force: true });
   });
   process.env.PATH = dir + ":" + path;
-  writeFileSync(join(dir, "strace"), `#!/usr/bin/python3\n${script}`, { mode: 0o755 });
+  writeFileSync(join(dir, "strace"), `#!/usr/bin/env python3\n${script}`, { mode: 0o755 });
   const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))[1];
   const probe = await start("unused", "api", { cpu, port: 8080, syscallLog: join(dir, "trace"), deadline: AbortSignal.timeout(5000) });
   return { dir, probe };
 }
 
-test("a successful probe cannot hide a failed tracer", {
-  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3"),
-}, async (t) => {
+test("a successful probe cannot hide a failed tracer", { skip: skipPython }, async (t) => {
   // Like strace -I 3, the parent ignores the group's normal stop signal.
   const { probe } = await fakeTracer(t, `
 import os, signal, sys
@@ -213,9 +212,7 @@ signal.pause()
   await assert.rejects(probe.stop(), /probe and tracer/);
 });
 
-test("a tracer that exits without its probe cannot hold the supervisor open", {
-  skip: process.platform !== "linux" || !existsSync("/usr/bin/python3"),
-}, async (t) => {
+test("a tracer that exits without its probe cannot hold the supervisor open", { skip: skipPython }, async (t) => {
   const { dir, probe } = await fakeTracer(t, `
 import os, signal, sys
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
