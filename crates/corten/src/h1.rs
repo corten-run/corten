@@ -494,6 +494,21 @@ impl Inbox {
 }
 
 std::thread_local! {
+    /// While a connection of this thread calls its service with a request: whether the head
+    /// named a field a planned read declines ([`declined`]).
+    static DECLINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the request this thread's connection is calling its service with named a field a
+/// planned read declines, as its head was read ([`head::build`]). Only a hint that spares the
+/// plan its field scan: `false` for a request this connection did not read, or once the call
+/// has returned, and the scan still declines what it finds.
+#[inline(always)]
+pub(crate) fn declined() -> bool {
+    DECLINES.get()
+}
+
+std::thread_local! {
     pub(crate) static SPARE_OUT: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
@@ -884,14 +899,16 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else if let Some(said) = &mut body {
             said.switches = false;
         }
-        let Head { parts, keep_alive, .. } = head;
+        let Head { parts, keep_alive, declines, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
+        DECLINES.set(declines);
         let answering = if let Some(said) = body {
             service.call(self.request(parts, said, bytes.len()))
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
+        DECLINES.set(false);
         Ok(Some((asked, answering)))
     }
 

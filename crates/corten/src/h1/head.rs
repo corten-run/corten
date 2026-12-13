@@ -166,6 +166,8 @@ pub(crate) struct Head {
     pub keep_alive: bool,
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
+    /// A field a planned read declines came with the head ([`super::declined`]).
+    pub declines: bool,
 }
 
 impl Head {
@@ -350,6 +352,7 @@ pub(crate) fn build(
     // the last of those ended in `chunked`.
     let mut length: Option<u64> = None;
     let (mut is_te, mut is_te_chunked, mut expects) = (false, false, false);
+    let mut declines = false;
     for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end])?;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
@@ -397,6 +400,19 @@ pub(crate) fn build(
             }
             header::UPGRADE => may_switch = true,
             header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
+            // Credentials, a cross-origin caller, conditions and ranges: the names every
+            // planned read declines (`crate::app::PlannedRead`), told here by the tag the
+            // name already has, so the plan need not read the fields again to find one.
+            header::COOKIE
+            | header::AUTHORIZATION
+            | header::PROXY_AUTHORIZATION
+            | header::ORIGIN
+            | header::IF_MATCH
+            | header::IF_NONE_MATCH
+            | header::IF_MODIFIED_SINCE
+            | header::IF_UNMODIFIED_SINCE
+            | header::IF_RANGE
+            | header::RANGE => declines = true,
             _ => {}
         }
         headers.append(name, value);
@@ -423,7 +439,7 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), declines })
 }
 
 #[cold]

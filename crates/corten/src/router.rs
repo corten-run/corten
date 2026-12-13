@@ -56,8 +56,8 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Select the compiled writer, or name the original handler for the ordinary stages.
-    /// The writer takes the coding the stages already negotiated. `declined` says the stages
-    /// already found a field the plan refuses, so the fields are not scanned.
+    /// The writer takes the coding the stages already negotiated. `declined` says the connection
+    /// already found a field the plan refuses as it read the head, so the fields are not scanned.
     fn planned(&self, _: &Request, _declined: bool) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }

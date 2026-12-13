@@ -4018,10 +4018,6 @@ trait Offered {
     fn read(req: &Request) -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
-    /// Whether a request that offers a coding also carries a `Cookie`, which the plan refuses,
-    /// found by its name's tag alone before the plan reads every name, as a coded offer was once
-    /// declined unread; a request with no coding offered, as from curl, is not looked at.
-    fn declined(held: Self::Held, req: &Request) -> bool;
     /// The offer the ordinary stages answer with.
     #[cfg(feature = "compress")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
@@ -4034,10 +4030,6 @@ impl Offered for Offer<false> {
     #[inline(always)]
     fn planned((): ()) -> ReadOffer {
         ReadOffer::default()
-    }
-    #[inline(always)]
-    fn declined((): (), _: &Request) -> bool {
-        false
     }
     #[cfg(feature = "compress")]
     #[inline(always)]
@@ -4058,12 +4050,6 @@ impl Offered for Offer<true> {
         held.and_then(crate::compress::Accepts::now)
     }
     #[inline(always)]
-    fn declined(held: Self::Held, req: &Request) -> bool {
-        // Comparing each name's tag costs less than one hashed lookup, and comparing it with one
-        // name less than with two (both measured). `Authorization` still declines in the scan.
-        held.is_some_and(crate::compress::Accepts::any) && req.headers().keys().any(|name| *name == header::COOKIE)
-    }
-    #[inline(always)]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts {
         held.unwrap_or_else(|| crate::compress::negotiate(req.headers()))
     }
@@ -4079,10 +4065,6 @@ impl Offered for Offer<true> {
     fn planned((): ()) -> ReadOffer {
         None
     }
-    #[inline(always)]
-    fn declined((): (), _: &Request) -> bool {
-        false
-    }
 }
 
 /// The stages around each staged route, as the router runs them: one boxed future per request,
@@ -4094,10 +4076,12 @@ where
 {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         // Another field may offer a coding. Negotiate it once: an admitted read is answered with
-        // the winning coding, and the ordinary stages reuse the offer.
+        // the winning coding, and the ordinary stages reuse the offer. A credential, an origin, a
+        // condition or a range that the connection saw as it read the head declines the read
+        // before the plan reads a field, whatever coding it offers.
         let offered = <Offer<PLANNED> as Offered>::read(&req);
         let route = if PLANNED {
-            match route.planned(&req, <Offer<PLANNED> as Offered>::declined(offered, &req)) {
+            match route.planned(&req, crate::h1::declined()) {
                 Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
                 // Use this same stage Arc on a declined read, not a second Arc around it.
                 Err(ordinary) => ordinary.unwrap_or(route),
