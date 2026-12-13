@@ -12166,7 +12166,21 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-13, `parked-upload-task/v1` at `9f7090ebd`, the
+    Last checked: 2026-12-13, `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
+    timer arm or last write outside the task's polls and a split or retried reply, read the
+    [PR's identical base and head probe](https://github.com/corten-run/corten/actions/runs/49141403824)
+    (`sha256:3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe`) as three
+    successive pairs of three-window medians on each of four hosted runners. Second minus
+    first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675604)
+    -1, -1, +1 (sample standard deviation 1.15),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675665)
+    0, +1, 0 (0.58),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675240)
+    0, +1, 0 (0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675689)
+    -1, 0, -1 (0.58), against 131 allowed. Observations on one runner each, not bounds;
+    2026-12-13, `parked-upload-task/v1` at `9f7090ebd`, the
     [same head probe](https://github.com/corten-run/corten/actions/runs/49134952284)
     (`sha256:f8185b07489edc1eb51833d22bb1b4949a6559205e21b9ddf653afc26ca9dad9`),
     three successive pairs of three-window medians on each hosted runner.
