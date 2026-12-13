@@ -71,12 +71,11 @@ test("planning keeps coverage fields, not extra verdicts from supplied cells", (
   }
 });
 
-test("planning lists standalone reload and repeat-mount probes separately from group evidence", () => {
+test("planning lists the standalone paired reload probe separately from group evidence", () => {
   for (const name of groupNames) {
     const p = JSON.parse(JSON.stringify(plan(name)));
     assert.deepEqual(p.standaloneDiagnostics, [
       { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
-      { id: "client-heavy-repeat-mount", entry: "bench/client-heavy/retention.mjs", apps: ["corten", "react", "vue", "solid", "svelte", "remix"] },
     ]);
     for (const { entry } of p.standaloneDiagnostics) {
       assert.ok(readFileSync(new URL(`../../${entry}`, import.meta.url), "utf8").length > 0, entry);
