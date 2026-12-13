@@ -645,14 +645,32 @@ async fn planned_json_write_wire_matches_the_layered_service() {
             true,
         ),
         ("credentialed browser fetch", fixed(post, &format!("{json}{browser}Cookie: session=1\r\n"), "20"), 200, true, true),
-        ("partner with a cookie", fixed(post, &format!("{json}Origin: https://partner.example\r\nCookie: a=b\r\n"), "20"), 200, true, true),
+        (
+            "partner with a cookie",
+            fixed(post, &format!("{json}Origin: https://partner.example\r\nCookie: a=b\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
         ("cookie, not JSON", fixed(post, &format!("{json}Cookie: a=b\r\n"), "xx"), 400, true, false),
         ("cookie, not the type", fixed(post, &format!("{json}Cookie: a=b\r\n"), "\"a\""), 422, true, false),
         ("cookie, over the limit", fixed(post, &format!("{json}Cookie: a=b\r\n"), "11111111111111111111"), 413, true, false),
         ("cookie, text type", fixed(post, "Content-Type: text/plain\r\nCookie: a=b\r\n", "20"), 415, true, false),
         ("cookie, past its deadline", fixed("POST /api/write/0", &format!("{json}Cookie: a=b\r\n"), "20"), 503, true, true),
-        ("authorization, panics", fixed("POST /api/write/1", &format!("{json}Authorization: Bearer t\r\n"), "20"), 500, true, true),
-        ("cookie, disallowed Host", fixed(post, &format!("{json}Cookie: a=b\r\n"), "20").replace("Host: localhost", "Host: elsewhere.test"), 421, false, false),
+        (
+            "authorization, panics",
+            fixed("POST /api/write/1", &format!("{json}Authorization: Bearer t\r\n"), "20"),
+            500,
+            true,
+            true,
+        ),
+        (
+            "cookie, disallowed Host",
+            fixed(post, &format!("{json}Cookie: a=b\r\n"), "20").replace("Host: localhost", "Host: elsewhere.test"),
+            421,
+            false,
+            false,
+        ),
         ("coding offer", fixed(post, &format!("{json}Accept-Encoding: gzip\r\n"), "20"), 200, false, true),
         ("expect", fixed(post, &format!("{json}Expect: 100-continue\r\n"), "20"), 200, false, true),
         ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
@@ -752,14 +770,20 @@ async fn planned_json_write_with_credentials_matches_the_layered_service_with_zo
             }
             // The same credentials from another site's page.
             let refused = credential.replace("Origin: http://localhost\r\n", "").replace("same-origin", "cross-site");
-            cases.push((credential, "/api/write/7", format!("{json}{refused}Origin: https://elsewhere.test\r\n"), "20", 403, false, false));
+            cases.push((
+                credential,
+                "/api/write/7",
+                format!("{json}{refused}Origin: https://elsewhere.test\r\n"),
+                "20",
+                403,
+                false,
+                false,
+            ));
         }
         for (credential, target, fields, body, status, admitted, runs) in cases {
             let label = format!("hsts {hsts}: {target} {status} with {credential:?}");
-            let request = format!(
-                "POST {target} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
+            let request =
+                format!("POST {target} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n{body}", body.len());
             let mut replies = Vec::new();
             for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
                 let (plans, refusals, before) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get(), count.load(SeqCst));

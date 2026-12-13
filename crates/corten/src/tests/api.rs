@@ -1793,13 +1793,23 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
         (local, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
         (local, "localhost", &[("origin", "https://elsewhere.test"), ("authorization", "Bearer t")], [false; 2]),
         (local, "localhost", &[("sec-fetch-site", "cross-site"), ("cookie", "session=1")], [false; 2]),
-        (local, "localhost", &[("sec-fetch-site", "same-site"), ("origin", "http://localhost"), ("cookie", "session=1")], [false; 2]),
+        (
+            local,
+            "localhost",
+            &[("sec-fetch-site", "same-site"), ("origin", "http://localhost"), ("cookie", "session=1")],
+            [false; 2],
+        ),
         (local, "localhost", &[("origin", "null"), ("cookie", "session=1"), ("authorization", "Bearer t")], [false; 2]),
         (absolute, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
         // Credentials change no check: a write that passes both carries them to the handler's plan.
         (local, "localhost", &[("cookie", "session=1")], [true; 2]),
         (local, "localhost", &[("authorization", "Bearer t")], [true; 2]),
-        (local, "localhost", &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin"), ("cookie", "session=1")], [true; 2]),
+        (
+            local,
+            "localhost",
+            &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin"), ("cookie", "session=1")],
+            [true; 2],
+        ),
         // An origin the app's policy allows writes with cookies on both paths, as before.
         (local, "localhost", &[("origin", "https://partner.example"), ("cookie", "session=1")], [true; 2]),
         (local, "elsewhere.test", &[("cookie", "session=1")], [false; 2]),
