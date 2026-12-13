@@ -899,7 +899,7 @@ fn write_short_prefill(value: f64, places: usize, out: &mut String) -> bool {
         let floor = product >> shift;
         let remainder = product - (floor << shift);
         let half = 1 << (shift - 1);
-        floor + u128::from(remainder > half || remainder == half && floor % 2 != 0)
+        floor + u128::from(remainder > half || remainder == half && !floor.is_multiple_of(2))
     };
     let Ok(digits) = u64::try_from(digits) else { return false };
     if value.is_sign_negative() {
