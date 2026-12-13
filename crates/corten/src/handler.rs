@@ -587,6 +587,10 @@ macro_rules! handlers {
                     let matched = req.extensions().get::<crate::router::MatchedPath>().expect("a planned method matched");
                     $(let $ty = handlers!(@url $ty, matched);)*
                     let $last = handlers!(@url $last, matched);
+                    // Read whole: its extension map is the next request's on this thread, as a
+                    // last argument that reads only the parts gives it back.
+                    let mut req = req;
+                    crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
                     drop(req);
                     self($($ty,)* $last,).await.__planned_read(fields)
                 }
@@ -610,6 +614,7 @@ macro_rules! handlers {
                     // The body is read: no reader needs the request's fields again. Their storage
                     // becomes the answer's, as a planned read's does.
                     let output = crate::app::ReadOutput::prepare(&mut parts.headers, fields);
+                    crate::h1::head::give_back_extensions(std::mem::take(&mut parts.extensions));
                     drop(parts);
                     self($($ty,)* $last,).await.__planned_read(output)
                 }

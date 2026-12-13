@@ -487,6 +487,35 @@ pub(super) fn planned_read_app() -> App {
     })
 }
 
+/// A planned read and a planned write give their request's extension map back for the next
+/// request read on the thread, as a route whose last argument reads only the parts does.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
+    use crate::h1::head::KEPT_EXTENSIONS;
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let read = Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let before = kept();
+    let got = planned_read_app().build_router(true).oneshot(read).await.unwrap();
+    assert!(got.body().read_fields().is_some(), "the read was planned");
+    assert_eq!(kept(), before + 1, "a planned read gives its map back");
+    let runs = Arc::new(AtomicUsize::new(0));
+    let router = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true);
+    let write = Request::builder()
+        .method("POST")
+        .uri("/api/write/7")
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("20"))
+        .unwrap();
+    let plans = crate::app::PLANNED_WRITE_RUNS.get();
+    let got = router.oneshot(write).await.unwrap();
+    assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "the write was planned");
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
+    assert_eq!(kept(), before + 2, "a planned write gives its map back");
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_failures_match_the_stages() {
