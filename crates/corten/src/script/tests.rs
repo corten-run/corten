@@ -462,6 +462,48 @@ fn opaque_markup_built_outside_a_scope_uses_its_rendering_scope() {
     );
 }
 
+#[test]
+fn children_build_markup_in_the_callers_scope() {
+    macro_rules! btn {
+        () => {
+            html! { <button on:click={shared::run(scope)}></button> }
+        };
+    }
+    fn button() -> impl Render {
+        btn!()
+    }
+
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        let pane = refs();
+        html! { <section ref={pane}>{children} {button()}</section> }
+    }
+
+    #[component]
+    fn Outside(unscoped: impl Render) -> impl Render {
+        let outer = refs();
+        let prebuilt = button();
+        let factory = || btn!();
+        html! {
+            <article ref={outer}>
+                <Pane>{btn!()} {button()} {factory()} {prebuilt} {unscoped}</Pane>
+            </article>
+        }
+    }
+
+    let page = Outside { unscoped: button() }.to_html();
+    let caller = r#"<button data-on='click:shared.run($c/outside)'></button>"#;
+    let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+    assert_eq!(
+        page,
+        format!(
+            r#"<article data-scope="outside" data-ref="outer"><section data-scope="pane" data-ref="pane">{}{}</section></article>"#,
+            caller.repeat(4),
+            receiver.repeat(2),
+        )
+    );
+}
+
 mod handler_roots {
     use super::{shared as js, Live};
     use crate::prelude::*;

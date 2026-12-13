@@ -3049,8 +3049,10 @@ const fn less(a: &str, b: &str) -> bool {
 }
 
 thread_local! {
-    /// The component whose markup is rendering (one with refs), for refs and handlers.
+    /// The nearest root in the output, for refs and handler qualification.
     static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The component building markup, which can be the caller of the one rendering it.
+    static MARKUP_SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
     /// The script modules the page's handlers use, while a page renders.
     static MODULES: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
 }
@@ -3446,6 +3448,25 @@ pub mod __private {
         SCOPE.with(Cell::get)
     }
 
+    #[inline]
+    pub fn markup_scope() -> Option<&'static str> {
+        MARKUP_SCOPE.get()
+    }
+
+    /// Factories run as part of the caller's children, not the receiving component's
+    /// own markup. Keep the rendering scope for a view built without an owner.
+    #[inline]
+    pub fn with_markup_scope<T>(owner: Option<&'static str>, f: impl FnOnce() -> T) -> T {
+        struct Restore(Option<&'static str>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                MARKUP_SCOPE.set(self.0);
+            }
+        }
+        let _restore = Restore(MARKUP_SCOPE.replace(owner));
+        f()
+    }
+
     impl<A: Args> Bind for Call<A> {
         fn write_bind(&self, out: &mut String) {
             uses(self.module);
@@ -3507,7 +3528,7 @@ pub mod __private {
         #[cfg(debug_assertions)]
         keys::enter(scope, _into);
         let _restore = Restore(SCOPE.with(|s| s.replace(Some(scope))));
-        f()
+        with_markup_scope(Some(scope), f)
     }
 
     /// `let (rows, rest) = refs();`: each name, made by `#[component]`.

@@ -213,17 +213,15 @@ fn scope_var() -> TokenStream {
     TokenTree::Ident(Ident::new("__corten_markup_owner", Span::mixed_site())).into()
 }
 
-/// Only markup that passes `scope` takes a snapshot. Nested component children use the same
-/// snapshot as their surrounding markup; a separately written `html!` takes its own.
+/// Children can build more markup when the child renders them, even when no handler is
+/// visible here (a macro or a function can return the view).
 fn uses_scope(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element { attrs, children, .. } => {
             attrs.iter().any(|attr| matches!(attr, Attr::On(_, _, value) if passes_keyword(value.clone(), "scope")))
                 || uses_scope(children)
         }
-        Node::Component { props, children, .. } => {
-            props.iter().any(|p| p.takes_scope) || children.as_deref().is_some_and(uses_scope)
-        }
+        Node::Component { props, children, .. } => children.is_some() || props.iter().any(|p| p.takes_scope),
         Node::Block { bodies, .. } => bodies.iter().any(|body| uses_scope(body)),
         _ => false,
     })
@@ -231,7 +229,7 @@ fn uses_scope(nodes: &[Node]) -> bool {
 
 fn scope_capture(nodes: &[Node]) -> TokenStream {
     if uses_scope(nodes) {
-        q("let __A0 = ::corten::script::__private::current_scope();", &[scope_var()])
+        q("let __A0 = ::corten::script::__private::markup_scope();", &[scope_var()])
     } else {
         TokenStream::new()
     }
@@ -2712,7 +2710,8 @@ impl Gen {
         }
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
-            let draw = if !moving && uses_scope(children) {
+            let body = q("::corten::script::__private::with_markup_scope(__A0, || __A1)", &[scope_var(), body]);
+            let draw = if !moving {
                 q(
                     "{
                         let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::core::option::Option<&'static str>| __A0;
