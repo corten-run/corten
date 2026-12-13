@@ -5,7 +5,7 @@ import { WARM } from "./figures.mjs";
 import { CONTINUE, resetUpload } from "./requests.mjs";
 import { resetDumpStart, resetRecords, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 
-const sequence = "parked-upload-reset/v4";
+const sequence = "parked-upload-reset/v5";
 
 // Linux x86-64 syscall argument slots: i = int, u = unsigned int, - = unchanged.
 // e is an int that Valgrind decodes to a label; match the existing labels exactly.

@@ -1,5 +1,5 @@
 ARG PROFILE=defaults
-FROM python:3.15.2-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS base
+FROM python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS base
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DJANGO_SETTINGS_MODULE=itempage.settings
 COPY requirements.txt ./
@@ -14,14 +14,19 @@ FROM base AS defaults
 # before the workers fork.
 CMD ["sh", "-c", "python -m django migrate --noinput && exec gunicorn itempage.wsgi --bind 0.0.0.0:8080 --workers 3 --preload"]
 
-FROM base AS matched
+FROM base AS granian
 RUN pip install --no-cache-dir -r requirements-matched.txt
+
+FROM granian AS matched
 ENV PROFILE=matched
 CMD ["sh", "-c", "python -m django migrate --noinput && exec python start_matched.py"]
 
-FROM matched AS matched-asgi
+FROM granian AS defaults-asgi
 RUN pip install --no-cache-dir -r requirements-matched-asgi.txt
 ENV DJANGO_SETTINGS_MODULE=itempage.mixed_asgi_settings
 CMD ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"]
+
+FROM defaults-asgi AS matched-asgi
+ENV PROFILE=matched
 
 FROM ${PROFILE} AS runtime

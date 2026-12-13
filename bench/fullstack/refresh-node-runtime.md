@@ -1,11 +1,54 @@
 # Node runtime refresh
 
-This focused release starts from fetched main `5696f124e5c2db21dbb7b3b78d9bf7d7ec1fb954`.
-It imports only the 22 authorized production pin, test and note paths from the
-frozen author lane, plus the two explicitly authorized Node recipe pins in
-`bench/fullstack/builds.mjs`. The separate parent companion patch is not imported.
-It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
-historical results, htmx, root tooling or CI. Integration and independent review are pending.
+## Node 26.15.0 refresh, 2026-12-11
+
+This partial refresh for [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684)
+moves `.node-version`, the Fullstack and Live Express images, the Live Laravel
+asset stage, and non-Browser tools, upstreams, and probes to Node 26.15.0.
+It skips the original 26.14.0 target because
+[Node 26.15.0 is a security release](https://github.com/nodejs/node/releases/tag/v26.15.0),
+also marked `security: true` in the [official release index](https://nodejs.org/dist/index.json).
+Playwright is outside this refresh.
+
+| Previous image | Previous index digest | New image | Verified new index digest |
+|---|---|---|---|
+| `node:26.13.1-trixie-slim` | `sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067` | `node:26.15.0-trixie-slim` | `sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818` |
+| `node:26.13.1-alpine` (3.24) | `sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5` | `node:26.15.0-alpine3.25` | `sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e` |
+
+Checked the official `library/node` repository via the Docker Hub Registry v2 API.
+For each new tag, the SHA-256 of the returned index matched `Docker-Content-Digest`.
+The linux/amd64 manifest and config bytes matched their descriptors, and both
+configs declared `NODE_VERSION=26.15.0`. Their manifest digests are
+`sha256:162e49f454d1aae9f0eaf79a79b81d26bb1adc3f0a8d696c1edeee2247bd5ca3`
+(trixie-slim) and
+`sha256:1901ffc4729c63a7d7da13cd16ed929906263dae22d7f6dad02bdbb0dd4ecad8`
+(alpine3.25). This verifies registry metadata, not a container or app build.
+
+The standalone Fullstack Browser driver also moves from Node 26.13.1 to 26.15.0.
+The [remote launcher](../remote.mjs) reads `.node-version` from the selected commit.
+Rendering the job without launching selected `node-v26.15.0-linux-x64.tar.xz` (previously
+`node-v26.13.1-linux-x64.tar.xz`) for `node bench/fullstack-browser/run.mjs w1 --build`.
+[Browser native evidence](../fullstack-browser/native-source.mjs) records the running Node
+executable. Comparisons across this boundary must name the driver version, even when
+the app and upstream pins are unchanged.
+
+Fullstack Browser builds Astro, Next.js, Nuxt, React Router, SvelteKit Marketplace,
+TanStack Start, and Laravel from their shared Fullstack app recipes. Those Dockerfiles,
+the companion SvelteKit Dockerfile, their standalone build toolchains, and Browser's
+upstream stay on 26.13.1. The driver update does not change the app asset inputs.
+The rendered job still pulls
+`node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067`
+for the upstream.
+Before refreshing those recipes, check emitted asset paths and bytes against the
+Browser verifier's bindings using the exact production builds, and run the
+corresponding production Chromium controls. The Debian 12 pin remains only as a
+historical replay-test input.
+
+**Comparison note.** New builds and runs using the refreshed inputs have a different
+Node runtime and base layers. The Alpine probes also move to Alpine 3.25, changing
+their musl and OS package inputs. Verify new app images and run the affected suites'
+conformance and correctness checks before new measurements. No performance change
+is inferred. Existing evidence stays bound to its measured checkout and image.
 
 ## Debian 13 refresh, 2026-11-24
 
@@ -107,6 +150,15 @@ only; no arm64 image was built. These are build and correctness checks, not timi
 7. The opt-in Docker test of `fixture-publication.test.mjs` passed 1 of 1 with the
    slim default: Gin's uid 65534 and Rails's uid 1000 read the published fixtures, and
    private evidence stayed unreadable.
+
+## Historical Node 26.13.1 release scope
+
+This focused release starts from fetched main `5696f124e5c2db21dbb7b3b78d9bf7d7ec1fb954`.
+It imports only the 22 authorized production pin, test and note paths from the
+frozen author lane, plus the two explicitly authorized Node recipe pins in
+`bench/fullstack/builds.mjs`. The separate parent companion patch is not imported.
+It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
+historical results, htmx, root tooling or CI. Integration and independent review are pending.
 
 ## Current official metadata
 

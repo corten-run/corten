@@ -12,9 +12,10 @@ import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { instructions, watchProfile, watchSweep } from "./allocations.mjs";
+import { instructions, requestedSnapshot, watchProfile, watchSweep } from "./allocations.mjs";
 import { COUNTED, TURNOVER_ALLOCATION_PACE, WARM, alone } from "./figures.mjs";
 import { REFUSAL, builtWithoutOwnHttp1 } from "./own-http1.mjs";
 import { abandonedUpload, Answers, cases, fileControl, masked, OFFER_REPLIES, postReadBounds, recorded, resetUpload, unexpected, unexpectedFileControl } from "./requests.mjs";
@@ -83,6 +84,14 @@ function idleFrames(stdout) {
  */
 export class WithoutOwnHttp1 extends Error {}
 
+// The byte driver may die during startup or a synchronous dump. Bind both
+// commands to that driver before exec, without wrapping any other readings.
+/** @param {string} command @param {string[]} args @returns {[string, string[]]} */
+function byteChild(command, args) {
+  const script = fileURLToPath(new URL("./byte-window.py", import.meta.url));
+  return ["python3", ["-I", script, "--exec", String(process.pid), command, ...args]];
+}
+
 /**
  * The probe, serving `configuration` on 127.0.0.1:`port` on CPU `cpu`, with `HOSTS` set to
  * `hosts` or, without it, not set, `PROBE_OWN_HTTP1=1` with `own` or, without it, not set, and
@@ -90,14 +99,18 @@ export class WithoutOwnHttp1 extends Error {}
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, callgrind?: { out: string, options?: string[] }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, syscallLog?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
  */
-export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, deadline }) {
-  const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] : [];
+export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, syscallLog, deadline }) {
+  const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] :
+    syscallLog ? ["python3", "-I", fileURLToPath(new URL("./trace-probe.py", import.meta.url)), syscallLog] : [];
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
+  if (callgrind?.noPageDecay) env.MALLOC_CONF += ",dirty_decay_ms:-1,muzzy_decay_ms:-1";
   delete env.HOSTS;
   delete env.PROBE_IDLE_MEMORY;
+  delete env.PROBE_REQUESTED_BYTES;
+  if (byteFile) env.PROBE_REQUESTED_BYTES = byteFile;
   if (hosts !== undefined) env.HOSTS = hosts;
   delete env.PROBE_OWN_HTTP1;
   if (own) env.PROBE_OWN_HTTP1 = "1";
@@ -109,13 +122,26 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   // the switch on a mode it recognizes; it must still print the exact refusal and exit 1.
   const modeCheck = without && configuration === "fin-reply" ? "check-mode" : configuration;
   const order = strict ? ["--strict-pipelining"] : [];
-  const child = spawn("taskset", ["-c", cpu, ...under, binary, String(port), modeCheck, ...order], {
+  const args = ["-c", cpu, ...under, binary, String(port), modeCheck, ...order];
+  const [command, argv] = byteFile ? byteChild("taskset", args) : ["taskset", args];
+  const child = spawn(command, argv, {
     env,
-    stdio: ["ignore", idleMemory ? "pipe" : "ignore", "pipe"],
-    ...(deadline && { signal: deadline, killSignal: "SIGKILL" }),
+    stdio: [syscallLog ? "pipe" : "ignore", idleMemory ? "pipe" : "ignore", "pipe"],
+    ...(deadline && !syscallLog && { signal: deadline, killSignal: "SIGKILL" }),
   });
+  // Keep the subreaper alive to kill and wait for the whole trace group.
+  const abort = () => {
+    if (syscallLog) child.stdin.destroy();
+    else child.kill("SIGKILL");
+  };
+  if (syscallLog) {
+    child.stdin.on("error", abort);
+    deadline?.addEventListener("abort", abort, { once: true });
+    child.once("close", () => deadline?.removeEventListener("abort", abort));
+    if (deadline?.aborted) abort();
+  }
   // Unlike once(child, "exit"), this still waits for the port to be released after an abort error.
-  const stopped = deadline && new Promise((resolve) => child.once("close", resolve));
+  const stopped = (deadline || syscallLog) && new Promise((resolve) => child.once("close", resolve));
   const samples = child.stdout && idleFrames(child.stdout);
   const closed = new AbortController();
   child.stdout?.once("close", () => closed.abort());
@@ -146,7 +172,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   try {
     await ready;
   } catch (error) {
-    child.kill("SIGKILL");
+    abort();
     if (stopped) await stopped;
     throw error;
   } finally {
@@ -181,6 +207,13 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
     /** Stops the probe and waits until it has. */
     async stop() {
       if (stopped) {
+        if (syscallLog) {
+          if (!deadline?.aborted) child.stdin.write("s");
+          const status = await stopped;
+          deadline?.throwIfAborted();
+          if (status !== 0) throw new Error("the probe and tracer did not both exit successfully");
+          return;
+        }
         if (!deadline?.aborted) child.kill("SIGTERM");
         await stopped;
         return;
@@ -462,9 +495,9 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
  * return that `pace`. Fails when the first thread did not serve, when the turnover sweep missed
  * a boundary, or on a kept connection when the other threads exceed the tick allowance.
  * @param {string} binary @param {string} name
- * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2] }} how `scratch`: a directory for the dumps
+ * @param {{ cpu: string, port: number, depth: number, scratch: string, allocations?: boolean, requestedBytes?: boolean, strict?: boolean, expected?: Parameters<typeof unexpected>[2] }} how `scratch`: a directory for the dumps
  */
-export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, strict, expected }) {
+export async function counted(binary, name, { cpu, port, depth, scratch, allocations = false, requestedBytes = false, strict, expected }) {
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
@@ -479,16 +512,27 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let headResets = 0;
   const traced = split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind: { out, options } });
+  const byteFile = requestedBytes ? join(directory, "requested-bytes") : undefined;
+  /** @type {(number[] | null)[] | undefined} */
+  const cuts = byteFile ? [] : undefined;
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");
   const otherProfiles = (/** @type {number} */ part) => written(part).filter((file) => file !== `callgrind.${part}-01`).map(read);
   // callgrind_control exits 0 whether or not it reached the process: a dump is known by its files.
-  const dump = (/** @type {number} */ part) => {
-    execFileSync("callgrind_control", ["-d", String(probe.pid)], { stdio: "ignore" });
+  const profileDump = (/** @type {number} */ part) => {
+    const args = ["-d", String(probe.pid)];
+    const [command, argv] = byteFile ? byteChild("callgrind_control", args) : ["callgrind_control", args];
+    execFileSync(command, argv, { stdio: "ignore" });
     if (written(part).length === 0) throw new Error(`callgrind_control did not make the probe write dump ${part}`);
   };
+  const dump = byteFile && cuts ? (/** @type {number} */ part) => {
+    cuts.push(requestedSnapshot(readFileSync(byteFile)));
+    profileDump(part);
+    cuts.push(requestedSnapshot(readFileSync(byteFile)));
+  } : profileDump;
+  let answer;
   let seconds = 0;
   const resetTrace = { warmBefore: 0, warmAfter: 0, before: 0, after: 0 };
   let reads;
@@ -529,7 +573,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (bodySteps) resetTrace.warmBefore = bodySteps.cut(warmDumpStart);
     dump(1);
     if (bodySteps) resetTrace.warmAfter = bodySteps.cut(warmDumpEnd);
-    await requests(COUNTED, pace);
+    answer = await requests(COUNTED, pace);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     if (bodyReset) resetTrace.before = statSync(trace).size;
     dump(2);
@@ -580,7 +624,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

@@ -14,7 +14,7 @@ use http::{request::Parts, HeaderMap, Method, StatusCode, Uri, Version};
 
 use crate::{
     extract::BodyRejection,
-    response::{IntoResponse, Response},
+    response::{CompactHeaders, IntoResponse, Response},
 };
 
 /// A request as a handler or a middleware takes it whole.
@@ -234,7 +234,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
-        let limit = crate::extract::body_limit(req.extensions());
+        let limit = crate::extract::body_limit(req.extensions())?;
         crate::extract::whole(req.into_body(), limit).await
     }
 }
@@ -246,7 +246,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
-        let limit = crate::extract::body_limit(req.extensions());
+        let limit = crate::extract::body_limit(req.extensions())?;
         let bytes = crate::extract::whole(req.into_body(), limit).await?;
         String::from_utf8(bytes.into()).map_err(|error| {
             BodyRejection::new(
@@ -261,9 +261,10 @@ impl<S: Send + Sync> FromRequest<S> for String {
 /// ([`crate::extract::pieces_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for crate::http::Body {
     const __FILLED: Filled = Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = BodyRejection;
 
-    async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
+    async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
+        crate::extract::body_signal(req.extensions())?;
         Ok(req.into_body())
     }
 }
@@ -320,7 +321,7 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     type Output: IntoResponse;
 
     const URL_ONLY: bool = false;
-    const JSON_READ: bool = false;
+    const READ: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
 
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
@@ -347,13 +348,75 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         None
     }
 
-    /// Called only for a startup-proved JSON route with URL-only arguments.
-    fn read(self, req: Request, state: S, _: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+    /// Called only for a startup-proved fixed answer with URL-only arguments.
+    fn read(self, req: Request, state: S, _: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
         self.call(req, state)
     }
 
     /// The answer to `req`.
     fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static;
+
+    fn call_with_headers(self, req: Request, state: S, _: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+}
+
+/// Choose the answer's header allocation without making staged futures hold a runtime flag.
+pub trait AnswerHeaders: Send + 'static {
+    fn convert(self, answer: impl IntoResponse) -> Response;
+}
+
+struct StandardHeaders;
+
+impl AnswerHeaders for StandardHeaders {
+    #[inline]
+    fn convert(self, answer: impl IntoResponse) -> Response {
+        answer.into_response()
+    }
+}
+
+enum UnstagedHeaders {
+    Compact,
+    Ordinary,
+    Reuse(Box<HeaderMap>),
+}
+
+impl AnswerHeaders for UnstagedHeaders {
+    #[inline]
+    fn convert(self, answer: impl IntoResponse) -> Response {
+        match self {
+            Self::Compact => answer.into_compact_response(CompactHeaders(None)),
+            Self::Ordinary => answer.into_response(),
+            Self::Reuse(map) => answer.into_compact_response(CompactHeaders(Some(map))),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Unstaged<H>(pub(crate) H);
+
+impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
+    type Output = Response;
+
+    const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
+
+    #[inline]
+    fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        // Keep narrow replies small. A URL-only handler cannot read the request headers:
+        // reuse their ordinary reservation for a plain reply, but not an oversized map.
+        // Carry only a pointer across the await; the connection gets the cleared reply map next.
+        let headers = match req.headers().capacity() {
+            0..=6 => UnstagedHeaders::Compact,
+            crate::response::APP_HEADERS if H::URL_ONLY => {
+                let mut map = std::mem::take(req.headers_mut());
+                map.clear();
+                UnstagedHeaders::Reuse(Box::new(map))
+            }
+            _ => UnstagedHeaders::Ordinary,
+        };
+        self.0.call_with_headers(req, state, headers)
+    }
 }
 
 impl<F, Fut, S, Res> Handler<((),), S> for F
@@ -370,20 +433,26 @@ where
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
-    fn read(self, _: Request, _: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
-        async move { self().await.__json_read(fields) }
+    fn read(self, _: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        async move { self().await.__planned_read(fields) }
     }
 
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
     #[allow(clippy::manual_async_fn)]
     #[inline]
-    fn call(self, _: Request, _: S) -> impl Future<Output = Response> + Send + 'static {
-        async move { self().await.into_response() }
+    fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
+        self.call_with_headers(req, state, StandardHeaders)
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    #[inline]
+    fn call_with_headers(self, _: Request, _: S, headers: impl AnswerHeaders) -> impl Future<Output = Response> + Send + 'static {
+        async move { headers.convert(self().await) }
     }
 }
 
 macro_rules! handlers {
-    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $finish:ident($($arg:ident)?)) => {{
+    (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $answer:ident => $finish:expr) => {{
         let (mut parts, body) = $req.into_parts();
         async move {
             $(
@@ -397,7 +466,8 @@ macro_rules! handlers {
                 Ok(value) => value,
                 Err(rejection) => return crate::cache::unshared(rejection.into_response()),
             };
-            $handler($($ty,)* $last,).await.$finish($($arg)?)
+            let $answer = $handler($($ty,)* $last,).await;
+            $finish
         }
     }};
     ([$($ty:ident),*], $last:ident) => {
@@ -421,11 +491,17 @@ macro_rules! handlers {
             const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
 
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
-                handlers!(@read self, req, state, [$($ty),*], $last, into_response())
+                self.call_with_headers(req, state, StandardHeaders)
             }
 
-            fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
-                handlers!(@read self, req, state, [$($ty),*], $last, __json_read(fields))
+            fn call_with_headers(
+                self, req: Request, state: S, headers: impl AnswerHeaders,
+            ) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, answer => headers.convert(answer))
+            }
+
+            fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, answer => answer.__planned_read(fields))
             }
         }
     };

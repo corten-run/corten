@@ -29,15 +29,45 @@ keeping or changing the cadence. No schedule is in effect until approved.
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
    P0/P1 defect. For a release from `main`, take the
    [standing trend](bench/placement/trend/README.md) row for the candidate against the last
-   release's tag. Normally every standing workload must be read, its A/A must resolve, and no
-   workload may be flagged. The current threshold is a lower bound at or above +2% against the
-   release. When the runner adds a matched comparison with the previous row's head, a
-   row-over-row lower bound above +0.5% also flags the row; do not infer one from old rows.
-   A row for another commit or tag does not qualify, except for the preparation-only allowance
-   below. Keep the row and its receipts with the release record before tagging; do not advance
-   the candidate by merging its results into `main` first. Publish the row to the trend page
-   separately. Request Cost's counts do not replace the row. An unread row may be taken again
-   on a later date only if no workload was flagged; keep both rows.
+   release's tag. Normally every workload in that comparison must be read, its A/A must
+   resolve, and no lower bound may reach +2%.
+
+   At the release checkpoint, read the previous-head reading in every trend row of the
+   interval, through the candidate's row inclusive. The interval starts after the row the last
+   release from `main` kept for its candidate; a patch from a release tag reads no row and
+   starts no interval. Where that release kept no row, start at the first row whose run
+   completed after its tag was created. Completion decides, not the row's date, which is the
+   run's start: compare the end instant in UTC recorded with the run's evidence against the
+   tag's creation time, and include a row with no such record. The 2026-11-26 row started at
+   18:03 UTC, before `v0.3.0` was tagged at 22:30 UTC, and ended at 00:52 UTC the next day, so
+   it falls after `v0.3.0`. A row in the interval counts with its whole previous-head reading,
+   even when the row it was compared with falls before the interval. Do not skip intervening
+   rows that name a different release baseline.
+
+   Check each reading's predecessor against the published history. The row it names must be
+   the row directly below it on the trend page of a freshly fetched `origin/main`, with the
+   candidate's row placed by its date if it is not published yet: the same date and the same
+   full head SHA. For a row that says it has the same head as its predecessor, the row below it
+   must have that date and a full head SHA equal to this row's own. A reading that names any
+   other row, a same-head claim whose predecessor's SHA differs, or a claim of no previous row
+   while one is below it, was taken against the wrong head: treat it as unread. `trend.mjs`
+   refuses a page that lacks a row `origin/main`'s page has when it starts, but cannot see a
+   row published during its run.
+
+   Each required comparison must pass for every workload, or have a recorded maintainer
+   decision in the release record for each exception: accept a flag (a lower bound strictly
+   above +0.5%) with a linked recovery issue, or accept an unread workload with the reason.
+   A later row never clears an earlier row's flag or unread reading. A row with no
+   predecessor or the same head as its predecessor needs no previous-head comparison and
+   is not a pass for any other row. If a historical row lacks a comparison it would have
+   needed, treat it as unread; do not infer it from release-relative figures.
+
+   The candidate's row must name that exact commit and release tag, except for the
+   preparation-only allowance below. Keep the row and its receipts with the release record
+   before tagging; do not advance the candidate by merging its results into `main` first.
+   Publish the row to the trend page
+   separately. Request Cost's counts do not replace the row. An unread release comparison
+   may be taken again on a later date only if no workload was flagged; keep both rows.
 
    For an urgent patch prepared on `main` or a fix there with an accepted correctness cost, still
    take and record the row. An unread or flagged row goes to the maintainer for a recorded

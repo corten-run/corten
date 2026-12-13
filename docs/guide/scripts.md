@@ -377,8 +377,17 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 
 ## Components and their roots
 
-A component with refs, whose handlers take `scope`, or whose script imports `keep` has one root
-element. The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
+A component with refs, a handler that takes `scope`, or a script that imports `keep` has one root
+element. For handlers written directly in the component's markup, the name after `on:` can be
+one identifier or several joined by `-` or `:`. So `on:document:keydown`, `on:corten:error`,
+`on:corten:progress`, `on:document:corten:notice` and `on:sl-change` work like `on:click`.
+
+The check sees tokens before other macros expand. Handlers in a nested `#[component]`
+definition count toward the enclosing component too. Define the child outside the parent
+to avoid that. Even a quote like `stringify!(on:click={js::remove(scope)})` counts.
+Use a string literal for an example. See [#3220 A handler quoted inside another macro counts toward a component's root](https://github.com/corten-run/corten/issues/3220).
+
+The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component
@@ -390,6 +399,13 @@ an element early (a `<div>` in a `<p>`, nested anchors or list items) is refused
 can see its HTML context, so a ref cannot silently move out of that root. Nesting hidden by a
 component, expression or `raw` is not checked; nor is table foster parenting. Keep the rendered
 tree inside its root ([views](views.md)).
+
+When markup built in a component is passed as `impl Render` and rendered under a different
+component's scope, a shared handler's `scope` names the component that built the markup. It
+finds the nearest ancestor root of that name, so nested copies of the same component still
+resolve to the nearest copy. Markup built outside any active scope uses the scope where it
+renders. A component script with its own scope, including one called from a part, still uses
+its declared owner.
 
 ## Handlers as props
 
@@ -639,6 +655,11 @@ an owner's handler takes is the owner's root, so the owner needs one (a ref, a h
 `scope`, or a script that keeps state; a part whose owner has none does not compile), and a part
 whose handlers take `scope` or keep state renders inside its owner. An owner without a script
 does not compile (E0432, naming the owner's hidden handler module).
+
+As with `on:click`, write the owner's handler directly as `js::name(..)`. The check looks
+for a leading `js::`, not the resolved function. Wrapping the call or callee in parentheses
+or the call in an extra pair of braces counts `scope` toward the part instead. A chain
+starting with `js::` counts toward the owner even if it returns a shared handler.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]

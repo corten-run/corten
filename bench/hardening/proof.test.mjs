@@ -426,13 +426,15 @@ test("Git archive build and harness inputs replay committed bytes read-only, inc
     return t.skip("the current Git commit predates the v3 sources; positive replay requires a committed v3 checkout");
   }
   const before = savedFiles(dir); assert.deepEqual(verifyRunInputs(dir, summary), input); assert.deepEqual(savedFiles(dir), before);
-  await t.test("Corten source identity cannot omit the shared record HTTP client", async () => {
-    const rows = sourceRows.filter(([path]) => path !== "bench/json-api/corten-source-http.rs");
-    assert.equal(rows.length, sourceRows.length - 1);
-    const omitted = digest(JSON.stringify(rows)), incomplete = await cortenBuild(omitted);
-    assert.throws(() => verifyRunInputs(dir, { ...summary, builds: { corten: incomplete } }),
-      { code: "ERR_ASSERTION", actual: omitted, expected: source });
-  });
+  for (const file of ["corten-source-http.rs", "native_pool.rs", "native_pool_tests.rs"]) {
+    await t.test(`Corten source identity cannot omit ${file}`, async () => {
+      const rows = sourceRows.filter(([path]) => path !== `bench/json-api/${file}`);
+      assert.equal(rows.length, sourceRows.length - 1);
+      const omitted = digest(JSON.stringify(rows)), incomplete = await cortenBuild(omitted);
+      assert.throws(() => verifyRunInputs(dir, { ...summary, builds: { corten: incomplete } }),
+        { code: "ERR_ASSERTION", actual: omitted, expected: source });
+    });
+  }
   await t.test("non-Corten Git context replays only the producer's exact archive bytes", async () => {
     const app = "aspnet", prefix = `bench/fullstack/apps/${app}`;
     const appFiles = files.filter((f) => f.path.startsWith(prefix + "/"));

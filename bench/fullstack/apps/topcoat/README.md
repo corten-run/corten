@@ -40,10 +40,10 @@ It is test-only, not a shared application backend or a performance measurement.
 
 ## Matched profile parity
 
-The matched profile's existing 10-second request deadline still returns 503
-and drops the in-flight handler and upstream read. The deadline response now
-has a short `text/plain` body. This addresses the missing Content-Type in Mixed
-Production r69, where the upstream reads were already cancelled.
+The matched profile and Mixed defaults (`MIXED_PRODUCTION=1`) enforce a
+10-second request deadline; ordinary defaults do not. The deadline drops the in-flight
+handler and upstream read and returns 503 with a short `text/plain` body.
+The matched security and cache headers remain opt-in.
 
 The r65 Marketplace checks exposed separate gaps. In the matched profile,
 missing or failed record JSON reads and a wrong method on the record endpoint

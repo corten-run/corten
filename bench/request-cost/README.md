@@ -16,8 +16,9 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
 
-Nothing here is part of the workspace or of `corten`. The scripts are Node, standard library
-only, and a POSIX shell.
+Nothing here is part of the workspace or of `corten`. The scripts use Node's standard library
+and a POSIX shell. The Linux allocator byte and native syscall diagnostics both require
+Python 3. The syscall diagnostic also requires strace.
 
 ## Which tool for which number
 
@@ -41,6 +42,13 @@ commits. This measures neither an early refusal nor socket work or latency. Repo
 staged GET (`--ignored --exact request_cost`, with `ROUTER_TARGET` unset) alongside the 405.
 Do not subtract that GET's count from the 405: the two cases do different work.
 
+For a middleware that returns another router's HEAD, build the all-feature release library
+tests and count `--ignored --exact tests::cache::relayed_head_cost` with the same two
+`ROUTER_REQUESTS` values. Set `EXACT_HEAD=1` for an exact-size unheld event stream or leave
+it unset for an unsized stream. Leave `HEAD_ROUTE` unset for two staged routers, or set it to
+`outer` for coding only at the outer router, `direct` for one staged router, or `held` for
+the direct held-text control. All offer gzip; none includes writing the wire head.
+
 ## The cases
 
 Each case measures one request unless the table names a request pair. The `api` and `pages`
@@ -55,7 +63,9 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 
 | Case | Configuration | Request | Answer |
 | --- | --- | --- | --- |
-| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a short `String` out | `3` |
+| `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
+| `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
+| `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which makes the route take the ordinary stages | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -92,6 +102,13 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `prefill-f64` | `prefills` | `GET /prefill-f64`: a stepped `f64` whose origin needs more places than its step | HTML with the exact native prefill `0.35` and its bounds |
 | `media`, `media-stream` | `answers` | `GET /media` or `GET /media-stream`: `Media::new` or one chunk from `Media::stream_sized` | `application/octet-stream`, exactly `ok` (buffered) or `st` (streamed) |
 | `json` | `answers` | `GET /json`: a `Json<i64>` answer | `application/json`, exactly `42` |
+| `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
+| `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
+| `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
+| `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
+| `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
+| `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
+| `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
@@ -124,8 +141,8 @@ for review; it does not measure native submission or browser work.
 **Choosing the connection.** When either build is native-only, ordinary comparisons run
 both builds on Corten's connection in every slot. The unsuffixed cases use the native twin's
 answer and I/O checks where a twin exists. Both names remain in the plan so every slot has a
-reading: 77 slots, 55 distinct configurations. The other unsuffixed cases run their unchanged
-requests natively. A probe without native support cannot be paired this way. For a manual
+reading, and the verdict reports the slot and distinct-configuration totals. The other
+unsuffixed cases run their unchanged requests natively. A probe without native support cannot be paired this way. For a manual
 native comparison, set `REQUEST_COST_NATIVE=1` on both builds' `count.mjs` (including
 `--answers`) and `idle.mjs` commands and on `compare.mjs`, and keep the verified capability
 files with the readings. Every JSON receipt must name the collection mode: `connection: "native"`
@@ -217,6 +234,13 @@ constructors. Each adds one answer capture, three depth-one instruction windows 
 window per build to the hosted job. Its depth-16 cases and idle workloads are unchanged. A manual
 `--depth 16` run without `--cases` includes all three.
 
+The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
+route and never takes the plan. Each of the nine heads adds a capture, a depth-one instruction
+reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
+compression-offer rows are staged controls: the one-byte JSON body is below the compression
+threshold. The offer still reaches negotiation, but none of these rows measures encoding a
+compressed body.
+
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
 `redirect-target` returns a 301 with a typed URI and keeps the raw UTF-8 in its `Location` path and
@@ -236,9 +260,13 @@ The extra case adds one answer capture, three depth-one instruction windows and 
 window per build. It adds no depth-16 or idle runs. A kit-only change builds the same framework
 inputs on both sides with the new probe; that is not a measurement of a framework change.
 
-`get` and `unstaged` differ by more than the stages. The staged handler, which also answers
-`post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
-refuses it), so that one reads none. The chunked pair uses the same handler: it collects the
+`get` and `unstaged` differ by more than the stages. The historical staged handler, which also
+answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
+compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
+read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
+adds a header the plan declines, counting the ordinary stages on the same route. Each adds an
+answer capture, three instruction windows and one allocation window per build, without changing
+`get` or its controls. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
@@ -622,7 +650,7 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v4`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
 finishes its first ready turn and waits again. It holds the body byte through the same two
@@ -650,9 +678,17 @@ Valgrind printed the `setsockopt` descriptor `10` as 133143986186 because it pri
 register. The witness compares only the low 32 bits of 32-bit syscall arguments, as the kernel
 does. It checks descriptor identity after that conversion and does not truncate pointers or
 `size_t` lengths.
-This is guest syscall evidence, not a trace of arbitrary userspace work, other threads,
-startup before the first accept, or shutdown after the final cut. Earlier receipts
-require their original kit.
+Only this counted case disables jemalloc's timed page purges
+(`dirty_decay_ms:-1,muzzy_decay_ms:-1`). In a Linux trace, the clock thread issued
+`madvise(MADV_DONTNEED)` during a sweep while the serving thread waited on a private
+futex after TCP socket setup. The clock thread woke that same futex before the next accept.
+That wait is extra counted work, not an alternative spelling of the would-block accept.
+The witness still refuses it and now also refuses off-thread `madvise` or `futex` in the
+trace window, even without a serving-thread wait. The clock and its required warm and counted
+watch frees stay enabled. Earlier receipts require their original kit; do not compare
+their figures to v5 as a change in server cost.
+This is guest syscall evidence, not a trace of arbitrary userspace work, a full check of
+other threads, or a check of startup before the first accept or shutdown after the final cut.
 The count includes these turns: do not compare it to a pre-change count as a server cost.
 Corten reports a read failure to the pending body reader. The
 trace must end with that socket closed. An answer-only capture holds just the interim
@@ -779,6 +815,84 @@ forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free
 `dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
 allocations than requests is refused: every case allocates for each request, so it is not a
 profile of them.
+
+**Allocator bytes (report only).** A separate job after the verdict pairs requested sizes
+with the usable bytes jemalloc actually supplies (its size classes). A calloc requests count
+times size. A realloc contributes the full new requested and usable sizes, even in place.
+Frees subtract nothing. Neither column measures retained memory or RSS.
+
+These eight depth-one cases keep a single connection so the figure excludes connection setup
+and the job needs no turnover pauses. Alongside `get` and `post`, `get-browser` adds browser
+headers, `post-absolute` changes target and origin handling, `get-10-own` explicitly exercises
+Corten's HTTP/1.0 persistence and `json` serializes an answer. These count the serving thread.
+The static file pair, `static-range` (206) and `static-stale-range` (412 refusal), counts all
+threads as in the static allocation rows, checking serving and other calls separately.
+
+Only this diagnostic installs the [jemalloc 5.3.0 allocation hooks](https://github.com/jemalloc/jemalloc/blob/5.3.0/include/jemalloc/internal/hook.h).
+The hook reads `sallocx(ptr, 0)` on a successful allocation or move and the expansion hook's
+new usable size for an in-place resize. The client reads cumulative calls and both byte sums
+before and after each Callgrind dump. It subtracts the counters at 240 warm-up replies from
+those at 1,240 replies and divides by 1,000. A figure requires stable counters across each dump, agreement with the
+same window's allocation call total, and whole calls and bytes per request. A different hook ABI,
+missing or inconsistent counters, or a failed wire check gives no byte figure, not zero.
+The report accepts only the driver's single JSON line with whole decimal byte counts;
+duplicate fields and numbers that round to integers are invalid. Differences require
+matching masked answers from the counted windows. Identical probe bytes
+with matching capabilities give one observation, not a comparison.
+
+Run `node bytes.mjs BASE_PROBE HEAD_PROBE CPU [PORT]` on Linux with Python 3 and the kit's
+probe dependencies. The job summary has its own table. Each distinct build adds eight windows,
+one attempt per case. Node starts each window in its own process group with a Python
+subreaper to stop and reap the driver and orphaned helpers. Before each exec, Linux's
+parent-death signal binds the driver to the supervisor and the probe and dump command to
+the driver. Each checks its parent again after arming the signal. At 15 seconds or on
+interruption Node cancels the window and resumes a stopped supervisor. If it has not
+exited within another 250 ms, Node kills that child. Even an unexpected supervisor exit
+kills the driver and its direct helpers without signaling a former process group.
+That is at most 244 seconds of deadlines for a pair,
+in a separate six-minute job including setup. No gated collector installs the hook, reads
+this table, waits for it, or spends any of its retry or time budget on it.
+
+**Native syscalls (report only).** Run `node syscalls.mjs BASE_PROBE HEAD_PROBE CPU [PORT]`
+on Linux with Python 3, strace and the normal probe libraries. A separate job after the verdict takes
+one native trace per distinct build for kept depth-one `get`, `post` and `get-10-own`
+(HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
+connection without tracing the whole case matrix. It neither changes nor reads the gated
+counts or their retries. Identical binaries with matching capabilities give one observation;
+when both binaries are observed the masked answers for the case must match.
+
+The driver checks each reply on one socket. The two cuts are completed writes to the
+accepted descriptor at exactly the cumulative response bytes the client read after 240
+and 1,240 replies. For each syscall name the report subtracts the first cumulative count
+from the second and shows both the integer difference and that difference divided by 1,000.
+These are **returns** in that window, including failed calls; a call blocked across a cut
+belongs to the window in which it returns. The trace follows the native probe and its threads
+and descendants, including the clock thread, not the Node client or the tracer. It includes
+work those threads did while serving, not kernel-internal operations or vDSO calls. It
+does not measure elapsed time or untraced scheduling. The existing Valgrind guest socket
+witnesses answer a different question and cannot supply this count.
+
+Only the accepting thread supplies the byte cuts and socket close. A child forked by
+that thread before accept has a separate descriptor table: its calls count but its
+writes and closes cannot mark the socket. An ambiguous same-descriptor write or close
+refuses the trace. Every thread or process observed besides the probe itself must have
+its ID returned by a successful fork, vfork, clone or clone3. The probe and every returned
+child ID need a clean exit, even if the child ran before the parent resumed.
+
+The report requires one accepted socket, both exact byte cuts and a complete trace.
+A Linux child subreaper starts a guard as the leader of a fresh process group, then
+starts the tracer in that group. On a normal stop the subreaper records
+the tracer's only direct child from `/proc` as the probe and asks the group to finish.
+The guard ignores that signal; the tracer blocks it and waits for the probe. On timeout or loss of the Node
+driver the subreaper kills the group and reaps the children. It never signals the group
+after reaping its leader. If the subreaper itself dies, the guard sees EOF on a private
+socket and kills its own group. That covers even the initial stop, before strace attaches
+to its child and `--kill-on-exit` takes effect. The tracer also has the byte window's
+parent-death check. The guard runs outside the trace.
+A zero is an observed difference, never a substitute for a missing name or trace.
+Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
+window give no figure. The gated verdict does not wait for this table or use it to decide.
+The multi-worker lock comparison and any new decision rule remain separate work.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so
@@ -938,6 +1052,10 @@ selects the job and is not what either probe is built with: such a change is mea
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
 selects nothing.
 
+A draft pull request is not counted: the job skips its preparation and readings, and the
+`request-cost` verdict fails with a note that the count runs once the pull request is marked
+ready for review, which starts a run of its own.
+
 It builds once, reads two disjoint parts in parallel, and leaves the comparison to the required
 `request-cost` verdict. Base and head still share a CPU for each row. All kept and idle readings
 stay together on one runner; all turnover readings use the other.
@@ -979,8 +1097,11 @@ stay together on one runner; all turnover readings use the other.
 4. The verdict verifies the two parts against the checkout, run and attempt, build records,
    and exact disjoint file inventories before assembling the original comparison input. A
    missing, wrong or failed part cannot pass as a scope skip. Cancellation or a skipped
-   comparison on a counted run cannot count as a completed verdict. To retry an infrastructure
-   failure, rerun all jobs: the verdict does not combine artifacts across attempts. It runs
+   comparison on a counted run cannot count as a completed verdict. To retry an inconclusive
+   verdict, rerun the full workflow with `gh run rerun <id>`, not `--failed` or `--job`.
+   A partial rerun can leave the build or readings in a previous attempt, and the verdict
+   does not combine artifacts across attempts. A full rerun rebuilds both probes and takes
+   both readings again. The verdict runs
    `compare.mjs` on the joined directories with the pull request's description, and
    writes what it prints to the job's summary: for each case base, head, the difference and
    the percent, every count of every run with its longest window and the most that other
@@ -1109,8 +1230,11 @@ whether an older miss still keeps a pull request measured is read in review, by
 by resident growth beside unchanged live bytes.
 
 The description is the one the event carried when the run started. A line added afterwards is
-read by the next run a push or a reopening of the pull request starts, not by a rerun, and an
-edit starts no run, since it would count the same commits again and so draw them again. So a
+read by the next run a push, a reopening or marking the pull request ready starts, not by a
+rerun, and an edit starts no run, since it would count the same commits again and so draw them
+again. Converting a pull request to draft and marking it ready again counts the same commits
+again too, and is held to the rule below against taking a count again for its result, as a
+reopening is. So a
 red check on a pull request that has since declared `measured` stands, with its reason in its
 summary, until such a run: a maintainer reads the summary and the description as it now is,
 and the check's color only for the commit and description it ran with. The check is required
@@ -1345,7 +1469,9 @@ and not of the other page size or of four bytes a connection over as few as 4,09
 
 `node --test bench/request-cost/*.test.mjs`, which `npm run check` runs file by file. No test
 runs the probe, valgrind or cargo: [`stand-in.mjs`](stand-in.mjs) and scripts on `PATH` stand in
-for them.
+for them. On Linux with strace and Python 3, a stand-in probe under a real tracer also
+checks cancellation while the tracer is stopped and cleanup after supervisor death.
+A stand-in tracer holds its child stopped before attachment to test that interval too.
 
 | File | What it holds |
 | --- | --- |
@@ -1359,7 +1485,8 @@ for them.
 | `job.test.mjs` | `job.sh` with stand-ins in a checkout made for it: merge base, checksums and capability records, build failures and timeout statuses, reading retries and cutoffs, clearing reused evidence, and collecting separate allocator diagnostics |
 
 `run.test.mjs` (but its refusals of an option), `build.test.mjs` and `job.test.mjs` need Linux
-with `sh` or `bash` and `git`. The markup position check runs on any platform. The
+with `sh` or `bash` and `git`. The byte-window tests also require Python 3 as `python3`.
+The markup position check runs on any platform. The
 unreadable-checksum test needs unprivileged Linux.
 The hosted check runs on Linux. What no test covers is checked by running the kit: the probe
 itself, callgrind's own dumps, and a real build. Of the hosted job, the workflow's own steps

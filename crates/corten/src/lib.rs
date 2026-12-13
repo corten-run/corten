@@ -575,7 +575,7 @@ pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// The derive also reads the form: it implements serde's `Deserialize` as serde's derive would
 /// from the same `#[serde(..)]`, so the names posted and the names read are one list and the
 /// struct derives nothing else for [`Form`]. With the `json` feature it is a
-/// [`FromJson`](json::FromJson) too, and with `types` it has its schema, so the same struct is
+/// [`FromJson`] too, and with `types` it has its schema, so the same struct is
 /// a JSON body or an agent tool's input, and `FromJson` beside it is a second impl (E0119). A
 /// generic struct is one wherever its `Deserialize` applies (`Offer<u32>`), read by serde_json
 /// rather than Corten's reader. One whose
@@ -936,7 +936,7 @@ where
     let patches = shared.clone().watch(patches);
     // An event with no data is never dispatched, so `end` carries some.
     let end = futures_util::stream::once(async { Event::new().event("end").data("end") });
-    let res = unbuffered(sse::response(patches.chain(end).take_until(draining())));
+    let res = unbuffered(sse::response(patches.chain(end).take_until(signal::draining())));
     #[cfg(debug_assertions)]
     let res = {
         let mut res = res;
@@ -1135,18 +1135,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
     }
 }
 
-/// Set when the process starts shutting down; open live streams end on it.
-static DRAINING: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
-
-/// Resolves when the process begins draining, or immediately if it has already begun.
-/// Use [`Signal`] for request work that must also stop on cancellation or a deadline, and
-/// use the signal passed to a [`upgrade::Switch`] callback for that switch's shutdown.
-/// A task holding a raw CONNECT stream outlives the handler and has no switch callback:
-/// select this future alongside the copy loop to close the tunnel on process drain.
-pub async fn draining() {
-    let _ = DRAINING.subscribe().wait_for(|draining| *draining).await;
-}
-
 /// The runtime's route, at [`runtime_path`], and its part module's, at [`part_path`], versioned
 /// and cached forever.
 pub(crate) fn runtime_routes() -> router::Table {
@@ -1330,7 +1318,7 @@ pub async fn shutdown_signal() {
     };
     select(std::pin::pin!(asked), select(std::pin::pin!(interrupt), std::pin::pin!(terminate))).await;
     tracing::info!("corten: shutting down");
-    DRAINING.send_replace(true);
+    signal::drain();
     #[cfg(feature = "feed")]
     corten_feed::drain();
 }
@@ -1436,7 +1424,7 @@ impl std::fmt::Display for Error {
 /// Any error passed on with `?`: a 500, the handler's own failure. A rejection Corten's extractor
 /// made, which a handler met as a value ([`extract::BodyRejection`], [`form::FormRejection`]: it
 /// took `Result<Json<T>, BodyRejection>` and ran the extractor itself), is still a 500, and still
-/// Corten's ([`Error::corten`]), so the error page in its place is never shared; wrapped by hand
+/// Corten's, so the error page in its place is never shared; wrapped by hand
 /// (`Error::new(rejection)`), it is the handler's. A `FormRejection` the handler made itself
 /// ([`form::FormRejection::new`]) is the handler's too; only an extractor makes a `BodyRejection`.
 impl<E: std::error::Error + Send + Sync + 'static> From<E> for Error {

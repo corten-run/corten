@@ -19,8 +19,21 @@ async fn a_request_for_another_host_is_misdirected_in_every_mode() {
         ("/api/rates", &[][..]),
         ("/health/live", &[][..]),
     ] {
-        let (status, body) = for_host(&router, uri, rebound, extra).await;
-        assert_eq!((status, body.as_str()), (StatusCode::MISDIRECTED_REQUEST, "Misdirected request."), "{uri} {extra:?}");
+        let mut req = Request::get(uri).header("host", rebound);
+        for (name, value) in extra {
+            req = req.header(*name, *value);
+        }
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let (parts, body) = res.into_parts();
+        let body = body.collect().await.unwrap().to_bytes();
+        assert_eq!(
+            (parts.status, body.as_ref()),
+            (StatusCode::MISDIRECTED_REQUEST, &b"Misdirected request."[..]),
+            "{uri} {extra:?}"
+        );
+        assert_eq!(parts.headers[header::CONTENT_SECURITY_POLICY], "default-src 'none'; frame-ancestors 'none'");
+        assert!(!parts.headers.contains_key(header::X_FRAME_OPTIONS));
+        assert!(!parts.headers.contains_key(header::REFERRER_POLICY));
     }
     for host in ["localhost:3917", "127.0.0.1:3917", "[::1]:3917", ""] {
         assert_eq!(for_host(&router, "/", host, &[]).await.0, StatusCode::OK, "{host:?}");
@@ -1104,6 +1117,7 @@ async fn who_may_frame_a_page_is_enforced_whatever_else_its_answer_or_policy_doe
         .policy(policy)
         .api::<ApiRoot>(|api| {
             api.route::<ApiRates>(crate::Methods::reads(get(|| async { "rates" })))
+                .route::<ApiItems>(crate::Methods::reads(get(|| async { ([(header::X_FRAME_OPTIONS, "SAMEORIGIN")], "items") })))
                 .route::<ApiDown>(crate::Methods::reads(get(move || async move { relayed() })))
         })
         .router()
@@ -1126,7 +1140,8 @@ async fn who_may_frame_a_page_is_enforced_whatever_else_its_answer_or_policy_doe
     assert_eq!(all(&headers, header::CONTENT_SECURITY_POLICY).len(), 1, "an enforced policy needs no second line");
     let (_, headers, _) = call_with(router.clone(), "GET", "/api/rates", None, None).await;
     assert_eq!(headers["content-security-policy"], "default-src 'none'; frame-ancestors 'none'");
-    assert_eq!(headers["x-frame-options"], "DENY", "an API's answer is framed by no one");
+    assert!(!headers.contains_key(header::X_FRAME_OPTIONS), "the enforced CSP denies framing");
+    assert!(!headers.contains_key(header::REFERRER_POLICY), "the browser default suffices");
     let (_, headers, _) = call_with(router, "GET", "/api/down", None, None).await;
     assert_eq!(
         all(&headers, header::CONTENT_SECURITY_POLICY),
@@ -1143,13 +1158,36 @@ async fn who_may_frame_a_page_is_enforced_whatever_else_its_answer_or_policy_doe
     let (_, headers, _) = call_with(router.clone(), "GET", "/relayed", None, Some("text/html")).await;
     assert_eq!(all(&headers, header::CONTENT_SECURITY_POLICY), ["frame-ancestors *", "frame-ancestors https://partner.example"]);
     assert!(headers["content-security-policy-report-only"].to_str().unwrap().starts_with("default-src 'self'"));
-    let (_, headers, _) = call_with(router, "GET", "/", None, None).await;
+    let (_, headers, _) = call_with(router.clone(), "GET", "/", None, None).await;
     assert!(headers["content-security-policy-report-only"]
         .to_str()
         .unwrap()
         .contains("frame-ancestors https://partner.example;"));
     assert_eq!(all(&headers, header::CONTENT_SECURITY_POLICY), ["frame-ancestors https://partner.example"]);
     assert!(!headers.contains_key(header::X_FRAME_OPTIONS));
+
+    let (_, headers, _) = call_with(router.clone(), "GET", "/api/rates", None, None).await;
+    assert_eq!(headers["content-security-policy-report-only"], "default-src 'none'; frame-ancestors 'none'");
+    assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "the only enforced framing denial");
+    assert!(!headers.contains_key(header::REFERRER_POLICY));
+
+    let (status, headers, _) = call_with(router.clone(), "GET", "/api/items", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(all(&headers, header::X_FRAME_OPTIONS), ["DENY"], "replaces the handler's SAMEORIGIN");
+
+    let (status, headers, _) = call_with(router.clone(), "GET", "/api/down", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_SECURITY_POLICY_REPORT_ONLY], "default-src 'none'; frame-ancestors 'none'");
+    assert_eq!(all(&headers, header::CONTENT_SECURITY_POLICY), ["frame-ancestors *", "frame-ancestors 'none'"]);
+    assert_eq!(all(&headers, header::X_FRAME_OPTIONS), ["DENY"], "report-only keeps the fallback even beside enforced CSP");
+
+    let request = Request::get("/api/rates").header(header::HOST, "elsewhere.example").body(Body::empty()).unwrap();
+    let refusal = router.oneshot(request).await.unwrap();
+    assert_eq!(refusal.status(), StatusCode::MISDIRECTED_REQUEST);
+    assert!(!refusal.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+    assert_eq!(refusal.headers()[header::X_FRAME_OPTIONS], "DENY");
 
     // Without another origin, X-Frame-Options enforces it, and the policy's value replaces a handler's.
     let (_, headers, _) = call_with(app(crate::security::Policy::new().report_only()), "GET", "/", None, None).await;
@@ -1926,6 +1964,15 @@ async fn an_area_or_an_answer_makes_the_referrer_policy_stricter_only() {
     let strict = App::new(referrer_url::router()).policy(Policy::new().referrer(Referrer::StrictOrigin)).router();
     let path = referrer_url::Relayed { policy: "same-origin" }.href();
     assert_eq!(referrer(&strict, &path).await, "no-referrer", "the least of the app's and the answer's");
+
+    // An API does not add the default line to a bare answer, but still bounds any line it brings.
+    let api = lines_app(Policy::new(), false).router();
+    assert_eq!(referrer(&api, "/closed/no-referrer").await, "no-referrer");
+    assert_eq!(referrer(&api, "/closed/every-referrer").await, "strict-origin-when-cross-origin");
+    assert_eq!(referrer(&api, "/walled/api/every-referrer").await, "no-referrer");
+    let (_, headers, _) = call_with(api, "GET", "/closed/framed", None, None).await;
+    assert!(!headers.contains_key(header::X_FRAME_OPTIONS), "a handler cannot set framing options here");
+    assert!(!headers.contains_key(header::REFERRER_POLICY), "also on the path that settles the handler's headers");
 }
 
 // ---- A scope's lines given to an answer in one pass, against each line inserted into it ----

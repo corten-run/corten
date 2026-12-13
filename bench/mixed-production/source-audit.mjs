@@ -16,18 +16,34 @@ export const djangoAsgi = Object.freeze({
   settings: "itempage.mixed_asgi_settings",
 });
 
+const deployments = [
+  ["django", djangoAsgi, "djangoDeployment", "defaults-asgi"],
+  ["spring", springWebflux, "springDeployment", "defaults-webflux"],
+].map(([app, deployment, option, buildProfile]) => ({
+  app, option, matched: deployment, defaults: Object.freeze({ ...deployment, buildProfile }),
+}));
+
+export function selectDefaultDeployments(options) {
+  if (options.profile !== "defaults" || !options.build || options.buildRef) return;
+  for (const { app, option, defaults } of deployments) {
+    if (!options.apps || options.apps.includes(app)) options[option] = defaults.deployment;
+  }
+}
+
 export function validateDeploymentOption(options) {
-  for (const [app, deployment, option] of [["django", djangoAsgi, "djangoDeployment"], ["spring", springWebflux, "springDeployment"]]) {
+  for (const { app, option, matched } of deployments) {
     if (!Object.hasOwn(options, option)) continue;
-    assert.ok(options[option] === deployment.deployment && options.profile === "matched"
+    assert.ok(options[option] === matched.deployment
+      && (options.profile === "matched" || options.profile === "defaults" && !options.buildRef)
       && options.build === true && !options.images && (!options.apps || options.apps.includes(app)),
-    `Native deployment requires a fresh matched build including ${app}`);
+    `Native deployment requires a fresh build including ${app}`);
   }
 }
 
 export function nativeDeployment(options, app) {
-  if (app === "django" && options.djangoDeployment === djangoAsgi.deployment) return djangoAsgi;
-  if (app === "spring" && options.springDeployment === springWebflux.deployment) return springWebflux;
+  const choice = deployments.find((d) => d.app === app);
+  if (choice && options[choice.option] === choice.matched.deployment)
+    return options.profile === "defaults" ? choice.defaults : choice.matched;
   return null;
 }
 

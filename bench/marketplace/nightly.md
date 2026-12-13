@@ -138,8 +138,9 @@ The timed runner gives every HTTP-source app container the same outbound socket 
 as [JSON API](../json-api/README.md): `net.ipv4.ip_local_port_range=1024 65535` and
 `net.ipv4.tcp_tw_reuse=1`. This applies to page and JSON app starts and to their
 pre-load checks, not to fixture-source apps or the Docker host. k6 already used these
-settings and keeps them. Corten's native JSON path opens a fresh socket per fetch so
-it can drop that socket on cancellation or deadline without retrying the exchange.
+settings and keeps them. When these settings were introduced, Corten's native JSON path opened a fresh socket per
+fetch to close it on cancellation or deadline without retrying. It now reuses only
+completed connections, retaining ownership during each read.
 At sustained load, its previous default 28,232-port range left connections in
 `TIME_WAIT` and new connects could fail before reaching the upstream. In a focused
 Linux Docker control on the same Corten image, the 60-second, 64-user HTTP-source JSON

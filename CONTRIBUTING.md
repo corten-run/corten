@@ -113,10 +113,24 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
+A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
+`npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
+`Benchmark Evidence` skip it, and the required `rust`, `browser` and `request-cost` verdicts fail
+on a draft's run, since a skipped required job would pass. Marking the pull request ready for
+review starts a run with every check; a rerun of a draft's run is still a draft's run. If a
+draft's run started just before marking it ready ends up cancelling the ready run, rerun all of
+the ready run's jobs, which keeps it a ready run, or push again.
+
+Hosted runners are shared by every run in the repository, and each push to a pull request cancels
+its run and queues its checks again behind the others. A draft's push queues only the fast checks
+above, so open a pull request as a draft and push to it as often as is useful while the work
+changes. Run the focused local checks before marking it ready, and after that push a complete
+change, such as a set of review fixes, rather than each step of one.
+
 Native benchmark evidence controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
-On pull requests and pushes to `main`, its scope job starts the suites only when the
-benchmark, tooling, workflow or committed source-custody inputs change. These inputs
+On pull requests that are not drafts and pushes to `main`, its scope job starts the suites
+only when the benchmark, tooling, workflow or committed source-custody inputs change. These inputs
 include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
 The native Linux job scopes separately to benchmark, scripts, tooling and workflow inputs.
 Changes confined to the watchlist's browser helpers in `scripts/smoke/` run the browser
@@ -228,6 +242,9 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The hosted Rust checks also build the public API docs with warnings denied. Run the same check
+on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
+
 ```powershell
 $checkout = Split-Path -Leaf $PWD
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
@@ -299,8 +316,11 @@ builds on the oldest supported Rust, `rust-version` in the root `Cargo.toml`. Th
 pass the tip check described above. Later runs cover outstanding changes, not the skipped
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
 their own runners: the release tests apart from the other Rust checks, and the
-browser smokes in three groups, one engine of the watchlist's smoke in each. The required checks
-`rust` and `browser` normally pass only when every job under them ran and passed. For a pull
+browser smokes in three groups, one engine of the watchlist's smoke in each. The Rust jobs
+restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
+pull request's own would be readable by that pull request alone and would push `main`'s out of
+the repository's cache. The required checks `rust` and `browser` normally pass only when every
+job under them ran and passed. For a pull
 request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
 plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
 A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
@@ -641,6 +661,12 @@ The failover benchmark is `node examples/listings-feed/bench/run.mjs`; see its h
 
 ## Benchmark results
 
+For fresh runs from the simple remote runner, follow the [group results publication guide](bench/results/README.md).
+Commit the report, measured commit, host size/date and small inputs needed to regenerate it. Keep
+raw results local. Review the tables against the source output, including failures and limits, and
+check that no logs, private host identifiers or other raw evidence enter Git. The older publication
+routes below apply to legacy results, not these new group reports.
+
 A normal full clone fetches every version of a committed file still reachable in history, even
 after a later commit deletes it, so a benchmark commits its evidence, not its raw data. Committed evidence is the report, the provenance
 and, where it is small and approved for public disclosure, the summary: small enough to diff and
@@ -854,6 +880,8 @@ establish a general ranking.
       [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
       lands, measured cycles decide this inconclusive instruction row as before. This is not a
       waiver for a decided counted miss.
+      Requested and usable allocator bytes and native syscall counts by name are separate,
+      report-only readings after the verdict. None adds a budget or changes a retry.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
@@ -967,20 +995,19 @@ establish a general ranking.
       [Release readiness](RELEASING.md#readiness-checkpoints). No row reads an untested commit
       or a workload outside its plan.
 
-      The current release-relative run can miss a step after earlier savings and cannot separate
-      one merge from another. The prospective backstop adds a matched comparison against the
-      previous row's `main` head in the same run, on JSON, POST, pipelined, compressed and
-      multi-worker workloads as well as the existing cases. Once the runner implements that
-      comparison, a lower bound strictly above +0.5% flags the row and blocks a release from
-      `main`. Do not subtract two release-relative rows or call an unavailable comparison clear.
+      The release comparison can miss a step after earlier savings and cannot separate one
+      merge from another. The same run compares the standing workloads with the newest
+      previous row's exact head when it differs, with a separate pilot and A/A for that pair.
+      A lower bound strictly above +0.5% flags release readiness, not a pull request. Do not
+      subtract two release-relative rows or call an unavailable comparison clear.
       The maintainer investigates a flagged step; when its row-over-row lower bound is at
       least +1%, bisect the first-parent merges between the two exact heads with the same
       workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
-      the period instead of attributing the sum to one merge. The additional comparison and
-      automated bisect are not in the standing runner yet. If the previous-head comparison is
-      not running by the fourth weekly row or 35 days after this policy merges, whichever comes
+      the period instead of attributing the sum to one merge. JSON, POST, pipelined, compressed
+      and multi-worker workloads and automated bisect are not in the standing runner yet. If
+      the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
       first, new measured plans use the pilot-sized +1% mode until it is running: declare
       `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
       change a plan already declared.
@@ -1010,8 +1037,12 @@ establish a general ranking.
 
       For changes exercised by the catalog item page or item JSON, use
       [`bench/fullstack/count-pairs.mjs`](bench/fullstack/count-pairs.mjs). It runs
-      [`bench/fullstack/count.mjs`](bench/fullstack/count.mjs) with target `page` or `json`, one
-      repeat per invocation and a fresh round name each time, tags each build in turn with the
+      [`bench/fullstack/count.mjs`](bench/fullstack/count.mjs) with target `page` or `json`, three
+      counted loads per invocation in one container and a fresh round name each time, reads each
+      invocation from the least of its three loads in user plus kernel cycles a request, records
+      all three and reports, for each side, how many loads were more than 10% above their own
+      invocation's least and how many invocations' least was more than 10% above the side's
+      median least, tags each build in turn with the
       image name that script expects, and runs, beside the change's pairs and in the same run, an
       A/A of the count's own: the base's image against itself under the same two names. Until a
       run's own A/A resolves, the count neither holds nor clears. The A/A resolves when both of
@@ -1027,6 +1058,16 @@ establish a general ranking.
       ([The catalog count and its A/A](bench/fullstack/README.md#the-catalog-count-and-its-aa))
       says why: the count read `json` a miss for an image against itself
       ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)).
+      Each invocation is read from the least of three loads because a whole load now and then
+      runs far slower than the rest, and one such load in one invocation could decide a pair
+      ([design Choice 72](docs/design.md#choice-placement-runs)); a count a plan declared
+      before this was on `main` is taken with one load, as declared. The least does not see a
+      change that only makes slow loads more frequent, so where the change's slow loads, `head`
+      less `base`, are more than 1.75 times the square root of the recorded pairs, rounded up
+      (10 loads at 30 pairs; derived in
+      [`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2)),
+      the count reports that with its verdict and goes to the maintainer: a reading that would
+      pass is not decided and does not pass on its own, and a miss still holds.
       How the two targets are read under a plan that reads the change across placements on a
       probe is said with the default band, below. Otherwise, measure the affected route with an
       equivalent under-load test; an unaffected route does not count. Alternate the two

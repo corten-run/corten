@@ -261,11 +261,9 @@ fn observed(shared: Shared, since: Since) -> corten::Result<Response<corten::htt
     p.next_reader += 1;
     p.readers.insert(id, Reader { delivered, duplicate: None, last_frame: None, waker: None });
     let close = p.close;
-    let (parts, body) = body.into_parts();
-    Ok(Response::from_parts(
-        parts,
-        corten::http::Body::wrap_feed(body, |body| Observed { body, shared: shared.clone(), close, first: true, from, id }),
-    ))
+    Ok(body.map(|body| {
+        corten::http::Body::wrap_feed(body, |body| Observed { body, shared: shared.clone(), close, first: true, from, id })
+    }))
 }
 
 pub struct Observed {

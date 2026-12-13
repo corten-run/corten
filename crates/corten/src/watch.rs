@@ -535,6 +535,10 @@ pub(crate) struct Answered {
 }
 
 impl Answered {
+    pub(crate) fn tunnel_commit(&self) -> Option<&crate::upgrade::TunnelCommit> {
+        self.body.tunnel_commit()
+    }
+
     pub(crate) fn discard(&mut self) {
         self.body = Body::empty();
     }

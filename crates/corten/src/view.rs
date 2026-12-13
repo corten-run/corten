@@ -2195,10 +2195,32 @@ impl Render for f32 {
     }
 }
 
+/// A stepped bound checks the digits of this exact Display spelling. Below 2^24,
+/// integers are exact and any tie between shortest decimals must be fractional.
+/// Widen only for the tie check: format the original binary32, not its f64 value.
+pub(crate) fn push_f32_hint(value: f32, out: &mut String) {
+    // A nonzero binary fraction below 2^-14 needs at least 5^15 in its exact
+    // decimal coefficient, more than the ten digits a shortest midpoint can have.
+    if value.abs() < 1.0 / 16_384.0 {
+        return push_float(value, out);
+    }
+    if value.abs() < 16_777_216.0 {
+        let whole = value as i32;
+        if (whole as f32).to_bits() == value.to_bits() {
+            return whole.render(out);
+        }
+        // Binary32 needs at most nine shortest digits; their exact midpoint has at most ten.
+        if !may_tie(f64::from(value), 10u128.pow(10)) {
+            return push_float(value, out);
+        }
+    }
+    value.render(out);
+}
+
 impl Render for f64 {
     #[inline]
     fn render(&self, out: &mut String) {
-        if may_tie(*self) {
+        if may_tie(*self, 10u128.pow(19)) {
             let _ = fmt::Write::write_fmt(out, format_args!("{self}"));
         } else {
             push_float(*self, out)
@@ -2210,9 +2232,10 @@ impl Render for f64 {
 /// zmij keeps the even digit and `Display` rounds up (`312985.125f32` is `312985.12` to one and
 /// `312985.13` to the other), or be too large to check. A tie needs an exact decimal of at most
 /// 18 significant digits ending in 5 at least two places after the point: a short binary
-/// fraction (`x.25`, `n / 2048`). Prices and other decimals are never exact in binary, so they
+/// fraction (`x.25`, `n / 2048`). The binary32 caller supplies its smaller coefficient limit.
+/// Prices and other decimals are never exact in binary, so they
 /// stay on the fast path.
-fn may_tie(value: f64) -> bool {
+fn may_tie(value: f64, coefficient_limit: u128) -> bool {
     if !value.is_finite() || value == 0.0 {
         return false;
     }
@@ -2229,7 +2252,7 @@ fn may_tie(value: f64) -> bool {
     if exponent > -2 {
         return false;
     }
-    exponent >= -27 && u128::from(odd) * 5u128.pow(exponent.unsigned_abs()) < 10u128.pow(19)
+    exponent >= -27 && u128::from(odd) * 5u128.pow(exponent.unsigned_abs()) < coefficient_limit
 }
 
 /// Writes `value` as its `Display` does (unless `may_tie`): the shortest digits that read back
@@ -2237,7 +2260,7 @@ fn may_tie(value: f64) -> bool {
 /// The digits come from zmij (a dependency with none of its own), several times faster
 /// than `core::fmt`'s float path; zmij writes `1e+21` and `3.0` where `Display` writes
 /// `1000000000000000000000` and `3`, so the digits are laid out again here.
-fn push_float(value: f64, out: &mut String) {
+fn push_float(value: impl zmij::Float, out: &mut String) {
     let mut buffer = zmij::Buffer::new();
     let text = buffer.format(value);
     let Some((mantissa, exponent)) = text.split_once('e') else {

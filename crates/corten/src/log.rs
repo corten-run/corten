@@ -711,12 +711,15 @@ mod tests {
                 }),
             );
             let router = crate::App::new(crate::Routes::from(routes)).access_log(true).router();
+            let res = access_call(router.clone(), "HEAD", "/stream", &[]).await;
+            assert_eq!(res.status(), http::StatusCode::OK);
             let res = access_call(router, "GET", "/stream", &[]).await;
             assert_eq!(res.status(), http::StatusCode::OK);
             assert!(http_body::Body::size_hint(res.body()).exact().is_none());
         });
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("status=200 bytes=\"stream\" "), "{}", lines[0]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("method=HEAD") && lines[0].contains("status=200 bytes=0 "), "{}", lines[0]);
+        assert!(lines[1].contains("status=200 bytes=\"stream\" "), "{}", lines[1]);
     }
 
     #[test]
@@ -886,10 +889,11 @@ mod tests {
         assert_eq!(subscriber.taken(), 2, "the request's line reaches it too");
     }
 
-    /// A `2xx` to `CONNECT` opens a tunnel and has no HTTP content, so the line counts none even
-    /// when the handler's body is a stream of unknown size; the client gets no content either.
+    /// A `2xx` to `CONNECT` that carries no tunnel acceptance, here a stream of unknown size,
+    /// opens nothing: the client gets the closing `501` with no content, and the line records
+    /// that wire status with no bytes, never the stream.
     #[test]
-    fn access_log_counts_no_content_for_a_connect_tunnel() {
+    fn access_log_counts_the_501_for_a_connect_success_with_no_tunnel() {
         let mut answer = String::new();
         let lines = access_lines(async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -921,10 +925,10 @@ mod tests {
             stop.send(()).unwrap();
             server.await.unwrap().unwrap();
         });
-        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 501 ") && answer.contains("connection: close\r\n"), "{answer}");
         assert_eq!(answer.split_once("\r\n\r\n").map(|(_, body)| body), Some(""), "{answer}");
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("method=CONNECT") && lines[0].contains("status=200 bytes=0 "), "{}", lines[0]);
+        assert!(lines[0].contains("method=CONNECT") && lines[0].contains("status=501 bytes=0 "), "{}", lines[0]);
     }
 
     #[cfg(feature = "compress")]

@@ -1,17 +1,16 @@
-use http_body_util::{BodyExt, Empty};
-use hyper::{Request, StatusCode, body::Bytes, client::conn::http1, header};
-use hyper_util::rt::TokioIo;
-use ntex::util::{Either, select};
+use crate::native_pool::Pool;
+use http_body_util::Empty;
+use hyper::{Request, StatusCode, body::Bytes, header};
 use serde::de::DeserializeOwned;
-use std::{collections::HashMap, error::Error, pin::pin, sync::Arc, time::Duration};
-use tokio::net::TcpStream;
+use std::{collections::HashMap, error::Error, sync::Arc, time::Duration};
 use url::Position;
 
+const UPSTREAM_IDLE: Duration = Duration::from_secs(4);
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub enum Source<T> {
     Fixture(HashMap<String, Arc<T>>),
-    Api(reqwest::Url, &'static str),
+    Api(reqwest::Url, &'static str, Pool),
 }
 
 impl<T: DeserializeOwned> Source<T> {
@@ -25,16 +24,17 @@ impl<T: DeserializeOwned> Source<T> {
     }
 
     fn api(base: &str, name: &'static str) -> Self {
-        Self::Api(base.parse().expect("upstream URL"), name)
+        Self::Api(base.parse().expect("upstream URL"), name, Pool::default())
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<Arc<T>>, Box<dyn std::error::Error>> {
         match self {
             Self::Fixture(records) => Ok(records.get(id).cloned()),
-            Self::Api(base, name) => {
+            Self::Api(base, name, pool) => {
                 let mut url = base.clone();
                 url.path_segments_mut().expect("hierarchical upstream URL").pop_if_empty().extend([*name, "records", id]);
-                let (status, bytes) = tokio::time::timeout(UPSTREAM_TIMEOUT, exchange(&url)).await??;
+                let (status, bytes) =
+                    tokio::time::timeout(UPSTREAM_TIMEOUT, exchange(pool, &url)).await?.map_err(|e| e as Box<dyn Error>)?;
                 if status == StatusCode::NOT_FOUND {
                     return Ok(None);
                 }
@@ -47,39 +47,15 @@ impl<T: DeserializeOwned> Source<T> {
     }
 }
 
-async fn exchange(url: &reqwest::Url) -> Result<(StatusCode, Bytes), Box<dyn Error>> {
+async fn exchange(pool: &Pool, url: &reqwest::Url) -> Result<(StatusCode, Bytes), Box<dyn Error + Send + Sync>> {
     if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
         return Err("native record source requires direct HTTP without credentials".into());
     }
-    let host = url.host_str().ok_or("native record source requires a host")?;
     let request = Request::get(&url[Position::BeforePath..Position::AfterQuery])
         .header(header::ACCEPT, "*/*")
         .header(header::HOST, &url[Position::BeforeHost..Position::AfterPort])
         .body(Empty::<Bytes>::new())?;
-    let socket = TcpStream::connect((host.trim_matches(['[', ']']), url.port().unwrap_or(80))).await?;
-    socket.set_nodelay(true)?;
-    let (mut sender, connection) = http1::handshake(TokioIo::new(socket)).await?;
-    let mut read = pin!(async {
-        let reply = sender.send_request(request).await?;
-        let status = reply.status();
-        let mut body = reply.into_body();
-        if status.is_success() {
-            Ok((status, body.collect().await?.to_bytes()))
-        } else {
-            while let Some(frame) = body.frame().await {
-                frame?;
-            }
-            Ok((status, Bytes::new()))
-        }
-    });
-    // Keep the HTTP driver in this future, so returning or being dropped also drops the socket.
-    match select(read.as_mut(), connection).await {
-        Either::Left(response) => response,
-        Either::Right(result) => {
-            result?;
-            read.await
-        }
-    }
+    pool.exchange(url, request, UPSTREAM_IDLE).await
 }
 
 #[cfg(test)]
@@ -90,6 +66,39 @@ mod tests {
         net::TcpListener,
         time::Instant,
     };
+
+    #[ntex::test]
+    async fn a_reused_connection_lost_after_the_get_is_not_replayed() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut reader = BufReader::new(socket);
+            for id in ["warm", "lost"] {
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut head).unwrap(), 0);
+                }
+                assert!(head.starts_with(&format!("GET /marketplace/records/{id} HTTP/1.1\r\n")));
+                if id == "warm" {
+                    reader.get_mut().write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n").unwrap();
+                }
+            }
+            // Drop the socket after consuming the second GET but before sending its headers.
+            listener
+        });
+        let source = Source::<serde_json::Value>::api(&base, "marketplace");
+        assert!(source.get("warm").await.unwrap().is_none());
+        assert!(source.get("lost").await.is_err());
+        let listener = peer.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 
     async fn check_timeout_closes_socket(prefix: &'static [u8]) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -179,7 +188,7 @@ mod tests {
     }
 
     #[ntex::test]
-    async fn native_json_does_not_reuse_upstream_connections() {
+    async fn native_json_reuses_the_socket_and_reads_each_record() {
         #[derive(serde::Deserialize)]
         struct Record {
             title: String,
@@ -226,6 +235,6 @@ mod tests {
             assert_eq!(source.get("record_1").await.unwrap().unwrap().title, format!("Fresh {i}"));
         }
         let line = "GET /catalog/records/record_1 HTTP/1.1\r\n";
-        assert_eq!(server.join().unwrap(), [(0, line.to_string()), (1, line.to_string())]);
+        assert_eq!(server.join().unwrap(), [(0, line.to_string()), (0, line.to_string())]);
     }
 }

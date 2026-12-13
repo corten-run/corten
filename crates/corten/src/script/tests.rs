@@ -422,6 +422,252 @@ fn a_shared_handler_made_by_an_exporting_parent_keeps_the_parents_scope_inside_a
     );
 }
 
+fn opaque_markup(view: impl Render) -> impl Render {
+    view
+}
+
+#[component]
+fn OpaqueScopeChild(children: impl Render) -> impl Render {
+    let child = refs();
+    html! { <section ref={child}>{children}</section> }
+}
+
+#[component]
+fn OpaqueScopeParent() -> impl Render {
+    let parent = refs();
+    let button = opaque_markup(html! { <button on:click={shared::run(scope)}>"Parent"</button> });
+    html! { <div ref={parent}><OpaqueScopeChild>{button}</OpaqueScopeChild></div> }
+}
+
+#[test]
+fn a_scoped_handler_keeps_its_owner_through_opaque_markup() {
+    assert_eq!(
+        OpaqueScopeParent {}.to_html(),
+        concat!(
+            r#"<div data-scope="opaque-scope-parent" data-ref="parent"><section data-scope="opaque-scope-child" data-ref="child">"#,
+            r#"<button data-on='click:shared.run($c/opaque-scope-parent)'>Parent</button></section></div>"#,
+        ),
+    );
+}
+
+#[test]
+fn opaque_markup_built_outside_a_scope_uses_its_rendering_scope() {
+    let button = opaque_markup(html! { <button on:click={shared::run(scope)}>"Child"</button> });
+    assert_eq!(
+        OpaqueScopeChild { children: button }.to_html(),
+        concat!(
+            r#"<section data-scope="opaque-scope-child" data-ref="child">"#,
+            r#"<button data-on='click:shared.run($c)'>Child</button></section>"#,
+        ),
+    );
+}
+
+mod handler_roots {
+    use super::{shared as js, Live};
+    use crate::prelude::*;
+
+    #[test]
+    fn compound_names_classify_roots_and_owners_like_click() {
+        // Use the same component names in every expansion so only the event bytes can differ.
+        macro_rules! render {
+            ($($on:tt)+) => {{
+                #[component]
+                fn Outer() -> impl Render {
+                    #[component]
+                    fn Child() -> impl Render {
+                        html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::run(scope)}></form> }
+                    }
+                    html! { <section><Child /></section> }
+                }
+                #[component(js = super::Tally)]
+                fn Direct() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::bump(scope)}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Wrapped() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {(js::bump(scope))}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Callee() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {(js::bump)(scope)}></form> }
+                }
+                #[component(js = super::Tally)]
+                fn Block() -> impl Render {
+                    html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {{ js::bump(scope) }}></form> }
+                }
+                #[component]
+                fn Quoted() -> impl Render {
+                    let _ = stringify!($($on)+ = {js::run(scope)});
+                    html! { <div></div> }
+                }
+                [
+                    Outer {}.to_html(),
+                    Direct {}.to_html(),
+                    Wrapped {}.to_html(),
+                    Callee {}.to_html(),
+                    Block {}.to_html(),
+                    Quoted {}.to_html(),
+                ]
+            }};
+        }
+
+        let click = render!(on:click);
+        assert!(click[0].starts_with(r#"<section data-scope="outer"><form data-scope="child""#));
+        assert!(!click[1].contains("data-scope"));
+        for part in &click[2..5] {
+            assert!(part.contains("data-scope"));
+        }
+        assert_eq!(click[5], r#"<div data-scope="quoted"></div>"#);
+        for (event, actual) in [
+            ("document.keydown", render!(on:document:keydown)),
+            ("corten:error", render!(on:corten:error)),
+            ("corten:progress", render!(on:corten:progress)),
+            ("document.corten:notice", render!(on:document:corten:notice)),
+            ("x-y", render!(on:x-y)),
+        ] {
+            assert_eq!(actual, click.each_ref().map(|html| html.replace("click:", &format!("{event}:"))));
+        }
+    }
+
+    #[component]
+    fn DocumentKey() -> impl Render {
+        html! { <div on:document:keydown={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn document_key() {
+        assert_eq!(
+            DocumentKey {}.to_html(),
+            r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div>"#
+        );
+    }
+
+    #[component]
+    fn FormError() -> impl Render {
+        html! { <form method="post" action={Live} data-patch on:corten:error={js::run(scope)}></form> }
+    }
+
+    #[test]
+    fn form_error() {
+        assert_eq!(
+            FormError {}.to_html(),
+            r#"<form data-scope="form-error" method="post" action="/live" data-patch data-on='corten:error:shared.run($c)'></form>"#
+        );
+    }
+
+    #[component]
+    fn Upload() -> impl Render {
+        html! {
+            <form method="post" action={Live} data-patch enctype="multipart/form-data" on:corten:progress={js::run(scope)}></form>
+        }
+    }
+
+    #[test]
+    fn upload_progress() {
+        assert_eq!(
+            Upload {}.to_html(),
+            concat!(
+                r#"<form data-scope="upload" method="post" action="/live" data-patch enctype="multipart/form-data" "#,
+                r#"data-on='corten:progress:shared.run($c)'></form>"#,
+            )
+        );
+    }
+
+    #[component]
+    fn Notice() -> impl Render {
+        html! { <div on:document:corten:notice={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn document_notice() {
+        assert_eq!(Notice {}.to_html(), r#"<div data-scope="notice" data-on='document.corten:notice:shared.run($c)'></div>"#);
+    }
+
+    #[component]
+    fn Dashed() -> impl Render {
+        html! { <div on:x-y={js::run(scope)}></div> }
+    }
+
+    #[test]
+    fn dashed_event() {
+        assert_eq!(Dashed {}.to_html(), r#"<div data-scope="dashed" data-on='x-y:shared.run($c)'></div>"#);
+    }
+
+    #[component]
+    fn Outer() -> impl Render {
+        html! { <section on:click={js::run(scope)}><DocumentKey /></section> }
+    }
+
+    #[test]
+    fn nested_document_handler_has_its_own_root() {
+        assert_eq!(
+            Outer {}.to_html(),
+            concat!(
+                r#"<section data-scope="outer" data-on='click:shared.run($c)'>"#,
+                r#"<div data-scope="document-key" data-on='document.keydown:shared.run($c)'></div></section>"#,
+            )
+        );
+    }
+
+    #[component]
+    fn Plain() -> impl Render {
+        html! { <div on:click={js::run(target)}></div> }
+    }
+
+    #[test]
+    fn a_target_alone_needs_no_root() {
+        assert_eq!(Plain {}.to_html(), r#"<div data-on='click:shared.run($t)'></div>"#);
+    }
+
+    #[test]
+    fn attribute_suffixes_count_like_click() {
+        macro_rules! render {
+            ($($name:tt)+) => {{
+                #[component]
+                fn Attribute() -> impl Render {
+                    let scope = "value";
+                    html! { <div $($name)+ = {scope}></div> }
+                }
+                Attribute {}.to_html()
+            }};
+        }
+
+        let click = render!(data-on:click);
+        assert_eq!(click, r#"<div data-scope="attribute" data-on:click="value"></div>"#);
+        assert_eq!(render!(data-on:x-y), click.replace("click", "x-y"));
+        assert_eq!(render!(data-on:1), r#"<div data-on:1="value"></div>"#);
+    }
+
+    #[test]
+    fn a_macro_separator_before_a_handler_does_not_hide_its_scope() {
+        use super::shared;
+
+        macro_rules! control {
+            (($label:literal): $($attr:tt)+) => {
+                html! { <button type="button" $($attr)+>{$label}</button> }
+            };
+        }
+        macro_rules! render {
+            ($($on:tt)+) => {{
+                #[component]
+                fn Panel() -> impl Render {
+                    html! { <section>{control!(("Save"): $($on)+ = {shared::run(scope)})}</section> }
+                }
+                Panel {}.to_html()
+            }};
+        }
+
+        let click = render!(on:click);
+        assert_eq!(
+            click,
+            r#"<section data-scope="panel"><button type="button" data-on='click:shared.run($c)'>Save</button></section>"#
+        );
+        assert_eq!(render!(on:document:keydown), click.replace("click:", "document.keydown:"));
+        assert_eq!(render!(on:corten-x), click.replace("click:", "corten-x:"));
+        assert_eq!(render!(on:my-event), click.replace("click:", "my-event:"));
+    }
+}
+
 /// A component whose script keeps state, with no refs and no `scope`: still scoped, so each
 /// instance keeps its own.
 #[component(js)]

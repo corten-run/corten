@@ -5,10 +5,12 @@
 use std::{net::SocketAddr, time::Duration};
 
 use corten::{
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, IntoResponse, StatusCode},
     upgrade::{Switch, Upgrade},
     Abort, App, Signal,
 };
+use futures_util::FutureExt;
+use http_body_util::BodyExt;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -111,6 +113,8 @@ async fn the_app_begins_the_shutdown_a_signal_would() {
     tokio::time::timeout(Duration::from_secs(5), slow.read_to_string(&mut answer)).await.expect("the slow request").unwrap();
     assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("done"), "a request in progress finishes: {answer}");
     tokio::time::timeout(Duration::from_secs(5), server).await.expect("serve_on did not return").unwrap().unwrap();
+    let mut late = stream().await.into_response().into_body();
+    assert!(matches!(late.frame().now_or_never(), Some(None)), "a stream first polled after drain is already at EOF");
     assert!(TcpStream::connect(addr).await.is_err(), "the listener is closed");
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut notice = [0; 8];

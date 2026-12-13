@@ -9,7 +9,7 @@ import { commands } from "../json-api/process.mjs";
 import { slowMs } from "../fullstack/mixed.mjs";
 import { maxConnections } from "../fullstack/conformance.mjs";
 import { records as fixtureRecords, writeFixture } from "../marketplace/fixtures.mjs";
-import { buildInputPaths, sourceSnapshot, nativeDeployment, validateDeploymentOption, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
+import { buildInputPaths, sourceSnapshot, nativeDeployment, selectDefaultDeployments, validateDeploymentOption, verifyDeploymentCommand, verifyImageDeployment } from "./source-audit.mjs";
 import { extractNativeSource, nativeBuildContext } from "./build-context.mjs";
 import { createAttachedParticipant, createExecutionEvidence, executionContext, participantSetupCause } from "./execution-evidence.mjs";
 import { withImmutableGit } from "./immutable-git.mjs";
@@ -41,6 +41,9 @@ export function parseArgs(args) {
   assert.ok(!options.build || !options.images, "--build cannot use arbitrary image overrides");
   assert.ok(!options.buildRef || options.build && /^[a-f0-9]{7,40}$/i.test(options.buildRef), "--build-ref requires --build and a local commit hash");
   assert.ok(["defaults", "matched"].includes(options.profile), "unknown native configuration variant");
+  assert.ok(options.profile === "matched" || !seen.has("--django-deployment") && !seen.has("--spring-deployment"),
+    "Explicit native deployment options require the matched profile");
+  selectDefaultDeployments(options);
   validateDeploymentOption(options);
   for (const [key, min, max] of [["passes", 1, 5], ["duration", 1, 300], ["warmup", 1, 120], ["calibration", 1, 120], ["tailSeconds", 1, 120], ["maxCycles", 1, 128]]) {
     assert.ok(Number.isSafeInteger(options[key]) && options[key] >= min && options[key] <= max, "bounded load settings required");
@@ -148,7 +151,7 @@ export async function run(args) {
     summary.executionMounts = JSON.parse(readFileSync(join(folder, "execution/inputs.json"))).mounts;
     summary.tools.docker = await io.command("docker", ["version", "--format", "{{.Server.Version}}"]);
     const version = JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).devDependencies["@playwright/test"];
-    const nodeImage = await toolImage("node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067");
+    const nodeImage = await toolImage("node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818");
     const browserImage = await toolImage(`mcr.microsoft.com/playwright:v${version}-noble`);
     summary.tools.nodeImage = nodeImage.Id; summary.tools.browserImage = browserImage.Id; summary.tools.playwright = version;
     assert.ok(existsSync(join(repo, "node_modules", "@playwright", "test")), "install tooling dependencies or link main checkout dependencies");
@@ -215,6 +218,7 @@ export async function run(args) {
           await own(["run", "-d", "--network", network, "--cpus", "1", "--memory", "1g", "-p", "127.0.0.1::8080", "-v", `${folder}:/fixtures:ro`,
             "-e", `MARKETPLACE_SOURCE=${source}`, "-e", "MARKETPLACE_FIXTURE_PATH=/fixtures/marketplace.json", "-e", `API_BASE=http://${upstreamName}:8080`,
             "-e", "PORT=8080", "-e", `HOSTS=${appName},localhost,127.0.0.1`,
+            ...(app === "topcoat" ? ["-e", "MIXED_PRODUCTION=1"] : []),
             ...(options.profile === "matched" ? ["-e", "PROFILE=matched", "-e", `MAX_CONNECTIONS=${maxConnections}`] : ["-e", "PROFILE="]), entry.image.id], appName);
           stage = "app-readiness";
           await ready(appName, "/marketplace/en-US/item_1", sourceEntry.readiness, "app");

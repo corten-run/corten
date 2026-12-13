@@ -178,7 +178,7 @@ fn response_type(value: &HeaderValue) -> &str {
 
 /// Whether a media type (`essence`, without its parameters) is worth compressing.
 fn compressible(essence: &str) -> bool {
-    (essence.starts_with("text/") && essence != "text/event-stream")
+    essence.starts_with("text/")
         || matches!(
             essence,
             "application/json"
@@ -189,6 +189,11 @@ fn compressible(essence: &str) -> bool {
                 | "application/wasm"
                 | "image/svg+xml"
         )
+}
+
+// Event streams use the flushing stream coder, never a precompressed whole-body variant.
+fn precompressible(essence: &str) -> bool {
+    essence != "text/event-stream" && compressible(essence)
 }
 
 thread_local! {
@@ -616,6 +621,7 @@ pub(crate) fn finish(
     let coding = if accepts.any()
         && res.body_mut().held_mut().is_some_and(|bytes| bytes.len() as u64 >= MIN_SIZE)
         && !crate::http::transfer_coded(res.headers())
+        && !has_digest(res.headers())
     {
         accepts.now()
     } else {
@@ -635,6 +641,30 @@ pub(crate) fn finish(
     parts.headers.remove(header::ACCEPT_RANGES);
     weaken_etag(&mut parts.headers);
     Response::from_parts(parts, body)
+}
+
+/// These fields describe the original content or representation data, not a new coding (RFC 9530).
+fn has_digest(headers: &HeaderMap) -> bool {
+    const CONTENT: header::HeaderName = header::HeaderName::from_static("content-digest");
+    const REPR: header::HeaderName = header::HeaderName::from_static("repr-digest");
+    // On an ordinary page (12 names measured), one pass over the distinct names costs less
+    // than hashing both custom names. 16 is a conservative cap on that pass for an app with a
+    // large response head, not a measured crossover.
+    if headers.keys_len() <= 16 {
+        return headers
+            .keys()
+            .any(|name| name == CONTENT || name == REPR || (name == header::TRAILER && trailer_has_digest(headers)));
+    }
+    headers.contains_key(CONTENT) || headers.contains_key(REPR) || trailer_has_digest(headers)
+}
+
+fn trailer_has_digest(headers: &HeaderMap) -> bool {
+    headers.get_all(header::TRAILER).iter().any(|line| {
+        line.as_bytes()
+            .split(|&byte| byte == b',')
+            .map(<[u8]>::trim_ascii)
+            .any(|name| name.eq_ignore_ascii_case(b"content-digest") || name.eq_ignore_ascii_case(b"repr-digest"))
+    })
 }
 
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
@@ -677,19 +707,18 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
 fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
     let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || headers.get(header::CACHE_CONTROL).is_some_and(no_transform) {
+    if headers.contains_key(header::CONTENT_ENCODING) || forbids_transform(headers) {
         return finish_unencoded(res, pending);
     }
     vary(res.headers_mut());
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
     // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
     // frames. An event stream of no stated size, or held bytes, is coded.
-    if crate::http::transfer_coded(res.headers())
-        || (http_body::Body::size_hint(res.body()).exact().is_some() && res.body().held().is_none())
-    {
+    let state = res.body().stream_state();
+    if crate::http::transfer_coded(res.headers()) || (state == crate::body::StreamState::Sized && res.body().held().is_none()) {
         return finish_unencoded(res, pending);
     }
-    let Some(coder) = coding.and_then(StreamCoder::new) else {
+    let Some(coder) = coding.filter(|_| !has_digest(res.headers())).and_then(StreamCoder::new) else {
         return finish_unencoded(res, pending);
     };
     // Budget refusal leaves the stream unencoded. Once a coder is available, settle the
@@ -724,6 +753,11 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
             }
         }
     });
+    if state == crate::body::StreamState::Discarded {
+        // If the outer request is HEAD, stripping this stream keeps the inner HEAD's framing.
+        // For a GET borrowing that same answer, polling still finishes the empty coded member.
+        return Response::from_parts(parts, Body::encoded_head(chunks));
+    }
     #[cfg(feature = "feed")]
     let body = Body::from_encoded_stream(chunks, live_feed);
     #[cfg(not(feature = "feed"))]
@@ -864,7 +898,11 @@ impl Drop for StreamCoder {
 /// `accept-encoding`, whatever its size: a type worth compressing that does not say
 /// `no-transform`. A `304` in place of such an answer sends the same `Vary` (`cache::tag`).
 pub(crate) fn varies(content_type: &str, headers: &HeaderMap) -> bool {
-    varies_as(crate::api::media_type(content_type), headers)
+    supports(content_type) && !forbids_transform(headers)
+}
+
+pub(crate) fn supports(content_type: &str) -> bool {
+    compressible(crate::api::media_type(content_type))
 }
 
 /// [`varies`], for a media type already read from its `Content-Type`.
@@ -873,19 +911,11 @@ fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
 }
 
 fn forbids_transform(headers: &HeaderMap) -> bool {
-    headers.get(header::CACHE_CONTROL).is_some_and(no_transform)
+    crate::cache::no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
 fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
     forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
-}
-
-/// Whether a `Cache-Control` line says `no-transform`. The line the stages give an answer that
-/// says nothing of caching is compared first: most answers carry it, and `str::contains` prepares
-/// a search made for long text before it looks. A test holds that line to what the search says
-/// of it.
-fn no_transform(line: &HeaderValue) -> bool {
-    *line != crate::cache::PRIVATE && line.to_str().is_ok_and(|line| line.contains("no-transform"))
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. A page's own line
@@ -989,7 +1019,7 @@ impl Precompressed {
     }
 
     pub(crate) fn worth_coding(&self) -> bool {
-        compressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
+        precompressible(crate::api::media_type(self.content_type)) && (self.identity.len() as u64) >= MIN_SIZE
     }
 
     /// The form made for `coding` (brotli, or gzip for anything else), or `None` until it is
@@ -1087,7 +1117,7 @@ fn held_worker() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
 
 /// Sets the headers for a body [`Precompressed::pick`] chose.
 pub(crate) fn encoded_headers(headers: &mut HeaderMap, content_type: &str, coding: Option<Coding>) {
-    if compressible(crate::api::media_type(content_type)) {
+    if precompressible(crate::api::media_type(content_type)) {
         vary(headers);
     }
     if let Some(coding) = coding {
@@ -1349,8 +1379,7 @@ mod tests {
         assert_eq!(response_type(&text), crate::api::media_type(text.to_str().unwrap()));
         let default = crate::cache::PRIVATE;
         assert!(!default.to_str().unwrap().contains("no-transform"));
-        assert!(!no_transform(&default));
-        assert!(no_transform(&HeaderValue::from_static("private, no-cache, no-transform")));
+        assert!(!crate::cache::no_transform(std::iter::once(&default)));
     }
 
     #[tokio::test]
@@ -1365,7 +1394,7 @@ mod tests {
             ("content-encoding", &[(header::CONTENT_ENCODING, "identity")], true),
             ("content-range", &[(header::CONTENT_RANGE, "bytes 0-2047/4096")], true),
             ("no-transform first", &[NO_TRANSFORM, CACHEABLE], true),
-            ("no-transform second", &[CACHEABLE, NO_TRANSFORM], false),
+            ("no-transform second", &[CACHEABLE, NO_TRANSFORM], true),
         ] {
             let mut lines = HeaderMap::new();
             for (name, value) in defaults {
@@ -1866,6 +1895,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compression_and_conditional_responses_follow_the_no_transform_directive() {
+        for (lines, compress) in [
+            (vec!["NO-TRANSFORM"], false),
+            (vec!["no-transform=off"], true),
+            (vec!["no-transform=off", "NO-TRANSFORM"], false),
+            (vec!["private, no-cache", "No-Transform"], false),
+            (vec![r#"note="one""#, "No-Transform"], false),
+            (vec![r#"nO-tRANSFORM, note="a"#, r#"b", public"#], false),
+            (vec![r#"note="a\"#, r#"", no-transform"#], false),
+            (vec![r#"note="a\"#, "", r#"no-transform, b", public"#], true),
+            (vec![r#"note="a"#, r#"b", no-transform=off"#], true),
+            (vec![r#"note="a\"#, r#"NO-TRANSFORM, b""#, "No-Transform"], false),
+            (vec![r#"note="a\"#, r#"NO-TRANSFORM, b""#, "public"], true),
+            (vec![r#"note="a"#, r#"b", NO-TRANSFORM"#], false),
+            (vec![r#"note="a, b", NO-TRANSFORM"#], false),
+            (vec![r#"note="a"#, r#"NO-TRANSFORM, b""#], true),
+            (vec![r#"note="a, NO-TRANSFORM, b""#], true),
+            (vec![r#"note="a"#, "No-Transform", r#"b", public"#], true),
+            (vec![r#"note="a"#, "No-Transform"], true),
+            (vec![r#"note="escaped\", comma", nO-trAnsform"#], false),
+            (vec![r#"note="mentions, no-transform", x-no-transform"#], true),
+            (vec!["public, max-age=60"], true),
+        ] {
+            let policy = |mut res: Response| {
+                for line in &lines {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+                }
+                res
+            };
+            let answer = |kind, body| {
+                let mut res = Response::new(body);
+                res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+                policy(res)
+            };
+            let payload = bytes::Bytes::from("data: price\n\n".repeat(256));
+            let buffered = || answer("text/plain", Body::from(payload.clone()));
+            let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(payload.clone())]);
+            let media = crate::response::IntoResponse::into_response(crate::Media::stream("text/csv", chunks()));
+            for res in [buffered(), answer("text/event-stream", Body::from_stream(chunks())), policy(media)] {
+                let res = finish(res, negotiate(&accept("gzip")), None, None);
+                assert_eq!(
+                    res.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
+                    compress.then_some(&b"gzip"[..]),
+                    "{lines:?}"
+                );
+                assert_eq!(res.headers().contains_key(header::VARY), compress, "{lines:?}");
+                if !compress {
+                    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), payload);
+                }
+            }
+            for kind in ["text/plain", "text/event-stream"] {
+                let buffered = || answer(kind, Body::from(payload.clone()));
+                let full = finish(buffered(), negotiate(&accept("gzip")), None, None);
+                let res = crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None).await;
+                assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
+                assert_eq!(res.headers().get(header::VARY), full.headers().get(header::VARY), "304: {kind}, {lines:?}");
+                assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {kind}, {lines:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tag_cannot_validate_across_a_change_to_the_compression_policy() {
+        async fn answer(opt_out: bool, known: bool, has: &[HeaderValue]) -> Response {
+            let mut res = Response::new(Body::from("same body\n".repeat(256)));
+            let h = res.headers_mut();
+            h.insert(header::VARY, HeaderValue::from_static("accept-language"));
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            if opt_out {
+                h.append(header::CACHE_CONTROL, HeaderValue::from_static("NO-TRANSFORM"));
+            }
+            let scope = crate::cache::BesideATag::of(h);
+            assert!(scope.holds());
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            let res = crate::cache::tag(res, has, known.then_some(&scope)).await;
+            finish(res, negotiate(&accept("gzip")), None, None)
+        }
+
+        for known in [false, true] {
+            for opt_out in [false, true] {
+                let first = answer(opt_out, known, &[]).await;
+                let tag = std::slice::from_ref(&first.headers()[header::ETAG]);
+                let same = answer(opt_out, !known, tag).await;
+                assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+                assert!(same.headers().get_all(header::VARY).iter().eq(first.headers().get_all(header::VARY).iter()));
+
+                let changed = answer(!opt_out, !known, tag).await;
+                assert_eq!(changed.status(), StatusCode::OK, "old opt-out was {opt_out}");
+                assert_ne!(changed.headers()[header::ETAG], tag[0]);
+                assert_eq!(changed.headers().contains_key(header::CONTENT_ENCODING), opt_out);
+                assert_eq!(changed.headers().get_all(header::VARY).iter().count(), 1 + usize::from(opt_out));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn small_bodies_and_images_pass_through() {
         let (headers, _) = get_with("/small", "zstd").await;
         assert!(!headers.contains_key("content-encoding"));
@@ -1956,6 +2081,53 @@ mod tests {
             frames.push(frame.unwrap());
         }
         (parts.headers, frames)
+    }
+
+    #[test]
+    fn either_digest_blocks_recoding_in_small_and_large_heads() {
+        for extras in [0, 14, 15, 64] {
+            let mut headers = HeaderMap::new();
+            for i in 0..extras {
+                headers.insert(header::HeaderName::try_from(format!("x-extra-{i}")).unwrap(), HeaderValue::from_static("x"));
+            }
+            headers.append(header::TRAILER, HeaderValue::from_static("x-content-digest, repr-digest-extra"));
+            for (name, declaration) in [
+                ("content-digest", "Other, CONTENT-DIGEST, After"),
+                ("repr-digest", " RePr-Digest "),
+                ("repr-digest", "A, repr-digest , B"),
+            ] {
+                headers.insert(name, HeaderValue::from_static(""));
+                assert!(has_digest(&headers), "the field itself suffices, even after an unrelated Trailer");
+                headers.remove(name);
+                assert!(!has_digest(&headers));
+                let mut declared = headers.clone();
+                declared.append(header::TRAILER, HeaderValue::from_static(declaration));
+                declared.append(header::TRAILER, HeaderValue::from_static("x-after"));
+                assert!(has_digest(&declared), "read every Trailer field line and token");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_announcing_a_digest_keeps_its_data_and_trailers() {
+        for (digest, declared) in [("content-digest", "X-Other, Content-Digest"), ("repr-digest", " rEpR-DiGeSt ")] {
+            let mut trailers = HeaderMap::new();
+            trailers.insert(digest, HeaderValue::from_static("sha-256=:test:"));
+            let frames =
+                [http_body::Frame::data(Bytes::from_static(b"data: hello\n\n")), http_body::Frame::trailers(trailers.clone())];
+            let body = http_body_util::StreamBody::new(futures_util::stream::iter(frames.map(Ok::<_, std::convert::Infallible>)));
+            let res = Response::builder()
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .header(header::TRAILER, "x-first")
+                .header(header::TRAILER, declared)
+                .body(Body::new(body))
+                .unwrap();
+            let res = stream(res, Some(Coding::Gzip), None);
+            assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+            let body = res.into_body().collect().await.unwrap();
+            assert_eq!(body.trailers(), Some(&trailers));
+            assert_eq!(body.to_bytes(), "data: hello\n\n");
+        }
     }
 
     #[tokio::test]

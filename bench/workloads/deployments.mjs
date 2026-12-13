@@ -77,7 +77,7 @@ const liveNative = freeze({
     workers: "one native process; one Drogon event-loop thread; acknowledged bounded per-reader queues", command: ["/app/server"],
     environment: { PORT: "8080" }, refs: ["CMakeLists.txt", "src/feed.cc", "src/feed.h", "src/main.cc", "static/client.js", "static/index.html", "wire.mjs"],
     middleware: "native /parity controls, SSR keyed table, WebSocket transport, one in-flight application message per reader; unknown native/kernel buffers remain unknown" },
-  express: { framework: "Express native SSE application", runtime: "Node 26.13.1", build: "npm ci --omit=dev --ignore-scripts",
+  express: { framework: "Express native SSE application", runtime: "Node 26.15.0", build: "npm ci --omit=dev --ignore-scripts",
     server: "Express response SSE / browser EventSource", workers: "one Node application process; bounded per-reader queues",
     command: ["node", "server.mjs"], environment: { PORT: "8080" }, refs: ["package.json", "package-lock.json", "server.mjs", "client.js"],
     middleware: "server.mjs: express.json 256kb, native /parity controls and SSE, browser keyed renderer; no marketplace EJS/matched stack" },
@@ -138,9 +138,9 @@ function clientRepresentative(app) {
 const native = freeze({
   aspnet: { framework: "ASP.NET Core Razor Pages", runtime: ".NET 11 JIT", build: "dotnet publish -c Release", server: "Kestrel", workers: "one application process; .NET thread pool", command: ["dotnet", "ItemPage.dll"], refs: ["Program.cs", "ItemPage.csproj"], middleware: "Program.cs: Razor Pages, static files; PROFILE=matched adds native production middleware" },
   "aspnet-aot": { framework: "ASP.NET Core minimal API (JSON only)", runtime: ".NET 11 Native AOT", build: "dotnet publish -c Release -r linux-x64; PublishAot in ItemJson.csproj", server: "Kestrel", workers: "one application process; native .NET thread pool", command: ["/app/ItemJson"], refs: ["Program.cs", "ItemJson.csproj"], middleware: "Program.cs native JSON production middleware; no Razor or HTML substitute" },
-  express: { framework: "Express + EJS", runtime: "Node 26.13.1", build: "npm install; unbundled server.mjs", server: "node:http + Express", workers: "one application process; no cluster", command: ["node", "server.mjs"], refs: ["server.mjs", "package.json"], middleware: "server.mjs: express.static/urlencoded; PROFILE=matched adds connect-timeout, compression, Helmet, private cache headers" },
-  fastapi: { framework: "FastAPI + Jinja2", runtime: "CPython 3.15.2", build: "pip install requirements.txt", server: "Uvicorn via fastapi run; matched uses uvicorn directly", workers: "one application process; loop/http auto selection from installed uvicorn[standard], must be recorded in receipts", command: ["sh", "-c", 'if [ "$PROFILE" = matched ]; then exec uvicorn app.main:app --host 0.0.0.0 --port 8080 ${MAX_CONNECTIONS:+--limit-concurrency "$MAX_CONNECTIONS"}; else exec fastapi run app/main.py --host 0.0.0.0 --port 8080; fi'], refs: ["requirements.txt", "app/main.py"], middleware: "app/main.py: matched TrustedHost, GZip, production headers and RequestBodyLimit; default leaves these off" },
-  django: { framework: "Django templates + htmx", runtime: "CPython 3.15.2", build: "pip install requirements.txt; collectstatic", server: "Gunicorn WSGI sync", workers: "three preloaded sync workers", command: ["gunicorn", "itempage.wsgi", "--bind", "0.0.0.0:8080", "--workers", "3", "--preload"], refs: ["requirements.txt", "itempage/settings.py", "start_matched.py", "requirements-matched.txt"], middleware: "itempage/settings.py: Security, WhiteNoise, Common, CSRF, clickjacking; matched adds CSP, GZip, ProductionHeaders, host/body bounds" },
+  express: { framework: "Express + EJS", runtime: "Node 26.15.0", build: "npm install; unbundled server.mjs", server: "node:http + Express", workers: "one application process; no cluster", command: ["node", "server.mjs"], refs: ["server.mjs", "package.json"], middleware: "server.mjs: express.static/urlencoded; PROFILE=matched adds connect-timeout, compression, Helmet, private cache headers" },
+  fastapi: { framework: "FastAPI + Jinja2", runtime: "CPython 3.15.3", build: "pip install requirements.txt", server: "Uvicorn via fastapi run; matched uses uvicorn directly", workers: "one application process; loop/http auto selection from installed uvicorn[standard], must be recorded in receipts", command: ["sh", "-c", 'if [ "$PROFILE" = matched ]; then exec uvicorn app.main:app --host 0.0.0.0 --port 8080 ${MAX_CONNECTIONS:+--limit-concurrency "$MAX_CONNECTIONS"}; else exec fastapi run app/main.py --host 0.0.0.0 --port 8080; fi'], refs: ["requirements.txt", "app/main.py"], middleware: "app/main.py: matched TrustedHost, GZip, production headers and RequestBodyLimit; default leaves these off" },
+  django: { framework: "Django templates + htmx", runtime: "CPython 3.15.3", build: "pip install requirements.txt; collectstatic", server: "Gunicorn WSGI sync", workers: "three preloaded sync workers", command: ["gunicorn", "itempage.wsgi", "--bind", "0.0.0.0:8080", "--workers", "3", "--preload"], refs: ["requirements.txt", "itempage/settings.py", "start_matched.py", "requirements-matched.txt"], middleware: "itempage/settings.py: Security, WhiteNoise, Common, CSRF, clickjacking; matched adds CSP, GZip, ProductionHeaders, host/body bounds" },
   nextjs: { framework: "Next.js Pages Router + React SSR", runtime: "Node 26.13.1", build: "npm run build; npm prune --omit=dev", server: "custom Node Next.js server", workers: "one application process", command: ["node", "server.mjs"], refs: ["package.json", "server.mjs", "server-profile.mjs", "next.config.mjs"], middleware: "server-profile.mjs and next.config.mjs; PROFILE=matched is a separate build and runtime configuration" },
   spring: { framework: "Spring Boot + Thymeleaf", runtime: "Temurin 27.0.1.1+4 JRE", build: "mvn package -DskipTests", server: "embedded Tomcat", workers: "one JVM; Tomcat-managed thread pool", command: ["java", "-jar", "app.jar"], refs: ["pom.xml", "src/main/resources/application.properties"], middleware: "Spring application and application.properties; no extra production profile asserted" },
   "axum-maud": { framework: "axum + Maud", runtime: "Rust native release", build: "cargo build --release --locked", server: "axum", workers: "one process; Tokio runtime as source configures", command: ["/app/server"], refs: ["Cargo.toml", "src/main.rs"], middleware: "src/main.rs native tower/axum layers" },
@@ -173,6 +173,25 @@ export const optionSources = freeze({
   phpServers: "https://laravel.com/framework/docs/octane",
   phpCompiler: "https://www.php.net/manual/en/opcache.configuration.php",
 });
+
+function mixedConfiguration(app, matched) {
+  const context = appRoot(app), profile = matched ? "matched" : "framework-default";
+  const environment = matched ? { PROFILE: "matched", MAX_CONNECTIONS: String(qualificationSettings.maxConnections) } : { PROFILE: "" };
+  if (app === "django") return {
+    profile, server: matched ? "Granian ASGI HTTP/1" : "Granian ASGI (HTTP auto)", workers: matched ? "one worker; one runtime thread; one runtime blocking thread; one Python blocking thread" : "Granian defaults",
+    command: ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"],
+    build: "Django with Granian and async HTTPX", environment: { ...environment, DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" },
+    builds: { app: { context, dockerfile: `${context}/Dockerfile`, args: { PROFILE: matched ? "matched-asgi" : "defaults-asgi" } } },
+    sourceRefs: ["Dockerfile", ...native.django.refs, "requirements-matched-asgi.txt", "start_mixed_asgi.py", "itempage/mixed_asgi.py",
+      "itempage/mixed_asgi_settings.py", "itempage/mixed_asgi_urls.py", "itempage/mixed_asgi_views.py"].map((path) => `${context}/${path}`),
+  };
+  const dockerfile = `${context}/${springWebflux.dockerfile}`;
+  return { profile, environment, framework: "Spring Boot WebFlux + Thymeleaf", server: "Reactor Netty",
+    workers: "one JVM; Reactor Netty event loops", command: [...springWebflux.entrypoint], middleware: "WebFlux request and upstream cancellation; native session middleware",
+    builds: { app: { context, dockerfile, args: {} } }, sourceRefs: [dockerfile, ...["mixed/pom.xml",
+      "mixed/src/main/resources/application.properties", "mixed/src/main/java/bench/mixed/MarketplaceApplication.java",
+      "mixed/src/main/java/bench/mixed/MarketplaceController.java", "mixed/src/main/java/bench/mixed/MarketplaceSource.java"].map((path) => `${context}/${path}`)] };
+}
 
 function representative(group, app) {
   const matched = productionGroups.includes(group) && profiles.includes(app);
@@ -232,28 +251,15 @@ function candidates(group, app, baseline) {
       workers: "one application process; Uvicorn loop/http auto selection must be captured", sourceRefs: [...baseline.configuration.sourceRefs, "bench/live/apps.mjs"] };
   }
   if (app === "django" && group === "mixed-production") {
-    const context = appRoot(app);
     candidate("django-granian-asgi", { scope: "dedicated Mixed Production only", buildProfile: "matched-asgi",
       productionParity: "requires full native Mixed qualification before timing" }, [optionSources.granian], "source-present");
-    choices.at(-1).configuration = { ...baseline.configuration, server: "Granian ASGI HTTP/1",
-      workers: "one worker; one runtime thread; one runtime blocking thread; one Python blocking thread (start_mixed_asgi.py)",
-      command: ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"],
-      build: "matched Django build plus requirements-matched-asgi.txt", environment: { ...baseline.configuration.environment,
-        DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" },
-      builds: { app: { context, dockerfile: `${context}/Dockerfile`, args: { PROFILE: "matched-asgi" } } },
-      sourceRefs: [...baseline.configuration.sourceRefs, ...["requirements-matched-asgi.txt", "start_mixed_asgi.py", "itempage/mixed_asgi.py",
-        "itempage/mixed_asgi_settings.py", "itempage/mixed_asgi_urls.py", "itempage/mixed_asgi_views.py"].map((path) => `${context}/${path}`)] };
+    choices.at(-1).configuration = { ...baseline.configuration, ...mixedConfiguration(app, true) };
   }
   if (app === "spring" && group === "mixed-production") {
     const context = appRoot(app), dockerfile = `${context}/${springWebflux.dockerfile}`;
     candidate(springWebflux.deployment, { scope: "dedicated Mixed Production only", buildProfile: springWebflux.buildProfile,
       productionParity: "requires full native Mixed qualification before timing" }, [dockerfile], "source-present");
-    choices.at(-1).configuration = { ...baseline.configuration, framework: "Spring Boot WebFlux + Thymeleaf", server: "Reactor Netty",
-      workers: "one JVM; Reactor Netty event loops", command: [...springWebflux.entrypoint], middleware: "WebFlux request and upstream cancellation; native session middleware",
-      profile: "matched", environment: { ...baseline.configuration.environment, PROFILE: "matched" },
-      builds: { app: { context, dockerfile, args: {} } }, sourceRefs: [dockerfile, ...["mixed/pom.xml",
-        "mixed/src/main/resources/application.properties", "mixed/src/main/java/bench/mixed/MarketplaceApplication.java",
-        "mixed/src/main/java/bench/mixed/MarketplaceController.java", "mixed/src/main/java/bench/mixed/MarketplaceSource.java"].map((path) => `${context}/${path}`)] };
+    choices.at(-1).configuration = { ...baseline.configuration, ...mixedConfiguration(app, true) };
   }
   if (app === "fastapi") {
     candidate("fastapi-uvicorn-asyncio", { server: "Uvicorn", loop: "asyncio; explicit selection rather than auto", compiler: "CPython" }, [optionSources.uvicorn]);
@@ -277,7 +283,13 @@ export function deploymentPlan(group) {
     execution: "plan-only; not execution authorization or certification",
     apps: selectedApps(group).map((app) => {
       const current = representative(group, app);
-      return { app, representative: current.id, deployments: [current, ...candidates(group, app, current)].map((entry) => ({ ...entry, qualification: "pending", evidence: [] })) };
+      const mixed = group === "mixed-production" && ["django", "spring"].includes(app);
+      if (mixed) current.id = app === "django" ? "django-granian-asgi-defaults" : "spring-webflux-defaults";
+      const alternatives = candidates(group, app, current);
+      if (mixed) current.configuration = { ...current.configuration, ...mixedConfiguration(app, false) };
+      // Mixed launches Topcoat with MIXED_PRODUCTION=1, which turns on its request deadline in every profile.
+      if (group === "mixed-production" && app === "topcoat") current.configuration.environment = { ...current.configuration.environment, MIXED_PRODUCTION: "1" };
+      return { app, representative: current.id, deployments: [current, ...alternatives].map((entry) => ({ ...entry, qualification: "pending", evidence: [] })) };
     }) });
 }
 

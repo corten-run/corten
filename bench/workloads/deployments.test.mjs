@@ -113,14 +113,16 @@ test("actual launch topologies stay distinct, without a framework replacement or
   const n = manifest("catalog-page", "express").configuration;
   const dockerfile = readFileSync(new URL("../fullstack/apps/express/Dockerfile", import.meta.url), "utf8");
   assert.ok(dockerfile.includes(JSON.stringify(n.command).replaceAll(",", ", ")));
-  assert.equal(n.framework, "Express + EJS"); assert.equal(n.runtime, "Node 26.13.1");
+  assert.equal(n.framework, "Express + EJS"); assert.equal(n.runtime, "Node 26.15.0");
   assert.equal(n.environment.NODE_ENV, "production");
 });
 
 test("server deployment descriptions match the refreshed production runtimes", () => {
   for (const [group, app, runtime] of [
-    ["catalog-page", "fastapi", "CPython 3.15.2"],
-    ["localized-marketplace", "django", "CPython 3.15.2"],
+    ["live-delivery", "express", "Node 26.15.0"],
+    ["fullstack-browser", "nextjs", "Node 26.13.1"],
+    ["catalog-page", "fastapi", "CPython 3.15.3"],
+    ["localized-marketplace", "django", "CPython 3.15.3"],
     ["json-api", "spring", "Temurin 27.0.1.1+4 JRE"],
     ["fullstack-browser", "rails", "CRuby 4.0.10"],
     ["fullstack-browser", "laravel", "PHP 8.6.0 ZTS"],
@@ -229,7 +231,7 @@ test("native live runtime descriptions match their checked-in build inputs", () 
   const sources = [
     ["rails", "CRuby 4.0.10", "ruby:4.0.10-slim@sha256:"],
     ["phoenix", "Elixir 1.20.5 / OTP 29.2 release", "elixir:1.20.5-otp-29@sha256:"],
-    ["gin", "Go 1.27.5 native", "golang:1.27.5-alpine3.24@sha256:"],
+    ["gin", "Go 1.27.5 native", "golang:1.27.5-alpine3.25@sha256:"],
   ];
   for (const [app, runtime, image] of sources) {
     const dockerfile = readFileSync(new URL(`../live/apps/${app}/Dockerfile`, import.meta.url), "utf8");
@@ -255,8 +257,8 @@ test("both Phoenix recipes pin the images for the advertised OTP patch and relea
   }
 });
 
-test("both Gin recipes and modules use the reviewed Go patch and x/net version", () => {
-  const builder = "golang:1.27.5-alpine3.24@sha256:b06f2e2c1335c73a9a528db388690cf5190e2d93d1352bfe962ddd2cfc21b968";
+test("both Gin recipes and modules use the reviewed Go builder and x/net version", () => {
+  const builder = "golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1";
   for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
     const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
     const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
@@ -350,7 +352,13 @@ test("Django's Granian ASGI deployment is declared only for Mixed Production and
   for (const group of groupNames) {
     const row = deploymentPlan(group).apps.find((entry) => entry.app === "django"), asgi = row?.deployments.find((entry) => entry.id === id);
     if (group !== "mixed-production") { assert.equal(asgi, undefined); continue; }
-    assert.equal(row.representative, "django-matched");
+    const defaults = row.deployments[0].configuration;
+    assert.equal(row.representative, "django-granian-asgi-defaults");
+    assert.equal(defaults.server, "Granian ASGI (HTTP auto)");
+    assert.equal(asgi.configuration.server, "Granian ASGI HTTP/1");
+    assert.equal(defaults.builds.app.args.PROFILE, "defaults-asgi");
+    assert.deepEqual(defaults.environment, { PROFILE: "", DJANGO_SETTINGS_MODULE: "itempage.mixed_asgi_settings" });
+    assert.deepEqual(defaults.command, ["sh", "-c", "python -m django migrate --noinput && exec python start_mixed_asgi.py"]);
     assert.equal(asgi.qualification, "pending");
     assert.deepEqual(asgi.evidence, []);
     assert.equal(asgi.configuration.builds.app.args.PROFILE, "matched-asgi");
@@ -360,11 +368,17 @@ test("Django's Granian ASGI deployment is declared only for Mixed Production and
   }
 });
 
-test("Spring WebFlux declares the matched runtime only for dedicated Mixed Production", () => {
+test("Topcoat's Mixed deployment records the variable that enables its request deadline", () => {
+  for (const group of groupNames) {
+    const environment = deploymentPlan(group).apps.find((entry) => entry.app === "topcoat")?.deployments[0].configuration.environment;
+    if (environment) assert.equal(environment.MIXED_PRODUCTION, group === "mixed-production" ? "1" : undefined, group);
+  }
+});
+test("Spring WebFlux is the default Mixed build and keeps its separate matched deployment", () => {
   for (const group of groupNames) {
     const row = deploymentPlan(group).apps.find((entry) => entry.app === "spring");
     const webflux = row?.deployments.find((entry) => entry.id === "spring-webflux");
-    if (row) {
+    if (row && group !== "mixed-production") {
       const { configuration: mvc } = row.deployments[0];
       assert.equal(row.representative, "spring-native");
       assert.equal(mvc.profile, "framework-default");
@@ -372,6 +386,12 @@ test("Spring WebFlux declares the matched runtime only for dedicated Mixed Produ
       for (const { dockerfile } of Object.values(mvc.builds)) assert.match(dockerfile, /\/Dockerfile$/);
     }
     if (group !== "mixed-production") { assert.equal(webflux, undefined); continue; }
+    const defaults = row.deployments[0].configuration;
+    assert.equal(row.representative, "spring-webflux-defaults");
+    assert.equal(defaults.server, "Reactor Netty");
+    assert.deepEqual(defaults.command, ["java", "-jar", "marketplace-mixed.jar"]);
+    assert.equal(defaults.builds.app.dockerfile, webflux.configuration.builds.app.dockerfile);
+    assert.deepEqual(defaults.environment, { PROFILE: "" });
     assert.equal(webflux.qualification, "pending");
     assert.equal(webflux.configuration.profile, "matched");
     assert.equal(webflux.configuration.environment.PROFILE, "matched");

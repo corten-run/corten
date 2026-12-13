@@ -1,0 +1,1 @@
+- Updating a feed row through `Tx::get_mut` looks up the row once before returning it. Row IDs are still checked before a patch is published. [#2908 Recover the extra instructions on stable-ID feed writes](https://github.com/corten-run/corten/issues/2908).

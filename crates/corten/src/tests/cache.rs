@@ -327,9 +327,9 @@ async fn a_route_that_says_no_store_keeps_its_answers_and_failures_out_of_caches
 /// line that is not text, `no-store=1`, with `must-understand`) is not trusted: an answer that sets
 /// a cookie or read a caller (here, the error page) goes out `private, no-cache`, or
 /// `private, no-store` when any reader could find a `no-store` in its header. A plain `no-store` or `private` is trusted as written only on one line of
-/// plain text with no quoted value: otherwise a `no-store` goes out on one line (`no-store` alone
-/// beside a quoted value or a byte that is not text), so a cache that reads only one line, or a
-/// value another way, is told the same. `must-understand, no-store` on an answer nothing makes
+/// plain text with no quoted value: otherwise a `no-store` goes out on one line (`no-store` alone,
+/// but for a bare `no-transform`, beside a quoted value or a byte that is not text), so a cache
+/// that reads only one line, or a value another way, is told the same. `must-understand, no-store` on an answer nothing makes
 /// personal is left as written, and a `private` beside them is not trusted. Every line is read
 /// for a `no-store`, not only the first.
 #[tokio::test]
@@ -569,12 +569,16 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
         (&[b"no-transform, no-store"], "no-transform, no-store"),
         (&[b"no-transform", b"no-store"], "no-transform, no-store"),
         (&[b"no-store", b"no-transform"], "no-store, no-transform"),
-        (&[b"no-transform, no-store, x=\"a, b\""], "no-store"),
-        (&[b"no-transform, no-store, x=\xE9"], "no-store"),
-        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store"),
-        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store"),
-        (&[b"x=\xE9", b"no-transform, no-store"], "no-store"),
-        (&[b"no-transform, no-store", b"x=\xE9"], "no-store"),
+        // Beside a quoted value or a byte that is not text, `no-store` goes out alone but for a
+        // bare `no-transform`, which still keeps Corten from compressing the answer.
+        (&[b"no-transform, no-store, x=\"a, b\""], "no-store, no-transform"),
+        (&[b"no-transform, no-store, x=\xE9"], "no-store, no-transform"),
+        (&[b"x=\"a, b\"", b"no-transform, no-store"], "no-store, no-transform"),
+        (&[b"no-transform, no-store", b"x=\"a, b\""], "no-store, no-transform"),
+        (&[b"x=\xE9", b"no-transform, no-store"], "no-store, no-transform"),
+        (&[b"no-transform, no-store", b"x=\xE9"], "no-store, no-transform"),
+        (&[b"no-store, x=\"a, b\""], "no-store"),
+        (&[b"x=\xE9", b"no-store"], "no-store"),
     ];
     for &(lines, want) in cases {
         let mut res = "ok".into_response();
@@ -592,7 +596,11 @@ fn no_store_keeps_plain_directives_in_order_only_when_every_line_is_unquoted_tex
 fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
     use crate::cache::{settle, Seen};
 
-    for lines in [&["no-transform, no-store"][..], &["no-transform", "no-store"][..]] {
+    for (lines, want) in [
+        (&["no-transform, no-store"][..], "private, no-store, no-transform"),
+        (&["no-transform", "no-store"][..], "private, no-store, no-transform"),
+        (&["max-age=5", "no-store"][..], "private, no-store"),
+    ] {
         let mut res = "ok".into_response();
         res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("s=1"));
         for line in lines {
@@ -601,7 +609,7 @@ fn a_cookie_overrides_preservation_of_plain_no_store_directives() {
         let seen = Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false };
         settle(&mut res, seen, "/");
         let sent: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(HeaderValue::as_bytes).collect();
-        assert_eq!(sent, ["private, no-store".as_bytes()], "{lines:?}");
+        assert_eq!(sent, [want.as_bytes()], "{lines:?}");
     }
 }
 
@@ -612,6 +620,204 @@ async fn a_limited_private_is_not_private() {
     let res = app(cached_routes(), None).oneshot(Request::get("/limited").body(Body::empty()).unwrap()).await.unwrap();
     let lines: Vec<_> = res.headers().get_all(header::CACHE_CONTROL).iter().map(|v| v.to_str().unwrap().to_string()).collect();
     assert_eq!(lines, ["private, no-cache"]);
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
+async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetime() {
+    let later = "public, max-age=999, s-maxage=1, No-Transform";
+    let private = r#"private, max-age=60, note="x, s-maxage=1", no-transform"#;
+    for (first, second, expected, coded) in [
+        (br#"public, max-age=60, note="x, s-maxage=1", no-transform"#.as_slice(), later, private, false),
+        (br#"public, max-age=60, note="x, s-maxage=1""#, later, private, false),
+        (b"no-store", later, "private, no-store, no-transform", false),
+        (br#"public, note="a"#, "public, s-maxage=600", "private", true),
+        (br#"public, NO-TRANSFORM, note="a"#, "public, s-maxage=600", "private, no-transform", false),
+        (b"public, max-age=60, no-transform=off", later, "private, max-age=60, no-transform=off, no-transform", false),
+        (br#"public, note="a"#, r#"b", max-age=999, NO-TRANSFORM"#, r#"private, note="a, b", no-transform"#, false),
+        (br#"public, note="a"#, r#"NO-TRANSFORM, b", max-age=999"#, r#"private, note="a, NO-TRANSFORM, b""#, true),
+        (b"no-store", r#"public, note="no-transform""#, "private, no-store", true),
+        (b"public, max-age=60, note=\"\xe9\", no-transform", "max-age=999", "private, no-transform", false),
+    ] {
+        let routes = Table::new().route(
+            "/",
+            get(move |req: Req| async move {
+                Ok::<_, Error>((
+                    Cache::public(std::time::Duration::from_secs(60)),
+                    appended([
+                        (header::CACHE_CONTROL, HeaderValue::from_bytes(first).unwrap()),
+                        (header::CACHE_CONTROL, HeaderValue::from_static(second)),
+                    ]),
+                    req.test_page("Partial", html! { <p>{ "unchanged ".repeat(512) }</p> })?,
+                ))
+            }),
+        );
+        let req = Request::builder()
+            .uri("/")
+            .header("corten", "nav")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = app(routes, None).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CACHE_CONTROL], expected);
+        assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), coded);
+        if !coded {
+            let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_partial_page_preserves_redaction_on_joined_cache_control() {
+    for (first_marked, next_marked) in [(false, false), (false, true), (true, false)] {
+        let routes = Table::new().route(
+            "/",
+            get(move |req: Req| async move {
+                let mut first = HeaderValue::from_static(r#"public, note="first"#);
+                let mut next = HeaderValue::from_static(r#"continuation", s-maxage=60"#);
+                first.set_sensitive(first_marked);
+                next.set_sensitive(next_marked);
+                Ok::<_, Error>((
+                    Cache::public(std::time::Duration::from_secs(60)),
+                    appended([(header::CACHE_CONTROL, first), (header::CACHE_CONTROL, next)]),
+                    req.test_page("Partial", html! { <p>"partial"</p> })?,
+                ))
+            }),
+        );
+        let req = Request::get("/").header("corten", "nav").body(Body::empty()).unwrap();
+        let res = app(routes, None).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let policy = &res.headers()[header::CACHE_CONTROL];
+        assert_eq!(policy, r#"private, note="first, continuation""#);
+        assert_eq!(policy.is_sensitive(), first_marked || next_marked);
+        assert_eq!(format!("{policy:?}").contains("continuation"), !(first_marked || next_marked));
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
+async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
+    for (failed, replacement, coded) in [
+        (Some("no-store"), "NO-TRANSFORM", false),
+        (Some("no-store, no-transform"), "no-cache", true),
+        (None, "NO-TRANSFORM", false),
+        (None, "no-cache", true),
+    ] {
+        let routes = match failed {
+            Some(policy) => Table::new()
+                .route("/", get(move || async move { (StatusCode::BAD_REQUEST, [(header::CACHE_CONTROL, policy)], "failed") })),
+            None => Table::new()
+                .route("/", get(|| async { NoStore(Err::<StatusCode, Error>(Error::status(StatusCode::BAD_REQUEST))) })),
+        };
+        let router = App::new(Routes::from(routes))
+            .error_page(
+                move |_: Failure, req: Req| async move {
+                    req.test_page("Error", html! { <p>{ "replacement ".repeat(512) }</p> }).map(|mut page| {
+                        page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(replacement));
+                        page
+                    })
+                },
+                (),
+            )
+            .router();
+        let req = Request::get("/")
+            .header(header::ACCEPT, "text/html")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let policy = res.headers()[header::CACHE_CONTROL].to_str().unwrap();
+        assert!(policy.split(',').any(|s| s.trim() == "no-store"), "{policy}");
+        if failed.is_none() {
+            assert!(policy.split(',').any(|s| s.trim() == "private"), "{policy}");
+        }
+        assert_eq!(policy.split(',').any(|s| s.trim().eq_ignore_ascii_case("no-transform")), !coded, "{policy}");
+        assert_eq!(res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), coded.then_some("gzip"));
+    }
+}
+
+#[tokio::test]
+#[cfg(feature = "compress")]
+async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() {
+    let routes = Table::new().route(
+        "/",
+        get(|req: Req| async move {
+            Ok::<_, Error>((
+                Cache::public(std::time::Duration::from_secs(60)),
+                appended([
+                    (header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600")),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("NO-TRANSFORM")),
+                    (header::SET_COOKIE, HeaderValue::from_static("cart=123")),
+                ]),
+                req.test_page("Personal", html! { <p>{ "unchanged ".repeat(512) }</p> })?,
+            ))
+        }),
+    );
+    let req = Request::get("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+    let res = app(routes, None).oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get_all(header::CACHE_CONTROL).iter().count(), 1);
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache, no-transform");
+    assert_eq!(res.headers()[header::SET_COOKIE], "cart=123");
+    assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
+    let bytes = crate::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
+}
+
+#[cfg(feature = "compress")]
+mod no_store_coding {
+    use super::*;
+
+    fn answer(req: Req, opt_out: bool) -> HtmlResult {
+        let mut page = req.test_page("Cart", html! { <p>{ "cart ".repeat(1024) }</p> })?;
+        page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600"));
+        let directive = if opt_out { "NO-TRANSFORM" } else { r#"note="no-transform""# };
+        page.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static(directive));
+        Ok(page)
+    }
+
+    async fn wrapped(crate::Params(at): crate::Params<url::Wrapped<'_>>, req: Req) -> NoStore<HtmlResult> {
+        NoStore(answer(req, at.coding == "identity"))
+    }
+
+    async fn attributed(crate::Params(at): crate::Params<url::Attribute<'_>>, req: Req) -> HtmlResult {
+        answer(req, at.coding == "identity")
+    }
+
+    #[crate::routes]
+    mod url {
+        #[route("/wrapped/{coding}", get = wrapped)]
+        pub struct Wrapped<'a> {
+            pub coding: &'a str,
+        }
+        #[route("/attribute/{coding}", get = attributed, no_store)]
+        pub struct Attribute<'a> {
+            pub coding: &'a str,
+        }
+    }
+
+    #[tokio::test]
+    async fn no_store_on_a_handler_or_route_keeps_the_bodys_own_compression_opt_out() {
+        let router = App::new(url::router()).router();
+        for path in ["/wrapped", "/attribute"] {
+            for opt_out in [false, true] {
+                let coding = if opt_out { "identity" } else { "gzip" };
+                let req = Request::get(format!("{path}/{coding}")).header(header::ACCEPT_ENCODING, "gzip");
+                let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::OK);
+                let policy = if opt_out { "private, no-store, no-transform" } else { "private, no-store" };
+                assert_eq!(res.headers()[header::CACHE_CONTROL], policy, "{path}");
+                assert_eq!(
+                    res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()),
+                    (!opt_out).then_some("gzip"),
+                    "{path}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1319,11 +1525,12 @@ async fn an_answer_that_drew_a_submit_key_is_asked_about_again_whatever_lifetime
 /// `req.rendered` render drew (text and `Json<T>`, which no watch is around), still goes out the
 /// browser's alone, without the CDN caching headers the middleware wrote and without a tag,
 /// whatever the app keeps. One with no key keeps its lifetime, those headers and its tag.
+/// A rebuilt request that discards the page context altogether cannot take `Req`.
 #[tokio::test]
 async fn an_answer_a_middleware_rebuilt_from_a_rebuilt_request_keeps_its_submit_key_from_shared_caches() {
     let mut wrong = Vec::new();
     for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
-        wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&format!("{how:?}"), || (RebuiltAnswer, how)).await);
+        wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&format!("{how:?}"), how, || (RebuiltAnswer, how)).await);
     }
     assert!(wrong.is_empty(), "a keyed answer behind a rebuilt request and response, open to a CDN: {wrong:#?}");
 }
@@ -1339,7 +1546,7 @@ async fn an_answer_a_middleware_rebuilt_on_a_thread_of_its_own_keeps_its_submit_
     for hop in [Hop::Called, Hop::Polled] {
         for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
             let label = format!("{hop:?} {how:?}");
-            wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&label, || (RebuiltAnswer, how, OnAThread(hop))).await);
+            wrong.extend(rebuilt_keyed_answers_open_to_a_cdn(&label, how, || (RebuiltAnswer, how, OnAThread(hop))).await);
         }
     }
     assert!(wrong.is_empty(), "a keyed answer that came back on a middleware's own thread, open to a CDN: {wrong:#?}");
@@ -1490,6 +1697,13 @@ fn only_framework_state_extraction_can_enable_the_kept_store() {
     assert!(!app_impl.keeps(), "a downstream implementation for AppState is not a store key");
 }
 
+/// A distinct signal carrying the scope's context, to test marks that were not made on the
+/// stages' own signal without relying on a guessed page context.
+fn different_signal(extensions: &http::Extensions) -> crate::Signal {
+    let staged = extensions.get::<crate::Signal>().unwrap();
+    crate::Signal::for_app(staged.shared().unwrap().clone(), staged.body_limit())
+}
+
 /// An extractor of the app's own that gives the rest of the request a signal of its own, as one
 /// that rebuilds the request's extensions may (#2205).
 struct SwapsSignal;
@@ -1498,13 +1712,14 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
-        parts.extensions.insert(crate::Signal::default());
+        let signal = different_signal(&parts.extensions);
+        parts.extensions.insert(signal);
         Ok(SwapsSignal)
     }
 }
 
-/// An extractor of the app's own that takes the request's signal away, and the one the end of the
-/// chain made for a rebuilt request (`signal::Detached`): each `Req` after it has one of its own.
+/// An extractor of the app's own that takes the request's signal away. A reader of the scope's
+/// context then fails.
 struct DropsSignal;
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
@@ -1512,7 +1727,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
         parts.extensions.remove::<crate::Signal>();
-        parts.extensions.remove::<crate::signal::Detached>();
         Ok(DropsSignal)
     }
 }
@@ -1526,20 +1740,20 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
         parts.extensions.remove::<crate::Signal>();
-        parts.extensions.remove::<crate::signal::Detached>();
         parts.extensions.insert(crate::PeerAddr(std::net::SocketAddr::from(([192, 0, 2, 7], 4000))));
         parts.extensions.insert(crate::ConnectionInfo("cert".to_string()));
         Ok(DropsSignalAtPeer)
     }
 }
 
-/// #2205: a key drawn through a `Req` whose signal an extractor of the app's own replaced or took
-/// away, or that a handler made itself from the whole request with another signal, into text or
+/// #2205: a key drawn through a `Req` whose signal an extractor of the app's own replaced, or
+/// that a handler made itself from the whole request with another signal, into text or
 /// `Json<T>`, which no watch is around, still keeps the answer from shared caches: the end of the
 /// chain gives the stages what each poll of the route marked on its thread, of whatever signal
 /// (`signal::Custody`). So does a key a field drew with no request at all (`to_html`), and a
-/// fragment rendered elsewhere that holds one, placed in the answer. A caller, an address, a
-/// connection's value or a time zone read with the signal taken away makes the answer private.
+/// fragment rendered elsewhere that holds one, placed in the answer. A caller or a connection's
+/// value read with the signal taken away makes the answer private. `Req`, `ClientIp` and
+/// `ClientZone` fail instead of using defaults when the scope's context is gone.
 /// A `Req` taken in a poll with another signal is tied to the stages', so marks made on it after
 /// the poll, by work it was moved to (a spawned task, a blocking thread), reach them too. A route
 /// with an extractor of the app's own that draws nothing keeps the lifetime, CDN headers and tag
@@ -1549,12 +1763,19 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignalAtPeer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn marks_made_through_a_replaced_signal_reach_the_stages() {
     let mut wrong = Vec::new();
-    wrong.extend(replaced_signal_answers("rebuilt answer", || (WritesShared, RebuiltAnswer)).await);
+    wrong.extend(replaced_signal_answers("rebuilt answer", true, || (WritesShared, RebuiltAnswer)).await);
     let label = "rebuilt request with a signal of its own";
-    wrong.extend(replaced_signal_answers(label, || (WritesShared, RebuiltAnswer, Rebuilds::Replaced)).await);
+    wrong.extend(replaced_signal_answers(label, true, || (WritesShared, RebuiltAnswer, Rebuilds::Replaced)).await);
     for hop in [Hop::Called, Hop::Polled] {
-        let label = format!("{hop:?}, rebuilt request");
-        wrong.extend(replaced_signal_answers(&label, || (WritesShared, RebuiltAnswer, Rebuilds::Fresh, OnAThread(hop))).await);
+        for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
+            let label = format!("{hop:?}, {how:?} rebuilt request");
+            wrong.extend(
+                replaced_signal_answers(&label, matches!(how, Rebuilds::Replaced), || {
+                    (WritesShared, RebuiltAnswer, how, OnAThread(hop))
+                })
+                .await,
+            );
+        }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -1575,9 +1796,10 @@ impl crate::Middleware for WritesShared {
 /// #3106: the app's error page runs after the route, and its extractors see the request again,
 /// so one of the app's own can replace or take away its signal there too. The error page's work
 /// is polled in custody of the request's signal as a route's is (`signal::InCustody`): a key
-/// drawn through a `Req` whose signal was replaced or taken, or a caller read after it, still
-/// keeps the error page from shared caches, though the page wrote `public` caching, a tag, a
-/// date and the CDN headers itself, and a locale negotiated in a task through a signal made there
+/// drawn through a `Req` with a replacement carrying stage context, or a caller read after the
+/// signal was replaced or taken, still keeps the error page from shared caches, though the page
+/// wrote `public` caching itself. Dropping the context before taking `Req` uses the unshared
+/// fallback. A locale negotiated in a task through a signal made in the poll
 /// names `Accept-Language` in its `Vary`, behind a route and a cross-site refusal. One that reads
 /// nothing keeps them all: an error page in place of a handler's own failure (here a `429`) can
 /// reach a shared cache.
@@ -1598,18 +1820,25 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
 
         async fn from_request_parts(parts: &mut http::request::Parts, state: &S) -> Result<Self, Self::Rejection> {
             let path = parts.uri.path().to_owned();
-            if path.ends_with("-swapped") {
-                parts.extensions.insert(crate::Signal::default());
-            }
-            if path.ends_with("-dropped") {
-                parts.extensions.remove::<crate::Signal>();
-            }
             if path.contains("-caller-") {
+                let staged = parts.extensions.remove::<crate::Signal>().unwrap();
+                if path.ends_with("-swapped") {
+                    parts.extensions.insert(crate::Signal::default());
+                }
                 let _ = <Caller<Viewer> as FromRequestParts<S>>::from_request_parts(parts, state).await;
+                // The caller read made no mark on this signal directly. Let `Req` draw the page.
+                parts.extensions.insert(staged);
+            } else if path == "/busy-key-swapped" {
+                let signal = different_signal(&parts.extensions);
+                parts.extensions.insert(signal);
+            } else if path == "/busy-key-dropped" {
+                parts.extensions.remove::<crate::Signal>();
             }
             let moved = path.contains("-moved-").then(|| {
                 let mut moved = parts.clone();
-                moved.extensions.insert(crate::Signal::default());
+                let signal = different_signal(&moved.extensions);
+                crate::signal::taken(&signal);
+                moved.extensions.insert(signal);
                 moved
             });
             Ok(Reads { key: path.contains("-key-"), moved })
@@ -1617,11 +1846,11 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
     }
 
     async fn shared_error_page(_: Failure, reads: Reads, req: Req) -> HtmlResult {
-        // A `Req` made in a task of the request with a signal made in the error page's poll,
-        // which negotiates the locale there.
+        // A `Req` made in a task negotiates the locale there. The replacement was tied by hand
+        // in the error page's poll to exercise the tie machinery, not automatic tying.
         if let Some(mut moved) = reads.moved {
             tokio::spawn(async move {
-                let Ok(other) = <Req as FromRequestParts<()>>::from_request_parts(&mut moved, &()).await;
+                let other = <Req as FromRequestParts<()>>::from_request_parts(&mut moved, &()).await.unwrap();
                 let t: WordsMsg = other.t();
                 let _ = t.item_listings().to_string();
             })
@@ -1663,7 +1892,12 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
             [header::ETAG, header::LAST_MODIFIED].into_iter().filter(|name| headers.contains_key(name)).collect();
         let control = headers[header::CACHE_CONTROL].to_str().unwrap_or_default().to_owned();
         if keyed.contains(&path) {
-            assert!(String::from_utf8_lossy(&body).contains("data-submit value="), "{path}");
+            let text = String::from_utf8_lossy(&body);
+            if path == "/busy-key-dropped" {
+                assert!(text.starts_with("The page could not be shown."), "{path}: {text}");
+            } else {
+                assert!(text.contains("data-submit value="), "{path}");
+            }
             if control != "private, no-cache" || !cdn.is_empty() || !validators.is_empty() {
                 wrong.push(format!("{path}: {control:?} with {cdn:?} and {validators:?}"));
             }
@@ -1695,7 +1929,7 @@ async fn marks_an_error_page_made_through_a_replaced_signal_reach_the_answer() {
 }
 
 /// What [`marks_made_through_a_replaced_signal_reach_the_stages`] finds wrong behind `steps()`.
-async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl Fn() -> M) -> Vec<String> {
+async fn replaced_signal_answers<M: crate::Middleware>(label: &str, has_context: bool, steps: impl Fn() -> M) -> Vec<String> {
     use crate::extract::{FromRequestParts, OptionalFromRequestParts};
     use crate::route::get as typed;
 
@@ -1723,8 +1957,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             "/handler-body",
             typed(move |req: Request| async move {
                 let (mut parts, _) = req.into_parts();
-                parts.extensions.insert(crate::Signal::default());
-                let Ok(req) = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                let signal = different_signal(&parts.extensions);
+                parts.extensions.insert(signal);
+                let req = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await.unwrap();
                 req.rendered(field()).into_string()
             })
             .0,
@@ -1741,7 +1976,7 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             })
             .0,
         )
-        // Work the handler moves its `Req` to, after an extractor replaced or took its signal.
+        // Work the handler moves its `Req` to, after an extractor replaced its signal.
         .route(
             "/spawn-swapped",
             typed(move |_: SwapsSignal, req: Req| async move {
@@ -1750,21 +1985,24 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             .0,
         )
         .route(
-            "/blocking-dropped",
-            typed(move |_: DropsSignal, req: Req| async move {
+            "/blocking-swapped",
+            typed(move |_: SwapsSignal, req: Req| async move {
                 tokio::task::spawn_blocking(move || req.rendered(field()).into_string()).await.unwrap()
             })
             .0,
         )
-        // #3106: a request the handler gives a signal of its own in its poll, or whose signal an
-        // extractor replaced, moved to a task where a `Req` is made of it.
+        // #3106: a `Req` is made after the request's parts move to a task. Both rows tie the
+        // context-bearing replacement by hand before moving the parts: they exercise the tie
+        // machinery, not automatic tying.
         .route(
             "/spawn-request",
             typed(move |req: Request| async move {
                 let (mut parts, _) = req.into_parts();
-                parts.extensions.insert(crate::Signal::default());
+                let signal = different_signal(&parts.extensions);
+                crate::signal::taken(&signal);
+                parts.extensions.insert(signal);
                 tokio::spawn(async move {
-                    let Ok(req) = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
+                    let req = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await.unwrap();
                     req.rendered(field()).into_string()
                 })
                 .await
@@ -1776,9 +2014,10 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             "/blocking-request-swapped",
             typed(move |_: SwapsSignal, req: Request| async move {
                 let (mut parts, _) = req.into_parts();
+                crate::signal::taken(parts.extensions.get::<crate::Signal>().unwrap());
                 let runtime = tokio::runtime::Handle::current();
                 tokio::task::spawn_blocking(move || {
-                    let Ok(req) = runtime.block_on(<Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()));
+                    let req = runtime.block_on(<Req as FromRequestParts<()>>::from_request_parts(&mut parts, &())).unwrap();
                     req.rendered(field()).into_string()
                 })
                 .await
@@ -1799,8 +2038,8 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             .0,
         )
         // #3106: the request as the handler was given it, moved to a task where who is asking is
-        // read, or a `Req` is made and negotiates the locale. Behind a middleware that rebuilt the
-        // request, its signal is the middleware's, or the one made for it.
+        // read, or a `Req` is made and negotiates the locale. If middleware rebuilt the request
+        // without a signal, the caller still marks it but extracting the `Req` fails.
         .route(
             "/moved-caller",
             typed(|req: Request| async move {
@@ -1816,19 +2055,19 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
         )
         .route(
             "/moved-language",
-            typed(move |req: Request| async move {
+            get(move |req: Request| async move {
                 let (mut parts, _) = req.into_parts();
                 tokio::spawn(async move {
-                    let Ok(req) = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
-                    words(req)
+                    let req = <Req as FromRequestParts<()>>::from_request_parts(&mut parts, &()).await?;
+                    Ok::<_, Response>(words(req))
                 })
                 .await
                 .unwrap()
-            })
-            .0,
+            }),
         )
-        // #3106: who is asking, read in a task from a request given a signal of its own in the
-        // handler's poll, or whose signal an extractor replaced.
+        // #3106: who is asking, read in a task. `Signal::default()` ties itself in the handler's
+        // poll; the blocking row ties the extractor's replacement by hand to exercise the tie
+        // machinery, not automatic tying.
         .route(
             "/caller-spawned",
             typed(|req: Request| async move {
@@ -1847,6 +2086,7 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             "/caller-blocking-swapped",
             typed(|_: SwapsSignal, req: Request| async move {
                 let (mut parts, _) = req.into_parts();
+                crate::signal::taken(parts.extensions.get::<crate::Signal>().unwrap());
                 let runtime = tokio::runtime::Handle::current();
                 tokio::task::spawn_blocking(move || {
                     let found = runtime.block_on(<Caller<Viewer> as FromRequestParts<()>>::from_request_parts(&mut parts, &()));
@@ -1887,12 +2127,11 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
     let mut keyed = vec![
         "/rendered",
         "/swapped",
-        "/dropped",
         "/handler-body",
         "/to-html",
         "/fragment",
         "/spawn-swapped",
-        "/blocking-dropped",
+        "/blocking-swapped",
         "/spawn-request",
         "/blocking-request-swapped",
         "/spawned-rendered",
@@ -1904,6 +2143,9 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
     let asks = [("if-none-match", "\"other\""), ("accept-language", "fr"), ("viewer", "ann")];
     let mut wrong = Vec::new();
     for path in &keyed {
+        if !has_context && !matches!(*path, "/to-html" | "/fragment") {
+            continue;
+        }
         let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         assert!(String::from_utf8_lossy(&body).contains("data-submit value="), "{label}: {path}");
@@ -1920,15 +2162,14 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    for path in [
-        "/caller-dropped",
-        "/ip-dropped",
-        "/connection-dropped",
-        "/zone-dropped",
-        "/caller-spawned",
-        "/caller-blocking-swapped",
-        "/moved-caller",
-    ] {
+    for path in ["/dropped", "/ip-dropped", "/language-dropped", "/zone-dropped"] {
+        let (status, _, _) = fetch(&router, "GET", path, &asks).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}: {path}");
+    }
+    for path in ["/caller-dropped", "/connection-dropped", "/caller-spawned", "/caller-blocking-swapped", "/moved-caller"] {
+        if !has_context && path == "/caller-blocking-swapped" {
+            continue;
+        }
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         if !headers[header::CACHE_CONTROL].to_str().unwrap_or_default().starts_with("private") {
@@ -1939,17 +2180,16 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
             wrong.push(format!("{label}: {path}: kept {kept:?}"));
         }
     }
-    let languages = ["/language", "/language-dropped", "/language-spawned", "/moved-language"];
-    for path in [
-        "/swapped-quiet",
-        "/device",
-        "/optional",
-        "/any",
-        "/language",
-        "/language-dropped",
-        "/language-spawned",
-        "/moved-language",
-    ] {
+    let languages = ["/language", "/language-spawned", "/moved-language"];
+    for path in ["/swapped-quiet", "/device", "/optional", "/any", "/language", "/language-spawned", "/moved-language"] {
+        if !has_context && path == "/moved-language" {
+            let (status, _, _) = fetch(&router, "GET", path, &asks).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label}: {path}");
+            continue;
+        }
+        if !has_context && (path == "/swapped-quiet" || languages.contains(&path)) {
+            continue;
+        }
         let (status, headers, _) = fetch(&router, "GET", path, &asks).await;
         assert_eq!(status, StatusCode::OK, "{label}: {path}");
         let validators = headers.contains_key(header::ETAG) && headers.contains_key(header::LAST_MODIFIED);
@@ -1974,7 +2214,11 @@ async fn replaced_signal_answers<M: crate::Middleware>(label: &str, steps: impl 
 /// around, with a key made with `req.rendered`, which marks the signal of the request the route
 /// was given, with the default store and with none kept. `/plain`, with no key, must keep its
 /// lifetime, those headers and its tag.
-async fn rebuilt_keyed_answers_open_to_a_cdn<M: crate::Middleware>(label: &str, steps: impl Fn() -> M) -> Vec<String> {
+async fn rebuilt_keyed_answers_open_to_a_cdn<M: crate::Middleware>(
+    label: &str,
+    how: Rebuilds,
+    steps: impl Fn() -> M,
+) -> Vec<String> {
     use crate::route::get as typed;
 
     let minute = Duration::from_secs(60);
@@ -2022,6 +2266,10 @@ async fn rebuilt_keyed_answers_open_to_a_cdn<M: crate::Middleware>(label: &str, 
     ] {
         for path in keyed {
             let (status, headers, body) = fetch(&router, "GET", path, &asks).await;
+            if matches!(how, Rebuilds::Fresh) && *path != "/text" {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{label} {app}: {path} lost its page context");
+                continue;
+            }
             let (_, _, other) = fetch(&router, "GET", path, &asks).await;
             assert_eq!(status, StatusCode::OK, "{label} {app}: {path}");
             assert!(String::from_utf8_lossy(&body).contains("data-submit value=") && body != other, "{label} {app}: {path}");
@@ -2613,6 +2861,87 @@ async fn a_no_store_answer_goes_out_private_no_store_whatever_a_middleware_made_
     assert!(wrong.is_empty(), "NoStore, but not private, no-store: {wrong:#?}");
 }
 
+/// The ordinary typed policy skips the reader without changing the marks an inline relay needs.
+/// Other field shapes must still honor a bare compression opt-out, even on a later line.
+#[tokio::test]
+async fn typed_no_store_replaces_directives_without_changing_the_rest_of_the_answer() {
+    use crate::cache::{Personal, Seen, Typed, Unrepeatable};
+
+    for (credentials, caller, nonce, cookie, marked, keyed, signal, personal) in [
+        (false, false, false, None, false, false, false, false),
+        (true, false, false, None, false, false, false, true),
+        (false, true, false, None, false, false, false, true),
+        (false, false, true, None, false, false, false, true),
+        (false, false, false, Some("viewer=ann"), false, false, false, true),
+        (false, false, false, Some("corten-notice=; Max-Age=0"), false, false, false, false),
+        (false, false, false, None, true, false, false, true),
+        (false, false, false, None, false, true, false, false),
+        (false, true, false, None, false, false, true, true),
+    ] {
+        let policies: &[(&[&str], &str)] = &[
+            (&[], "private, no-store"),
+            (&["private, no-store"], "private, no-store"),
+            (&["private, no-store, no-transform"], "private, no-store, no-transform"),
+            (&["public, max-age=60", "must-understand, private=\"set-cookie\""], "private, no-store"),
+            (&["private, no-store", "public, NO-TRANSFORM"], "private, no-store, no-transform"),
+            (&["private, no-store", "ext=\"start", "no-transform, end\""], "private, no-store"),
+            (&["private, no-store", "ext=\"start", "end\", no-transform"], "private, no-store, no-transform"),
+        ];
+        for &(policy, settled) in policies {
+            let mut res = Response::new(Body::from("statement"));
+            *res.status_mut() = StatusCode::ACCEPTED;
+            Cache::no_store().apply(&mut res);
+            if marked {
+                res.extensions_mut().insert(Personal);
+            }
+            if keyed {
+                res.extensions_mut().insert(Unrepeatable);
+            }
+            let headers = res.headers_mut();
+            headers.remove(header::CACHE_CONTROL);
+            for name in CDN_OVERRIDES {
+                headers.append(name, HeaderValue::from_static("max-age=60"));
+                headers.append(name, HeaderValue::from_static("max-age=120"));
+            }
+            headers.insert(header::ETAG, HeaderValue::from_static("\"from-middleware\""));
+            headers.insert(header::LAST_MODIFIED, HeaderValue::from_static("Mon, 30 Nov 2026 16:00:00 GMT"));
+            headers.append(header::VARY, HeaderValue::from_static("corten"));
+            headers.append(header::VARY, HeaderValue::from_static("accept"));
+            if let Some(cookie) = cookie {
+                headers.insert(header::SET_COOKIE, HeaderValue::from_static(cookie));
+            }
+            for &line in policy {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+            }
+
+            // Pin the order as well as the values: HeaderMap removal can move the last field.
+            // The original settlement reserves the policy's place before removing CDN overrides,
+            // except that submit-key cleanup already runs before policy settlement.
+            let mut expected = headers.clone();
+            if !keyed && !signal {
+                expected.insert(header::CACHE_CONTROL, HeaderValue::from_static(settled));
+            }
+            for name in CDN_OVERRIDES {
+                expected.remove(name);
+            }
+            if keyed || signal {
+                expected.remove(header::ETAG);
+                expected.remove(header::LAST_MODIFIED);
+                expected.insert(header::CACHE_CONTROL, HeaderValue::from_static(settled));
+            }
+
+            let seen = Seen { credentials, caller, nonce, partial: true, dev: false };
+            crate::cache::settle_drawn(&mut res, seen, "/statement", signal);
+            assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+            assert_eq!(res.extensions().get::<Personal>().is_some(), personal);
+            assert_eq!(res.extensions().get::<Unrepeatable>().is_some(), keyed);
+            assert!(Typed::is_no_store(&res));
+            assert_eq!(res.status(), StatusCode::ACCEPTED);
+            assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "statement");
+        }
+    }
+}
+
 /// A `Public` page asked for as anything but its full document is the browser's alone, and goes out
 /// with none of the caching headers a CDN reads first also when a staged middleware already made
 /// its `Cache-Control` `private` or `no-store`, or took it out. A `no-store` any reader could find
@@ -3020,23 +3349,25 @@ impl crate::Middleware for Rebuilds {
         *rebuilt.version_mut() = parts.version;
         *rebuilt.headers_mut() = parts.headers;
         if matches!(self, Rebuilds::Replaced) {
-            rebuilt.extensions_mut().insert(crate::Signal::default());
+            rebuilt.extensions_mut().insert(different_signal(&parts.extensions));
         }
         next.run(rebuilt).await
     }
 }
 
-/// The end of the staged chain still prepares a rebuilt request for a custom extractor.
-/// In particular, the GET's zero-argument handler says nothing about the explicit HEAD.
+/// The staged chain still calls the selected handler after middleware rebuilds a request,
+/// without inventing stage context for the custom extractor or the explicit HEAD.
 #[tokio::test]
 async fn rebuilt_requests_follow_the_selected_handler() {
-    struct RebuiltSignal;
+    struct NoContext;
 
-    impl crate::extract::FromRequestParts<()> for RebuiltSignal {
+    impl crate::extract::FromRequestParts<()> for NoContext {
         type Rejection = StatusCode;
 
         async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
-            if parts.extensions.get::<crate::Signal>().is_some() || parts.extensions.get::<crate::signal::Detached>().is_none() {
+            // Require the private mark carrier and no stage context or other extension.
+            let marks = parts.extensions.get::<crate::signal::Detached>().is_some();
+            if !marks || parts.extensions.len() != 1 {
                 return Err(StatusCode::INTERNAL_SERVER_ERROR);
             }
             Ok(Self)
@@ -3045,11 +3376,29 @@ async fn rebuilt_requests_follow_the_selected_handler() {
 
     let routes = Table::new()
         .route("/plain", crate::route::get(|| async { "plain" }).0)
-        .route("/extractor", crate::route::get(|_: RebuiltSignal| async { "extractor" }).0)
+        .route("/extractor", crate::route::get(|_: NoContext| async { "extractor" }).0)
         .route(
             "/explicit",
-            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: RebuiltSignal| async { StatusCode::ACCEPTED })),
+            crate::route::get(|| async { "get" }).0.merge(crate::router::head(|_: NoContext| async { StatusCode::ACCEPTED })),
         );
+    struct CheckBareRequest;
+
+    impl crate::router::Stages for CheckBareRequest {
+        fn run(self: std::sync::Arc<Self>, req: Request, route: &crate::router::Route) -> crate::router::Answering {
+            match req.uri().path() {
+                "/plain" => assert!(route.discards_bare_request(), "a typed zero-argument handler discards the request"),
+                "/extractor" => assert!(!route.discards_bare_request(), "NoContext needs the mark carrier"),
+                path => panic!("unexpected route: {path}"),
+            }
+            Box::pin(std::future::ready(StatusCode::NO_CONTENT.into_response()))
+        }
+    }
+
+    let probe = crate::Router::new(routes.clone(), None, Some(std::sync::Arc::new(CheckBareRequest)), |_| None);
+    for uri in ["/plain", "/extractor"] {
+        assert_eq!(fetch(&probe, "GET", uri, &[]).await.0, StatusCode::NO_CONTENT);
+    }
+
     let router = App::new(Routes::from(routes)).middleware(Rebuilds::Fresh).router();
 
     for (uri, text) in [("/plain", "plain"), ("/extractor", "extractor"), ("/explicit", "get")] {
@@ -4868,6 +5217,165 @@ fn kept_routes(runs: &Runs) -> Table {
         .route("/saved", crate::router::post(|req: Req| async move { req.redirect::<ForOne>(&Root) }))
 }
 
+/// A kept answer is the same representation on the wire for GET and HEAD. In particular, the
+/// length HEAD sends is the length after negotiation. HEAD includes a validator even when
+/// a GET without a condition or coding would not ask for one.
+#[tokio::test]
+async fn a_kept_page_head_has_its_get_headers_and_no_content() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let runs = Runs::default();
+    let app = App::new(Routes::from(kept_routes(&runs)));
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    let ask = |method, offer, status| async move {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let extra = if method == "POST" { "Sec-Fetch-Site: same-origin\r\nContent-Length: 0\r\n" } else { "" };
+        let request =
+            format!("{method} / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: {offer}\r\n{extra}\r\n");
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let mut fields = [httparse::EMPTY_HEADER; 64];
+        let mut res = httparse::Response::new(&mut fields);
+        let end = res.parse(&wire).unwrap().unwrap();
+        assert_eq!(res.code, Some(status));
+        let mut headers = HeaderMap::new();
+        for field in res.headers {
+            let name = header::HeaderName::from_bytes(field.name.as_bytes()).unwrap();
+            headers.append(name, HeaderValue::from_bytes(field.value).unwrap());
+        }
+        (headers, wire.len() - end)
+    };
+
+    for invalidate in [false, true] {
+        if invalidate {
+            ask("POST", "identity", 204).await;
+        }
+        let before = runs.count();
+        let (miss, length) = ask("HEAD", "identity", 200).await;
+        assert!(!miss.contains_key(header::AGE) && length == 0);
+        assert_eq!(runs.count(), before + 1, "a HEAD miss ran the handler");
+        let (fill, _) = ask("GET", "identity", 200).await;
+        assert!(!fill.contains_key(header::AGE), "a HEAD miss did not fill the store");
+        assert!(!fill.contains_key(header::ETAG), "admission alone does not request a tag");
+        let mut identity_tag = None;
+        for offer in ["identity", "gzip", "br", "zstd"] {
+            let (mut get, length) = ask("GET", offer, 200).await;
+            let (mut head, head_length) = ask("HEAD", offer, 200).await;
+            assert_eq!(runs.count(), before + 2, "{offer}: a kept HEAD skipped the handler");
+            assert_eq!(head_length, 0, "{offer}");
+            assert_eq!(head[header::CONTENT_LENGTH], length.to_string(), "{offer}");
+            if offer == "identity" {
+                assert!(!get.contains_key(header::ETAG));
+                identity_tag = Some(head.remove(header::ETAG).expect("HEAD must not freshen an old untagged copy"));
+            } else {
+                assert_eq!(get.get(header::ETAG), identity_tag.as_ref());
+            }
+            assert_eq!(
+                head.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()),
+                (cfg!(feature = "compress") && offer != "identity").then_some(offer)
+            );
+            assert!(head.remove(header::AGE).is_some() && get.remove(header::AGE).is_some());
+            head.remove(header::DATE);
+            get.remove(header::DATE);
+            assert_eq!(head, get, "{offer}");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn kept_head_only_reuses_the_handler_dispatch_selected_for_get() {
+    struct Rewrite;
+    impl crate::Middleware for Rewrite {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            match (req.uri().path(), req.method().as_str()) {
+                ("/fallback", "OPTIONS") => *req.method_mut() = http::Method::HEAD,
+                ("/explicit", "HEAD") => *req.method_mut() = http::Method::GET,
+                _ => {}
+            }
+            next.run(req).await
+        }
+    }
+
+    let page_with = |text: &'static str| {
+        move |req: Req| async move { Public::new(Duration::from_secs(60), req.test_page_for("Option", html! { <p>{text}</p> })) }
+    };
+    let routes = Table::new()
+        .route("/fallback", crate::route::get(page_with("get")).options(page_with("options")).0)
+        .route("/explicit", crate::route::get(page_with("get")).head(page_with("head")).0)
+        .route("/own", crate::route::get(page_with("get")).head(page_with("head")).0)
+        .route("/private", get(|req: Req| async move { NoStore(req.test_page("Private", html! { <p>"Private"</p> })) }));
+    let router = App::new(Routes::from(routes)).middleware(Rewrite).router();
+    // A HEAD rewritten to GET must not populate the store with an explicit HEAD handler's body.
+    let (_, cold, _) = fetch(&router, "HEAD", "/explicit", &[]).await;
+    assert!(!cold.contains_key(header::AGE));
+    for path in ["/explicit", "/fallback", "/own"] {
+        let (_, made, body) = fetch(&router, "GET", path, &[]).await;
+        assert!(!made.contains_key(header::AGE));
+        assert!(String::from_utf8_lossy(&body).contains("<p>get</p>"));
+    }
+    let (_, headers, body) = fetch(&router, "OPTIONS", "/fallback", &[]).await;
+    assert!(!headers.contains_key(header::AGE) && String::from_utf8_lossy(&body).contains("<p>options</p>"));
+    assert!(fetch(&router, "HEAD", "/fallback", &[]).await.1.contains_key(header::AGE));
+    for path in ["/explicit", "/own"] {
+        let (_, head, body) = fetch(&router, "HEAD", path, &[]).await;
+        assert!(!head.contains_key(header::AGE) && body.is_empty(), "{path}");
+    }
+    for method in ["GET", "HEAD", "HEAD"] {
+        let (_, headers, _) = fetch(&router, method, "/private", &[]).await;
+        assert!(!headers.contains_key(header::AGE) && !headers.contains_key(header::ETAG));
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    }
+}
+
+#[tokio::test]
+async fn a_kept_head_miss_does_not_train_the_store_or_body_route() {
+    let full = || async {
+        let router = App::new(Routes::from(kept_routes(&Runs::default()))).kept_answers(64 << 10).router();
+        for n in 0..100 {
+            let at = format!("/?fill={n}");
+            fetch(&router, "GET", &at, &[]).await;
+            if !fetch(&router, "GET", &at, &[]).await.1.contains_key(header::AGE) {
+                return router;
+            }
+        }
+        panic!("the store never filled");
+    };
+    let (headed, alone) = (full().await, full().await);
+    let mut refused = 0;
+    for n in 0..8 {
+        let at = format!("/?fresh={n}");
+        assert!(!fetch(&headed, "HEAD", &at, &[]).await.1.contains_key(header::AGE));
+        let mut hits = [false; 2];
+        for (router, hit) in [&headed, &alone].into_iter().zip(&mut hits) {
+            fetch(router, "GET", &at, &[]).await;
+            *hit = fetch(router, "GET", &at, &[]).await.1.contains_key(header::AGE);
+        }
+        assert_eq!(hits[0], hits[1], "{at}: HEAD left a mark");
+        refused += usize::from(!hits[1]);
+    }
+    assert_ne!(refused, 0, "the control must refuse at least one first GET");
+
+    let route = crate::route::get(|uri: http::Uri| async move {
+        let size = if uri.query() == Some("large") { 2048 } else { 8 };
+        Public::new(Duration::from_secs(60), "x".repeat(size))
+    });
+    let router = App::new(Routes::from(Table::new().route("/", route.0))).router();
+    crate::kept::Unkept::leaves_next(255);
+    for method in std::iter::repeat_n("GET", 63).chain(["HEAD"]) {
+        assert!(!fetch(&router, method, "/", &[]).await.1.contains_key(header::AGE));
+    }
+    assert!(!fetch(&router, "GET", "/?large", &[]).await.1.contains_key(header::AGE));
+    assert!(fetch(&router, "GET", "/?large", &[]).await.1.contains_key(header::AGE), "HEAD did not advance the miss run");
+}
+
 /// A `Public` page's whole document is made once for its lifetime: the next request that shows
 /// nothing about who asks gets the same answer with its age, and the handler does not run. A
 /// request the page could differ for is the handler's, and does not take the kept one's place.
@@ -4875,12 +5383,13 @@ fn kept_routes(runs: &Runs) -> Table {
 async fn a_public_page_is_kept_and_given_again_in_its_handler_s_place() {
     let runs = Runs::default();
     let router = App::new(Routes::from(kept_routes(&runs))).router();
-    let (status, first, body) = fetch(&router, "GET", "/", &[]).await;
+    let named = [("if-none-match", "\"different\"")];
+    let (status, first, body) = fetch(&router, "GET", "/", &named).await;
     assert_eq!((status, runs.count()), (StatusCode::OK, 1));
     assert!(!first.contains_key(header::AGE), "the handler's own answer: {first:?}");
     assert_eq!(first[header::CACHE_CONTROL], "public, max-age=60");
 
-    let (status, mut again, same) = fetch(&router, "GET", "/", &[]).await;
+    let (status, mut again, same) = fetch(&router, "GET", "/", &named).await;
     assert_eq!((status, runs.count()), (StatusCode::OK, 1), "the kept page, not the handler");
     // Line for line, in the order the handler's answer was written in.
     let lines = |headers: &http::HeaderMap| {
@@ -4908,16 +5417,20 @@ async fn a_public_page_is_kept_and_given_again_in_its_handler_s_place() {
         ("content-length", "0"),
         ("transfer-encoding", "chunked"),
     ] {
-        let (_, headers, _) = fetch(&router, "GET", "/", &[asked]).await;
-        ran += 1;
-        assert_eq!(runs.count(), ran, "{asked:?}");
-        assert!(!headers.contains_key(header::AGE), "{asked:?}");
+        for method in ["GET", "HEAD"] {
+            let (_, headers, _) = fetch(&router, method, "/", &[asked]).await;
+            ran += 1;
+            assert_eq!(runs.count(), ran, "{method} {asked:?}");
+            assert!(!headers.contains_key(header::AGE), "{method} {asked:?}");
+            if matches!(asked.0, "cookie" | "authorization") {
+                assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+            }
+        }
     }
     let (_, headers, _) = fetch(&router, "HEAD", "/", &[]).await;
-    assert!(runs.count() == ran + 1 && !headers.contains_key(header::AGE), "a HEAD is the handler's");
-    ran += 1;
-    for _ in 0..2 {
-        let (status, headers, _) = fetch(&router, "GET", "http://localhost/", &[]).await;
+    assert!(runs.count() == ran && headers.contains_key(header::AGE), "a HEAD is kept");
+    for method in ["GET", "HEAD"] {
+        let (status, headers, _) = fetch(&router, method, "http://localhost/", &[]).await;
         ran += 1;
         assert!(status == StatusCode::OK && runs.count() == ran, "a URL that names its host is a proxy's");
         assert!(!headers.contains_key(header::AGE), "{headers:?}");
@@ -5136,6 +5649,61 @@ async fn a_kept_page_still_passes_every_middleware() {
     assert!(none.is_empty() && headers["x-request"] == "3", "{headers:?}");
 }
 
+/// Compare a hit to a render in an app with the store disabled.
+/// The entry survives all these middleware edits; neither its cached tag nor its public
+/// cache policy may overwrite the answer this particular request would have been given.
+#[tokio::test]
+async fn a_kept_validator_follows_the_response_out_of_middleware() {
+    struct Edit;
+    impl crate::Middleware for Edit {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let edit = req.headers().get("x-edit").cloned();
+            let mut res = next.run(req).await;
+            match edit.as_ref().map(HeaderValue::as_bytes) {
+                Some(b"body") => *res.body_mut() = Body::from("different body"),
+                Some(b"field") => {
+                    res.headers_mut().append("corten-shell", HeaderValue::from_static("changed"));
+                }
+                Some(b"type") => {
+                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+                }
+                Some(b"private") => {
+                    res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("test=1"));
+                }
+                Some(b"no-store") => {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                }
+                Some(b"no-transform") => {
+                    res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
+                }
+                Some(b"mark") => crate::cache::unrepeatable(&mut res),
+                _ => {}
+            }
+            res
+        }
+    }
+    let runs = Runs::default();
+    let router = App::new(Routes::from(kept_routes(&runs))).middleware(Edit).router();
+    let none = App::new(Routes::from(kept_routes(&Runs::default()))).middleware(Edit).kept_answers(0).router();
+    let coding = ("accept-encoding", "gzip");
+    let (_, filled, _) = fetch(&router, "GET", "/", &[coding]).await;
+    let original = &filled[header::ETAG];
+    for edit in ["none", "body", "field", "type", "private", "no-store", "no-transform", "mark", "none"] {
+        let (status, mut hit, body) = fetch(&router, "GET", "/", &[coding, ("x-edit", edit)]).await;
+        let (other, ordinary, bytes) = fetch(&none, "GET", "/", &[coding, ("x-edit", edit)]).await;
+        assert!(hit.remove(header::AGE).is_some() && !ordinary.contains_key(header::AGE));
+        assert_eq!((status, &hit, body), (other, &ordinary, bytes), "{edit}");
+        match edit {
+            "none" => assert_eq!(&hit[header::ETAG], original),
+            "body" | "field" | "type" => assert_ne!(&hit[header::ETAG], original),
+            "private" => assert_eq!(hit[header::CACHE_CONTROL], "private, no-cache"),
+            "no-store" | "mark" => assert!(!hit.contains_key(header::ETAG)),
+            _ => {}
+        }
+    }
+    assert_eq!(runs.count(), 1);
+}
+
 /// A kept page's tag and its bytes in every coding are those the handler's own answer has in an
 /// app that keeps none: only who makes them, and how often, differs.
 #[tokio::test]
@@ -5148,7 +5716,6 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
         let (_, made, body) = fetch(&none, "GET", "/", &asked).await;
         let (_, mut given, same) = fetch(&kept, "GET", "/", &asked).await;
         given.remove(header::AGE);
-        assert_eq!(given, made, "{coding}");
         assert!(same == body, "{coding}: the same bytes");
         // Not made again for the next request: the very bytes the first one was sent, which is
         // how the stages after the handler know the kept page's hash and coded forms are theirs.
@@ -5158,7 +5725,7 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
         assert_ne!(each.as_ptr(), body.as_ptr(), "{coding}: an app that keeps none makes them each time");
         #[cfg(feature = "compress")]
         assert_eq!(given.get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap()), (coding != "identity").then_some(coding));
-        // A request that asks for no coding and names no tag gets none (`request_tags`).
+        assert_eq!(given, made, "{coding}");
         assert_eq!(given.contains_key(header::ETAG), coding != "identity", "{coding}");
         if let Some(tag) = given.get(header::ETAG) {
             let asked = [("accept-encoding", coding), ("if-none-match", tag.to_str().unwrap())];
@@ -5355,6 +5922,9 @@ async fn a_kept_page_from_any_with_gives_merged_beside_a_write_is_kept_and_dropp
     assert_eq!(status, StatusCode::OK);
     assert!(headers.contains_key(header::AGE), "kept: {headers:?}");
     assert_eq!(COUNTER_RUNS.load(Ordering::Relaxed), 1);
+    let (status, headers, body) = fetch(&router, "HEAD", "/counter", &[]).await;
+    assert!(status == StatusCode::OK && headers.contains_key(header::AGE) && body.is_empty());
+    assert_eq!(COUNTER_RUNS.load(Ordering::Relaxed), 1, "the shared any handler is not called again");
     let (status, _, body) = fetch(&router, "POST", "/counter", &[("sec-fetch-site", "same-origin")]).await;
     assert_eq!((status, &body[..]), (StatusCode::OK, &b"store=true counted=true"[..]));
     let (_, headers, _) = fetch(&router, "GET", "/counter", &[]).await;
@@ -7001,9 +7571,16 @@ async fn a_localized_head_and_its_304_name_accept_language() {
     let tag = got[header::ETAG].to_str().unwrap().to_string();
     let (status, head, body) = fetch(&router, "HEAD", "/", &[french]).await;
     assert_eq!((status, body.len()), (StatusCode::OK, 0), "{head:?}");
-    let (status, revalidated, body) = fetch(&router, "GET", "/", &[french, ("if-none-match", &tag)]).await;
+    let named = [french, ("if-none-match", &tag)];
+    let (status, revalidated, body) = fetch(&router, "HEAD", "/", &named).await;
     assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0), "{revalidated:?}");
     assert!(revalidated.contains_key(header::AGE), "revalidated against the kept copy: {revalidated:?}");
+    assert_eq!(head[header::ETAG], tag);
+    assert!(head.contains_key(header::AGE));
+    let (status, mut same, body) = fetch(&router, "GET", "/", &named).await;
+    assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+    same.insert(header::AGE, revalidated[header::AGE].clone());
+    assert_eq!(same, revalidated);
     for (case, headers) in [("GET", &got), ("HEAD", &head), ("304", &revalidated)] {
         names_once(headers, &["corten", "accept", "accept-language"], case);
     }
@@ -7092,9 +7669,14 @@ async fn a_later_vary_line_after_the_page_s_own_survives_and_is_not_kept() {
         }
     };
     let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
-    for ran in [1, 2] {
-        let (status, headers, body) = fetch(&router, "GET", "/", &[("accept-language", "fr")]).await;
-        assert!(status == StatusCode::OK && String::from_utf8_lossy(&body).contains("Annonces"), "{headers:?}");
+    for (ran, method) in [(1, "GET"), (2, "HEAD"), (3, "GET")] {
+        let (status, headers, body) = fetch(&router, method, "/", &[("accept-language", "fr")]).await;
+        assert_eq!(status, StatusCode::OK);
+        if method == "GET" {
+            assert!(String::from_utf8_lossy(&body).contains("Annonces"), "{headers:?}");
+        } else {
+            assert!(body.is_empty());
+        }
         assert_eq!((runs.count(), headers.contains_key(header::AGE)), (ran, false), "{headers:?}");
         let had: Vec<_> = headers.get_all(header::VARY).iter().map(|line| line.to_str().unwrap()).collect();
         assert_eq!(&had[..2], ["corten, accept, accept-language", "X-Tenant"], "run {ran}");
@@ -7386,6 +7968,53 @@ async fn a_kept_page_keeps_the_hash_its_policy_allows_its_style_block_by() {
 
 // ---- The whole bodies the app keeps: JSON, text and files ----
 
+#[tokio::test]
+async fn a_kept_body_reads_accept_as_the_handler_receives_it() {
+    struct Rewrite;
+    impl crate::Middleware for Rewrite {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> Response {
+            if let Some(accept) = req.headers_mut().remove("x-test-accept") {
+                req.headers_mut().insert(header::ACCEPT, accept);
+            }
+            next.run(req).await
+        }
+    }
+    for rewrite in [false, true] {
+        let runs = Runs::default();
+        let ran = runs.clone();
+        let body = move |req: Req| {
+            ran.ran();
+            async move {
+                let text = if req.mode == crate::Mode::Data { "data" } else { "page" };
+                Public::new(Duration::from_secs(60), text.repeat(256))
+            }
+        };
+        let app = App::new(Routes::from(Table::new().route("/", crate::route::get(body).0)));
+        let router = if rewrite { app.middleware(Rewrite).router() } else { app.router() };
+        for (accept, expected) in [("text/html", "page"), ("application/json", "data")] {
+            let headers =
+                if rewrite { vec![("accept", "text/html"), ("x-test-accept", accept)] } else { vec![("accept", accept)] };
+            let (status, first, body) = fetch(&router, "GET", "/", &headers).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body.as_ref(), expected.repeat(256).as_bytes());
+            assert!(!first.contains_key(header::AGE));
+            let (hit_status, mut hit, kept) = fetch(&router, "GET", "/", &headers).await;
+            assert_eq!(hit.remove(header::AGE).unwrap(), "0");
+            assert_eq!((hit_status, hit, kept), (status, first, body));
+        }
+        assert_eq!(runs.count(), 2);
+        if !rewrite {
+            // An endpoint mark carried on a forwarded request suppresses the stages' mode,
+            // not the store's Accept key. This is still the already kept data representation.
+            let mut req = Request::get("/").header(header::ACCEPT, "application/json").body(Body::empty()).unwrap();
+            req.extensions_mut().insert(crate::upgrade::TunnelRoute::Selected);
+            let hit = router.oneshot(req).await.unwrap();
+            assert!(hit.headers().contains_key(header::AGE));
+            assert_eq!(hit.into_body().collect().await.unwrap().to_bytes(), "data".repeat(256));
+        }
+    }
+}
+
 /// Which answers may be kept as a whole body is known when the app compiles: JSON, text and a
 /// file, in a `Result` or not. A page is kept as a page, and a relay or a status is its
 /// handler's for every request.
@@ -7488,8 +8117,10 @@ async fn a_public_json_or_text_answer_is_kept_and_given_again() {
     let data = [("accept", "application/json")];
     let (_, asked, same) = fetch(&router, "GET", "/items", &data).await;
     assert!(runs.count() == 2 && !asked.contains_key(header::AGE) && same == body, "{asked:?}");
+    assert!(!asked.contains_key(header::ETAG), "untagged identity data fill");
     let (_, asked, same) = fetch(&router, "GET", "/items", &data).await;
     assert!(runs.count() == 2 && asked.contains_key(header::AGE) && same == body, "{asked:?}");
+    assert!(!asked.contains_key(header::ETAG), "untagged identity data hit");
     // Outside an API the stages take a request for JSON first for one form of a page's URL, which
     // they send for the browser alone. What is kept is the handler's answer, whose key knows the form.
     assert_eq!(asked[header::CACHE_CONTROL], "private, max-age=60");
@@ -7515,11 +8146,11 @@ async fn a_public_json_or_text_answer_is_kept_and_given_again() {
         assert!(runs.count() == ran && !headers.contains_key(header::AGE), "{asked:?}");
     }
     let (_, headers, _) = fetch(&router, "HEAD", "/items", &[]).await;
-    assert!(runs.count() == ran + 1 && !headers.contains_key(header::AGE), "a HEAD is the handler's");
+    assert!(runs.count() == ran && headers.contains_key(header::AGE), "a HEAD is kept");
     assert!(fetch(&router, "GET", "/items", &[]).await.1.contains_key(header::AGE));
     // The time zone's cookie says where the visitor is, not who, and a `Public` answer is in UTC.
     let zone = [("cookie", "corten-zone=America/Chicago")];
-    assert!(fetch(&router, "GET", "/items", &zone).await.1.contains_key(header::AGE) && runs.count() == ran + 1);
+    assert!(fetch(&router, "GET", "/items", &zone).await.1.contains_key(header::AGE) && runs.count() == ran);
     assert!(fetch(&router, "GET", "/items?page=2", &[]).await.1.get(header::AGE).is_none(), "another query is another answer");
 
     // A write to the path drops every copy kept there.
@@ -7758,21 +8389,21 @@ async fn a_file_is_kept_from_1024_bytes() {
         fetch(&bounded, "GET", path, &[]).await;
         assert_eq!(fetch(&bounded, "GET", path, &[]).await.1.contains_key(header::AGE), kept, "{path}");
     }
-    // A kept file is a kept answer in every other way: its tag answers `304`, a `HEAD` is its
-    // handler's, and a write to its path drops it.
+    // A kept file is a kept answer in every other way: its tag answers `304`, it answers a
+    // `HEAD`, and a write to its path drops it.
     {
         let named = [("accept-encoding", "gzip"), ("if-none-match", cards[header::ETAG].to_str().unwrap())];
         let before = runs.count();
         let (status, unchanged, body) = fetch(&router, "GET", "/cards.csv", &named).await;
         assert_eq!((status, body.len(), runs.count() - before), (StatusCode::NOT_MODIFIED, 0, 0), "{unchanged:?}");
         let (status, head, _) = fetch(&router, "HEAD", "/cards.csv", &[]).await;
-        assert_eq!((status, head.contains_key(header::AGE), runs.count() - before), (StatusCode::OK, false, 1));
+        assert_eq!((status, head.contains_key(header::AGE), runs.count() - before), (StatusCode::OK, true, 0));
         let (status, ..) = fetch(&router, "POST", "/cards.csv", &[("sec-fetch-site", "same-origin")]).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, made, _) = fetch(&router, "GET", "/cards.csv", &[]).await;
-        assert_eq!((made.contains_key(header::AGE), runs.count() - before), (false, 2), "made again after the write");
+        assert_eq!((made.contains_key(header::AGE), runs.count() - before), (false, 1), "made again after the write");
         let (_, kept, _) = fetch(&router, "GET", "/cards.csv", &[]).await;
-        assert_eq!((kept.contains_key(header::AGE), runs.count() - before), (true, 2), "and kept again");
+        assert_eq!((kept.contains_key(header::AGE), runs.count() - before), (true, 1), "and kept again");
     }
 }
 
@@ -8217,7 +8848,9 @@ async fn settle_unstaged_private() -> String {
 /// `asset`, a stylesheet no version of the app's static files has (`RefusedStatic`, an old
 /// version's URL) asked for as HTML: the static files' `404` with the error page in its place;
 /// `fill`, a page with a layout read's place ([`SettleCount`]) whose body fails as it is read to be
-/// filled, asked for as HTML: Corten's `500` with the error page in its place. `json` is a `Public`
+/// filled, asked for as HTML: Corten's `500` with the error page in its place. `cut` is a `Public`
+/// page whose body fails when the app tries to keep it: a `500`, with keeping enabled.
+/// `json` is a `Public`
 /// JSON body with no key, and `json-private` the same body as a plain `JsonResult<T>`, whose handler
 /// is watched since its `JsonError` may hold a `JsonResponse`; `unstaged-public` a `Public` text body from a route that says `unstaged`,
 /// with no key, which is watched for one; `unstaged-private` text from such a route, which says no
@@ -8271,6 +8904,8 @@ fn what_settling_a_page_costs() {
     let requests: usize = std::env::var("SETTLE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let case = std::env::var("SETTLE_CASE").unwrap_or_else(|_| "public".to_string());
     let cdn = std::env::var("SETTLE_CDN").ok();
+    let print_answer = std::env::var_os("SETTLE_PRINT_ANSWER").is_some();
+    assert!(!print_answer || requests == 1, "print only a single answer");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     if matches!(case.as_str(), "denied-html" | "denied-caller") {
         assert!(cdn.is_none(), "a refused write does not run the staged middleware");
@@ -8280,7 +8915,11 @@ fn what_settling_a_page_costs() {
                 let (parts, body) = denied_write(&router, "/", "text/html").await.into_parts();
                 assert_eq!(parts.status, StatusCode::FORBIDDEN);
                 assert_eq!(parts.headers[header::CACHE_CONTROL], "private, no-cache");
-                assert!(String::from_utf8_lossy(&body.collect().await.unwrap().to_bytes()).contains("Write declined."));
+                let body = body.collect().await.unwrap().to_bytes();
+                assert!(String::from_utf8_lossy(&body).contains("Write declined."));
+                if print_answer {
+                    println!("answer: {:?} {:?} {body:?}", parts.status, parts.headers);
+                }
             }
         });
         return;
@@ -8335,6 +8974,8 @@ fn what_settling_a_page_costs() {
             Table::new().route("/", get(move |req: Req| async move { req.test_page("Form", form()) }))
         } else if case == "fill" {
             Table::new().route("/", get(settle_fill_fails))
+        } else if case == "cut" {
+            Table::new().route("/", crate::route::get(kept_cut).0)
         } else if case == "rejected" {
             Table::new().route("/", get(|_: GreetsInstead| async { "never" }))
         } else if case == "nostore" {
@@ -8372,7 +9013,7 @@ fn what_settling_a_page_costs() {
         "unstaged-private" => App::new(settle_unstaged_private_url::router()),
         _ => App::new(Routes::from(routes)),
     };
-    let app = if std::env::var("SETTLE_KEPT").is_ok_and(|kept| kept == "0") { app.kept_answers(0) } else { app };
+    let app = if case != "cut" && std::env::var("SETTLE_KEPT").is_ok_and(|kept| kept == "0") { app.kept_answers(0) } else { app };
     let app = if case == "custom" { app.error_page(settle_error_page, ()) } else { app };
     let app = if case == "asset" { app.assets(super::RefusedStatic) } else { app };
     let app = if case == "fill" { app.layout_read(SettleCount) } else { app };
@@ -8407,7 +9048,7 @@ fn what_settling_a_page_costs() {
                 req = req.header("accept", "application/json");
             } else if case == "unnamed" {
                 req = req.method("POST").uri("/?do=sell").header("sec-fetch-site", "same-origin");
-            } else if case == "asset" || case == "fill" {
+            } else if matches!(case.as_str(), "asset" | "fill" | "cut") {
                 req = req.header("accept", "text/html");
             }
             let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
@@ -8415,7 +9056,7 @@ fn what_settling_a_page_costs() {
             match case.as_str() {
                 "missing" => assert_eq!(parts.status, StatusCode::NOT_FOUND, "{body}"),
                 "asset" => assert!(parts.status == StatusCode::NOT_FOUND && body.contains("<html"), "{}: {body}", parts.status),
-                "fill" => {
+                "fill" | "cut" => {
                     assert!(
                         parts.status == StatusCode::INTERNAL_SERVER_ERROR && body.contains("<html"),
                         "{}: {body}",
@@ -8442,10 +9083,9 @@ fn what_settling_a_page_costs() {
                 }
             }
             // The router's `400`, the static files' `404` and the failed fill's `500` go out with
-            // what the build settles such a failure with, and `NoStore` as the build writes it
-            // (`private, no-store`, or a bare `no-store`).
+            // what the build settles such a failure with.
             if case == "nostore" {
-                assert!(parts.headers[header::CACHE_CONTROL].to_str().unwrap().ends_with("no-store"), "{:?}", parts.headers);
+                assert!(parts.headers.get_all(header::CACHE_CONTROL).iter().eq([&crate::cache::PRIVATE_NO_STORE]));
             } else if case == "unstaged-private" {
                 assert!(!parts.headers.contains_key(header::CACHE_CONTROL), "{:?}", parts.headers);
             } else if !["unnamed", "asset", "fill"].contains(&case.as_str()) {
@@ -8456,6 +9096,9 @@ fn what_settling_a_page_costs() {
                 for name in CDN_OVERRIDES {
                     assert_eq!(parts.headers.contains_key(name), kept, "{name}");
                 }
+            }
+            if print_answer {
+                println!("answer: {:?} {:?} {body:?}", parts.status, parts.headers);
             }
         }
     });
@@ -8846,6 +9489,130 @@ async fn an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one(
     assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
 }
 
+/// A body of exact size that Corten does not hold whole is read for a tag only up to
+/// [`crate::cache::READ_FOR_A_TAG`] (#3120). One whose size is more is not read at all for a
+/// request that names a tag or is `*`: its head leaves before its body ends, untagged and uncoded,
+/// and its body keeps its trailers, as for the request without the condition. One of the bound
+/// itself is still read and tagged, and `*` gets its `304` with the tag. One that says it is
+/// smaller and goes on past the bound is read no further than the bound and a frame, and fails as
+/// read: an empty `private, no-store` answer.
+#[tokio::test(start_paused = true)]
+async fn an_unheld_exact_body_past_the_bound_is_not_read_for_a_tag() {
+    use http_body::Body as _;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
+    const BOUND: usize = crate::cache::READ_FOR_A_TAG;
+    const PIECE: usize = 256 << 10;
+
+    /// Says it has `said` bytes left, whatever it has given, and gives `left` frames of `PIECE`.
+    struct Overlong {
+        said: u64,
+        left: usize,
+        given: Arc<AtomicUsize>,
+    }
+
+    impl http_body::Body for Overlong {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, std::convert::Infallible>>> {
+            if self.left == 0 {
+                return std::task::Poll::Ready(None);
+            }
+            self.left -= 1;
+            self.given.fetch_add(PIECE, Relaxed);
+            std::task::Poll::Ready(Some(Ok(http_body::Frame::data(bytes::Bytes::from(vec![b'y'; PIECE])))))
+        }
+
+        fn size_hint(&self) -> http_body::SizeHint {
+            http_body::SizeHint::with_exact(self.said)
+        }
+    }
+
+    let given = Arc::new(AtomicUsize::new(0));
+    let overlong = Arc::clone(&given);
+    let answer = |length: usize, pending: bool| {
+        move || async move {
+            Response::builder()
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::TRAILER, "x-result")
+                .body(Exact::body(length, pending))
+                .unwrap()
+        }
+    };
+    let routes = Table::new()
+        .route("/over/pending", get(answer(BOUND + 1, true)))
+        .route("/over/ready", get(answer(BOUND + 1, false)))
+        .route("/bound", get(answer(BOUND, false)))
+        .route(
+            "/overlong",
+            get(move || {
+                let given = Arc::clone(&overlong);
+                async move {
+                    let body = Body::new(Overlong { said: 16, left: 3 * BOUND / PIECE, given });
+                    Response::builder().header(header::CONTENT_TYPE, "text/plain; charset=utf-8").body(body).unwrap()
+                }
+            }),
+        );
+    let router = App::new(Routes::from(routes)).router();
+    let ask = |method: &'static str, uri: &'static str, condition: &'static str| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .header(header::IF_NONE_MATCH, condition);
+        let res = router.clone().oneshot(req.body(Body::empty()).unwrap());
+        async move { tokio::time::timeout(Duration::from_millis(500), res).await.ok().map(Result::unwrap) }
+    };
+    const OTHER: &str = "W/\"0000000000000000\"";
+    for condition in [OTHER, "*"] {
+        for method in ["GET", "HEAD"] {
+            let case = format!("{method}, If-None-Match {condition}");
+            let res =
+                ask(method, "/over/pending", condition).await.unwrap_or_else(|| panic!("{case}: the head waited for the body"));
+            assert_eq!(res.status(), StatusCode::OK, "{case}");
+            for name in [header::ETAG, header::CONTENT_ENCODING] {
+                assert!(!res.headers().contains_key(&name), "{case}: {:?}", res.headers());
+            }
+            assert_eq!(res.headers()[header::TRAILER], "x-result", "{case}");
+        }
+        let res = ask("GET", "/over/ready", condition).await.expect("a ready body");
+        assert_eq!(res.status(), StatusCode::OK, "{condition}");
+        assert!(!res.headers().contains_key(header::ETAG), "{condition}: {:?}", res.headers());
+        assert!(!res.headers().contains_key(header::CONTENT_ENCODING), "{condition}: {:?}", res.headers());
+        assert_eq!(res.body().size_hint().exact(), Some(BOUND as u64 + 1));
+        let (data, trailers, failed) = frames_of(res.into_body()).await;
+        assert!(!failed);
+        assert_eq!(data.concat(), vec![b'x'; BOUND + 1]);
+        assert_eq!(trailers.expect("the body keeps its trailers")["x-result"], "complete");
+    }
+
+    let res = ask("GET", "/bound", OTHER).await.expect("a ready body is read at once");
+    assert_eq!(res.status(), StatusCode::OK);
+    let tag = res.headers().get(header::ETAG).cloned().expect("a body of the bound is read for its tag");
+    assert!(!res.headers().contains_key(header::TRAILER), "{:?}", res.headers());
+    let (data, trailers, failed) = frames_of(res.into_body()).await;
+    assert!(!failed && trailers.is_none());
+    assert_eq!(data.len(), 1);
+    assert_eq!(data[0].len(), BOUND);
+    let res = ask("GET", "/bound", "*").await.expect("a ready body is read at once");
+    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(res.headers()[header::ETAG], tag, "the 304 to * says the tag the 200 would");
+
+    let res = ask("GET", "/overlong", OTHER).await.expect("a ready body is read at once");
+    assert!(given.load(Relaxed) <= BOUND + PIECE, "read {} bytes past a bound of {BOUND}", given.load(Relaxed));
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key(header::ETAG), "{:?}", res.headers());
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+}
+
 /// An event stream of exact size that Corten does not hold whole (an app's own `Body::new`)
 /// goes out as such a body of another type does: uncoded, with its length and its trailers,
 /// whatever coding the request accepts, and uncoded as read after a tag that did not match. An
@@ -8896,6 +9663,120 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
     assert_eq!(data.concat(), whole);
     let res = ask("/stream", None).await.unwrap();
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn relayed_head_of_an_exact_unheld_body_matches_get() {
+    relayed_head_matches_get(true, true).await;
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn relayed_head_of_an_unsized_body_matches_get() {
+    relayed_head_matches_get(false, true).await;
+    // The outer router alone negotiates the event stream's coding.
+    relayed_head_matches_get(false, false).await;
+}
+
+#[cfg(feature = "compress")]
+#[tokio::test]
+async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_head() {
+    use std::io::Read;
+
+    let mut body = Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>("event")]));
+    body.empty_for_head();
+    let res = Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap();
+    let mut offer = HeaderMap::new();
+    offer.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None);
+    assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.starts_with(&[0x1f, 0x8b]), "the empty gzip member is present");
+    assert_eq!(flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut Vec::new()).unwrap(), 0);
+}
+
+#[cfg(feature = "compress")]
+fn event_table(exact: bool) -> Table {
+    let route = get(move || async move {
+        let body = if exact {
+            Exact::body(4096, false)
+        } else {
+            Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>("data: hello\n\n")]))
+        };
+        Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap()
+    });
+    Table::new().route("/", route)
+}
+
+#[cfg(feature = "compress")]
+fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
+    let inner = event_table(exact);
+    let inner = if inner_stages { App::new(Routes::from(inner)).router() } else { Router::from(inner) };
+    App::new(Routes::from(Table::new().route("/", get(|| async { "not relayed" })))).middleware(RelaysAnotherApp(inner))
+}
+
+/// Count 1,200 requests less 200 under Callgrind, as for the router_cost integration probe.
+#[cfg(feature = "compress")]
+#[tokio::test]
+#[ignore]
+async fn relayed_head_cost() {
+    let exact = std::env::var_os("EXACT_HEAD").is_some();
+    let router = match std::env::var("HEAD_ROUTE").as_deref() {
+        Err(_) => relayed_events(exact, true).router(),
+        Ok("outer") => relayed_events(exact, false).router(),
+        Ok("direct") => App::new(Routes::from(event_table(exact))).router(),
+        Ok("held") => App::new(Routes::from(Table::new().route("/", get(|| async { "held" })))).router(),
+        Ok(other) => panic!("unknown HEAD_ROUTE: {other}"),
+    };
+    let count: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    for _ in 0..count {
+        let req = Request::head("/").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        std::hint::black_box(res);
+    }
+}
+
+#[cfg(feature = "compress")]
+async fn relayed_head_matches_get(exact: bool, inner_stages: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let outer = relayed_events(exact, inner_stages);
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, outer, async {
+        let _ = stopped.await;
+    }));
+
+    for offer in ["gzip", "identity"] {
+        for method in ["GET", "HEAD"] {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let request = format!("{method} / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept-Encoding: {offer}\r\n\r\n");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut wire = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+            let mut fields = [httparse::EMPTY_HEADER; 64];
+            let mut res = httparse::Response::new(&mut fields);
+            let end = res.parse(&wire).unwrap().unwrap();
+            assert_eq!(res.code, Some(200));
+            let field = |name| res.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value);
+            let framing = (field("content-length"), field("content-encoding"), field("transfer-encoding"));
+            assert_eq!(wire.len() == end, method == "HEAD", "{method} {offer}: content");
+            assert_eq!(
+                framing,
+                (
+                    exact.then_some(b"4096".as_slice()),
+                    (!exact && offer == "gzip").then_some(b"gzip".as_slice()),
+                    (!exact).then_some(b"chunked".as_slice())
+                ),
+                "{method} {offer}"
+            );
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }
 
 #[cfg(feature = "compress")]
@@ -9225,6 +10106,17 @@ async fn read_marked(res: Response) -> (StatusCode, http::HeaderMap, String, boo
     (parts.status, parts.headers, body, marked)
 }
 
+/// A page eligible for keeping, but whose exact-size body cannot be read.
+async fn kept_cut(req: Req) -> Public<HtmlResult> {
+    Public::new(
+        Duration::from_secs(60),
+        req.test_page_for("Kept", html! { <p>"kept"</p> }).map(|mut page| {
+            *page.body_mut() = Body::new(CutOff);
+            page
+        }),
+    )
+}
+
 /// Every failure Corten makes itself, rather than one a handler chose to answer with, as the audit
 /// of #1890 lists them: no shared cache keeps it, in any form it goes out in. Behind a staged
 /// middleware that marks every answer for a CDN, the app's error page drawn in its place greets Ann
@@ -9234,16 +10126,6 @@ async fn read_marked(res: Response) -> (StatusCode, http::HeaderMap, String, boo
 /// inline. A handler's own failure is the handler's answer and keeps them (the control).
 #[tokio::test]
 async fn every_failure_corten_makes_is_never_shared() {
-    let minute = Duration::from_secs(60);
-    let cut = move |req: Req| async move {
-        Public::new(
-            minute,
-            req.test_page_for("Kept", html! { <p>"kept"</p> }).map(|mut page| {
-                *page.body_mut() = Body::new(CutOff);
-                page
-            }),
-        )
-    };
     let routes = Table::new()
         .route("/", get(|| async { "home" }).post(|| async { "saved" }).named("save"))
         .route("/form", crate::router::post(|| async { "saved" }))
@@ -9298,7 +10180,7 @@ async fn every_failure_corten_makes_is_never_shared() {
         .route("/no-head", get(|req: Req| async move { req.page::<ForOne>(NoCortenHead) }))
         .route("/resend", get(|req: Req| async move { req.resend_to::<ForOne>(&crate::Local::parse("/").unwrap()) }))
         // Made as an app's routes are (`corten::get`), which is where an answer is known to be `Public`.
-        .route("/kept-cut", crate::route::get(cut).0)
+        .route("/kept-cut", crate::route::get(kept_cut).0)
         .route(
             "/hint",
             get(|req: Req| async move { req.test_page("Hint", html! { <p id={crate::form::HintId(&QtyId)}>"Pick one."</p> }) }),
@@ -10352,8 +11234,8 @@ async fn a_body_error_is_the_request_s_refusal_whoever_made_it() {
 
 /// The crate's source makes each failure of its own through the constructors that mark it
 /// ([`crate::cache::Unshared`]): `Error::corten`, `cache::unshared`, `cache::unshared_in_place_of`,
-/// or a value that marks itself as it becomes a response (`BodyRejection`, `FormRejection`, a
-/// refusal). Each failure the source makes, outside the tests, is checked on its own: a 4xx or 5xx
+/// `upgrade::refuse_switch`, or a value that marks itself as it becomes a response
+/// (`BodyRejection`, `FormRejection`, a refusal). Each failure outside the tests is checked on its own: a 4xx or 5xx
 /// status named to answer with, an `Error` made another way (`Error::new` called or passed as a
 /// function), and a JSON-RPC error code. The statement (or match arm) that makes it must hold one
 /// of the marks, or the failure must be marked where it goes next: a status set on a response
@@ -10466,7 +11348,8 @@ fn corten_makes_its_failures_through_the_constructors_that_mark_them() {
     }
     assert!(
         wrong.is_empty(),
-        "a failure made without Error::corten, cache::unshared or cache::unshared_in_place_of; mark it, add it to \
+        "a failure made without Error::corten, cache::unshared, cache::unshared_in_place_of or \
+         upgrade::refuse_switch; mark it, add it to \
          every_failure_corten_makes_is_never_shared, or list it here with why it may: {wrong:#?}"
     );
 }
@@ -10625,6 +11508,8 @@ mod failure_check {
         "Error::corten",
         "unshared(",
         "unshared_in_place_of(",
+        // The wire-only switch refusal clears the old head and marks the replacement Unshared.
+        "upgrade::refuse_switch(",
         // Either passed as a function: `.map(cache::unshared)`.
         "unshared)",
         "corten: true",

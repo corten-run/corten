@@ -42,24 +42,25 @@ function replay(folder, s) {
 }
 async function vector(folder, change = () => {}, options = {}) {
   const s = summary(), p = participant(s);
+  const profile = options.profile ?? "matched", envProfile = profile === "matched" ? "matched" : "";
   let inspectedImage = imageInfo;
   if (options.djangoSource) {
     const source = options.djangoSource;
-    s.options = { ...s.options, profile: "matched", build: true, djangoDeployment: djangoAsgi.deployment };
+    s.options = { ...s.options, profile, build: true, djangoDeployment: djangoAsgi.deployment };
     s.inventory = ["django"]; s.apps = { django: { image: { id: image } } };
     p.Name = `/${s.runId}-django-${source}`;
     p.Config.Cmd = [...djangoAsgi.command];
     p.Config.Entrypoint = null;
-    p.Config.Env = ["PROFILE=matched", `MARKETPLACE_SOURCE=${source}`, `DJANGO_SETTINGS_MODULE=${djangoAsgi.settings}`];
+    p.Config.Env = [`PROFILE=${envProfile}`, `MARKETPLACE_SOURCE=${source}`, `DJANGO_SETTINGS_MODULE=${djangoAsgi.settings}`];
     inspectedImage = { ...imageInfo, Config: { Cmd: [...djangoAsgi.command], Entrypoint: null } };
   }
   if (options.springSource) {
     const source = options.springSource;
-    s.options = { ...s.options, profile: "matched", build: true, springDeployment: springWebflux.deployment };
+    s.options = { ...s.options, profile, build: true, springDeployment: springWebflux.deployment };
     s.inventory = ["spring"]; s.apps = { spring: { image: { id: image } } };
     p.Name = `/${s.runId}-spring-${source}`;
     p.Config.Cmd = null; p.Config.Entrypoint = [...springWebflux.entrypoint];
-    p.Config.Env = ["PROFILE=matched", `MARKETPLACE_SOURCE=${source}`];
+    p.Config.Env = [`PROFILE=${envProfile}`, `MARKETPLACE_SOURCE=${source}`];
     inspectedImage = { ...imageInfo, Config: { Cmd: null, Entrypoint: [...springWebflux.entrypoint] } };
   }
   change(p, inspectedImage); let present = false, network = true;
@@ -438,6 +439,22 @@ test("Spring WebFlux replay rejects MVC even when container and image command ag
   }
 });
 
+test("default ASGI and WebFlux execution keeps the runtime profile empty", async (t) => {
+  for (const sourceKey of ["djangoSource", "springSource"]) {
+    const options = { [sourceKey]: "api", profile: "defaults" };
+    await t.test(`${sourceKey}: default profile`, () => temporary(async (folder) => {
+      const s = await vector(folder, () => {}, options);
+      assert.equal(replay(folder, s).resources, "verified");
+    }));
+    await t.test(`${sourceKey}: started under matched profile`, () => temporary(async (folder) => {
+      const s = await vector(folder, (p) => {
+        p.Config.Env[p.Config.Env.indexOf("PROFILE=")] = "PROFILE=matched";
+      }, options);
+      assert.throws(() => replay(folder, s), /execution evidence differs/);
+    }));
+  }
+});
+
 test("execution contradictions reject recomputed receipt hashes", async (t) => {
   for (const [name, change] of Object.entries({ quota: (p) => p.limits.NanoCpus = 0, memory: (p) => p.limits.Memory = 0,
     image: (p) => p.imageId = `sha256:${"e".repeat(64)}`, command: (p) => p.commandSha256 = "f".repeat(64),
@@ -561,7 +578,7 @@ test("execution actual Docker limits and cleanup receipts", { skip: process.env.
   const s = summary(); s.runId = `mixed-w999-${randomBytes(4).toString("hex")}`;
   s.executionMounts.output = mountSourceHash(folder);
   s.provenance.nativeSource.commit = immutableGit(process.cwd(), ["rev-parse", "HEAD"]).toString().trim();
-  const actualImage = JSON.parse(await docker(["image", "inspect", "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067"]))[0].Id;
+  const actualImage = JSON.parse(await docker(["image", "inspect", "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818"]))[0].Id;
   s.tools.nodeImage = actualImage; s.tools.browserImage = actualImage; s.apps.corten.image.id = actualImage;
   const collector = createExecutionEvidence({ folder, summary: s, docker }), name = `${s.runId}-corten-fixture`, network = `${s.runId}-net`;
   const labels = ["--label", "agent.owner=codex", "--label", `agent.task=${s.runId}`, "--label", `run.corten.mixed-production=${s.runId}`];

@@ -12,6 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
+use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -27,12 +28,24 @@ pub struct Body(Option<Pin<Box<dyn Piece>>>);
 
 /// A boxed body, which can hand over the bytes it holds whole without reading them.
 pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send + 'static {
-    fn empty_for_head(self: Pin<&mut Self>) -> bool {
-        false
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        if self.size_hint().exact().is_some() {
+            Body::piece(Head::<true, false>)
+        } else {
+            Body::piece(Head::<false, false>)
+        }
     }
 
-    #[cfg(test)]
-    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+    fn stream_state(&self) -> StreamState {
+        if self.size_hint().exact().is_some() {
+            StreamState::Sized
+        } else {
+            StreamState::Open
+        }
+    }
+
+    #[cfg(all(test, feature = "json"))]
+    fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         None
     }
 
@@ -55,6 +68,10 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
+    fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        None
+    }
+
     #[cfg(feature = "feed")]
     fn is_live_feed(&self) -> bool {
         false
@@ -71,7 +88,63 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
 /// The body supplies its framing and any deferred response fields in one virtual call.
 pub(crate) enum Framing<'a> {
     Ordinary(crate::h1::head::Known, Option<&'a crate::security::DeferredPolicy>),
-    Json(&'a Whole<false, crate::app::JsonFields>),
+    Planned(&'a Whole<false, crate::app::ReadFields>),
+    RelayedHead,
+}
+
+/// The content was discarded, not handed over as held bytes. The first router already put
+/// an exact length in the headers if allowed. Neither kind of empty marker needs an allocation.
+struct Head<const EXACT: bool, const RELAYED: bool>;
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum StreamState {
+    Sized,
+    Open,
+    /// No stated representation size, but there are no frames left to watch or encode.
+    Discarded,
+}
+
+impl<const EXACT: bool, const RELAYED: bool> http_body::Body for Head<EXACT, RELAYED> {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        Poll::Ready(None)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        true
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        if EXACT {
+            SizeHint::with_exact(0)
+        } else {
+            SizeHint::default()
+        }
+    }
+}
+
+impl<const EXACT: bool, const RELAYED: bool> Piece for Head<EXACT, RELAYED> {
+    fn stream_state(&self) -> StreamState {
+        if EXACT {
+            StreamState::Sized
+        } else {
+            StreamState::Discarded
+        }
+    }
+
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::piece(Head::<EXACT, true>)
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        if RELAYED {
+            Framing::RelayedHead
+        } else {
+            Framing::Ordinary(crate::h1::head::Known::Nothing, None)
+        }
+    }
 }
 
 /// The whole body, sent as one piece.
@@ -99,6 +172,14 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
 }
 
 impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        if RECEIVED {
+            Body::piece(Head::<true, false>)
+        } else {
+            Body::empty()
+        }
+    }
+
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
         (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
     }
@@ -113,6 +194,10 @@ impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
 }
 
 impl Piece for Whole<false, crate::security::DeferredPolicy> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::empty()
+    }
+
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         Some(&mut self.get_mut().0)
     }
@@ -129,6 +214,10 @@ impl Piece for Whole<false, crate::security::DeferredPolicy> {
 }
 
 impl Piece for Whole<false, Option<Box<PendingMatch>>> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::empty()
+    }
+
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
         Some(&mut self.get_mut().0)
     }
@@ -142,24 +231,34 @@ impl Piece for Whole<false, Option<Box<PendingMatch>>> {
     }
 }
 
-impl Whole<false, crate::app::JsonFields> {
-    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
-        out.json(&self.1, self.0.len() as u64)
+impl Piece for Whole<false, TunnelCommit> {
+    fn held(&self) -> Option<&Bytes> {
+        Some(&self.0)
+    }
+
+    fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        Some(&self.1)
     }
 }
 
-impl Piece for Whole<false, crate::app::JsonFields> {
+impl Whole<false, crate::app::ReadFields> {
+    pub(crate) fn write(&self, out: crate::h1::head::Output<'_>) -> crate::h1::head::Written {
+        out.planned(&self.1, self.0.len() as u64)
+    }
+}
+
+impl Piece for Whole<false, crate::app::ReadFields> {
     fn framing(&self) -> Framing<'_> {
-        Framing::Json(self)
+        Framing::Planned(self)
     }
 
-    fn empty_for_head(self: Pin<&mut Self>) -> bool {
-        self.get_mut().0 = Bytes::new();
-        true
+    fn for_head(mut self: Pin<Box<Self>>) -> Body {
+        self.0 = Bytes::new();
+        Body(Some(self))
     }
 
-    #[cfg(test)]
-    fn json_fields(&self) -> Option<&crate::app::JsonFields> {
+    #[cfg(all(test, feature = "json"))]
+    fn read_fields(&self) -> Option<&crate::app::ReadFields> {
         Some(&self.1)
     }
 }
@@ -170,21 +269,24 @@ impl Body {
         self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing, None), |piece| piece.framing())
     }
 
-    #[cfg(feature = "json")]
-    pub(crate) fn planned_json(bytes: Bytes, fields: crate::app::JsonFields) -> Self {
+    pub(crate) fn planned_read(bytes: Bytes, fields: crate::app::ReadFields) -> Self {
         Body(Some(Box::pin(Whole::<false, _>(bytes, fields))))
     }
 
     #[inline(never)]
     pub(crate) fn empty_for_head(&mut self) {
-        if !self.0.as_mut().is_some_and(|piece| piece.as_mut().empty_for_head()) {
-            *self = Self::empty();
+        if let Some(piece) = self.0.take() {
+            *self = piece.for_head();
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn json_fields(&self) -> Option<&crate::app::JsonFields> {
-        self.0.as_ref()?.json_fields()
+    pub(crate) fn stream_state(&self) -> StreamState {
+        self.0.as_ref().map_or(StreamState::Sized, |piece| piece.stream_state())
+    }
+
+    #[cfg(all(test, feature = "json"))]
+    pub(crate) fn read_fields(&self) -> Option<&crate::app::ReadFields> {
+        self.0.as_ref()?.read_fields()
     }
 
     /// A body read from `body`, as it comes.
@@ -201,9 +303,15 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
-    /// Wrap a feed producer without losing its subscription identity. A replacement body
-    /// made with `Body::new` or `Body::from_stream` does not inherit it.
-    #[doc(hidden)]
+    /// Wrap a feed body for observation or cleanup without losing idle disconnect handling.
+    ///
+    /// The wrapper must poll the supplied body for events and drop it when the wrapper is dropped.
+    /// On Corten's HTTP/1 connection, an open subscription without a declared length ends on
+    /// a client FIN once the response has started, the wrapper is pending, and its output has flushed.
+    /// Snapshots and finite resync replies keep ordinary HTTP/1 behavior.
+    ///
+    /// Only use this to wrap the feed, not to substitute an unrelated producer. To replace
+    /// the feed, use [`Body::new`] or [`Body::from_stream`] instead.
     #[cfg(feature = "feed")]
     pub fn wrap_feed<B>(feed: corten_feed::FeedBody, wrap: impl FnOnce(corten_feed::FeedBody) -> B) -> Self
     where
@@ -264,13 +372,28 @@ impl Body {
     pub(crate) fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
         match self.framing() {
             Framing::Ordinary(_, policy) => policy,
-            Framing::Json(_) => None,
+            Framing::Planned(_) | Framing::RelayedHead => None,
         }
+    }
+
+    /// A CONNECT acceptance carries no HTTP content, only the proof for its connection.
+    pub(crate) fn tunnel(commit: TunnelCommit) -> Self {
+        Body(Some(Box::pin(Whole::<false, _>(Bytes::new(), commit))))
+    }
+
+    pub(crate) fn tunnel_commit(&self) -> Option<&TunnelCommit> {
+        self.0.as_ref()?.tunnel_commit()
     }
 
     /// A body with nothing in it.
     pub const fn empty() -> Self {
         Body(None)
+    }
+
+    /// No data or pending trailers. A zero byte count alone does not exclude trailers.
+    pub(crate) fn is_known_empty(&self) -> bool {
+        use http_body::Body as _;
+        self.size_hint().exact() == Some(0) && self.is_end_stream()
     }
 
     /// Borrow the remaining bytes of a whole or empty body without polling it.
@@ -283,7 +406,6 @@ impl Body {
     }
 
     /// The bytes in an existing whole-body box, without polling.
-    #[cfg(feature = "compress")]
     pub(crate) fn held_mut(&mut self) -> Option<&mut Bytes> {
         self.0.as_mut()?.as_mut().whole_mut(false)
     }
@@ -325,6 +447,11 @@ impl Body {
         }
 
         impl Piece for Counted {
+            fn for_head(self: Pin<Box<Self>>) -> Body {
+                let Counted(body, _) = *Pin::into_inner(self);
+                body.for_head()
+            }
+
             fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
                 self.get_mut().0.as_mut().whole_mut(include_received)
             }
@@ -347,6 +474,11 @@ impl Body {
         S::Error: Into<BoxError>,
     {
         Self::piece(Streamed { stream, _kind: () })
+    }
+
+    #[cfg(feature = "compress")]
+    pub(crate) fn encoded_head<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static>(stream: S) -> Self {
+        Self::piece(Streamed { stream, _kind: Head::<false, true> })
     }
 
     #[cfg(all(feature = "feed", feature = "compress"))]
@@ -550,6 +682,13 @@ where
 {
     fn is_live_feed(&self) -> bool {
         true
+    }
+}
+
+#[cfg(feature = "compress")]
+impl<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static> Piece for Streamed<S, Head<false, true>> {
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::piece(Head::<false, true>)
     }
 }
 

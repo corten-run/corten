@@ -806,10 +806,17 @@ struct SharedRefPartId(u32);
 
 script!(mod shared_ref_scope = "shared_ref_scope.js");
 
+fn opaque_markup(view: impl Render) -> impl Render {
+    view
+}
+
 #[component(js)]
 fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     let out = refs();
     let part: Ref<el::HTMLParagraphElement> = refs();
+    let opaque = opaque_markup(html! {
+        <button type="button" on:click={shared_ref_scope::run(scope)}>"Check opaque handler scope"</button>
+    });
     html! {
         <section>
             <output ref={out}></output>
@@ -818,6 +825,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
+                    {opaque}
                 </PartBoundary>
             } else {
                 <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
@@ -827,11 +835,17 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
 }
 
 #[component]
+fn DocumentKey() -> impl Render {
+    html! { <span on:document:keydown={shared_ref_scope::run(scope)}></span> }
+}
+
+#[component]
 fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Render {
     let boundary = refs();
     html! {
         <div ref={boundary}>
             <input aria-label="Check shared handler scope" on:change={on_change}>
+            <DocumentKey />
             {children}
         </div>
     }

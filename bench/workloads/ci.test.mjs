@@ -17,7 +17,7 @@ const workflow = parse(readFileSync(new URL(".github/workflows/benchmark-evidenc
 
 test("Evidence scopes the full diff on pull requests and main without fail-open CI", () => {
   assert.deepEqual(workflow.on.push, { branches: ["main"] });
-  assert.equal(workflow.on.pull_request, null);
+  assert.deepEqual(workflow.on.pull_request, { types: ["opened", "synchronize", "reopened", "ready_for_review"] });
   assert.equal(workflow.on.workflow_call, null);
   const manual = workflow.on.workflow_dispatch.inputs.native_only;
   assert.equal(manual.type, "boolean");
@@ -27,7 +27,8 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   assert.equal(cold.default, false);
   assert.deepEqual(workflow.permissions, { contents: "read" });
   const scope = workflow.jobs.scope;
-  assert.equal(scope.if, undefined);
+  // A draft runs none of Evidence; marking it ready runs the scope (CONTRIBUTING.md, Checks).
+  assert.equal(scope.if, "!(github.event_name == 'pull_request' && github.event.pull_request.draft)");
   assert.equal(scope["continue-on-error"], undefined);
   assert.equal(scope.outputs.run, "${{ steps.scope.outputs.run }}");
   assert.equal(scope.outputs.kernel, "${{ steps.scope.outputs.kernel }}");
