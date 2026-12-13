@@ -135,7 +135,10 @@ export async function run(args) {
       return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
         io: {
           write, reads: () => upstreamSnapshot(profile.payload),
-          async workers(observation) {
+          async workers(observation, finishedAt) {
+            // Catalog merges tails shorter than 250 ms. Leave a full 500 ms tick
+            // plus that tail after exit; replay checks the tick actually survived.
+            if (finishedAt) await new Promise(resolve => setTimeout(resolve, Math.max(0, finishedAt + 800 - Date.now())));
             const url = `${upstreams[profile.payload].url}/__${c.payloads[profile.payload].path}/observe`;
             const response = await fetch(url, { method: "POST", body: JSON.stringify({ observation, seconds: config.seconds }),
               redirect: "manual", signal: AbortSignal.timeout(5000) });

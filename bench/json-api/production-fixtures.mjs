@@ -133,10 +133,11 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         let observed = 0, counted = 0, saved;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
           priorTailUnobserved, io: {
-            write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 20,
+            write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + (scheduled ? 820 : 20),
             workers() {
-              return ids.map(identity => ({ identity, samples: [0, 1000, 2000, 2600].map(ms => ({
-                beginNs: String(ms * 1e6), endNs: String(ms * 1e6 + 1000), wallMs: synthetic.command.clock.startedAt + ms, cpuUsec: ms * 10,
+              return ids.map(identity => ({ identity, samples: [0, 1000, 2100, 2600, 3100, 3400].map(ms => ({
+                beginNs: String((offset + ms) * 1e6), endNs: String((offset + ms) * 1e6 + 1000),
+                wallMs: synthetic.command.clock.startedAt + ms, cpuUsec: (offset + ms) * 10,
               })) }));
             },
             async execute(opts) {
@@ -167,7 +168,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
               } };
             } } : {}),
             async observe() {
-              const before = observed++ === 0, at = before ? synthetic.command.clock.startedAt - 10 : synthetic.command.clock.finishedAt + 10;
+              const before = observed++ === 0, at = before ? synthetic.command.clock.startedAt - 10 : synthetic.command.clock.finishedAt + (scheduled ? 810 : 10);
               const liveness = Object.fromEntries(Object.entries(infos).map(([role, info]) => [role, {
                 containerId: info.Id, startedAt: role === "load" ? before ? "0001-01-01T00:00:00Z" : new Date(synthetic.command.clock.startedAt).toISOString()
                   : role === "app" ? cold.result.containerStartedAt : s.startedAt,
@@ -184,7 +185,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         }
         if (stage === "warmup") run.warmup = saved; else run.phases[stage] = saved;
         captured.push({ app, key: profile.key, pass, stage, code: synthetic.command.exit.code });
-        reads = afterReads; counter += 200000; offset += 3000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
+        reads = afterReads; counter += 200000; offset += scheduled ? 3500 : 3000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
       }
       run.complete = true;
       } catch (error) { run.failed = error.message; s.failures.push({ app, key: profile.key, stage: `timing pass ${pass}`, error: error.message }); }

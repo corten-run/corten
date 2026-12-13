@@ -207,7 +207,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   const cold = load(run.cold.raw);
   same(verifyCold(cold, expected, options, context), run.cold.result, "v2 cold differs from raw");
   const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
-  let timedUpstreamLife, metricMismatch, previousControl;
+  let timedUpstreamLife, metricMismatch, previousControl, previousProcesses;
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
   for (const phase of ["warmup", ...phases]) {
     const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
@@ -226,6 +226,14 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       if (previousControl) same(raw.before.upstreamControl, previousControl, "upstream workers changed between phases");
       assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
       const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
+      if (context.workers && expected.source === "api") {
+        if (previousProcesses) for (const [i, process] of raw.processes.entries()) {
+          const last = previousProcesses[i].samples.at(-1), next = process.samples[0];
+          assert.ok(next.cpuUsec >= last.cpuUsec && BigInt(next.beginNs) >= BigInt(last.endNs),
+            "upstream process counters reset or windows overlap between phases");
+        }
+        previousProcesses = raw.processes;
+      }
       timedUpstreamLife = raw.after.liveness.upstream;
       if (!isDeepStrictEqual(saved.metrics, derived)) {
         const message = `${phase} saved metrics differ from independent raw replay`;

@@ -471,7 +471,10 @@ must be below 80% of its configured quota.
 For API attribution, each worker and the coordinator must stay below 80% of one core,
 both at the sampled peak and by counted CPU over k6's duration. The coordinator samples
 its own process and each worker samples itself every 500 ms. Replay requires all three
-identities across the load, with gaps no longer than two seconds. Whole-container
+identities across the load, with gaps no longer than two seconds and continuous
+process counters between phases. Observation ends at least 800 ms after k6 exits.
+The final, possibly merged interval must start after load so it cannot hide a peak.
+Whole-container
 sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
 cannot offset a busy one. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.

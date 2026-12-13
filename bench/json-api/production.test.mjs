@@ -57,14 +57,18 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     r => { r.samples.upstream[0].cpu = 160; },
     r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },
     r => { r.counters.upstream.after = r.counters.upstream.before + r.clock.k6DurationMs * 1600; },
-    ...[0, 1, 2].map(i => r => { r.processes[i].samples.at(-1).cpuUsec = 500000; }),
-    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 2600 * r.clock.k6DurationMs * 800); },
+    ...[0, 1, 2].map(i => r => {
+      const rows = r.processes[i].samples;
+      for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000; // 85% for 500 ms, then idle
+    }),
+    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 3400 * r.clock.k6DurationMs * 800); },
   ]) {
     const busy = structuredClone(api); change(busy);
     assert.match(derive(busy).incompleteReasons.join(','), /lacks-observed-headroom/);
   }
   for (const change of [
     r => r.processes.pop(), r => r.processes[1].samples.shift(),
+    r => r.processes[2].samples.splice(3, 2), // terminal sample alone could hide an in-load peak
     r => { r.processes[2].identity.pid++; },
     r => { r.after.upstreamControl.workers[1].requests.synthetic = 1; },
     r => { r.settledControl.workers[0].completed[200]--; },
@@ -84,6 +88,16 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   }
   changed.phases.fixed.raw = f.put(shifted);
   assert.throws(() => replay(changed), /upstream workers changed between phases/);
+  for (const field of ['cpuUsec', 'beginNs']) {
+    const pass = structuredClone(run), reset = f.load(pass.phases.fixed.raw);
+    const samples = reset.processes[1].samples, origin = Number(samples[0][field]);
+    for (const s of samples) {
+      if (field === 'cpuUsec') s.cpuUsec -= origin;
+      else { s.beginNs = String(Number(s.beginNs) - origin); s.endNs = String(Number(s.endNs) - origin); }
+    }
+    pass.phases.fixed.raw = f.put(reset);
+    assert.throws(() => replay(pass), /upstream process counters reset or windows overlap/);
+  }
   const report = inspectJson(f.summary, { load: f.load, commit });
   assert.deepEqual(report.warnings, []);
   assert.equal(report.attemptComplete, true);

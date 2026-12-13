@@ -69,11 +69,11 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     // but snapshot CPU before waiting for sampler terminal reads or pipe drains.
     const joining = joinSamplers();
     let countersAfter;
-    try {
-      if (workers) raw.processes = await io.workers("end");
-      countersAfter = await io.counters();
+    try { countersAfter = await io.counters(); }
+    finally {
+      await joining;
+      if (workers) raw.processes = await io.workers("end", raw.command.clock?.finishedAt);
     }
-    finally { await joining; }
     raw.after = await io.observe();
     if (loadResult && !loadResult.error) {
       try { raw.loadResources = finalizeLoadResourceCapture(loadResult, raw.after.liveness?.load); }

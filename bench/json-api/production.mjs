@@ -122,11 +122,16 @@ function verifyWorkerControls(raw) {
   return { identities, complete };
 }
 
-function processPeaks(processes, identities, start, end, duration) {
+function processPeaks(raw, identities, start, end) {
+  const { processes, clock: { k6DurationMs: duration } } = raw;
   assert.equal(processes?.length, 3, "missing upstream CPU observations");
   return processes.map(({ identity, samples }, i) => {
     same(identity, identities[i], "upstream CPU identity differs");
-    assert.ok(Array.isArray(samples) && samples.length >= 2 && samples.length <= 700 && samples[0].wallMs <= start && samples.at(-1).wallMs >= end,
+    // Only the last interval can include a merged short tail. It must start
+    // after load, so no completed in-load sample can disappear into idle time.
+    assert.ok(Array.isArray(samples) && samples.length >= 3 && samples.length <= 700
+      && samples[0].wallMs >= raw.before.at && samples[0].wallMs <= start
+      && samples.at(-2).wallMs >= end && samples.at(-1).wallMs <= raw.after.at,
       "upstream CPU window incomplete");
     let peak = 0, prior;
     for (const row of samples) {
@@ -204,7 +209,7 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   if (expected.source === "api") {
     const cores = workers ? 2 : 1, kind = workers ? "two-worker" : "single-process";
     if (workers) {
-      stats.upstream.processes = processPeaks(raw.processes, workers.identities, start, end, raw.clock.k6DurationMs);
+      stats.upstream.processes = processPeaks(raw, workers.identities, start, end);
       if (stats.upstream.processes.some(p => p.peak >= upstreamCpuBoundPct || p.counted >= upstreamCpuBoundPct))
         reasons.push("upstream-process-lacks-observed-headroom");
     }
