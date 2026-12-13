@@ -12,7 +12,9 @@
 //! 103 distinct bodies measured up to 16 KiB. On the bodies of 4 to 10 KB the codec alone took
 //! less CPU than brotli's stock writer (2,310 bytes in 12.5 µs against 2,473 in 20.2 on a
 //! 9,804-byte item page, one thread's CPU time); the kept scratch below, which those bodies took
-//! before, was not timed, so no CPU gain on the request is claimed from it. brotli's longer window
+//! before, was not timed there. Across placements on one host, JSON and text answers of 1.4 to
+//! 16 KB took 19.9% to 23.8% fewer cycles a request as this gzip than through that scratch
+//! (medians; measured at `9480ab38dd` against `438f3c461b`, Choice 82). brotli's longer window
 //! wins on longer bodies that repeat (`docs/design.md#choice-request-gzip-first`). brotli's other
 //! fast levels cost more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the
 //! body) adds 745,000 for 2,492.
@@ -104,12 +106,32 @@ impl Coding {
         }
     }
 
-    fn header(self) -> HeaderValue {
+    pub(crate) fn header(self) -> HeaderValue {
         HeaderValue::from_static(match self {
             Coding::Zstd => "zstd",
             Coding::Brotli => "br",
             Coding::Gzip => "gzip",
         })
+    }
+}
+
+/// The coding a body compressed as it is sent takes, chosen before its length is known
+/// ([`Accepts::winner`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Winner {
+    Only(Coding),
+    /// gzip up to [`GZIP_FIRST_MAX`], brotli past it: the client ranks the two the same.
+    GzipFirst,
+}
+
+impl Winner {
+    /// The coding for a body of `len` bytes.
+    pub(crate) fn coding(self, len: usize) -> Coding {
+        match self {
+            Winner::Only(coding) => coding,
+            Winner::GzipFirst if len <= GZIP_FIRST_MAX => Coding::Gzip,
+            Winner::GzipFirst => Coding::Brotli,
+        }
     }
 }
 
@@ -744,6 +766,21 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 pub(crate) struct Accepts([u16; 3]);
 
 impl Accepts {
+    /// The winning coding for a reply that can only be compressed as it is sent. A tie of gzip
+    /// and brotli is kept as one, so [`Self::now`] still decides it by the body's length.
+    pub(crate) fn only(winner: Option<Winner>) -> Self {
+        let mut accepts = Self::default();
+        match winner {
+            Some(Winner::Only(coding)) => accepts.0[coding as usize] = 1000,
+            Some(Winner::GzipFirst) => {
+                accepts.0[Coding::Gzip as usize] = 1000;
+                accepts.0[Coding::Brotli as usize] = 1000;
+            }
+            None => {}
+        }
+        accepts
+    }
+
     /// Whether the request accepts a coding a page is compressed with.
     pub(crate) fn any(self) -> bool {
         self.0 != [0; 3]
@@ -759,6 +796,15 @@ impl Accepts {
         } else {
             self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
         }
+    }
+
+    /// [`Self::now`] chosen before the body's length is known, as a planned read's offer is:
+    /// one coding, or gzip up to [`GZIP_FIRST_MAX`] and brotli past it when the client ranks the
+    /// two the same and zstd lower, the only offer whose winner the length changes.
+    pub(crate) fn winner(self) -> Option<Winner> {
+        let small = self.best(&[Coding::Zstd, Coding::Gzip, Coding::Brotli])?;
+        let tied = small == Coding::Gzip && self.0[Coding::Brotli as usize] == self.0[Coding::Gzip as usize];
+        Some(if tied { Winner::GzipFirst } else { Winner::Only(small) })
     }
 
     /// The coding for a body compressed as it is sent and flushed a chunk at a time (an event
@@ -852,7 +898,7 @@ pub(crate) fn finish(
     // An app's bare `chunked` is framing alone; any other transfer coding is kept outermost.
     let held = if accepts.any() { res.body_mut().held_mut().map(|bytes| bytes.len()) } else { None };
     let coding = match held {
-        Some(len) if len as u64 >= MIN_SIZE && !crate::http::transfer_coded(res.headers()) && !has_digest(res.headers()) => {
+        Some(len) if buffered_size(len as u64) && !crate::http::transfer_coded(res.headers()) && !has_digest(res.headers()) => {
             accepts.now(len)
         }
         _ => None,
@@ -913,6 +959,15 @@ pub(crate) fn weaken_etag(headers: &mut HeaderMap) {
     }
 }
 
+pub(crate) fn buffered_size(size: u64) -> bool {
+    size >= MIN_SIZE
+}
+
+/// The same one-shot encoder for a new buffered response, planned or staged.
+pub(crate) fn encode_now(coding: Coding, bytes: &[u8]) -> Bytes {
+    Bytes::from(encode(coding, bytes, Level::Fast))
+}
+
 fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accepts, coding: Coding) -> (Bytes, Coding) {
     // A held value's stored form, only while the body is still its bytes: a handler or a
     // middleware that replaced the body keeps the extension, not the bytes it stood for.
@@ -924,10 +979,7 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
     match stored {
         Some(made) => made,
         // A kept answer's bytes in this coding are made once ([`crate::kept`]).
-        None => {
-            let encode = || Bytes::from(encode(coding, bytes, Level::Fast));
-            (crate::kept::Kept::coded(extensions, bytes, coding, encode), coding)
-        }
+        None => (crate::kept::Kept::coded(extensions, bytes, coding, || encode_now(coding, bytes)), coding),
     }
 }
 
@@ -2041,6 +2093,38 @@ mod tests {
         assert_eq!(now("gzip", 1 << 20), Some(Coding::Gzip));
         assert_eq!(now("gzip, deflate, br, zstd", 1 << 20), Some(Coding::Zstd));
         assert_eq!(now("br;q=0.5, gzip", (16 << 10) + 1), Some(Coding::Gzip));
+    }
+
+    /// A planned read chooses before its body has a length: its one-byte winner, and the offer a
+    /// planned failure rebuilds from it, give the coding `now` gives for every length.
+    #[test]
+    fn a_winner_chosen_before_the_length_agrees_with_now() {
+        assert_eq!(std::mem::size_of::<Option<Winner>>(), std::mem::size_of::<Option<Coding>>());
+        for value in [
+            "gzip, deflate, br, zstd",
+            "gzip, deflate, br",
+            "br,gzip",
+            "br;q=0.5, gzip;q=0.5",
+            "gzip, br, zstd;q=0.5",
+            "gzip;q=0.5, br;q=0.5, zstd;q=0.5",
+            "br, gzip;q=0.9",
+            "gzip, br;q=0.9",
+            "br",
+            "gzip",
+            "zstd",
+            "zstd, gzip",
+            "identity",
+            "",
+        ] {
+            let accepts = negotiate(&accept(value));
+            let winner = accepts.winner();
+            for len in [1024, 16 << 10, (16 << 10) + 1, 1 << 20] {
+                assert_eq!(winner.map(|w| w.coding(len)), accepts.now(len), "{value} at {len}");
+                assert_eq!(Accepts::only(winner).now(len), accepts.now(len), "{value} at {len}, rebuilt");
+            }
+        }
+        assert_eq!(negotiate(&accept("gzip, br")).winner(), Some(Winner::GzipFirst));
+        assert_eq!(negotiate(&accept("gzip, br, zstd")).winner(), Some(Winner::Only(Coding::Zstd)));
     }
 
     /// A stream takes zstd, else gzip, by the client's ranking as a page does, and never brotli,

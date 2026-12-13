@@ -66,6 +66,11 @@ impl Served {
 
 /// What `client` receives within `wait`, and whether the server closed the connection.
 async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
+    let (got, closed) = read_bytes(client, wait).await;
+    (String::from_utf8_lossy(&got).into_owned(), closed)
+}
+
+async fn read_bytes(client: &mut TcpStream, wait: Duration) -> (Vec<u8>, bool) {
     let mut got = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     let closed = tokio::time::timeout(wait, async {
@@ -78,7 +83,7 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
         }
     });
     let closed = closed.await.is_ok();
-    (String::from_utf8_lossy(&got).into_owned(), closed)
+    (got, closed)
 }
 
 /// Freeze only Date, not the order or spelling of any other wire field, or the raw body.
@@ -153,6 +158,8 @@ async fn planned_text_matches_staged_wire_answers() {
             true,
         )
         .await;
+        // An offer is planned when compression is built in; this body is too short to encode.
+        let offered = usize::from(cfg!(feature = "compress"));
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
@@ -166,14 +173,15 @@ async fn planned_text_matches_staged_wire_answers() {
             ("GET", "text/x", "localhost", "", 400, 0, None),
             ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
             ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
-            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
             // The JSON read's admitted client fields apply to fixed text as well.
             ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
             ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
             ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
-            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
             ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
@@ -249,48 +257,54 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
 async fn planned_json_writer_falls_back_on_changed_response_parts() {
     use crate::h1::head::{self, Asked, Known, Output, PLANNED_WRITES};
     use ::http::{HeaderValue, Version};
+    use http_body::Body as _;
     let app = || {
         App::new(Routes::new())
             .dev(false)
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json("x".repeat(1024)) })))
     };
     let (native, eager) = (app().build_router(true), app().router());
-    for (status, version, asked11, is_head, extra) in [
-        (StatusCode::CREATED, Version::HTTP_11, true, false, false),
-        (StatusCode::OK, Version::HTTP_10, true, false, false),
-        (StatusCode::OK, Version::HTTP_11, false, false, false),
-        (StatusCode::OK, Version::HTTP_11, true, true, false),
-        (StatusCode::OK, Version::HTTP_11, true, false, true),
-    ] {
-        let request = || {
-            Request::builder()
-                .method(if is_head { "HEAD" } else { "GET" })
-                .uri("/api/slow")
-                .header("host", "localhost")
-                .body(Body::empty())
-                .unwrap()
-        };
-        let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
-        let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
-        let fields = body.read_fields().expect("fixture used the planned handler");
-        for parts in [&mut actual, &mut expected] {
-            parts.status = status;
-            parts.version = version;
-            if is_head {
-                parts.headers.remove(header::CONTENT_LENGTH);
+    let offers = [None, Some("gzip")];
+    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress"))] {
+        for (status, version, asked11, is_head, extra) in [
+            (StatusCode::CREATED, Version::HTTP_11, true, false, false),
+            (StatusCode::OK, Version::HTTP_10, true, false, false),
+            (StatusCode::OK, Version::HTTP_11, false, false, false),
+            (StatusCode::OK, Version::HTTP_11, true, true, false),
+            (StatusCode::OK, Version::HTTP_11, true, false, true),
+        ] {
+            let request = || {
+                let mut req =
+                    Request::builder().method(if is_head { "HEAD" } else { "GET" }).uri("/api/slow").header("host", "localhost");
+                if let Some(offer) = offer {
+                    req = req.header(header::ACCEPT_ENCODING, offer);
+                }
+                req.body(Body::empty()).unwrap()
+            };
+            let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
+            let (mut expected, eager_body) = eager.clone().oneshot(request()).await.unwrap().into_parts();
+            let fields = body.read_fields().expect("fixture used the planned handler");
+            assert_eq!(expected.headers.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()), offer);
+            for parts in [&mut actual, &mut expected] {
+                parts.status = status;
+                parts.version = version;
+                if is_head {
+                    parts.headers.remove(header::CONTENT_LENGTH);
+                }
+                if extra {
+                    parts.headers.insert("x-added", HeaderValue::from_static("kept"));
+                }
             }
-            if extra {
-                parts.headers.insert("x-added", HeaderValue::from_static("kept"));
-            }
+            let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            let before = PLANNED_WRITES.get();
+            let wrote =
+                Output { out: &mut got, parts: &mut actual, asked }.planned(fields, body.size_hint().exact().unwrap()).unwrap();
+            let known = if is_head { Known::Nothing } else { Known::Exactly(eager_body.size_hint().exact().unwrap()) };
+            assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked, None).unwrap());
+            assert_eq!(PLANNED_WRITES.get(), before);
+            assert_eq!(undated(&got), undated(&want), "{offer:?} {status} {version:?} {is_head} {extra}");
         }
-        let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
-        let (mut got, mut want) = (Vec::new(), Vec::new());
-        let before = PLANNED_WRITES.get();
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(fields, if is_head { 0 } else { 2 }).unwrap();
-        let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
-        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
-        assert_eq!(PLANNED_WRITES.get(), before);
-        assert_eq!(undated(&got), undated(&want));
     }
 }
 
@@ -320,7 +334,7 @@ async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_
         // Supply a positive body length deliberately: only the header can describe those bytes.
         let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(body.read_fields().unwrap(), 2).ok();
         let ordinary =
-            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
+            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked, None).ok();
         assert_eq!(wrote, ordinary);
         if planned {
             assert_eq!(wrote, Some((Coding::Length(0), false)));
@@ -379,6 +393,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let staged = [
         "Cookie: session=test\r\n",
         "Authorization: Bearer test\r\n",
+        "Proxy-Authorization: Basic dGVzdA==\r\n",
         "Origin: https://elsewhere.test\r\n",
         "If-Match: *\r\n",
         "If-None-Match: *\r\n",
@@ -386,10 +401,6 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "If-Unmodified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
         "If-Range: \"test\"\r\n",
         "Range: bytes=0-0\r\n",
-        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
-        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
-        "Accept-Encoding: identity, gzip\r\n",
-        "Accept-Encoding: gzip;q=0\r\n",
         "Accept: text/html\r\n",
         "Accept: */*\r\nAccept: application/json;q=0\r\n",
         "Connection: keep-alive, X-Marker\r\n",
@@ -421,9 +432,22 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("upgrade", get, "Host: localhost\r\nConnection: upgrade\r\nUpgrade: example\r\n", "", 0),
         ("many fields", get, many.as_str(), "", 0),
     ];
+    // With compression the stages negotiate any offer and the plan answers with its winner,
+    // here identity for a body under the minimum size. Without it, only identity is planned.
+    let offers = [
+        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
+        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
+        "Accept-Encoding: identity, gzip\r\n",
+        "Accept-Encoding: gzip;q=0\r\n",
+    ];
     let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
     let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
+    // The same refusals behind a coding offer, read with the offer first: none is planned,
+    // whether the connection told the stages of the field or the plan's scan found it.
+    let coded = staged.into_iter().map(|field| (field, get, format!("{host}{curl}Accept-Encoding: gzip\r\n{field}"), "", 0));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
+    let offers =
+        offers.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress"))));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
     // More admitted names than a staged answer's map has room for: the reply leaves that map with
@@ -435,11 +459,24 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
     );
     let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    // A declined read does not decline the next one on its connection: one with an offer alone
+    // (planned with compression), or `Host` alone (planned in both builds).
+    let after_cookie = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
     let wide = [
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+        (
+            "Cookie, then an offer alone",
+            get,
+            format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"),
+            after_cookie,
+            usize::from(cfg!(feature = "compress")),
+        ),
+        ("Cookie, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), next, 1),
     ];
-    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]).chain(wide) {
+    for (label, line, fields, body, planned) in
+        cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
+    {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
@@ -456,6 +493,180 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     }
     native.stop().await;
     eager.stop().await;
+}
+
+#[cfg(all(feature = "json", feature = "compress"))]
+#[tokio::test]
+async fn planned_text_and_json_compression_matches_the_layered_service() {
+    use crate::compress::MIN_SIZE;
+    use crate::h1::head::PLANNED_WRITES;
+    use std::io::Read as _;
+
+    #[derive(crate::Route)]
+    #[route("/api/bytes/{size}")]
+    struct Sample {
+        size: usize,
+    }
+    // The planned text read shares the plan; it answers the same bytes as text.
+    #[derive(crate::Route)]
+    #[route("/api/text/{size}")]
+    struct TextSample {
+        size: usize,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().hsts()).api::<ApiRoot>(|api| {
+            api.deadline(Duration::ZERO)
+                .errors(|_, _| "x".repeat(MIN_SIZE as usize - 2))
+                .route::<Sample>(crate::route::get(|crate::Params(sample): crate::Params<Sample>| async move {
+                    match sample.size {
+                        0 => std::future::pending().await,
+                        1 => panic!("read failed"),
+                        size => crate::Json("x".repeat(size - 2)),
+                    }
+                }))
+                .route::<TextSample>(crate::route::get(|crate::Params(sample): crate::Params<TextSample>| async move {
+                    format!("\"{}\"", "x".repeat(sample.size - 2))
+                }))
+        })
+    };
+    let native = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    for (method, kind) in [("GET", "bytes"), ("HEAD", "bytes"), ("GET", "text"), ("HEAD", "text")] {
+        for (size, offer, coding) in [
+            (MIN_SIZE, "gzip", Some("gzip")),
+            (MIN_SIZE, "GZIP", Some("gzip")),
+            (MIN_SIZE, "x-gzip", Some("gzip")),
+            (MIN_SIZE, "br", Some("br")),
+            // gzip takes a tie with brotli up to 16 KiB, as on the layered service.
+            (MIN_SIZE, "gzip, br", Some("gzip")),
+            (MIN_SIZE, "br, gzip", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.4", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.5", Some("zstd")),
+            (MIN_SIZE, "br;q=0.7, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.7, br;q=0.8", Some("br")),
+            (MIN_SIZE, "br;q=bad, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "br;q=1.001, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "gzip, deflate, br, zstd", Some("zstd")),
+            (MIN_SIZE, "gzip, deflate, br", Some("gzip")),
+            (MIN_SIZE, "gzip, deflate", Some("gzip")),
+            (MIN_SIZE, "br;q=0, gzip;q=0", None),
+            (MIN_SIZE, "zstd", Some("zstd")),
+            (MIN_SIZE, "identity", None),
+            (MIN_SIZE, "*", None),
+            (MIN_SIZE, "deflate", None),
+            (MIN_SIZE, "", None),
+            (MIN_SIZE - 1, "gzip, br", None),
+            (16 * 1024, "gzip, br", Some("gzip")),
+            (16 * 1024 + 1, "gzip, br", Some("br")),
+            (16 * 1024 + 1, "gzip", Some("gzip")),
+        ] {
+            let request = format!("{method} /api/{kind}/{size} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\n\r\n");
+            let before = PLANNED_WRITES.get();
+            let got = half_close_bytes(&native, &request).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 1, "{request:?}");
+            let want = half_close_bytes(&eager, &request).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 1, "the eager response is not planned");
+            assert_eq!(undated(&got), undated(&want), "{request:?}");
+            let end = find(&got, b"\r\n\r\n").unwrap();
+            let head = std::str::from_utf8(&got[..end]).unwrap();
+            let field = |name| head.split("\r\n").find_map(|line| line.strip_prefix(name));
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert_eq!(field("vary: "), Some("accept-encoding"));
+            assert_eq!(field("strict-transport-security: "), Some("max-age=31536000; includeSubDomains"));
+            assert_eq!(field("content-encoding: "), coding);
+            let length: usize = field("content-length: ").unwrap().parse().unwrap();
+            let body = &got[end + 4..];
+            if method == "HEAD" {
+                assert!(body.is_empty());
+                assert!(length > 0);
+            } else {
+                assert_eq!(length, body.len());
+                let mut decoded = Vec::new();
+                match coding {
+                    Some("gzip") => flate2::read::GzDecoder::new(body).read_to_end(&mut decoded).unwrap(),
+                    Some("br") => brotli::Decompressor::new(body, 4096).read_to_end(&mut decoded).unwrap(),
+                    Some("zstd") => zstd::stream::read::Decoder::new(body).unwrap().read_to_end(&mut decoded).unwrap(),
+                    _ => {
+                        decoded.extend_from_slice(body);
+                        body.len()
+                    }
+                };
+                assert_eq!(decoded, format!("\"{}\"", "x".repeat(size as usize - 2)).as_bytes());
+            }
+        }
+    }
+    for (request, status, coding) in [
+        // The custom failures are large enough to encode. Their ordinary response stages need
+        // the original offer despite the plan having already recycled the request's fields.
+        ("GET /api/bytes/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
+        ("GET /api/text/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
+        ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\n\r\n", "503", "br"),
+        // A tie of gzip and brotli stays one through the failure, settled by its body's length.
+        ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n", "503", "gzip"),
+        ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "500", "gzip"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "200", "gzip"),
+    ] {
+        let before = PLANNED_WRITES.get();
+        let got = half_close_bytes(&native, request).await;
+        let want = half_close_bytes(&eager, request).await;
+        assert_eq!(PLANNED_WRITES.get() - before, 0, "{request:?}");
+        assert!(got.starts_with(format!("HTTP/1.1 {status} ").as_bytes()), "{request:?}");
+        assert!(find(&got, format!("\r\ncontent-encoding: {coding}\r\n").as_bytes()).is_some(), "{request:?}");
+        assert_eq!(undated(&got), undated(&want), "{request:?}");
+    }
+    for (request, coding) in [
+        // One negotiation over every line of a repeated offer, as the ordinary stages read it.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nAccept-Encoding: br\r\n\r\n", "gzip"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip;q=0.5\r\nAccept-Encoding: br\r\n\r\n", "br"),
+        // A browser's read: the offer among other admitted fields.
+        (
+            "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nConnection: keep-alive\r\nSec-Fetch-Mode: cors\r\nPriority: u=4\r\n\r\n",
+            "zstd",
+        ),
+        // The writer adds the coding and the close beside the compiled fields, at the threshold.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
+        ("HEAD /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
+    ] {
+        let before = PLANNED_WRITES.get();
+        let got = half_close_bytes(&native, request).await;
+        assert_eq!(PLANNED_WRITES.get() - before, 1, "{request:?}");
+        let want = half_close_bytes(&eager, request).await;
+        assert!(find(&got, format!("\r\ncontent-encoding: {coding}\r\n").as_bytes()).is_some(), "{request:?}");
+        if request.contains("Connection: close") {
+            assert!(find(&got, b"\r\nconnection: close\r\n").is_some(), "{request:?}");
+        }
+        if request.starts_with("HEAD ") {
+            assert!(got.ends_with(b"\r\n\r\n"), "{request:?}");
+        }
+        assert_eq!(undated(&got), undated(&want), "{request:?}");
+    }
+    let pipeline = concat!(
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n",
+        "HEAD /api/bytes/16385 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n",
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\n\r\n",
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: zstd\r\n\r\n",
+    );
+    let before = PLANNED_WRITES.get();
+    let got = half_close_bytes(&native, pipeline).await;
+    let want = half_close_bytes(&eager, pipeline).await;
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
+    assert_eq!(undated(&got), undated(&want), "mixed offers in a pipeline");
+    native.stop().await;
+    eager.stop().await;
+}
+
+#[cfg(all(feature = "json", feature = "compress"))]
+async fn half_close_bytes(server: &Served, request: &str) -> Vec<u8> {
+    let mut client = TcpStream::connect(server.addr).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+    assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
+    client.shutdown().await.unwrap();
+    let (reply, closed) = read_bytes(&mut client, SOON).await;
+    assert!(closed, "{request:?}");
+    reply
 }
 
 #[cfg(feature = "json")]
@@ -690,6 +901,29 @@ pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
 /// [`undated`], for what a test holds as text.
 pub(super) fn dateless(got: &str) -> String {
     String::from_utf8_lossy(&undated(got.as_bytes())).into_owned()
+}
+
+#[tokio::test]
+#[should_panic(expected = "the answer lost its deferred security policy")]
+async fn the_native_writer_rejects_a_missing_deferred_policy() {
+    use crate::security::{Applied, Lines, Policy, Wire};
+    let (mut client, server) = tokio::io::duplex(4096);
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let service = tower::service_fn(|_: Request<Body>| {
+        let inner = Box::pin(async {
+            let applied = Applied::new(Policy::new(), "", &[]);
+            let lines = Lines::from(&applied.lines(&applied.csp, false));
+            let wire = Wire::of(&lines, &mut Default::default()).unwrap();
+            let mut res = "original".into_response();
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+            assert!(res.body().policy().is_some());
+            *res.body_mut() = Body::from("replacement");
+            Ok::<_, std::convert::Infallible>(res)
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    let ending = AtomicBool::new(false);
+    assert!(crate::h1::serve(server, service, HTTP, None, false, &ending).await.is_none());
 }
 
 /// A `Date` is taken out of an answer's head and from nowhere else.
@@ -1392,6 +1626,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
             &mut headers,
             Known::Exactly(2),
             Asked { head: false, http11: false, keep_alive: keeps },
+            None,
         )
         .unwrap();
         assert_eq!(framing, (Coding::Length(2), true));
@@ -1413,9 +1648,16 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
             headers.append(header::CONNECTION, HeaderValue::from_static(value));
         }
         let mut bytes = Vec::new();
-        let framing =
-            head::write(&mut bytes, status, Version::HTTP_11, &mut headers, known, Asked { head, http11, keep_alive: keeps })
-                .unwrap();
+        let framing = head::write(
+            &mut bytes,
+            status,
+            Version::HTTP_11,
+            &mut headers,
+            known,
+            Asked { head, http11, keep_alive: keeps },
+            None,
+        )
+        .unwrap();
         (dateless(std::str::from_utf8(&bytes).unwrap()), framing)
     };
     let ok = StatusCode::OK;
@@ -1700,7 +1942,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
         let mut wire = Vec::new();
         let mut headers = ::http::HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
-        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
         (coded, String::from_utf8(wire).unwrap())
     };
     let (coded, wire) = encode(StatusCode::OK);
@@ -1722,7 +1964,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut headers = ::http::HeaderMap::new();
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
-                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
                 if http11 || decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();
@@ -1773,7 +2015,7 @@ fn native_head_groups_interleaved_values_by_name() {
             headers.append(name, ::http::HeaderValue::from_static(value));
         }
         let mut wire = Vec::new();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked, None);
         assert_eq!(coded.unwrap(), (Coding::Chunked, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
@@ -1810,7 +2052,7 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
     expected.extend_from_slice(b"\r\n");
     let mut wire = Vec::new();
     let asked = Asked { head: true, http11: true, keep_alive: true };
-    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked).unwrap();
+    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked, None).unwrap();
     assert_eq!(wire, expected);
 }
 
@@ -1837,7 +2079,7 @@ fn refused_native_head_rolls_back_and_empties_the_map() {
         headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
         let capacity = headers.capacity();
         let mut wire = b"before".to_vec();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked, None);
         assert!(coded.is_err(), "{fields:?}");
         assert_eq!(wire, b"before", "{fields:?}");
         assert!(headers.is_empty(), "{fields:?}");
@@ -4398,6 +4640,201 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     own.stop().await;
 }
 
+/// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
+/// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
+/// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
+/// reads, two moves and three parses from its first byte.)
+#[tokio::test]
+async fn repeated_cookie_heads_are_parsed_once_after_the_first_read_grows() {
+    use crate::h1::{FIRST, HELD, KEPT_READ, MOVED, PARSED};
+    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let long = format!("GET / HTTP/1.1\r\n{HOST}cookie: {}\r\n\r\n", "a=1; ".repeat(1_300));
+    assert!((FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    HELD.set(0);
+    client.write_all(long.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    // The first grew the read buffer past what a waiting connection keeps.
+    assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
+    PARSED.set(0);
+    MOVED.set((0, 0));
+    for _ in 0..8 {
+        client.write_all(long.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+    }
+    assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
+    own.stop().await;
+}
+
+/// A head can exceed the first read without growing past what an empty wait keeps. The next
+/// head starts in the space left by the first, even when that means another read and move.
+#[tokio::test]
+async fn intermediate_heads_reuse_space_left_in_the_first_read_buffer() {
+    use crate::h1::{Inbox, FIRST, MOVED};
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 3_000];
+    for (room, reads) in [(0, [FIRST, 440]), (5_888 - head.len(), [2_888, 112])] {
+        assert_eq!(inbox.room(), room);
+        let mut sent = &head[..];
+        MOVED.set((0, 0));
+        for expected in reads {
+            let read = std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+            assert_eq!(read, expected);
+        }
+        assert_eq!(MOVED.get(), (1, reads[0]));
+        assert_eq!(&inbox.take_head(head.len())[..], &head);
+        inbox.settle();
+    }
+}
+
+#[tokio::test]
+async fn one_byte_after_a_long_head_keeps_the_larger_first_read_while_waiting() {
+    use crate::h1::{Inbox, FIRST};
+    async fn paused_room(mut inbox: Inbox) -> usize {
+        let mut next = &b"G"[..];
+        assert_eq!(std::future::poll_fn(|cx| inbox.poll_fill(&mut next, cx, usize::MAX)).await.unwrap(), 1);
+        inbox.settle();
+        inbox.room()
+    }
+    assert_eq!(paused_room(Inbox::new()).await, FIRST);
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 6_500];
+    let mut sent = &head[..];
+    while !sent.is_empty() {
+        std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+    }
+    drop(inbox.take_head(head.len()));
+    inbox.settle();
+    assert_eq!(inbox.room(), 0);
+    assert_eq!(paused_room(inbox).await, 8_192);
+}
+
+/// Once a buffer grows past what an empty wait keeps, the larger first read lasts while the
+/// heads stay long, through a pipeline of them and a body that grew the buffer. An empty wait
+/// releases the allocation; a wait partway through the next head does not.
+#[tokio::test]
+async fn the_read_room_after_a_long_head_lasts_while_the_heads_stay_long() {
+    use crate::h1::{Inbox, FIRST};
+    /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
+    async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
+        let mut reads = Vec::new();
+        while inbox.len() < length {
+            reads.push(std::future::poll_fn(|cx| inbox.poll_fill(sent, cx, usize::MAX)).await.unwrap());
+        }
+        reads
+    }
+    /// Takes heads of these lengths, each dropped as a request's are when it is answered, and
+    /// waits for the next request.
+    fn answer(inbox: &mut Inbox, heads: &[usize]) {
+        for &length in heads {
+            drop(inbox.take_head(length));
+        }
+        inbox.settle();
+    }
+    /// Takes the body `sent` behind a head, in the pieces it is read in.
+    async fn body(inbox: &mut Inbox, mut sent: &[u8]) {
+        while !sent.is_empty() {
+            fill(inbox, &mut sent, 1).await;
+            drop(inbox.take(inbox.len()));
+        }
+    }
+    let (long, short) = (6_500, 300);
+    let (bytes, payload) = (vec![b'h'; 4 * long], vec![b'b'; 100_000]);
+    // A connection's first long head grows the buffer past what a waiting connection keeps, which
+    // is given up when it waits.
+    let mut inbox = Inbox::new();
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [FIRST, 3_328, 612]);
+    answer(&mut inbox, &[long]);
+    assert_eq!(inbox.room(), 0, "given up");
+    // The next long head is read whole, and its allocation is given up when the connection waits.
+    for _ in 0..3 {
+        assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [long]);
+        answer(&mut inbox, &[long]);
+        assert_eq!(inbox.room(), 0, "given up after a long head");
+    }
+    // A short head is offered that room too; the next read after it is a first read's.
+    assert_eq!(fill(&mut inbox, &mut &bytes[..short], short).await, [short]);
+    answer(&mut inbox, &[short]);
+    assert_eq!(inbox.room(), 0, "given up after a short head");
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await[0], FIRST);
+    answer(&mut inbox, &[long]);
+    // A pipeline of long heads keeps the room while it ends with one, and gives it up when it ends
+    // with a short one.
+    for (heads, raised) in [(&[long, long][..], true), (&[long, long, short][..], false), (&[long, short, long][..], true)] {
+        // From the room a long head leaves.
+        fill(&mut inbox, &mut &bytes[..long], long).await;
+        answer(&mut inbox, &[long]);
+        let total = heads.iter().sum();
+        fill(&mut inbox, &mut &bytes[..total], total).await;
+        answer(&mut inbox, heads);
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "{heads:?}");
+        answer(&mut inbox, &[long]);
+    }
+    // A body that grows the buffer behind a head: the room follows the head it came behind.
+    for (head, raised) in [(long, true), (short, false)] {
+        fill(&mut inbox, &mut &bytes[..head], head).await;
+        drop(inbox.take_head(head));
+        body(&mut inbox, &payload).await;
+        inbox.settle();
+        assert_eq!(inbox.room(), 0, "a grown buffer is given up behind a {head}-byte head");
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "behind a {head}-byte head");
+        answer(&mut inbox, &[long]);
+    }
+}
+
+/// A connection whose heads are longer than a first read answers as hyper's does whatever comes
+/// after them: pipelines of long heads and short ones, a body that grows the read buffer behind a
+/// long head and behind a short one, short heads again, and last a long head with a byte no value
+/// may have past a first read's room and inside hyper's first read, which both refuse alike and
+/// close on. Each write waits for the answers to the one before it.
+#[tokio::test]
+async fn a_connection_after_long_heads_answers_as_hypers() {
+    use crate::h1::{FIRST, KEPT_READ};
+    let cookie = format!("cookie: {}\r\n", "a=1; ".repeat(1_300));
+    let long = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{cookie}\r\n");
+    let short = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}\r\n");
+    let post = |extra: &str| format!("POST /read HTTP/1.1\r\n{HOST}{extra}content-length: 100000\r\n\r\n{}", "b".repeat(100_000));
+    let steps = [
+        (long("/"), 1),
+        (long("/json") + &long("/") + &short("/json"), 3),
+        (long("/"), 1),
+        (long("/") + &long("/json"), 2),
+        (short("/") + &long("/json"), 2),
+        (post(&cookie), 1),
+        (long("/"), 1),
+        (post(""), 1),
+        (long("/"), 1),
+        (short("/json"), 1),
+        (long("/"), 1),
+    ];
+    let mut refused = long("/").into_bytes();
+    let at = 4_000;
+    assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
+    assert!(FIRST < at && at < KEPT_READ);
+    refused[at] = 0;
+    let mut answers = Vec::new();
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let mut got = Vec::new();
+        for (step, count) in &steps {
+            client.write_all(step.as_bytes()).await.unwrap();
+            let answer = several(&mut client, *count).await;
+            assert_eq!(statuses(&answer), vec![200; *count], "own: {own}: {step:.40}");
+            got.push(dateless(&answer));
+        }
+        client.write_all(&refused).await.unwrap();
+        let (answer, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answer) == [400], "own: {own}: {answer}");
+        got.push(dateless(&answer));
+        answers.push(got);
+        served.stop().await;
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
 /// A read buffer that grew is freed when its connection waits for a request, however little of
 /// its room is left behind what was taken of it: a waiting connection keeps none whose
 /// allocation is larger than the bound. Input of every length up to 1.3 MB, read as fast as the
@@ -4550,6 +4987,163 @@ async fn the_future_a_connection_is_served_in_is_small() {
     let limit = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { 736 } else { 1_024 };
     assert!((1..=limit).contains(&size), "{size} bytes");
     own.stop().await;
+}
+
+/// A stream as large as a TLS library's connection (tokio-rustls 0.26's server stream is 1,216
+/// bytes on x86-64 Linux), for the size of a wrapped connection's task.
+struct Wide {
+    io: TcpStream,
+    _state: [u64; 148],
+}
+
+impl AsyncRead for Wide {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Wide {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A step that holds its stream across a wait, as a TLS handshake holds its connection.
+async fn widen(io: TcpStream) -> Result<Wide, std::convert::Infallible> {
+    let wide = Wide { io, _state: [0; 148] };
+    tokio::task::yield_now().await;
+    Ok(wide)
+}
+
+/// [`widen`] for `serve_wrapped_with`, with a value learned in the step.
+async fn widen_with(io: TcpStream) -> Result<(Wide, u8), std::convert::Infallible> {
+    widen(io).await.map(|wide| (wide, 1))
+}
+
+/// The size of the task of a connection served by `serve`, given a listener, a service and the
+/// future that stops it, after one request.
+async fn task_size<S, F>(serve: S) -> usize
+where
+    S: FnOnce(tokio::net::TcpListener, Answers, tokio::sync::oneshot::Receiver<()>) -> F,
+    F: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+{
+    crate::h1::TASK.set(0);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, tower::service_fn(answer as fn(_) -> _), stopped));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let (got, closed) = read(&mut client, SOON).await;
+    assert!(closed && statuses(&got) == [200], "{got}");
+    let _ = stop.send(());
+    tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();
+    crate::h1::TASK.get()
+}
+
+/// The service [`task_size`] serves: every request answered `ok`.
+type Answers = tower::util::ServiceFn<
+    fn(crate::handler::Request) -> std::future::Ready<Result<crate::response::Response, std::convert::Infallible>>,
+>;
+
+fn answer(_: crate::handler::Request) -> std::future::Ready<Result<crate::response::Response, std::convert::Infallible>> {
+    std::future::ready(Ok(crate::response::Response::new("ok".into())))
+}
+
+/// A connection's task is held by every connection from when it is accepted, so its size is part
+/// of a held connection's memory. A wrapping step's state (a handshake holds a whole TLS
+/// connection) and the connection served on the IO it gives are never alive together, so the task
+/// has room for the larger of them, not for both: a wider stream makes the task wider by as much
+/// as the stream, once. Each of `Server::serve_wrapped` and `Server::serve_wrapped_with` is
+/// measured as it adapts the app's step, with a step that gives the TCP stream and one that gives
+/// a wider stream, and so is each of the free `serve_wrapped` and `serve_wrapped_with` through
+/// what serves for it (`run_wrapped` and `run_wrapped_with`), with a stop of the test's: the free
+/// functions stop only on the process's shutdown, which a test in this binary asks for and
+/// nothing takes back.
+#[tokio::test]
+async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
+    let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
+    let stops = |stopped: tokio::sync::oneshot::Receiver<()>| async {
+        let _ = stopped.await;
+    };
+    let tcp = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            service,
+            stops(stopped),
+        )
+    })
+    .await;
+    let wide = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(vec![listener], widen, service, stops(stopped))
+    })
+    .await;
+    let tcp_with = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            service,
+            stops(stopped),
+        )
+    })
+    .await;
+    let wide_with = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped_with(vec![listener], widen_with, service, stops(stopped))
+    })
+    .await;
+    let app = || App::new(Routes::from(Table::new().route("/", get(|| async { "ok" }))));
+    let free = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide = task_size(|listener, _, stopped| crate::app::run_wrapped(vec![listener], widen, app(), stops(stopped))).await;
+    let free_with = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide_with =
+        task_size(|listener, _, stopped| crate::app::run_wrapped_with(vec![listener], widen_with, app(), stops(stopped))).await;
+    eprintln!(
+        "connection task: Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
+    );
+    for (name, tcp, wide) in [
+        ("Server::serve_wrapped", tcp, wide),
+        ("Server::serve_wrapped_with", tcp_with, wide_with),
+        ("serve_wrapped", free, free_wide),
+        ("serve_wrapped_with", free_with, free_wide_with),
+    ] {
+        assert!(tcp > 0 && wide > tcp && wide - tcp <= wider + 64, "{name}: {tcp} bytes over TCP, {wide} over the wider stream");
+    }
 }
 
 /// A service for a test that drives a connection itself: each request is answered by a function.
@@ -6673,6 +7267,9 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("accept-language", "Accept-Language"),
     ("accept-encoding", "Accept-Encoding"),
     ("connection", "Connection"),
+    ("content-length", "Content-Length"),
+    ("content-type", "Content-Type"),
+    ("transfer-encoding", "Transfer-Encoding"),
     ("cookie", "Cookie"),
     ("referer", "Referer"),
     ("upgrade-insecure-requests", "Upgrade-Insecure-Requests"),
@@ -6687,6 +7284,7 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("priority", "Priority"),
     ("purpose", "Purpose"),
     ("corten", "Corten"),
+    ("expect", "Expect"),
 ];
 
 /// The request Corten's connection makes of `head`, a whole head, scanned as the connection
@@ -6716,6 +7314,17 @@ fn lines(headers: &::http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A value a head may give the name `name` in any spelling: the framing names need one they can
+/// frame a request with.
+fn usual_value(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "content-length" => "0",
+        "transfer-encoding" => "chunked",
+        "host" => "localhost",
+        _ => "v",
+    }
+}
+
 fn usual_name_spellings() -> impl Iterator<Item = String> {
     USUAL_NAMES.iter().flat_map(|(lower, capitals)| {
         let mixed = lower.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
@@ -6738,8 +7347,6 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "Cache-Control",
         "pragma",
         "if-modified-since",
-        "content-type",
-        "Content-Type",
         "Sec-Fetch-Sit",
         "sec-fetch-sites",
         "Sec-CH-UA",
@@ -6751,15 +7358,83 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "corten-page",
     ];
     for name in usual_name_spellings().chain(others.map(str::to_owned)) {
-        let head = built(&format!("GET / HTTP/1.1\r\n{name}: v\r\n\r\n")).expect(&name);
+        let sent = usual_value(&name);
+        let head = built(&format!("GET / HTTP/1.1\r\n{name}: {sent}\r\n\r\n")).expect(&name);
         let made = ::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
         let (got, value) = head.parts.headers.iter().next().expect(&name);
         assert_eq!(got, &made, "{name}");
         assert_eq!(got.as_str(), made.as_str(), "{name}");
-        assert_eq!(value, "v", "{name}");
+        assert_eq!(value, sent, "{name}");
         assert_eq!(head.parts.headers.get(&made), Some(value), "{name}");
         assert_eq!(head.parts.headers.len(), 1, "{name}");
     }
+}
+
+/// A head's names are classed as the plan's own scan classes them, in any spelling, wherever
+/// they come, the names the connection takes by their bytes included: the stages decline on a
+/// name outside the plan's list, and admit the rest, without the plan reading a name.
+#[test]
+fn a_head_notes_its_names_as_a_planned_read_classes_them() {
+    use crate::app::PlannedRead;
+    let noted = |head: &str| {
+        let made = built(head).expect(head);
+        // What the connection notes for its service's call with the request.
+        let names = made.names;
+        assert_ne!(names & PlannedRead::READ, 0, "{head}");
+        (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
+    };
+    let declined = [
+        "Cookie",
+        "Authorization",
+        "Proxy-Authorization",
+        "Origin",
+        "If-Match",
+        "If-None-Match",
+        "If-Modified-Since",
+        "If-Unmodified-Since",
+        "If-Range",
+        "Range",
+        "X-Api-Key",
+        "Forwarded",
+        "Expect",
+    ];
+    for name in declined {
+        for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
+            let head =
+                format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
+            let (names, scanned) = noted(&head);
+            assert_ne!(names & PlannedRead::DECLINES, 0, "{spelling}");
+            assert_eq!(names, scanned, "{spelling}");
+        }
+    }
+    let admitted = ["Sec-Fetch-Mode", "sec-ch-ua-platform", "PRIORITY", "X-Forwarded-For", "Referer", "Pragma"];
+    let others = ["If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie", "Sec-Fetch-Other"];
+    for name in usual_name_spellings().chain(admitted.into_iter().chain(others).map(str::to_owned)) {
+        let value = usual_value(&name);
+        let (names, scanned) = noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: {value}\r\n\r\n"));
+        assert_eq!(names, scanned, "{name}");
+    }
+    for name in admitted {
+        assert_eq!(noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).0, PlannedRead::READ, "{name}");
+    }
+}
+
+/// A refused head leaves no note on its thread, nor does a request once its connection has
+/// called its service with it, so neither can class the names of a read the thread serves next.
+#[tokio::test]
+async fn a_refused_or_answered_head_leaves_no_note_of_its_names() {
+    let refused = "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nContent-Length: x\r\n\r\n";
+    assert!(built(refused).is_err());
+    assert_eq!(crate::h1::names(), 0);
+    // The server's tasks run on this thread, which holds the note they would leave.
+    let server = Served::start(App::new(routes()), true).await;
+    let answer = server.closed(refused).await;
+    assert_eq!(statuses(&answer), [400], "{answer}");
+    assert_eq!(crate::h1::names(), 0);
+    let answer = server.closed("GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nConnection: close\r\n\r\n").await;
+    assert_eq!(statuses(&answer), [200], "{answer}");
+    assert_eq!(crate::h1::names(), 0);
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -6775,7 +7450,11 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
         )));
         let server = Served::start(app, own).await;
         let near = ["Sec-CH-UA", "Sec-Fetch-Sit", "sec-fetch-sites"];
-        for spelling in usual_name_spellings().chain(near.map(str::to_owned)) {
+        // The framing names' values frame the request, not the app's lines: the test of the
+        // names that frame a request reads them in each spelling skipped here.
+        let framing =
+            |spelling: &String| matches!(spelling.to_ascii_lowercase().as_str(), "content-length" | "transfer-encoding");
+        for spelling in usual_name_spellings().filter(|spelling| !framing(spelling)).chain(near.map(str::to_owned)) {
             let name = ::http::HeaderName::from_bytes(spelling.as_bytes()).unwrap();
             // Host must occur exactly once. The other names can be repeated with distinct values.
             let (fields, expected): (String, &[&[u8]]) = if name == header::HOST {
@@ -6950,7 +7629,13 @@ fn a_browsers_head_is_made_into_the_request_it_was_before() {
 fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
     use crate::h1::head::Framing;
 
-    let spell = |name: &str| [name.to_owned(), name.to_ascii_uppercase(), name[..1].to_ascii_uppercase() + &name[1..]];
+    let capital = |word: &str| word[..1].to_ascii_uppercase() + &word[1..];
+    // Those the test of the names' spellings sends (`usual_name_spellings`), and a first capital.
+    let spell = |name: &str| {
+        let capitals = name.split('-').map(capital).collect::<Vec<_>>().join("-");
+        let mixed = name.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
+        [name.to_owned(), name.to_ascii_uppercase(), capital(name), capitals, mixed]
+    };
     for name in spell("content-length") {
         let mut body = None;
         built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut body).expect(&name);

@@ -1,5 +1,17 @@
 use super::*;
 
+/// Declining the JSON plan can still leave policy fields for the ordinary native writer.
+#[cfg(feature = "json")]
+fn staged_head(router: &Router, res: &crate::http::Response, head: bool, http11: bool) -> Vec<u8> {
+    use crate::h1::head::{write, Asked};
+    let crate::body::Framing::Ordinary(known, policy) = res.body().framing() else { panic!("unexpected planned JSON") };
+    let policy = policy.map(|index| router.wire_policy(index));
+    let mut out = Vec::new();
+    let asked = Asked { head, http11, keep_alive: true };
+    write(&mut out, res.status(), res.version(), &mut res.headers().clone(), known, asked, policy).unwrap();
+    super::h1::undated(&out)
+}
+
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_fields_reach_only_the_native_writer() {
@@ -28,26 +40,74 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
-    let eager = |res: &crate::http::Response| {
+    let eager_map = |res: &crate::http::Response| {
         assert!(res.body().read_fields().is_none());
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
-        eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
+    // The credentials, origin, conditions and range every plan declines. A request given to the
+    // router itself has no note from a connection, so the plan reads its names and declines each.
+    // Without compression a coding offer declines it too; with it, the plan answers the offer.
+    let date = "Wed, 11 Dec 2024 00:00:00 GMT";
+    #[cfg_attr(feature = "compress", allow(unused_mut))]
+    let mut declined = vec![
+        ("authorization", "Bearer abc"),
+        ("cookie", "a=b"),
+        ("proxy-authorization", "Basic YTpi"),
+        ("origin", "http://localhost"),
+        ("if-match", "*"),
+        ("if-none-match", "*"),
+        ("if-modified-since", date),
+        ("if-unmodified-since", date),
+        ("if-range", "\"x\""),
+        ("range", "bytes=0-0"),
+    ];
+    #[cfg(not(feature = "compress"))]
+    declined.push(("accept-encoding", "gzip"));
+    for (name, value) in declined {
+        let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
+        let got = router.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
+    }
+    // With compression the plan answers a coding offer, so a declined read that offers one needs
+    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // read without the offer and must not defer it with one.
+    #[cfg(feature = "compress")]
+    {
+        let req = |offer: Option<&'static str>| {
+            let mut req = request("GET").header("cookie", "a=b");
+            if let Some(offer) = offer {
+                req = req.header("accept-encoding", offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let plain = router.clone().oneshot(req(None)).await.unwrap();
+        assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
+        let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "the cookie declines the plan");
+        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
     for method in ["GET", "HEAD", "POST"] {
         let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
         let expected = public.clone().oneshot(req()).await.unwrap();
-        eager(&got);
-        assert_eq!(got.status(), expected.status());
-        assert_eq!(got.headers(), expected.headers());
+        eager_map(&expected);
+        if method == "GET" {
+            assert!(got.body().policy().is_some(), "an HTTP/1.0 GET can defer policy without a JSON plan");
+        }
+        assert_eq!(staged_head(&router, &got, method == "HEAD", false), staged_head(&public, &expected, method == "HEAD", false));
     }
-    let refused =
-        router.clone().oneshot(request("GET").header("host", "other.example").body(Body::empty()).unwrap()).await.unwrap();
+    let wrong_host = || request("GET").header("host", "other.example").body(Body::empty()).unwrap();
+    let refused = router.clone().oneshot(wrong_host()).await.unwrap();
+    let expected = public.clone().oneshot(wrong_host()).await.unwrap();
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    eager(&refused);
+    eager_map(&expected);
+    assert_eq!(staged_head(&router, &refused, false, true), staged_head(&public, &expected, false, true));
     let layered = app()
         .layer(OuterFn(|req, inner: crate::Router| async move {
             let res = inner.oneshot(req).await.unwrap();
@@ -55,26 +115,50 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             res
         }))
         .build_router(true);
-    for router in [
-        layered,
-        app().middleware(Step("app", false)).build_router(true),
-        app().access_log(true).build_router(true),
+    for router in [layered, app().access_log(true).build_router(true)] {
+        eager_map(&router.oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+    }
+    fn twins<M: crate::Middleware>(app: impl Fn() -> App<M>) -> (crate::Router, crate::Router) {
+        (app().dev(false).build_router(true), app().dev(false).router())
+    }
+    for (case, (native, public)) in [
+        ("app middleware", twins(|| app().middleware(Step("app", false)))),
         // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
-        App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) })))
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| {
-                api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
-            })
-            .build_router(true),
-        App::new(Routes::new())
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
-            .build_router(true),
+        (
+            "page route",
+            twins(|| {
+                App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
+            }),
+        ),
+        (
+            "body reader",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "CORS",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "signal",
+            twins(|| {
+                App::new(Routes::new())
+                    .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
+            }),
+        ),
     ] {
-        eager(&router.clone().oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+        let req = || request("GET").body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&native, &got, false, true), staged_head(&public, &expected, false, true), "{case}");
     }
 }
 
@@ -123,9 +207,11 @@ async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
     }
 }
 
+/// The stages negotiate a repeated offer once, across every line, and the plan answers with
+/// the coding the ordinary stages would have chosen.
 #[cfg(all(feature = "json", feature = "compress"))]
 #[tokio::test]
-async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
+async fn planned_json_answers_repeated_coding_offers_with_the_negotiated_coding() {
     let app = || {
         App::new(Routes::new())
             .dev(false)
@@ -145,10 +231,19 @@ async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
         };
         let got = native.clone().oneshot(req()).await.unwrap();
         let expected = staged.clone().oneshot(req()).await.unwrap();
-        assert!(got.body().read_fields().is_none(), "{first}, {second}");
-        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip");
         assert_eq!(got.status(), expected.status());
-        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        assert_eq!(expected.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        let mut fields = Vec::new();
+        for (name, value) in expected.headers() {
+            if name != header::CONTENT_LENGTH && name != header::CONTENT_ENCODING {
+                fields.extend_from_slice(name.as_str().as_bytes());
+                fields.extend_from_slice(b": ");
+                fields.extend_from_slice(value.as_bytes());
+                fields.extend_from_slice(b"\r\n");
+            }
+        }
+        assert_eq!(got.body().read_fields().expect("the plan admits the offer").bytes(), fields, "{first}, {second}");
         assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
     }
 }
@@ -241,10 +336,17 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
         let expected = eager.clone().oneshot(request()).await.unwrap();
         assert!(got.body().read_fields().is_none(), "{method} {path} {host}");
         assert_eq!(got.status(), expected.status());
+        if method == "POST" {
+            assert!(got.body().policy().is_some(), "POST can defer policy without a JSON plan");
+        }
         if host == "elsewhere.test" {
             assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
         }
-        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(
+            staged_head(&native, &got, false, true),
+            staged_head(&eager, &expected, false, true),
+            "{method} {path} {host}"
+        );
         assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
     }
 }

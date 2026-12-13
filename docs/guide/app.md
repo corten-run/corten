@@ -293,12 +293,16 @@ request is written as HTTP/1.0. A final informational status other than `101` be
 empty `500` in the request's version. An answer marked with one of those versions must
 still pass the same WebSocket or CONNECT handoff checks as an answer marked HTTP/1.1.
 
-A `Content-Length` is that many bytes, and a
-`Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
-their trailers given to the handler as a frame of their own. A head is refused with 400 for
+A `Content-Length` is that many bytes. A single `Transfer-Encoding: chunked` (any case,
+with spaces or tabs around the value allowed) gives the handler the chunks' data, skipping
+extensions and giving it the trailers as a frame of their own. A head is refused with 400 for
 two lengths that differ, a length that is anything but digits (a sign, a space, a list), a
-coding that does not end in `chunked`, any `Transfer-Encoding` on HTTP/1.0, or both a
+last coding other than bare `chunked` (including an empty last item), any `Transfer-Encoding` on HTTP/1.0, or both a
 `Content-Length` and a `Transfer-Encoding` (item 13 below).
+Otherwise, any item or field line before the final `chunked` gets 501. That includes
+`gzip, chunked`, `identity, chunked`, repeated `chunked` and an empty first item.
+Both refusals close the connection before the app runs, without sending `100 Continue`.
+
 A body that is not framed as its head said (a chunk size that is not hexadecimal or does not
 fit 64 bits, a size line that is not HTTP's grammar (item 16), a line that does not end in CR
 and LF, extensions of 16 KiB or more together, trailers as long together as `max_request_head`
@@ -1442,10 +1446,11 @@ read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neit
 request or an upgrade uses the ordinary stages, as do requests with credentials, `Origin`,
 conditional fields, ranges, body framing or fields outside the
 [allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
-`X-Forwarded-Host` and `Forwarded`. The plan accepts `Accept-Encoding: identity` only;
-browser and Node `fetch` reads with their default compression offers still use the ordinary
-stages for encoding negotiation, even through a proxy that passes the offers on. Both paths
-give the same answer.
+`X-Forwarded-Host` and `Forwarded`. In a build with `compress` the plan also takes any
+`Accept-Encoding`, so browser and Node `fetch` reads with their default compression offers use
+it too: the offer is negotiated once for the request, and the planned answer is compressed with
+the coding, size threshold and `Vary` the ordinary stages would use. Without `compress` the plan
+accepts `Accept-Encoding: identity` only. Both paths give the same answer.
 
 Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
@@ -1572,8 +1577,19 @@ answer that brings none of them, made once when the router is built. The scope s
 order, including repeated fields. An answer with no header, or its `Content-Type` alone, can
 be given those lines in one pass without looking up their names in the scope; any other answer
 (a page, an answer with a header of its own), and any answer the stages would treat
-differently (one whose request took a nonce, for example), has each inserted as before
-([design Choice 28](../design.md#choice-fixed-stages)). Counted with
+differently (one whose request took a nonce, for example), has each inserted as before. When
+serving a buffered API answer directly, Corten can write the fixed security lines with the
+response head rather than first copying them into the header map. The plain buffered body has
+room for a policy index, so deferring the lines needs no second box. The wire order and bytes
+are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
+`&'static str` route, with `Host` and only the fields it allows) takes that planned path
+and never uses this deferral; one it declines takes the ordinary stages and can still defer.
+Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
+does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
+excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
+request marked personal, and an answer with any header but one `Content-Type` before the policy
+is added.
+The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
 `fad2caf29`):
@@ -1613,12 +1629,12 @@ For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can 
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
 str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
 [above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
-headers without allocating a response header map. The handler still runs under its deadline, its
-failures use the API's error response, and the wire answer is unchanged. A GET and a POST may
-share a route, but use a separate handler if the POST reads a body. APIs with allowed origins,
-apps in dev mode, scopes with middleware, an outer app layer or access logging, and other
-requests or answer types keep the ordinary stages. The public `Router` always returns the
-headers in its response.
+headers, and any negotiated coding, without allocating a response header map. The handler still
+runs under its deadline, its failures use the API's error response, and the wire answer is
+unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
+body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
+access logging, and other requests or answer types keep the ordinary stages. The public `Router`
+always returns the headers in its response.
 
 ## Your own middleware
 

@@ -5,6 +5,16 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Phoenix dependency security fixes, 2026-12-13
+
+Both Phoenix apps move from hpax 1.1.0 to [1.1.1](https://hex.pm/packages/hpax/1.1.1).
+The Fullstack app also moves from decimal 3.2.0 to
+[3.2.1](https://hex.pm/packages/decimal/3.2.1) and from Mint 1.11.0 to
+[1.12.0](https://hex.pm/packages/mint/1.12.0). Live uses neither package.
+These fixes fit the existing Mix constraints. Both apps keep Bandit 1.15.0
+and its compression defaults. Only future builds take the new dependencies;
+earlier runs keep their recorded inputs.
+
 ## Python security refresh, 2026-12-12
 
 Django and FastAPI move to `python:3.15.3-slim`, pinned by its multi-arch index

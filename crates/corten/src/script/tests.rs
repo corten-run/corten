@@ -6,6 +6,8 @@ use crate::{
 
 script::script!(mod shared = "shared.js");
 
+const X: script::__private::Owner = &Some("x");
+
 #[test]
 fn a_href_ref_value_uses_the_same_wire_as_text() {
     for url in ["/?order=up", "/?order=up&page=2"] {
@@ -245,9 +247,8 @@ struct Live;
 fn a_float_argument_is_written_as_display_writes_it() {
     for (n, text) in [(2.0f64, "2"), (1e21, "1000000000000000000000"), (-0.0, "-0"), (f64::NAN, "null"), (f64::INFINITY, "null")]
     {
-        let html = scoped("x", || {
-            html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html()
-        });
+        let html =
+            scoped(X, || html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{text},true)")), "{html}");
     }
 }
@@ -260,15 +261,15 @@ fn a_float_argument_is_written_as_display_writes_it() {
 fn an_integer_argument_is_written_as_display_writes_it() {
     let ints: [i64; 10] = [0, 7, 10, 99, 100, 1250, -1, -100, 9_007_199_254_740_991, -9_007_199_254_740_991];
     for n in ints {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
     for n in [0u8, 9, 255] {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
     for n in [i32::MIN, i32::MAX] {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
 }
@@ -279,7 +280,7 @@ fn an_integer_argument_is_written_as_display_writes_it() {
 #[test]
 fn a_json_argument_keeps_its_quotes_in_a_single_quoted_attribute() {
     let value = ["It's \"<b>\" & more"];
-    let html = scoped("x", || html! { <p on:connect={shared::listed(target, value)}></p> }.to_html());
+    let html = scoped(X, || html! { <p on:connect={shared::listed(target, value)}></p> }.to_html());
     assert_eq!(html, r#"<p data-on='connect:shared.listed($t,["It&#39;s \"&lt;b&gt;\" &amp; more"])'></p>"#);
     let attr = &html["<p data-on='connect:shared.listed($t,".len()..html.len() - ")'></p>".len()];
     let json = attr.replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
@@ -289,7 +290,7 @@ fn a_json_argument_keeps_its_quotes_in_a_single_quoted_attribute() {
 #[test]
 fn a_live_elements_status_event_takes_a_handler() {
     let html =
-        scoped("x", || html! { <corten-live src={Live} on:corten-status={shared::log("x", 1, true)}></corten-live> }.to_html());
+        scoped(X, || html! { <corten-live src={Live} on:corten-status={shared::log("x", 1, true)}></corten-live> }.to_html());
     assert_eq!(html, r#"<corten-live src="/live" data-on='corten-status:shared.log("x",1,true)'></corten-live>"#);
 }
 
@@ -460,6 +461,348 @@ fn opaque_markup_built_outside_a_scope_uses_its_rendering_scope() {
             r#"<button data-on='click:shared.run($c)'>Child</button></section>"#,
         ),
     );
+}
+
+#[test]
+fn children_build_markup_in_the_callers_scope() {
+    macro_rules! btn {
+        () => {
+            html! { <button on:click={shared::run(scope)}></button> }
+        };
+    }
+    fn button() -> impl Render {
+        btn!()
+    }
+
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        let pane = refs();
+        html! { <section ref={pane}>{children} {button()}</section> }
+    }
+
+    #[component]
+    fn Inside() -> impl Render {
+        html! { <button on:click={shared::run(scope)}></button> }
+    }
+
+    #[component]
+    fn Outside(unscoped: impl Render) -> impl Render {
+        let outer = refs();
+        let prebuilt = button();
+        let factory = || btn!();
+        html! {
+            <article ref={outer}>
+                <Pane>
+                    <Inside />
+                    <button on:click={shared::run(scope)}></button>
+                    {btn!()} {button()} {factory()} {prebuilt} {unscoped}
+                </Pane>
+            </article>
+        }
+    }
+
+    let page = Outside { unscoped: button() }.to_html();
+    let caller = r#"<button data-on='click:shared.run($c/outside)'></button>"#;
+    let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+    assert_eq!(
+        page,
+        format!(
+            concat!(
+                r#"<article data-scope="outside" data-ref="outer"><section data-scope="pane" data-ref="pane">"#,
+                r#"<button data-scope="inside" data-on='click:shared.run($c)'></button>{}{}</section></article>"#,
+            ),
+            caller.repeat(5),
+            receiver.repeat(2),
+        )
+    );
+}
+
+mod deferred_scope {
+    use super::*;
+
+    #[test]
+    fn nested_renders_restore_the_building_owner_on_unwind() {
+        use script::__private::{current_scope, markup_scope};
+
+        fn fail() -> String {
+            assert_eq!(current_scope(), Some("x"));
+            assert_eq!(*markup_scope(), None);
+            panic!("unowned child");
+        }
+
+        let child = html! { {fail()} };
+        scoped(X, || {
+            let parent = html! { {child} };
+            let error = std::panic::catch_unwind(move || parent.to_html()).unwrap_err();
+            assert_eq!(error.downcast_ref::<&str>(), Some(&"unowned child"));
+            assert_eq!(*markup_scope(), Some("x"));
+            assert_eq!(current_scope(), Some("x"));
+        });
+        assert_eq!(*markup_scope(), None);
+    }
+
+    fn button() -> impl Render {
+        html! { <button on:click={shared::run(scope)}></button> }
+    }
+
+    fn pair() -> impl Render {
+        html! {
+            <aside>
+                <button on:click={shared::run(scope)}></button>
+                {button()}
+            </aside>
+        }
+    }
+
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        let p = refs();
+        html! { <section ref={p}>{children}</section> }
+    }
+
+    #[component]
+    fn Outside(prebuilt: impl Render) -> impl Render {
+        let a = refs();
+        let get = move || prebuilt;
+        html! { <article ref={a}><Pane>{get()}</Pane></article> }
+    }
+
+    async fn request(render: fn(&Req) -> String) -> String {
+        use crate::router::{get, Table};
+        let routes = Table::new().route("/", get(move |req: Req| async move { render(&req) }));
+        let answer = App::new(Routes::from(routes)).test().get(&crate::Local::parse("/").unwrap()).await;
+        assert_eq!(answer.status(), 200);
+        answer.text().to_owned()
+    }
+
+    #[test]
+    fn a_single_component_keeps_its_construction_scope_with_or_without_a_binding() {
+        #[component]
+        fn Plain<T: Render>(f: fn() -> T) -> impl Render {
+            html! { <div>{f()}</div> }
+        }
+
+        fn passes() -> impl Render {
+            let plain = html! { <Plain f={button} /> };
+            let bound = html! {
+                let _n = 1;
+                <Plain f={button} />
+            };
+            html! {
+                <Outside prebuilt={plain} />
+                <Outside prebuilt={bound} />
+            }
+        }
+
+        #[component]
+        fn First() -> impl Render {
+            let f = refs();
+            let views = passes();
+            html! { <main ref={f}>{views}</main> }
+        }
+
+        let unowned = passes().to_html();
+        let owned = First {}.to_html();
+        assert_eq!(unowned.matches("shared.run($c)").count(), 2, "{unowned}");
+        assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
+    }
+
+    #[test]
+    fn borrowing_a_single_tag_as_a_view_keeps_its_owner() {
+        #[component]
+        fn Plain() -> impl Render {
+            html! { <div>{button()}</div> }
+        }
+
+        fn passes() -> impl Render {
+            let plain = html! { <Plain /> };
+            let erased = html! { <Plain /> };
+            html! {
+                <Outside prebuilt={&plain} />
+                <Outside prebuilt={&erased as &dyn Render} />
+            }
+        }
+
+        #[component]
+        fn First() -> impl Render {
+            let f = refs();
+            let views = passes();
+            html! { <main ref={f}>{views}</main> }
+        }
+
+        let unowned = passes().to_html();
+        let owned = First {}.to_html();
+        assert_eq!(unowned.matches("shared.run($c)").count(), 2, "{unowned}");
+        assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
+    }
+
+    #[test]
+    fn a_deferred_handler_prop_takes_scope_where_the_caller_supplies_it() {
+        use crate::script::Bind;
+
+        struct Later<F>(F);
+        impl<F: Fn() -> T, T: Bind> Bind for Later<F> {
+            fn write_bind(&self, out: &mut String) {
+                (self.0)().write_bind(out);
+            }
+        }
+
+        #[component]
+        fn Pane<'a, T: Bind>(on_go: &'a dyn Fn() -> T, on_other: Handler<'a>) -> impl Render {
+            let p = refs();
+            html! {
+                <section ref={p}>
+                    <button on:click={on_go()}></button>
+                    <button on:click={on_other}></button>
+                </section>
+            }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            html! {
+                <article ref={a}>
+                    <Pane on:go={|| shared::run(scope)} on:other={Later(|| shared::run(scope))} />
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert!(page.contains(r#"<section data-scope="pane""#), "{page}");
+        assert_eq!(page.matches("shared.run($c/outside)").count(), 2, "{page}");
+    }
+
+    #[tokio::test]
+    async fn serializing_before_placement_keeps_addresses_relative_to_the_original_root() {
+        #[component]
+        fn First<'a>(req: &'a Req) -> impl Render {
+            let f = refs();
+            let done = req.rendered(pair());
+            html! { <main ref={f}><Pane>{done}</Pane></main> }
+        }
+
+        let page = request(|req| First { req }.to_html()).await;
+        assert!(page.contains(r#"<section data-scope="pane" data-ref="p"><aside>"#), "{page}");
+        assert_eq!(page.matches("shared.run($c)").count(), 2, "{page}");
+    }
+
+    #[tokio::test]
+    async fn returning_or_rendering_a_prebuilt_view_keeps_its_owner_including_no_owner() {
+        #[component]
+        fn Through<'a>(req: &'a Req, prebuilt: impl Render) -> impl Render {
+            let a = refs();
+            html! { <article ref={a}><Pane>{req.rendered(prebuilt)}</Pane></article> }
+        }
+
+        #[component]
+        fn First<'a>(req: &'a Req) -> impl Render {
+            let f = refs();
+            let direct = pair();
+            let rendered = pair();
+            html! {
+                <main ref={f}>
+                    <Outside prebuilt={direct} />
+                    <Through req={req} prebuilt={rendered} />
+                </main>
+            }
+        }
+
+        let page = request(|req| {
+            let direct = Outside { prebuilt: pair() };
+            let rendered = Through { req, prebuilt: pair() };
+            html! {
+                {direct} {rendered}
+                <First req={req} />
+            }
+            .to_html()
+        })
+        .await;
+        let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+        let first = r#"<button data-on='click:shared.run($c/first)'></button>"#;
+        let pairs: Vec<_> = page.split("<aside>").skip(1).map(|s| s.split_once("</aside>").unwrap().0).collect();
+        assert_eq!(pairs, [receiver.repeat(2), receiver.repeat(2), first.repeat(2), first.repeat(2)], "{page}");
+    }
+
+    #[test]
+    fn laziness_and_control_flow_do_not_change_the_childrens_owner() {
+        fn lazy() -> impl Render {
+            html! { <div>{button()}</div> }
+        }
+
+        #[component]
+        fn Port(value: impl Render) -> impl Render {
+            html! { <div>{value}</div> }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            let factory = || html! { <div>{button()}</div> };
+            html! {
+                <article ref={a}>
+                    <Pane>
+                        {lazy()} {factory()} {pair()}
+                        let b = button();
+                        {b}
+                        if let Some(b) = Some(button()) { {b} }
+                        match Some(button()) {
+                            Some(b) => { {b} }
+                            None => {}
+                        }
+                        for b in (0..2).map(|_| button()) { {b} }
+                        <Port value={button()} />
+                    </Pane>
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert_eq!(page.matches("<button").count(), 10, "{page}");
+        assert_eq!(page.matches("shared.run($c/outside)").count(), 10, "{page}");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn request_cost_items_layout_and_children_sizes() {
+        // Match Layout and items in bench/request-cost/probe. Compare with the measured
+        // sizes, not another view that can grow by the same amount.
+        #[component]
+        fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+            html! {
+                <!DOCTYPE html>
+                <html lang={req.lang()}>
+                    <head>
+                        <meta charset="utf-8">
+                        <title>{title}</title>
+                        <Corten />
+                    </head>
+                    <body><main>{children}</main></body>
+                </html>
+            }
+        }
+
+        let sizes = request(|req| {
+            let page = html! {
+                <Layout req={req} title="Items">
+                    <h1>"Items"</h1>
+                    <table>
+                        for n in 0..120u32 {
+                            <tr>
+                                <td>{n}</td>
+                                <td>"A row of the page, about as long as a row of a listing is"</td>
+                                <td>{n * 7}</td>
+                            </tr>
+                        }
+                    </table>
+                </Layout>
+            };
+            format!("{} {}", std::mem::size_of_val(&page), std::mem::size_of_val(&page.props.children))
+        })
+        .await;
+        // The single-tag view adds one owner pointer to the 40-byte props struct.
+        assert_eq!(sizes, "48 16");
+    }
 }
 
 mod handler_roots {
@@ -798,13 +1141,13 @@ fn shared_modules_and_events_are_components() {
     assert_eq!(shared::COMPONENT.script.map(|s| s.name), Some("shared"));
     let event = RowToggled.event.expect("an event");
     assert_eq!((event.class, event.name, event.fields.len()), ("RowToggled", "row-toggled", 2));
-    let html = scoped("x", || html! { <p on:click={shared::log("hi", 2, true)}>"x"</p> }.to_html());
+    let html = scoped(X, || html! { <p on:click={shared::log("hi", 2, true)}>"x"</p> }.to_html());
     assert_eq!(html, r#"<p data-on='click:shared.log("hi",2,true)'>x</p>"#);
 }
 
 #[test]
 fn repeated_handler_calls_share_one_attribute() {
-    let html = scoped("x", || {
+    let html = scoped(X, || {
         html! {
             <p on:click={shared::log("first", 1, true)} on:click={shared::log("second", 2, false)}>"x"</p>
         }
@@ -1931,7 +2274,7 @@ fn handlers_write_the_shared_wire_vectors() {
         Tallies {}.to_html(),
         StockGrid { rows: &[("a", 1)] }.to_html(),
         PriceList { prices: &[("a", 1.0)] }.to_html(),
-        scoped("x", || {
+        scoped(X, || {
             html! {
                 <p on:click={shared::log("hi", 2, true)}></p>
                 <p on:click={shared::log(nasty, -1.5, false)}></p>
@@ -1974,9 +2317,9 @@ fn handlers_write_the_shared_wire_vectors() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "beyond what a JavaScript number holds exactly")]
 fn an_integer_javascript_cannot_hold_exactly_stops_debug_builds() {
-    let at_limit = scoped("x", || html! { <p on:click={shared::log("id", 9_007_199_254_740_991u64, true)}></p> }.to_html());
+    let at_limit = scoped(X, || html! { <p on:click={shared::log("id", 9_007_199_254_740_991u64, true)}></p> }.to_html());
     assert!(at_limit.contains("9007199254740991"), "{at_limit}");
-    scoped("x", || html! { <p on:click={shared::log("id", 9_007_199_254_740_993u64, true)}></p> }.to_html());
+    scoped(X, || html! { <p on:click={shared::log("id", 9_007_199_254_740_993u64, true)}></p> }.to_html());
 }
 
 /// What a large `ToJson` argument costs: 300 products of a set, as an inventory screen hands them
@@ -2037,7 +2380,7 @@ fn json_argument_cost() {
         .collect();
     let products = &products;
     let json = crate::json::ToJson::to_json(products);
-    let render = || scoped("x", || html! { <span hidden on:connect={shared::listed(target, products)}></span> }.to_html());
+    let render = || scoped(X, || html! { <span hidden on:connect={shared::listed(target, products)}></span> }.to_html());
     // The attribute as it was: double-quoted, every quote of the JSON `&quot;`.
     let double = || {
         let mut out = String::from("<span hidden data-on=\"connect:shared.listed($t,");

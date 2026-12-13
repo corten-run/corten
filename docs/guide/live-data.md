@@ -532,17 +532,19 @@ in 3.5 s with the runtime before the backoff and 3 with it in Chromium (Firefox 
 
 `subscribe()` closes a failed `EventSource` and opens a new one from its cursor, whether the
 connection drops or the server returns an HTTP error. A relative feed URL is resolved when the
-subscription starts and does not change when the page's address changes. A live stream gets one
-prompt retry after a randomly chosen 20 to 80 ms to spread the requested delays of clients dropped
-together. If
-that retry fails, or a stream fails before it ever opens, the waits are 1, 1, 1, 2, 2, 4, 4 s and
-on up to 30 s. A stream that applies a new patch or stays open for at least 1 s earns another
-prompt retry; repeatedly opening and immediately dropping an empty stream does not. A failed
-snapshot fetch uses the same growing waits. A loaded snapshot resets the count before the first
-prompt retry but does not rearm it. A fresh snapshot followed by another empty drop still backs
-off. The time for requests, browser scheduling and any necessary snapshot is additional.
-Aborting the subscription's
-`signal` cancels a scheduled retry as well as live work. See the
+subscription starts and does not change when the page's address changes. A stream that opened
+gets one immediate retry (a zero-delay timer). A new patch or at least 1 s open earns another;
+repeatedly opening and immediately dropping an empty stream does not.
+
+Failed streams and snapshot fetches back off for 1, 1, 1, 2, 2, 4, 4 s and so on. After the
+immediate retry, each wait adds a fresh random delay of up to 250 ms, with the total still
+capped at 30 s. A restart can therefore bring all clients back at once, but if that attempt
+fails their next retries spread out. Before the first open there is no immediate retry or
+jitter. A loaded snapshot resets the count before the immediate retry but does not restore
+that retry or reset the count after it. Browser scheduling, requests and any necessary
+snapshot take additional time. Aborting the subscription's `signal` cancels a scheduled retry
+as well as live work. If the `status` callback aborts the signal when it receives `"syncing"`,
+the subscription stops before requesting the snapshot. See the
 [reconnect choice](../design.md#choice-feed-reconnect).
 
 With the earlier native retry, 20 Chromium pages and a local server that answered every request

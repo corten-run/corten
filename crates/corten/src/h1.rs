@@ -225,6 +225,8 @@ const PIECES: u8 = 2;
 
 #[cfg(test)]
 std::thread_local! {
+    /// How many heads this thread's connections have written with compiled policy lines.
+    pub(crate) static DEFERRED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many nonempty heads this thread's connections have tried to parse.
     pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many heads of this thread's connections were refused for more empty lines before
@@ -236,6 +238,8 @@ std::thread_local! {
     pub(crate) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The largest future [`serve_with_readiness`] has made on this thread, in bytes.
     pub(crate) static SERVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The largest connection task (`OwnConnection::spawn`) spawned on this thread, in bytes.
+    pub(crate) static TASK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a connection of this thread began to wait for a request with nothing unread
     /// and nothing unsent, the most room its two buffers had as it did, and the most header lines
     /// it had room to note the places of.
@@ -280,10 +284,15 @@ std::thread_local! {
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
-/// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
-/// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
-/// whose allocation may be more than [`KEPT_READ`] is given up when the connection waits for a
-/// request with nothing unread ([`Inbox::settle`]).
+/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes.
+/// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
+/// [`KEPT_READ`] or one started at [`READ`] after a long head. On that reset the next read starts
+/// at [`READ`] if the last head exceeded [`FIRST`], otherwise [`FIRST`], subject to the head limit.
+/// A head that fits and arrives together can then be read and parsed once. Without a reset the
+/// next head can start in the room left by the last, even if the last exceeded [`FIRST`].
+///
+/// With part of a head unread the connection keeps the buffer: even one byte after a reset to
+/// [`READ`] can hold 8,192 bytes of capacity instead of 2,560 until more input or close.
 pub(crate) struct Inbox {
     buf: BytesMut,
     /// How much room the next read is offered.
@@ -297,8 +306,14 @@ pub(crate) struct Inbox {
     /// (What the buffer says of its room is not enough to tell: it counts from what has been taken.
     /// Every allocation is made here, of a size that is known, and none is made larger afterwards;
     /// the one a look is given is no larger than the bound, and leaves this as it was, so the
-    /// connection begins again from its first size when it next waits.)
+    /// connection begins again from its first size, or [`READ`] after a long head, when it next
+    /// waits.)
     grown: bool,
+    /// The last head taken was longer than a first read ([`FIRST`]).
+    long_head: bool,
+    /// The reads since the connection last waited were offered [`READ`] at first, after a long
+    /// head ([`Inbox::settle`]): the allocation is given up when it next waits, as a grown one is.
+    raised: bool,
     /// The last read filled what it was offered: more of what the client sent with those bytes
     /// may wait unread (in the socket, or in a transport that reads ahead).
     filled: bool,
@@ -306,14 +321,24 @@ pub(crate) struct Inbox {
 
 impl Inbox {
     pub(crate) fn new() -> Inbox {
-        Inbox { buf: BytesMut::new(), room: FIRST, small: 0, most: 0, grown: false, filled: false }
+        Inbox {
+            buf: BytesMut::new(),
+            room: FIRST,
+            small: 0,
+            most: 0,
+            grown: false,
+            long_head: false,
+            raised: false,
+            filled: false,
+        }
     }
 
-    /// The connection begins to wait for a request: a buffer that grew is given up if nothing is
-    /// unread, and the next read is offered what a connection's first is.
+    /// With nothing unread, give up an allocation larger than [`KEPT_READ`] or one started at
+    /// [`READ`] after a long head. Only when giving it up do we reset the next read's size.
     pub(crate) fn settle(&mut self) {
-        if self.grown && self.buf.is_empty() {
-            *self = Inbox::new();
+        if self.buf.is_empty() && (self.grown || self.raised) {
+            let raised = self.long_head;
+            *self = Inbox { room: if raised { READ } else { FIRST }, long_head: raised, raised, ..Inbox::new() };
         }
     }
 
@@ -369,6 +394,13 @@ impl Inbox {
     pub(crate) fn take(&mut self, count: usize) -> Bytes {
         self.most = self.most.max(count);
         self.buf.split_to(count).freeze()
+    }
+
+    /// A head of `count` bytes, as [`Inbox::take`], noting whether it was longer than a first
+    /// read ([`Inbox::settle`]).
+    pub(crate) fn take_head(&mut self, count: usize) -> Bytes {
+        self.long_head = count > FIRST;
+        self.take(count)
     }
 
     /// Everything not read, for the committed switch's stream.
@@ -490,6 +522,42 @@ impl Inbox {
             HELD.set(HELD.get().max(self.buf.capacity()));
             LOOKED.set(LOOKED.get().max(self.buf.capacity()));
         }
+    }
+}
+
+std::thread_local! {
+    /// While its connection calls its service with a request: what a planned read makes of the
+    /// request's field names ([`names`]). Only [`Forget::note`] sets it.
+    static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// What a planned read makes of the field names of the request this thread's connection is
+/// calling its service with, as [`head::build`] classed them while it read the head
+/// (`crate::app::PlannedRead::names`, with `PlannedRead::READ` set), so the plan does not read
+/// them again: 0 for a request this connection did not read, or once the call has ended.
+#[inline(always)]
+pub(crate) fn names() -> u8 {
+    NAMES.get()
+}
+
+/// The note of a head's names ([`NAMES`]) for its service's call with the request: made only
+/// from the names [`head::build`] gives with the request it made (`Head::names`), so a refused
+/// head notes nothing, and cleared when it is dropped, once the call has returned or unwound. A
+/// note left behind would admit another request's names.
+struct Forget;
+
+impl Forget {
+    #[inline(always)]
+    fn note(names: u8) -> Forget {
+        NAMES.set(names);
+        Forget
+    }
+}
+
+impl Drop for Forget {
+    #[inline(always)]
+    fn drop(&mut self) {
+        NAMES.set(0);
     }
 }
 
@@ -874,11 +942,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.partial = 0;
         // The next head has the whole limit again.
         self.limit += usize::from(std::mem::take(&mut self.dropped));
-        let bytes = self.inbox.take(scanned.len);
+        let bytes = self.inbox.take_head(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
             .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // Noted for the service's call with the request alone, until it returns or unwinds.
+        let _forget = Forget::note(head.names);
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -1700,13 +1770,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// over with the request among them); other tasks run before it is polled with the last. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
-    fn poll_answer<F>(
+    fn poll_answer<'p, F>(
         &mut self,
         cx: &mut Context<'_>,
         mut answering: Pin<&mut Option<F>>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        policy: impl FnOnce(crate::security::PolicyIndex) -> &'p crate::security::DeferredPolicy,
     ) -> Poll<io::Result<Written>>
     where
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
@@ -1729,7 +1800,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.final_switch(cx, &mut answer, &mut asked)?;
                     if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
                         answering.set(None);
-                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
+                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn, policy)));
                     }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
@@ -1740,7 +1811,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn, policy)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1840,19 +1911,20 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head<const TUNNEL: bool>(
+    fn write_head<'p, const TUNNEL: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        resolve: impl FnOnce(crate::security::PolicyIndex) -> &'p crate::security::DeferredPolicy,
     ) -> Written {
         // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
         if (closing.load(Relaxed) || self.unkept || !asked.http11 && self.eof && self.nothing_unread()) && self.switch.is_none() {
             asked.keep_alive = false;
         }
         let (mut parts, body) = answer.into_parts();
-        let shape = if TUNNEL { crate::body::Framing::Ordinary(head::Known::Nothing) } else { body.body.framing() };
+        let shape = if TUNNEL { crate::body::Framing::Ordinary(head::Known::Nothing, None) } else { body.body.framing() };
         if self.waited {
             head::tick();
             self.waited = false;
@@ -1864,9 +1936,21 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // encoding as HEAD so the encoder does not synthesize Content-Length: 0; unlike
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
+        #[cfg(any(debug_assertions, test))]
+        let deferred = match shape {
+            crate::body::Framing::Ordinary(_, index) => index,
+            _ => None,
+        };
+        #[cfg(any(debug_assertions, test))]
+        assert_eq!(
+            deferred,
+            parts.extensions.get::<crate::security::PolicyOwed>().map(|owed| owed.0),
+            "the answer lost its deferred security policy"
+        );
         let written = match shape {
-            crate::body::Framing::Ordinary(known) => {
-                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing)
+            crate::body::Framing::Ordinary(known, index) => {
+                let policy = index.map(resolve);
+                head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Planned(read) => {
                 read.write(head::Output { out: &mut self.out, parts: &mut parts, asked: framing })
@@ -1877,6 +1961,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         }
         .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
+            #[cfg(test)]
+            if deferred.is_some() {
+                DEFERRED.set(DEFERRED.get() + 1);
+            }
             // The next request's headers are built in this map: none of this answer's may remain.
             debug_assert!(parts.headers.is_empty());
             self.cached = Some(parts.headers);
@@ -2359,6 +2447,8 @@ pub(crate) trait Readiness<S> {
     const MAY_WAIT: bool;
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
+    /// Only the dispatch that issued an index can resolve it, while writing this answer.
+    fn policy(service: &S, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
 }
@@ -2483,6 +2573,10 @@ where
 
         fn watch(_: &S) -> Option<&crate::watch::Watch> {
             None
+        }
+
+        fn policy(_: &S, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+            unreachable!("the test service never defers policy")
         }
 
         fn abandon(_: &mut S) {
@@ -2648,7 +2742,9 @@ where
                 let answered = {
                     let mut answering = pin!(Some(answering));
                     let answer = poll_fn(|cx| {
-                        let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
+                        let service = &mut service;
+                        let answer = conn
+                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service, index));
                         conn.waits(answer.is_pending());
                         answer
                     });
@@ -2811,6 +2907,10 @@ mod tests {
                 Some(&service.0)
             }
 
+            fn policy(_: &Self, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+                unreachable!("the readiness test never answers")
+            }
+
             fn abandon(service: &mut Self) {
                 service.0.busy();
             }
@@ -2952,6 +3052,36 @@ mod tests {
             tokio::time::advance(timeout + Duration::from_millis(1)).await;
             assert_eq!(conn.bound_wait(&mut cx, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
         }
+    }
+
+    /// The note of a head's names lasts while the service is called with its request, and goes
+    /// when that call unwinds, as when it returns: a panicking service leaves no note behind to
+    /// admit the names of a request the thread serves next.
+    #[tokio::test]
+    async fn a_service_that_panics_leaves_no_note_of_the_names() {
+        struct Panics;
+        impl tower_service::Service<http::Request<Body>> for Panics {
+            type Response = ();
+            type Error = Infallible;
+            type Future = std::future::Ready<Result<(), Infallible>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
+                // This assertion's panic unwinds as the service's does; their payloads tell them apart.
+                assert_eq!(NAMES.get(), crate::app::PlannedRead::READ, "noted for the call");
+                panic!("the service panics");
+            }
+        }
+        let (io, _client) = tokio::io::duplex(64);
+        let mut conn = Conn::new(io, 64 * 1024, None, true);
+        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
+        let unwound = unwound.expect_err("the service's call unwound through the parse");
+        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted for the call");
+        assert_eq!(NAMES.get(), 0);
     }
 
     #[test]

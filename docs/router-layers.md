@@ -435,6 +435,13 @@ Smallest first, each pull request reviewable and readable alone.
       the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The
       security and cache lines are written from the scope's encoded block to the wire, as the
       planned JSON read does, for a request whose fields the plan admits, which that Choice lists.
+      [#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)
+      extends that list, with `compress`, to any `Accept-Encoding`: the stages negotiate the
+      offer once and the planned writer sends the winning coding beside the compiled fields,
+      using the ordinary buffered size threshold, encoder and length-settled tie of gzip and
+      brotli ([Choice 82](design.md#choice-request-gzip-first)). The connection classes each name
+      as that list does while it reads the head, so a name outside it declines the read, and an
+      admitted head goes on to its values, before the plan reads a field.
       This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
@@ -629,7 +636,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 4. 2026-12-11, the planned JSON read's instructions as
    [design Choice 28](design.md#choice-fixed-stages) records them (`29c84c5a16` against
    `ba8aeb9643`), and its cycle readings as its pull request records them; read, not repeated.
-   [Choice 78](design.md#choice-own-http1) records the planned text wire tests.
+   [Choice 28](design.md#choice-fixed-stages) records the planned text wire tests, with and
+   without a compression offer.
 5. 2026-12-11, the readers and their fallbacks, the `Answer` impls and `PAGE`, the app's
    error page and what it takes, `Middleware::call`, the lane, its submit-key rule and its
    header pass (which sends no `Strict-Transport-Security`), the kept answers' write count,

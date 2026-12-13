@@ -12,6 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
+use crate::security::PolicyIndex;
 use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
@@ -63,6 +64,11 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
+    /// Only a plain outgoing whole body can take its head's policy, and only once.
+    fn defer_policy(self: Pin<&mut Self>, _policy: PolicyIndex) -> bool {
+        false
+    }
+
     fn tunnel_commit(&self) -> Option<&TunnelCommit> {
         None
     }
@@ -74,17 +80,15 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
 
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
-        Framing::Ordinary(if self.is_end_stream() {
-            Known::Nothing
-        } else {
-            self.size_hint().exact().map_or(Known::Unknown, Known::Exactly)
-        })
+        let known =
+            if self.is_end_stream() { Known::Nothing } else { self.size_hint().exact().map_or(Known::Unknown, Known::Exactly) };
+        Framing::Ordinary(known, None)
     }
 }
 
-/// The body supplies its framing in one virtual call. Only a matched read can supply fixed fields.
+/// The body supplies its framing and any deferred response fields in one virtual call.
 pub(crate) enum Framing<'a> {
-    Ordinary(crate::h1::head::Known),
+    Ordinary(crate::h1::head::Known, Option<PolicyIndex>),
     Planned(&'a Whole<false, crate::app::ReadFields>),
     RelayedHead,
 }
@@ -139,7 +143,7 @@ impl<const EXACT: bool, const RELAYED: bool> Piece for Head<EXACT, RELAYED> {
         if RELAYED {
             Framing::RelayedHead
         } else {
-            Framing::Ordinary(crate::h1::head::Known::Nothing)
+            Framing::Ordinary(crate::h1::head::Known::Nothing, None)
         }
     }
 }
@@ -168,21 +172,42 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     }
 }
 
-impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+impl Piece for Whole<true> {
     fn for_head(self: Pin<Box<Self>>) -> Body {
-        if RECEIVED {
-            Body::piece(Head::<true, false>)
-        } else {
-            Body::empty()
-        }
+        Body::piece(Head::<true, false>)
     }
 
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
-        (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
+        include_received.then_some(&mut self.get_mut().0)
+    }
+}
+
+impl Piece for Whole<false, Option<PolicyIndex>> {
+    fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
+        let slot = &mut self.get_mut().1;
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(policy);
+        true
+    }
+
+    fn for_head(self: Pin<Box<Self>>) -> Body {
+        Body::empty()
+    }
+
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
     }
 
     fn held(&self) -> Option<&Bytes> {
-        (!RECEIVED).then_some(&self.0)
+        Some(&self.0)
+    }
+
+    fn framing(&self) -> Framing<'_> {
+        use crate::h1::head::Known;
+        let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
+        Framing::Ordinary(known, self.1)
     }
 }
 
@@ -221,6 +246,10 @@ impl Whole<false, crate::app::ReadFields> {
 }
 
 impl Piece for Whole<false, crate::app::ReadFields> {
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
+    }
+
     fn framing(&self) -> Framing<'_> {
         Framing::Planned(self)
     }
@@ -239,7 +268,7 @@ impl Piece for Whole<false, crate::app::ReadFields> {
 impl Body {
     #[inline]
     pub(crate) fn framing(&self) -> Framing<'_> {
-        self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing), |piece| piece.framing())
+        self.0.as_ref().map_or(Framing::Ordinary(crate::h1::head::Known::Nothing, None), |piece| piece.framing())
     }
 
     pub(crate) fn planned_read(bytes: Bytes, fields: crate::app::ReadFields) -> Self {
@@ -332,6 +361,19 @@ impl Body {
 
     pub(crate) fn take_asset_match(&mut self) -> Option<Box<PendingMatch>> {
         self.0.as_mut()?.as_mut().take_asset_match()
+    }
+
+    /// No change to a stream, incoming frame, asset or unboxed empty body.
+    pub(crate) fn defer_policy(&mut self, policy: PolicyIndex) -> bool {
+        self.0.as_mut().is_some_and(|body| body.as_mut().defer_policy(policy))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn policy(&self) -> Option<PolicyIndex> {
+        match self.framing() {
+            Framing::Ordinary(_, policy) => policy,
+            Framing::Planned(_) | Framing::RelayedHead => None,
+        }
     }
 
     /// A CONNECT acceptance carries no HTTP content, only the proof for its connection.
@@ -483,7 +525,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes, ())))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<PolicyIndex>)))) }
             }
         }
     )*};

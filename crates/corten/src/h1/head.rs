@@ -3,7 +3,7 @@
 //! The head is read by `httparse`, the parser hyper reads requests with, with the settings hyper's
 //! server gives it (its defaults, at most 100 headers), and what it found is made into the same
 //! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.12), or,
-//! for the names a browser usually sends, the same `HeaderName` taken by its bytes
+//! for the names a browser usually sends and `Expect`, the same `HeaderName` taken by its bytes
 //! ([`field_name`]). So what is refused is what hyper refuses, at the same byte: a folded header
 //! line, whitespace before a header's colon, a bare CR, NUL and other control bytes, a method that
 //! is not a token, a version that is not `HTTP/1.0` or `HTTP/1.1`, more than 100 headers, a target
@@ -11,10 +11,8 @@
 //! (empty lines before the request line, a bare LF for a line end).
 //!
 //! **What a head says about its body** ([`Framing`]) is read as hyper reads it, line for line in
-//! the head's order (`Server::parse` again), so the same heads are refused with the same status
-//! and the app is given the same headers. RFC 9112, section 6.3, is the rule. Where hyper is
-//! stricter than it, so is this (items 2 on); in one thing this is stricter than hyper, as the
-//! RFC lets a server be (item 1):
+//! the head's order (`Server::parse` again), except for conflicting framing and transfer
+//! codings Corten cannot decode (RFC 9112 sections 6.1 and 6.3):
 //! 1. A head with both a `Content-Length` and a `Transfer-Encoding` line is a 400, in either
 //!    order and whatever either says, and the connection is closed with nothing behind the head
 //!    read. hyper reads such a body by its chunks and closes behind the answer, which the RFC
@@ -26,7 +24,9 @@
 //!    item of the line's list, in any case, with spaces around it and nothing else: not
 //!    `chunked;q=1`, not an empty item behind a comma, not a value with a byte outside visible
 //!    ASCII), is a 400; and so is
-//!    any `Transfer-Encoding` on an HTTP/1.0 request. The last line of several decides.
+//!    any `Transfer-Encoding` on an HTTP/1.0 request. When the last line ends in `chunked`,
+//!    any preceding item or line gets 501. hyper removes only the final layer and gives
+//!    the app the still-coded bytes.
 //! 3. A `Content-Length` is decimal digits and nothing else: a sign, a space inside it, a comma
 //!    (a list, even of equal numbers), `0x`, a fraction, an empty value and a number that does
 //!    not fit 64 bits are each a 400. Two lines that say the same number are one, and the app is
@@ -59,6 +59,8 @@ use std::{
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 
+use crate::app::PlannedRead;
+
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
 /// The longest request target, as hyper's (`MAX_URI_LEN`): what `http::Uri` can hold.
@@ -78,7 +80,7 @@ pub(crate) enum Refusal {
     TooLarge,
     /// 414.
     UriTooLong,
-    /// 501: a method as long as the limit on a head, which no server implements (RFC 9112 3).
+    /// 501: a method as long as the head limit or an unsupported transfer coding (RFC 9112 3, 6.1).
     NotImplemented,
     /// The complete HTTP/2 client preface: close without an HTTP/1 answer.
     Http2,
@@ -88,6 +90,10 @@ impl Refusal {
     /// After a complete head was taken, hyper skips unread line endings and checks for a
     /// buffered HTTP/2 preface before writing a refusal. It does not wait for any more bytes.
     pub(super) fn after_taken_head(self, unread: &[u8]) -> Self {
+        // Bytes after an unsupported transfer coding cannot change the head's 501.
+        if self == Self::NotImplemented {
+            return self;
+        }
         let lines = unread.iter().take_while(|byte| matches!(byte, b'\r' | b'\n')).count();
         if unread[lines..].starts_with(H2_PREFACE) {
             Self::Http2
@@ -166,6 +172,10 @@ pub(crate) struct Head {
     pub keep_alive: bool,
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
+    /// What a planned read makes of the field names, as `build` classed them while it read them
+    /// (`PlannedRead::names`, with `PlannedRead::READ` set): the connection notes it for its
+    /// service's call with the request (`super::Forget::note`), and only there.
+    pub(crate) names: u8,
 }
 
 impl Head {
@@ -283,10 +293,17 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// all, and with each word's first letter a capital, as a browser writes the others and a Go
 /// front end writes all. That spares `http` lowering each byte and, for the names it has no
 /// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
-/// and to refuse. The [archived header-name observations] name who sends each spelling.
+/// and to refuse. The [archived header-name observations] name who sends each spelling. `Expect`,
+/// which a client that holds an upload's body back until it is told to send it adds (curl with
+/// the capital, a front end that lowers every name without), is taken by its bytes too, so that
+/// the class every plan gives it costs no more than its bytes' match.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
-fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
+fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
+    // A name a planned read declines (`PlannedRead::names`) is noted in `names` here, known from
+    // the bytes already matched; a name `http` reads is classed by that list itself, and `build`
+    // notes the names whose values the plan reads.
+    const OUT: u8 = PlannedRead::DECLINES;
     let taken = match name {
         b"host" | b"Host" => header::HOST,
         b"user-agent" | b"User-Agent" => header::USER_AGENT,
@@ -294,13 +311,31 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
         b"accept-language" | b"Accept-Language" => header::ACCEPT_LANGUAGE,
         b"accept-encoding" | b"Accept-Encoding" => header::ACCEPT_ENCODING,
         b"connection" | b"Connection" => header::CONNECTION,
-        b"content-length" | b"Content-Length" => header::CONTENT_LENGTH,
-        b"content-type" | b"Content-Type" => header::CONTENT_TYPE,
-        b"transfer-encoding" | b"Transfer-Encoding" => header::TRANSFER_ENCODING,
-        b"cookie" | b"Cookie" => header::COOKIE,
+        b"content-length" | b"Content-Length" => {
+            *names |= OUT;
+            header::CONTENT_LENGTH
+        }
+        b"content-type" | b"Content-Type" => {
+            *names |= OUT;
+            header::CONTENT_TYPE
+        }
+        b"transfer-encoding" | b"Transfer-Encoding" => {
+            *names |= OUT;
+            header::TRANSFER_ENCODING
+        }
+        b"cookie" | b"Cookie" => {
+            *names |= OUT;
+            header::COOKIE
+        }
         b"referer" | b"Referer" => header::REFERER,
-        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => header::UPGRADE_INSECURE_REQUESTS,
-        b"if-none-match" | b"If-None-Match" => header::IF_NONE_MATCH,
+        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => {
+            *names |= OUT;
+            header::UPGRADE_INSECURE_REQUESTS
+        }
+        b"if-none-match" | b"If-None-Match" => {
+            *names |= OUT;
+            header::IF_NONE_MATCH
+        }
         b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
         b"sec-fetch-mode" | b"Sec-Fetch-Mode" => const { HeaderName::from_static("sec-fetch-mode") },
         b"sec-fetch-dest" | b"Sec-Fetch-Dest" => const { HeaderName::from_static("sec-fetch-dest") },
@@ -309,12 +344,28 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
         b"sec-ch-ua-mobile" | b"Sec-Ch-Ua-Mobile" => const { HeaderName::from_static("sec-ch-ua-mobile") },
         b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => const { HeaderName::from_static("sec-ch-ua-platform") },
         b"priority" | b"Priority" => const { HeaderName::from_static("priority") },
-        b"purpose" | b"Purpose" => const { HeaderName::from_static("purpose") },
-        b"corten" | b"Corten" => const { HeaderName::from_static("corten") },
-        _ => return HeaderName::from_bytes(name).map_err(|_| Refusal::Bad),
+        b"purpose" | b"Purpose" => {
+            *names |= OUT;
+            const { HeaderName::from_static("purpose") }
+        }
+        b"corten" | b"Corten" => {
+            *names |= OUT;
+            const { HeaderName::from_static("corten") }
+        }
+        b"expect" | b"Expect" => {
+            *names |= OUT;
+            header::EXPECT
+        }
+        _ => {
+            let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
+            *names |= PlannedRead::names(&taken) & OUT;
+            return Ok(taken);
+        }
     };
-    // Every arm is the name `http` makes of the same bytes, which each debug test holds.
+    // Every arm is the name `http` makes of the same bytes, declined where the plan's list
+    // declines it, which each debug test holds.
     debug_assert_eq!(HeaderName::from_bytes(name).ok().as_ref(), Some(&taken), "{name:?}");
+    debug_assert!(PlannedRead::names(&taken) & OUT == 0 || *names & OUT != 0, "{name:?}");
     Ok(taken)
 }
 
@@ -345,13 +396,13 @@ pub(crate) fn build(
     let mut keep_alive = http11;
     let mut closes = false;
     let mut may_switch = method == Method::CONNECT;
-    // The body's framing, as hyper's `Server::parse` finds it, in its order and with its names:
-    // the length the lines so far give, whether any line was a `Transfer-Encoding`, and whether
-    // the last of those ended in `chunked`.
     let mut length: Option<u64> = None;
-    let (mut is_te, mut is_te_chunked, mut expects) = (false, false, false);
+    let (mut is_te, mut expects) = (false, false);
+    // What a planned read makes of the names, as each is read, so the plan need not read them
+    // again (`Head::names`, `super::names`).
+    let mut names = PlannedRead::READ;
     for &(name, name_end, value, value_end) in indices {
-        let name = field_name(&bytes[name..name_end])?;
+        let name = field_name(&bytes[name..name_end], &mut names)?;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
         let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
@@ -365,8 +416,8 @@ pub(crate) fn build(
                 if length.is_some() {
                     return Err(both());
                 }
+                // A later length still conflicts. Read the coding once, after all lines.
                 is_te = true;
-                is_te_chunked = ends_chunked(&value);
             }
             header::CONTENT_LENGTH => {
                 // Behind a `Transfer-Encoding`, whatever it says.
@@ -386,7 +437,11 @@ pub(crate) fn build(
                 }
                 length = Some(said);
             }
+            // The names whose values a planned read reads, as its list says.
+            header::ACCEPT => names |= PlannedRead::names(&header::ACCEPT),
+            header::ACCEPT_ENCODING => names |= PlannedRead::names(&header::ACCEPT_ENCODING),
             header::CONNECTION => {
+                names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
                 if closes || has_token(&value, "close") {
                     closes = true;
@@ -401,11 +456,8 @@ pub(crate) fn build(
         }
         headers.append(name, value);
     }
-    if is_te && !is_te_chunked {
-        return Err(Refusal::Bad);
-    }
     let framing = match length {
-        _ if is_te => Framing::Chunked,
+        _ if is_te => transfer_framing(&headers)?,
         Some(length) if length > 0 => Framing::Length(length),
         _ => Framing::None,
     };
@@ -423,7 +475,7 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
 }
 
 #[cold]
@@ -449,6 +501,8 @@ std::thread_local! {
     /// How many heads of this thread's connections were refused for a `Content-Length` and a
     /// `Transfer-Encoding` together, which hyper takes: the gate lists a stream that has one.
     pub(crate) static BOTH_FRAMINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Heads refused for another transfer coding before the final chunked.
+    pub(crate) static UNSUPPORTED_CODINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many heads of this thread's connections were refused with a 501 for a method that
     /// reached the limit, which hyper refuses with a 431: the gate lists a stream that has one.
     pub(crate) static LONG_METHODS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -462,11 +516,23 @@ fn both() -> Refusal {
     Refusal::Bad
 }
 
-/// Whether a `Transfer-Encoding` line's last coding is `chunked`, as hyper reads it
-/// (`headers::is_chunked_`): the text behind the line's last comma, without the spaces around
-/// it, in any case. A value that is not visible ASCII is not.
-fn ends_chunked(value: &HeaderValue) -> bool {
-    value.to_str().is_ok_and(|list| list.rsplit(',').next().is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked")))
+/// Keep the coding list out of the loop over every request's headers. Only its last
+/// item decides the framing error; only a single bare chunked can be decoded.
+#[inline(never)]
+fn transfer_framing(headers: &HeaderMap) -> Result<Framing, Refusal> {
+    let mut lines = headers.get_all(header::TRANSFER_ENCODING).iter();
+    let last = lines.next_back().ok_or(Refusal::Bad)?;
+    // httparse already stripped the surrounding spaces and tabs.
+    if last.as_bytes().eq_ignore_ascii_case(b"chunked") && lines.next().is_none() {
+        return Ok(Framing::Chunked);
+    }
+    let list = last.to_str().map_err(|_| Refusal::Bad)?;
+    if !list.rsplit(',').next().is_some_and(|item| item.trim().eq_ignore_ascii_case("chunked")) {
+        return Err(Refusal::Bad);
+    }
+    #[cfg(test)]
+    UNSUPPORTED_CODINGS.set(UNSUPPORTED_CODINGS.get() + 1);
+    Err(Refusal::NotImplemented)
 }
 
 /// Whether `value`, a comma-separated list, has `token` (in any case).
@@ -640,10 +706,10 @@ impl Output<'_> {
     pub(crate) fn relayed_head(self) -> Written {
         let Self { out, parts, asked } = self;
         if asked.head && asked.http11 && parts.version != Version::HTTP_10 && has_length(parts.status) {
-            write(out, parts.status, parts.version, &mut parts.headers, Known::Unknown, Asked { head: false, ..asked })
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Unknown, Asked { head: false, ..asked }, None)
                 .map(|(_, last)| (Coding::Length(0), last))
         } else {
-            write(out, parts.status, parts.version, &mut parts.headers, Known::Nothing, asked)
+            write(out, parts.status, parts.version, &mut parts.headers, Known::Nothing, asked, None)
         }
     }
 
@@ -655,20 +721,32 @@ impl Output<'_> {
         let headers = &mut self.parts.headers;
         let head_length = if self.asked.head {
             match headers.get(header::CONTENT_LENGTH) {
-                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                Some(value) if digits(value.as_bytes()).is_some() => Some(value),
                 _ => return self.ordinary(fields, length),
             }
-        } else if headers.is_empty() {
-            None
         } else {
-            return self.ordinary(fields, length);
+            None
+        };
+        let coding = match headers.len().checked_sub(usize::from(head_length.is_some())) {
+            Some(0) => None,
+            Some(1) if cfg!(feature = "compress") => match headers.get(header::CONTENT_ENCODING) {
+                Some(value) => Some(value),
+                None => return self.ordinary(fields, length),
+            },
+            _ => return self.ordinary(fields, length),
         };
         let out = self.out;
         #[cfg(test)]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
-        out.reserve(fields.bytes().len() + 100);
+        // The room the fixed lines took before, and 24 for the longest `content-encoding` line.
+        out.reserve(fields.bytes().len() + 124);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
+        if let Some(coding) = coding {
+            out.extend_from_slice(b"content-encoding: ");
+            out.extend_from_slice(coding.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
         if let Some(value) = head_length {
             out.extend_from_slice(b"content-length: ");
             out.extend_from_slice(value.as_bytes());
@@ -693,16 +771,17 @@ impl Output<'_> {
     fn ordinary(self, fields: &crate::app::ReadFields, length: u64) -> Written {
         fields.materialize(&mut self.parts.headers);
         let known = if length == 0 { Known::Nothing } else { Known::Exactly(length) };
-        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked)
+        write(self.out, self.parts.status, self.parts.version, &mut self.parts.headers, known, self.asked, None)
     }
 }
 
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
 /// written and whether the connection closes after it.
 ///
-/// Every byte written is the status's own text, a constant here, or the bytes of a `HeaderName`
-/// or a `HeaderValue`, neither of which can hold a CR or an LF: what a handler puts in an answer
-/// cannot end a line of its head, or the head.
+/// The bytes come from status text, constants, `HeaderName`s and `HeaderValue`s. A deferred
+/// policy is compiled from allowlisted `HeaderName`s and validated `HeaderValue`s joined with
+/// constant delimiters. Neither header type can hold a CR or an LF, so what a handler puts in
+/// an answer cannot end a line of its head, or the head.
 pub(crate) fn write(
     out: &mut Vec<u8>,
     status: StatusCode,
@@ -710,6 +789,7 @@ pub(crate) fn write(
     headers: &mut HeaderMap,
     body: Known,
     asked: Asked,
+    policy: Option<&crate::security::DeferredPolicy>,
 ) -> Result<(Coding, bool), Unsendable> {
     let start = out.len();
     let sent = final_status(status, asked.http11);
@@ -739,8 +819,9 @@ pub(crate) fn write(
         // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
+    let policy = policy.filter(|_| sent == status);
     let status = sent;
-    out.reserve(30 + headers.len() * 30);
+    out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
     } else {
@@ -763,8 +844,20 @@ pub(crate) fn write(
             out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
         };
     }
+    // The sole field a deferred response could bring was its Content-Type; every field a
+    // later stage added (Cache-Control first, then Vary) follows the scope's policy.
+    let mut fields = headers.iter();
+    if let Some(policy) = policy {
+        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+            let (_, kind) = fields.next().expect("first field was Content-Type");
+            out.extend_from_slice(b"content-type: ");
+            out.extend_from_slice(kind.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(policy.as_bytes());
+    }
     // Like drain, iter visits each name's values together, in the map's order.
-    for (name, value) in headers.iter() {
+    for (name, value) in fields {
         if joined.is_some_and(|joined| joined != name) {
             end_joined!();
             joined = None;
@@ -999,7 +1092,7 @@ fn number(out: &mut Vec<u8>, mut number: u64) {
 /// bound. HTTP/1.1 adds `connection: close`; HTTP/1.0 needs no connection line.
 pub(crate) fn refuse(out: &mut Vec<u8>, status: StatusCode, http11: bool, headers: &mut HeaderMap) {
     let asked = Asked { head: false, http11, keep_alive: false };
-    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked);
+    let _ = write(out, status, Version::HTTP_11, headers, Known::Nothing, asked, None);
 }
 
 /// A body piece's size line when the body is chunked: its length in hexadecimal, as hyper
@@ -1239,7 +1332,8 @@ mod tests {
         assert_eq!(read("content-length: 0\r\n").unwrap(), (Framing::None, true, false, 1));
         assert_eq!(read("content-length: 5\r\n").unwrap(), (Framing::Length(5), true, false, 1));
         assert_eq!(read("content-length: 5\r\nContent-Length: 05\r\n").unwrap(), (Framing::Length(5), true, false, 1));
-        assert_eq!(read("transfer-encoding: gzip, Chunked \r\n").unwrap(), (Framing::Chunked, true, false, 0));
+        assert_eq!(read("transfer-encoding: gzip, Chunked \r\n").err(), Some(Refusal::NotImplemented));
+        assert_eq!(read("transfer-encoding:\t Chunked \t\r\n").unwrap(), (Framing::Chunked, true, false, 0));
         // Both, in either order and whatever either says: refused, where hyper reads the chunks.
         for both in [
             "content-length: 5\r\ntransfer-encoding: chunked\r\n",
@@ -1248,6 +1342,8 @@ mod tests {
             "content-length: 0\r\ntransfer-encoding: chunked\r\n",
             "content-length: 5\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n",
             "transfer-encoding: gzip\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n",
+            "transfer-encoding: gzip, chunked\r\ncontent-length: 5\r\n",
+            "content-length: 5\r\ntransfer-encoding: gzip, chunked\r\n",
         ] {
             BOTH_FRAMINGS.set(0);
             assert_eq!(read(both).err(), Some(Refusal::Bad), "{both:?}");
