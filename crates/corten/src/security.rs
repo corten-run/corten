@@ -1314,19 +1314,40 @@ pub(crate) struct Wire {
 /// Only meaningful in the dispatch that built the scope's stages. The native connection
 /// keeps that dispatch alive through the write; the index never leaves for an outer layer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PolicyIndex(std::num::NonZeroUsize);
+pub(crate) struct PolicyIndex {
+    slot: std::num::NonZeroUsize,
+    #[cfg(debug_assertions)]
+    issuer: u64,
+}
 
 #[derive(Default)]
-pub(crate) struct WirePolicies(Vec<DeferredPolicy>);
+pub(crate) struct WirePolicies {
+    entries: Vec<DeferredPolicy>,
+    #[cfg(debug_assertions)]
+    issuer: u64,
+}
 
 impl WirePolicies {
     fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
-        self.0.push(DeferredPolicy(bytes.into_boxed_slice()));
-        PolicyIndex(std::num::NonZeroUsize::new(self.0.len()).expect("just added a policy"))
+        // Tag the table once at startup. A slot can be in bounds in two different apps.
+        #[cfg(debug_assertions)]
+        if self.entries.is_empty() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            self.issuer = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        self.entries.push(DeferredPolicy(bytes.into_boxed_slice()));
+        PolicyIndex {
+            slot: std::num::NonZeroUsize::new(self.entries.len()).expect("just added a policy"),
+            #[cfg(debug_assertions)]
+            issuer: self.issuer,
+        }
     }
 
     pub(crate) fn get(&self, index: PolicyIndex) -> &DeferredPolicy {
-        &self.0[index.0.get() - 1]
+        #[cfg(debug_assertions)]
+        assert_eq!(index.issuer, self.issuer, "deferred policy belongs to another dispatch");
+        &self.entries[index.slot.get() - 1]
     }
 }
 

@@ -2423,7 +2423,7 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
         let before = std::ptr::from_ref(res.body().held().unwrap());
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
-            assert_eq!(res.body().boxed_size(), 40);
+            assert_eq!(res.body().boxed_size(), if cfg!(debug_assertions) { 48 } else { 40 });
             assert_eq!(std::mem::size_of::<Body>(), 16);
         }
         assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
@@ -2439,6 +2439,19 @@ fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
     assert_eq!(first.policy(), Some(original));
     assert!(!Body::empty().defer_policy(other));
     assert!(!Body::received("incoming".into()).defer_policy(other));
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+#[should_panic(expected = "deferred policy belongs to another dispatch")]
+async fn a_policy_slot_is_not_interchangeable_between_identical_apps() {
+    let app = || lines_app(crate::security::Policy::new(), false).access_log(false).build_router(true);
+    let (issuer, other) = (app(), app());
+    let req = Request::get("/closed/text").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let answer = issuer.clone().oneshot(req).await.unwrap();
+    let index = answer.body().policy().expect("a deferred answer");
+    issuer.wire_policy(index);
+    other.wire_policy(index);
 }
 
 /// Both arms use the native connection. Its head writer counts deferred policies on this

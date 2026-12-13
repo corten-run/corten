@@ -2408,9 +2408,7 @@ pub(crate) trait Readiness<S> {
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
     /// Only the dispatch that issued an index can resolve it, while writing this answer.
-    fn policy(_: &S, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
-        unreachable!("no deferred policy in this service")
-    }
+    fn policy(service: &S, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
 }
@@ -2535,6 +2533,10 @@ where
 
         fn watch(_: &S) -> Option<&crate::watch::Watch> {
             None
+        }
+
+        fn policy(_: &S, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+            unreachable!("the test service never defers policy")
         }
 
         fn abandon(_: &mut S) {
@@ -2863,6 +2865,10 @@ mod tests {
 
             fn watch(service: &Self) -> Option<&crate::watch::Watch> {
                 Some(&service.0)
+            }
+
+            fn policy(_: &Self, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+                unreachable!("the readiness test never answers")
             }
 
             fn abandon(service: &mut Self) {

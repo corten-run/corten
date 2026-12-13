@@ -3517,11 +3517,17 @@ rules something out.
     [Request Cost](https://github.com/corten-run/corten/actions/runs/49060307598/job/150920122300),
     median of three counts, fell from 14,835 to 13,935 instructions a request on `get-own`
     and from 16,911 to 16,010 on `post-own`. Replacing the body box to hold a shared policy
-    reference raised allocations from 12 to 13 and 14 to 15 respectively. The plain outgoing
-    whole body now reserves an optional index instead, 40 bytes rather than 32 on x86-64
-    Linux even for a page that never defers. Deferral fills that slot once. The native writer
-    borrows the compiled lines from the same router dispatch that assigned the index at
-    startup, never from a lookup by request path or a table shared between apps);
+    reference raised allocations from 12 to 13 and 14 to 15 respectively);
+    measured (filling a slot in the original box at `aaea555e44` against `9c1f109edc`:
+    [Request Cost, kept connections](https://github.com/corten-run/corten/actions/runs/49096529424/job/151026215555),
+    median of three counts. `get-own` fell from 13,941 to 13,838 instructions a request and
+    from 13 to 12 allocations; `post-own` from 16,017 to 15,914 and from 15 to 14. The plain
+    outgoing whole body reserves an optional index even when it never defers: a 40-byte box
+    instead of 32 on x86-64 Linux in release builds. `text` rose 26 instructions (+0.17%),
+    `page` 8, `json` 28 and `text-browser` 26, with no change in allocations on those four.
+    Deferral fills the slot once. The native writer borrows the compiled lines from the same
+    router dispatch that assigned the index at startup, never from a lookup by request path
+    or a table shared between apps);
     measured (buffered compression reusing scope defaults, `bench/request-cost`,
     `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
     15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
@@ -3650,7 +3656,8 @@ rules something out.
     these stages. At that head every encoding field declined admission. A planned read's failure
     takes compression's final header checks, not a proof about the successful body;
     2026-12-13, deferred policy at `1ab95860a0` against `438f3c461b` (hosted Request Cost,
-    attempt 1), and the in-place slot and alternating-scope wire checks;
+    attempt 1), and the in-place slot at `aaea555e44` against `9c1f109edc` (hosted Request
+    Cost, kept connections, attempt 1, and the alternating-scope wire check);
     2026-12-09, buffered compression using scope defaults: the Request Cost counts at
     `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
     final header checks, including both orders of repeated `Cache-Control` lines;
