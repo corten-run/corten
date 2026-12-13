@@ -1673,14 +1673,6 @@ pub struct Script {
     pub types: &'static [__private::HandlerType],
 }
 
-/// A handler keyword forwarded through a macro that did not expand to markup.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __scope_kw {
-    (scope, $binding:ident) => {
-        $binding
-    };
-}
 
 /// Builds a script literal with the offline metadata only when Corten has the types feature.
 #[cfg(feature = "types")]

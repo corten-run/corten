@@ -93,10 +93,11 @@ const KEYWORDS: &[&str] = &[
 ];
 
 pub fn expand(input: TokenStream) -> TokenStream {
-    expand_with_loss(restore_scope(input.clone()).unwrap_or(input), |_| {})
+    expand_with_loss(restore_scope(input.clone(), Span::call_site()).unwrap_or(input), |_| {})
 }
 
 fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> TokenStream {
+    FORWARDS.set(false);
     let (inside, input) = inside_marker(input);
     let (scope, input) = scope_marker(input);
     match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
@@ -212,59 +213,54 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
 fn bind_scope() -> TokenStream {
-    q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
+    let mut bound = q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())]);
+    if FORWARDS.get() {
+        let name = TokenTree::Ident(Ident::new(FORWARDED, Span::mixed_site())).into();
+        bound.extend(q("let __A0 = __A1;", &[name, scope_var(Span::call_site())]));
+    }
+    bound
 }
 
 fn scope_var(at: Span) -> TokenStream {
     TokenTree::Ident(Ident::new("__corten_markup_scope", Span::mixed_site().located_at(at))).into()
 }
 
-// Macro input may become a handler expression or another view. Leave a single
-// token tree that expands to the supplier's binding unless it reaches html!
-// first. Only that expansion knows which positions are handlers in the new view.
-fn forwarded_scope(id: &Ident) -> TokenStream {
-    q("(::corten::__scope_kw!(__A0, __A1))", &[TokenTree::Ident(id.clone()).into(), scope_var(id.span())])
+thread_local! {
+    // This expansion passed `scope` to a macro, which needs the second name.
+    static FORWARDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn original_scope(group: &Group) -> Option<TokenTree> {
-    if group.delimiter() != Delimiter::Parenthesis {
-        return None;
-    }
-    let mut path = group.stream().into_iter();
-    if !is_punct(path.next().as_ref(), ':')
-        || !is_punct(path.next().as_ref(), ':')
-        || !is_ident(path.next().as_ref(), "corten")
-        || !is_punct(path.next().as_ref(), ':')
-        || !is_punct(path.next().as_ref(), ':')
-        || !is_ident(path.next().as_ref(), "__scope_kw")
-        || !is_punct(path.next().as_ref(), '!')
-    {
-        return None;
-    }
-    let (Some(TokenTree::Group(args)), None) = (path.next(), path.next()) else { return None };
-    if args.delimiter() != Delimiter::Parenthesis {
-        return None;
-    }
-    let mut args = args.stream().into_iter();
-    let keyword = args.next()?;
-    (is_ident(Some(&keyword), "scope")
-        && is_punct(args.next().as_ref(), ',')
-        && is_ident(args.next().as_ref(), "__corten_markup_scope")
-        && args.next().is_none())
-    .then_some(keyword)
+const FORWARDED: &str = "__corten_scope";
+
+// A macro in a handler may expand to the handler, or to another view. Give it
+// one identifier, where the author wrote `scope`, that names this view's binding.
+// A view that expands from it takes it back if the author wrote it there.
+fn forwarded_scope(at: Span) -> TokenStream {
+    FORWARDS.set(true);
+    TokenTree::Ident(Ident::new(FORWARDED, Span::mixed_site().located_at(at))).into()
 }
 
-// Restore the original token before parsing, including in ordinary Rust
-// expressions where the new view must not treat it as a handler keyword.
+// Whether `at` lies inside the source of `view`'s invocation.
+fn written_in(view: Span, at: Span) -> bool {
+    let place = |span: Span| (span.line(), span.column());
+    place(view.start()) <= place(at.start()) && place(at.end()) <= place(view.end()) && view.file() == at.file()
+}
+
+// A `scope` written in this view is this view's again, as a keyword in its
+// handlers and as a plain name elsewhere. One that another macro forwards
+// here keeps the meaning of the place it was written: the supplier's binding.
 // Don't rebuild untouched groups: their two delimiters have separate spans.
-fn restore_scope(input: TokenStream) -> Option<TokenStream> {
+fn restore_scope(input: TokenStream, view: Span) -> Option<TokenStream> {
     let mut out: Option<TokenStream> = None;
     for (i, token) in input.clone().into_iter().enumerate() {
         let replacement = match &token {
-            TokenTree::Group(group) => original_scope(group).or_else(|| {
-                let mut copy = Group::new(group.delimiter(), restore_scope(group.stream())?);
+            TokenTree::Ident(id) if id.to_string() == FORWARDED && written_in(view, id.span()) => {
+                Some(TokenTree::Ident(Ident::new("scope", view.located_at(id.span()))))
+            }
+            TokenTree::Group(group) => restore_scope(group.stream(), view).map(|stream| {
+                let mut copy = Group::new(group.delimiter(), stream);
                 copy.set_span(group.span());
-                Some(TokenTree::Group(copy))
+                TokenTree::Group(copy)
             }),
             _ => None,
         };
@@ -3434,7 +3430,7 @@ fn handler_tokens(tokens: TokenStream, event_ty: &TokenStream, target_ty: &Token
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
                     _ if in_macro => {
-                        out.extend(forwarded_scope(id));
+                        out.extend(forwarded_scope(id.span()));
                         continue;
                     }
                     _ => {
