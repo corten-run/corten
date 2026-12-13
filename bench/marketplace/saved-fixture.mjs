@@ -1,6 +1,7 @@
 // Synthetic saved evidence for validator tests only, never benchmark results.
 import { createHash } from "node:crypto";
 import { locales, workload } from "./contract.mjs";
+import { checkoutLimits } from "./report.mjs";
 import { evidenceVersion } from "./raw-contract.mjs";
 import { records } from "./fixtures.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
@@ -21,7 +22,7 @@ export function summaryFixture(commit = "a".repeat(40)) {
     fixtureSha256: createHash("sha256").update(JSON.stringify(records())).digest("hex"),
     measurement: { profiles: timedProfiles, cpus: cpuSettings({ MARKETPLACE_APP_CPUS: "1", MARKETPLACE_API_CPUS: "2-3", MARKETPLACE_LOAD_CPUS: "4-7" }),
       encoding: "identity", appUpstreamSysctls, fixedRate: 150, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20,
-      upstream: "Synthetic", cpuWindow: "Synthetic", coldClock: "Synthetic", featureProfile: boundedFeatureProfile,
+      ...checkoutLimits, coldClock: "Synthetic", featureProfile: boundedFeatureProfile,
       qualificationSettings: boundedQualificationSettings } };
   for (const app of apps) {
     const a = s.apps[app] = { label: app, imageId: `sha256:${"b".repeat(64)}`, builtCommit: commit, builtDirty: false, checks: {}, runs: {}, phases: {},

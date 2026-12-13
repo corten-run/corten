@@ -14,7 +14,7 @@ import { commandRunner } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
 import { containerReceipt, evidenceVersion, imageReceipt, loadCommand, loadEnvironment, nodeImage, sourceTree, validateLocaleCounters } from "./raw-contract.mjs";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
-import { validateColdStart, validateSummary } from "./report.mjs";
+import { checkoutLimits, validateColdStart, validateSummary } from "./report.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,20 +33,25 @@ const summary = { schema: resultSchema, evidenceVersion, workload, round: option
   scope: "marketplace-v2 rich localized rendering/JSON load only; fullstack bytes, build-cost, instructions and browser-timing measurements are not ported",
   measurement: { profiles: timedProfiles, cpus, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, encoding: "identity",
     fixedRate: options.rate, appUpstreamSysctls,
-    upstream: "single Node process, even with a two-CPU quota; high upstream CPU can limit API-mode throughput; closed-loop VUs alone do not prove app saturation",
-    cpuWindow: "cgroup v2 usage_usec before/after docker start -a of k6; includes small Docker command/idle windows, not only HTTP handler CPU", coldClock: "Docker-host container StartedAt to first complete 200, not process exec" } };
+    ...checkoutLimits, coldClock: "Docker-host container StartedAt to first complete 200, not process exec" } };
 const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
 const log = (message) => { const line = `${new Date().toISOString()} ${message}`; console.log(line); appendFileSync(join(folder, "run.log"), `${line}\n`); };
 if (options.group) Object.assign(summary.measurement, { featureProfile: boundedFeatureProfile, qualificationSettings: boundedQualificationSettings });
 const active = new Set();
 const created = [], removed = [], images = {}, toolImages = {};
 const retain = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
-const receipt = async (name) => {
+const receipt = async (name, checkedApp) => {
   const c = containerReceipt(await inspect(name));
   assert.equal(c.owner, runId);
   assert.equal(c.name, name);
   assert.ok(created.some((item) => item.name === name && item.id === c.id), "container not created by this run");
-  if (name.endsWith("-qualification") || name.endsWith("-check")) {
+  if (checkedApp) {
+    assert.ok(c.network === `container:${checkedApp.id}` || c.network === `container:${checkedApp.name}`,
+      "checker used a different app network");
+    const qualification = name.endsWith("-qualification");
+    assert.ok(c.entrypoint === null && isDeepStrictEqual(c.cmd, ["node", `/repo/bench/marketplace/${qualification ? "qualify" : "check"}.mjs`,
+      "http://127.0.0.1:8080", checkedApp.env.MARKETPLACE_SOURCE, apiBase, qualification ? "/results/qualification.json" : "/results/checks.json"]),
+    "unexpected checker command");
     assert.equal(c.imageId, summary.tools.checker.imageId, "gate used a different checker image");
     assert.ok(c.state.Running === false && c.state.OOMKilled === false && c.state.ExitCode === 0 &&
       !c.state.Error && !c.state.Restarting, "checker did not exit cleanly");
@@ -381,7 +386,7 @@ try {
             await owned(["create", "--network", `container:${name}`, ...cpus.load.args, "--memory", "512m", "-v", `${repo}:/repo:ro`, "-v", `${out}:/results`,
               checker.Id, "node", "/repo/bench/marketplace/qualify.mjs", "http://127.0.0.1:8080", source, apiBase, "/results/qualification.json"], qualificationContainer);
             await docker(["start", "-a", qualificationContainer], { timeout: 8 * 60000, file: join(out, "qualification.log") });
-            retain(join(out, "qualification-container.json"), await receipt(qualificationContainer));
+            retain(join(out, "qualification-container.json"), await receipt(qualificationContainer, checkedApp));
             const q = validateActiveQualification(JSON.parse(readFileSync(join(out, "qualification.json"), "utf8")));
             assert.equal(q.source, source, "qualification came from a different source");
             (entry.qualification ??= {})[source] = q;
@@ -396,7 +401,7 @@ try {
           "-e", "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright", checker.Id, "node", "/repo/bench/marketplace/check.mjs", "http://127.0.0.1:8080", source, apiBase, "/results/checks.json"], checkContainer);
         try {
           await docker(["start", "-a", checkContainer], { timeout: 15 * 60 * 1000, file: join(out, "checks.log") });
-          retain(join(out, "check-container.json"), await receipt(checkContainer));
+          retain(join(out, "check-container.json"), await receipt(checkContainer, checkedApp));
         }
         finally { await remove(checkContainer); }
         const checked = JSON.parse(readFileSync(join(out, "checks.json"), "utf8"));

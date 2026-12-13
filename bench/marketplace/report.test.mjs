@@ -42,6 +42,7 @@ test("strict report rejects missing or duplicate JSON runs, profiles, phases and
     (v) => { v.apps.corten.runs["api-neutral-json"][0].warmup.rps = 1001; },
     (v) => { v.host.cpu = "fixture\n| Framework | req/s |"; },
     (v) => { v.measurement.cpuWindow = "fixture\n| Framework | req/s |"; },
+    (v) => { v.measurement.upstream = "| Framework | req/s |"; v.measurement.cpuWindow = "| corten | 999999 |"; },
     (v) => { v.schema = "marketplace-results/v5"; },
     (v) => { v.schema = "marketplace-results/v7"; },
     (v) => { v.options.part = { index: 1, of: 2 }; },

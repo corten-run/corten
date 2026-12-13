@@ -146,6 +146,11 @@ function validateApp(s, a, start, end) {
   }
 }
 
+export const checkoutLimits = Object.freeze({
+  upstream: "single Node process, even with a two-CPU quota; high upstream CPU can limit API-mode throughput; closed-loop VUs alone do not prove app saturation",
+  cpuWindow: "cgroup v2 usage_usec before/after docker start -a of k6; includes small Docker command/idle windows, not only HTTP handler CPU",
+});
+
 export function validateSummary(s) {
   assert.equal(s.schema, resultSchema);
   assert.equal(s.evidenceVersion, evidenceVersion);
@@ -170,7 +175,8 @@ export function validateSummary(s) {
   assert.equal(s.measurement.appMemoryBytes, 2 ** 30); assert.equal(s.measurement.upstreamMemoryBytes, 512 * 2 ** 20);
   const cpus = cpuSettings(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`MARKETPLACE_${role}_CPUS`, s.measurement.cpus[role.toLowerCase()].cpuset])));
   assert.deepEqual(s.measurement.cpus, cpus);
-  for (const key of ["upstream", "cpuWindow", "coldClock"]) assert.ok(typeof s.measurement[key] === "string" && s.measurement[key].length > 0 && !/[\r\n]/.test(s.measurement[key]));
+  for (const [key, value] of Object.entries(checkoutLimits)) assert.ok(s.measurement[key] === value, "unexpected measurement description");
+  assert.ok(typeof s.measurement.coldClock === "string" && s.measurement.coldClock.length > 0);
   hostEvidence(s.host, s.tools);
   const selected = s.options.apps;
   assert.deepEqual(Object.keys(s.apps).sort(), [...selected].sort());
