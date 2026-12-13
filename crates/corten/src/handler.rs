@@ -33,9 +33,17 @@ impl Filled {
     const BY_APP: Self = Self(false);
 }
 
-/// Private-module proof; an app cannot classify its extractor as a built-in URL reader.
+type ReadUrl<T> = fn(&crate::router::MatchedPath) -> Result<T, crate::route::ParamsRejection>;
+
+/// The reader itself proves that the argument needs only the matched URL. An app cannot
+/// name this type to opt its own extractor into the plan.
 #[doc(hidden)]
-pub struct UrlOnly(pub(crate) bool);
+pub struct UrlOnly<T>(pub(crate) Option<ReadUrl<T>>);
+
+/// Private-module proof; an app cannot classify its body reader as Corten's buffered JSON, which
+/// a planned write reads with its scope's limit and no request signal.
+#[doc(hidden)]
+pub struct PlannedBody(pub(crate) bool);
 
 /// A value read from a request's head (its method, URL and headers, and what the stages put in
 /// its extensions), which a handler takes as an argument. A refusal is `Rejection`, answered as
@@ -83,10 +91,18 @@ pub trait FromRequestParts<S>: Sized {
 
     /// Only Corten's URL readers set this. Other extractors may observe the signal or the caller.
     #[doc(hidden)]
-    const URL_ONLY: crate::handler::UrlOnly = UrlOnly(false);
+    const URL_ONLY: UrlOnly<Self> = UrlOnly(None);
 
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
+
+    /// Called only for a reader that sets `URL_ONLY`, by a planned write. Corten's own give it an
+    /// instance of its own, so a handler's ordinary path, which a write the plan declines takes,
+    /// is compiled as it is without the plan. Any other reader is the ordinary one.
+    #[doc(hidden)]
+    fn __from_planned_url(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        Self::from_request_parts(parts, state)
+    }
 }
 
 /// A value read from a request's head that a handler may go without, as `Option<T>`: `None`
@@ -127,16 +143,46 @@ pub trait FromRequest<S, M = private::ViaRequest>: Sized {
     type Rejection: IntoResponse;
 
     #[doc(hidden)]
-    const URL_ONLY: UrlOnly = UrlOnly(false);
+    const URL_ONLY: UrlOnly<Self> = UrlOnly(None);
+
+    /// Only Corten's `Json<T>` sets this. Every other reader, an app's own included, may read
+    /// the signal or a field the plan does not admit:
+    ///
+    /// ```compile_fail,E0326
+    /// use corten::extract::FromRequest;
+    /// struct Body;
+    /// impl FromRequest<()> for Body {
+    ///     type Rejection = std::convert::Infallible;
+    ///     const PLANNED_BODY: bool = true;
+    ///     async fn from_request(_: corten::http::Request, _: &()) -> Result<Self, Self::Rejection> { Ok(Body) }
+    /// }
+    /// ```
+    #[doc(hidden)]
+    const PLANNED_BODY: PlannedBody = PlannedBody(false);
 
     /// Reads the value from the request.
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
+
+    /// Called only for a reader that sets `PLANNED_BODY`, by a planned write, with the scope's body
+    /// limit given directly instead of on the request's signal. Any other reader is read whole.
+    #[doc(hidden)]
+    fn __from_planned(
+        headers: &HeaderMap,
+        body: crate::body::Body,
+        limit: usize,
+        state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let _ = limit;
+        let mut req = Request::new(body);
+        *req.headers_mut() = headers.clone();
+        Self::from_request(req, state)
+    }
 }
 
 impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> for T {
     const __FILLED: Filled = <T as FromRequestParts<S>>::__FILLED;
     type Rejection = <T as FromRequestParts<S>>::Rejection;
-    const URL_ONLY: UrlOnly = T::URL_ONLY;
+    const URL_ONLY: UrlOnly<Self> = T::URL_ONLY;
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
@@ -326,6 +372,16 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     const URL_ONLY: bool = false;
     const READ: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
+    /// Every argument but the last is a URL reader and the last is Corten's buffered JSON body
+    /// ([`FromRequest::PLANNED_BODY`]).
+    const PLANNED_BODY: bool = false;
+    const WRITE: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
+    /// Whether startup may bind [`Handler::read`] or [`Handler::write`]. Each is a constant on its
+    /// own, so a handler that never binds one compiles neither its future nor its plan's.
+    #[doc(hidden)]
+    const BINDS_READ: bool = !matches!(Self::READ, crate::answer::sealed::Read::Ordinary);
+    #[doc(hidden)]
+    const BINDS_WRITE: bool = !matches!(Self::WRITE, crate::answer::sealed::Read::Ordinary);
 
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
@@ -354,6 +410,18 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
 
     /// Called only for a startup-proved fixed answer with URL-only arguments.
     fn read(self, req: Request, state: S, _: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        self.call(req, state)
+    }
+
+    /// Called only for a startup-proved fixed answer whose arguments are URL readers and Corten's
+    /// buffered JSON body, after the plan's host and same-origin checks admitted the request.
+    fn write(
+        self,
+        req: Request,
+        state: S,
+        _: crate::app::ReadFields,
+        _: usize,
+    ) -> impl Future<Output = Response> + Send + 'static {
         self.call(req, state)
     }
 
@@ -456,6 +524,12 @@ where
 }
 
 macro_rules! handlers {
+    (@url $ty:ident, $matched:ident) => {
+        match $ty::URL_ONLY.0.expect("a planned argument reads only the URL")($matched) {
+            Ok(value) => value,
+            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+        }
+    };
     (@read $handler:ident, $req:ident, $state:ident, [$($ty:ident),*], $last:ident, $answer:ident => $finish:expr) => {{
         let (mut parts, body) = $req.into_parts();
         async move {
@@ -492,7 +566,8 @@ macro_rules! handlers {
                 <$last as FromRequest<S, M>>::__FILLED.0
                     $(&& <$ty as FromRequestParts<S>>::__FILLED.0)*;
 
-            const URL_ONLY: bool = $($ty::URL_ONLY.0 &&)* $last::URL_ONLY.0;
+            const URL_ONLY: bool = $($ty::URL_ONLY.0.is_some() &&)* $last::URL_ONLY.0.is_some();
+            const PLANNED_BODY: bool = $($ty::URL_ONLY.0.is_some() &&)* <$last as FromRequest<S, M>>::PLANNED_BODY.0;
 
             fn call(self, req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
                 self.call_with_headers(req, state, StandardHeaders)
@@ -505,7 +580,39 @@ macro_rules! handlers {
             }
 
             fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
-                handlers!(@read self, req, state, [$($ty),*], $last, answer => answer.__planned_read(fields))
+                async move {
+                    // The plan admits only URL readers, with no middleware between matching and
+                    // reading. Borrow the match once, without rebuilding a request for the last one.
+                    let _state = state;
+                    let matched = req.extensions().get::<crate::router::MatchedPath>().expect("a planned method matched");
+                    $(let $ty = handlers!(@url $ty, matched);)*
+                    let $last = handlers!(@url $last, matched);
+                    drop(req);
+                    self($($ty,)* $last,).await.__planned_read(fields)
+                }
+            }
+
+            fn write(
+                self, req: Request, state: S, fields: crate::app::ReadFields, limit: usize,
+            ) -> impl Future<Output = Response> + Send + 'static {
+                let (mut parts, body) = req.into_parts();
+                async move {
+                    $(
+                        let $ty = match $ty::__from_planned_url(&mut parts, &state).await {
+                            Ok(value) => value,
+                            Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                        };
+                    )*
+                    let $last = match $last::__from_planned(&parts.headers, body, limit, &state).await {
+                        Ok(value) => value,
+                        Err(rejection) => return crate::cache::unshared(rejection.into_response()),
+                    };
+                    // The body is read: no reader needs the request's fields again. Their storage
+                    // becomes the answer's, as a planned read's does.
+                    let output = crate::app::ReadOutput::prepare(&mut parts.headers, fields);
+                    drop(parts);
+                    self($($ty,)* $last,).await.__planned_read(output)
+                }
             }
         }
     };

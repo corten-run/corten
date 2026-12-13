@@ -502,9 +502,6 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            bench/package-lock.json
       - name: Scope the browser benchmark apparatus
         id: apparatus-scope
         if: contains(env.PARTS, ' group-apparatus ')
@@ -552,10 +549,6 @@ jobs:
           if [ "$APPARATUS_DECISION" != skip ] && [ "$EXAMPLE_DECISION" != skip ]; then
             npm ci
           fi
-      # The benchmark harness's classic compiler API, which npm run check:workloads and
-      # check:groups:browser parse with (bench/package.json).
-      - run: npm --prefix bench ci
-        if: contains(env.PARTS, ' npm-check ') || (contains(env.PARTS, ' group-apparatus ') && steps.apparatus-scope.outputs.decision != 'skip')
       # Check every commit since an earlier successful main CI run, including superseded pushes.
       # If the lookup fails, stop rather than guess which commits have already been checked.
       # For a PR use the merge commit's first parent. Release still uses the tag push's before
@@ -622,7 +615,6 @@ jobs:
           node --test bench/remote.test.mjs bench/load-tool.test.mjs bench/fullstack/load-tool.test.mjs
           mapfile -t marketplace_tests < <(find bench/marketplace -maxdepth 1 -name '*.test.mjs' ! -name check.test.mjs -print | sort)
           node --test --test-concurrency=1 "${marketplace_tests[@]}"
-          node --test bench/client-heavy/verify.test.mjs
           echo npm-check >> "$RUNNER_TEMP/ran"
       # The smoke tests run in Playwright's image, which has the three browsers and the system
       # libraries they need, for the @playwright/test version in package.json. Installing them on

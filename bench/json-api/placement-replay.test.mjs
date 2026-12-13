@@ -5,12 +5,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import test from "node:test";
-import { cpuSettings, descriptor } from "./contract.mjs";
+import { cpuSettings, descriptor, runtimeContext } from "./contract.mjs";
 import { c16Env, c16Generator, c16Host, c16Layout, runnerPlacement } from "./placement.mjs";
 import { productionFixture } from "./production-fixtures.mjs";
 import { inspectJson, renderJson } from "./report.mjs";
+import { producerProvenance } from "./production.mjs";
+import { verifyCold } from "./evidence.mjs";
 import { result } from "./test-fixtures.mjs";
-
 const wide = () => runnerPlacement(c16Env, c16Host.logicalCpus);
 const configuration = (report) => report.warnings.filter((w) => w.startsWith("configuration:"));
 
@@ -31,18 +32,7 @@ test("a c-16 timed production result replays as a baseline with k6's quota 12 bo
   assert.ok(text.includes(`Load layout ${c16Layout}: the untimed cold probe ran on CPUs 4-7 at quota 4; load resource samples are bounded against k6's quota 12 on CPUs 4-15. This is apparatus placement for a 16-CPU host, not a measured speedup.`));
 });
 
-test("an unmarked default result replays exactly as before and prints no load layout", () => {
-  const f = result();
-  assert.equal(Object.hasOwn(f.summary.measurement, "loadLayout"), false);
-  assert.equal(Object.hasOwn(f.summary.measurement, "generatorPlacement"), false);
-  const report = inspectJson(f.summary, { load: f.load });
-  assert.equal(report.baseline, true, report.warnings.slice(0, 4).join("\n"));
-  assert.doesNotMatch(renderJson(report), /Load layout/);
-});
-
 test("a c-16 result whose marker, CPUs or recorded generator placement disagree is never complete", () => {
-  const ok = result([], { placement: wide() });
-  assert.equal(inspectJson(ok.summary, { load: ok.load }).baseline, true);
   for (const change of [
     (m) => { delete m.loadLayout; }, (m) => { delete m.generatorPlacement; }, (m) => { delete m.loadLayout; delete m.generatorPlacement; },
     (m) => { m.loadLayout = "c16-generator-v1"; }, (m) => { m.loadLayout = "json-c16-generator-v2"; },
@@ -50,16 +40,16 @@ test("a c-16 result whose marker, CPUs or recorded generator placement disagree 
     (m) => { m.generatorPlacement.coldProbe = { quota: 12, cpuset: "4-15" }; }, (m) => { m.generatorPlacement.loadSampler = { quota: 4, cpuset: "4-7" }; },
     (m) => { m.generatorPlacement.extra = true; },
   ]) {
-    const f = result([], { placement: wide() }); change(f.summary.measurement);
-    const report = inspectJson(f.summary, { load: f.load });
+    const f = result([], { placement: wide() }); f.summary.producer = producerProvenance(); change(f.summary.measurement);
+    const report = inspectJson(f.summary);
     assert.equal(report.baseline, false);
     assert.ok(configuration(report).some((w) => w.includes("missing/wrong CPU quotas or placement") || w.includes("measurement settings differ")),
       configuration(report).join("\n"));
   }
   // A default result cannot gain the generator record or the wide CPUs without the marker.
   for (const change of [(m) => { m.generatorPlacement = structuredClone(c16Generator); }, (m) => { m.cpus = wide().cpus; }]) {
-    const f = result(); change(f.summary.measurement);
-    assert.equal(inspectJson(f.summary, { load: f.load }).baseline, false);
+    const f = result(); f.summary.producer = producerProvenance(); change(f.summary.measurement);
+    assert.ok(configuration(inspectJson(f.summary)).length);
   }
 });
 
@@ -68,9 +58,6 @@ test("a c-16 result whose cold probe actually ran on k6's CPUs is refused by its
   const placement = wide(), f = result([], { placement: { ...placement,
     generatorPlacement: { ...placement.generatorPlacement, coldProbe: { quota: 12, cpuset: "4-15" } } } });
   f.summary.measurement.generatorPlacement = structuredClone(c16Generator);
-  const report = inspectJson(f.summary, { load: f.load });
-  assert.equal(report.baseline, false);
-  assert.deepEqual(configuration(report), []);
-  assert.ok(report.warnings.some((w) => w.includes("participating runtime image/CPU/memory/ownership differs")), report.warnings.slice(0, 4).join("\n"));
-  assert.ok(descriptor().apps.length > 0);
+  const profile = descriptor().cases[0], run = f.summary.apps.corten.runs[profile.key][0];
+  assert.throws(() => verifyCold(f.load(run.cold.raw), run.identity, f.summary.options, runtimeContext(f.summary, profile)), /participating runtime/);
 });

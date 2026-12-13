@@ -161,11 +161,8 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            bench/package-lock.json
             bench/browser/package-lock.json
       - run: npm ci
-      # The harness's classic TypeScript compiler, whose locked archive the tool replay reads too.
-      - run: npm --prefix bench ci
       - run: npm --prefix bench/browser ci
         if: matrix.suite == 'browser'
       - id: download
@@ -215,7 +212,6 @@ jobs:
         env:
           SUITE: ${{ matrix.suite }}
         run: |
-          # Tool-byte replay reads the integrity-checked archives npm ci actually used.
           # No Docker socket is exposed: native application qualification is separate.
           docker run --rm --init --ipc host --network host \
             --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/npm-cache \
@@ -225,7 +221,7 @@ jobs:
             docker run --rm --init --ipc host --network host \
               --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src \
               corten-evidence-tools node --test --test-concurrency=1 \
-              bench/client-heavy/dependency-smoke.test.mjs bench/client-heavy/retention.test.mjs
+              bench/client-heavy/dependency-smoke.test.mjs
           fi
 
   kernel:

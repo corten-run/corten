@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { marketplaceServer } from "../marketplace/upstream.mjs";
 import { records } from "../marketplace/fixtures.mjs";
-import { qualification, validateQualification } from "../marketplace/feature-contract.mjs";
-import { qualificationProbes } from "../marketplace/qualification-fixture.mjs";
+import { boundedQualification } from "./qualification.mjs";
+import { boundedQualificationProbes } from "../marketplace/qualification-fixture.mjs";
 import { livePaths } from "../fullstack/conformance.mjs";
 import { nativeControls, assessNative, observe } from "./native.mjs";
 import { resourceAsync } from "./resource-sample.mjs";
@@ -35,7 +35,7 @@ test("real API control receipts detect cache, double reads, passthrough and swal
     const value = mode === "cache" || mode === "swallow" ? fixture.item_1 : JSON.parse(raw.body);
     res.end(req.url.startsWith("/api/") ? mode === "passthrough" ? raw.body : JSON.stringify(value) : `<h1>${value.title}</h1>`);
   });
-  const base = await listen(app), q = validateQualification(qualification(qualificationProbes(), "api"));
+  const base = await listen(app), q = boundedQualification(boundedQualificationProbes("api"), "api");
   try {
     for (mode of ["correct", "cache", "double", "passthrough", "swallow", "health-depends"]) {
       const raw = await nativeControls({ base, source: "api", upstream, qualification: q, original: fixture.item_1 });
@@ -95,9 +95,9 @@ test("target API functional failures are distinct from broken control apparatus 
 });
 
 test("missing native host and liveness remain observed gaps, while a catch-all 200 health is inconclusive", async () => {
-  const probes = qualificationProbes(); probes.badHost.status = 200; delete probes.live;
+  const probes = boundedQualificationProbes("fixture"); probes.badHost.status = 200; delete probes.live;
   probes.liveness = livePaths.map((path) => ({ status: 404, headers: {}, bodyLength: 0, ms: 1, path }));
-  const q = validateQualification(qualification(probes, "fixture"));
+  const q = boundedQualification(probes, "fixture");
   const app = createServer((req, res) => { res.writeHead(req.url.startsWith("/marketplace/") ? 200 : 404); res.end("native"); });
   const base = await listen(app);
   try {
@@ -106,7 +106,7 @@ test("missing native host and liveness remain observed gaps, while a catch-all 2
     assert.deepEqual(assessment.missingProductionFeatures, ["host", "live"]);
     assert.equal(assessment.qualificationPurpose, "explicit-native-defense-gap-observation-not-qualified-performance");
   } finally { await close(app); }
-  const catchAll = createServer((req, res) => res.end("same page")), url = await listen(catchAll), qualified = qualification(qualificationProbes(), "fixture");
+  const catchAll = createServer((req, res) => res.end("same page")), url = await listen(catchAll), qualified = boundedQualification(boundedQualificationProbes("fixture"), "fixture");
   try {
     const raw = await nativeControls({ base: url, source: "fixture", qualification: qualified });
     assert.equal(assessNative(raw, qualified).liveness, "inconclusive");
@@ -173,9 +173,19 @@ test("checklist-only, failed browser and missing edge receipts cannot label a co
     }
   }
   assert.equal(groupReady(cells), true, "complete apparatus evidence may retain observed native defense gaps without qualifying production");
+  for (const c of cells.filter((c) => c.edgeAssessment)) c.edgeAssessment = structuredClone(c.nativeAssessment);
+  assert.ok(nativeGroup(cells).every((a) => a.observed === 12 && a.productionQualification === "qualified"));
+  cells[0].apparatusValid = false;
+  assert.equal(nativeGroup(cells)[0].observed, 12);
+  assert.equal(nativeGroup(cells)[0].productionQualification, "partial");
+  cells[0].apparatusValid = true;
+  cells[0].nativeAssessment.missingProductionFeatures = ["live"];
+  assert.notEqual(nativeGroup(cells)[0].productionQualification, "qualified");
+  cells[0].nativeAssessment.missingProductionFeatures = [];
   Object.assign(cells[0].boundedRequests, { status: "target-failure", healthy: false });
   cells[0].boundedTerminalHealthy = false;
   assert.equal(groupReady(cells), true, "an observed target failure is not a missing apparatus result");
+  assert.notEqual(nativeGroup(cells)[0].productionQualification, "qualified");
   assert.ok(nativeGroup(cells).every((app) => !app.numericComparisonQualified));
   cells[0].nativeAssessment.hostValidation = "unknown"; assert.equal(groupReady(cells), false);
 });

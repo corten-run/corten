@@ -1,0 +1,1 @@
+- The default server accepts connections without the extra future used to track a `per_core()` worker's batch. The eight-accept bound on workers is unchanged ([#3258 Win back the counted instructions #3149 added on close and refusal rows](https://github.com/corten-run/corten/issues/3258)).

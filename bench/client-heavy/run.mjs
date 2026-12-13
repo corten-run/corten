@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { writeFileSync, renameSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join, resolve, relative, extname, isAbsolute, dirname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cpus, platform, release } from "node:os";
 import { selectedApps, definition } from "../workloads/registry.mjs";
 import { clientCaptureSchema, validateClientCapture } from "../workloads/client.mjs";
-import { buildApps, readLatestStable, root, here, sha256 } from "./build.mjs";
+import { buildApps, readLatestStable, root, sha256 } from "./build.mjs";
 import { installObserver } from "./observer.mjs";
 import { Evidence, closeObserved, clock, json, failure } from "./evidence.mjs";
-import { options, configurationNames } from "./contract.mjs";
+import { options, comparisonBlocks } from "./contract.mjs";
 import { launchBrowser, browserIdentity, nodeIdentity } from "./launch.mjs";
-export { options, defaults } from "./contract.mjs";
+export { options } from "./contract.mjs";
 
-export const schema = "client-heavy-native/v3";
 export const comparisonSchema = "client-heavy-native/v4";
 
 export async function serve(directory) {
@@ -113,14 +113,17 @@ export async function journey(browser, url, app, workload, settings, timeoutMs, 
     timing.timeOrigin = await page.evaluate(() => performance.timeOrigin);
     records.push(await page.evaluate(() => window.clientObserver.begin()));
     const start = await page.evaluate(() => { const startedAt = performance.now(); window.clientMount(); return { startedAt, timeOrigin: performance.timeOrigin }; });
-    timing.timeOrigin = start.timeOrigin;
+    assert.equal(start.timeOrigin, timing.timeOrigin, "mount clock changed");
     phase = "readiness";
     await page.waitForFunction(() => document.getElementById("screen") && window.clientObserver.owned().subscriptions > 0);
     const initial = await page.evaluate(async () => { const o = window.clientObserver; await o.settle(); return { kind: "initial", at: o.now(), data: o.loaded(), dom: o.dom(), readyAt: performance.now() }; });
     timing.mount = { startedAt: start.startedAt, endedAt: initial.readyAt, recordAt: initial.at, recordIndex: records.length };
+    assert.ok(start.startedAt >= records[0].at - 0.01 && start.startedAt <= initial.at + 0.01
+      && initial.readyAt >= initial.at - 0.01 && initial.readyAt >= start.startedAt, "invalid mount clock");
     readyMs = initial.readyAt - start.startedAt; delete initial.readyAt;
     records.push({ ...initial, errors: [...errors] });
     records.push(await page.evaluate(() => ({ kind: "resources", at: window.clientObserver.now(), owned: window.clientObserver.owned() })));
+    assert.ok(initial.at <= records.at(-1).at && timing.mount.endedAt <= records.at(-1).at + 0.01, "mount outside observation");
     assert.equal(initial.dom.rows.length, workload.rowCount, "initial loaded row count");
     assert.equal(initial.dom.cards.length, workload.dashboardCount, "initial loaded card count");
     assert.ok(records.at(-1).owned.subscriptions > 0, "real active subscription required");
@@ -129,6 +132,9 @@ export async function journey(browser, url, app, workload, settings, timeoutMs, 
     for (const operation of workload.operations) {
       phase = operation.id;
       const result = await page.evaluate(dispatchOperation, { op: operation, measure });
+      assert.ok(result.timeOrigin === timing.timeOrigin && result.startedAt >= records.at(-1).at - 0.01
+        && result.endedAt >= result.startedAt && result.endedAt <= result.at + 0.01
+        && result.elapsedMs === (measure ? result.endedAt - result.startedAt : null), "invalid action clock");
       timing.operations.push({ operation: operation.id, startedAt: result.startedAt, endedAt: result.endedAt,
         timeOrigin: result.timeOrigin, recordAt: result.at, recordIndex: records.length });
       if (measure) actions.push({ operation: operation.id, kind: operation.kind, elapsedMs: result.elapsedMs });
@@ -148,6 +154,12 @@ export async function journey(browser, url, app, workload, settings, timeoutMs, 
     records.push({ ...final, network: await network(), errors: [...errors] });
     const capture = { schema: clientCaptureSchema, app, effectiveWorkload: workload, outcome: "captured", reason: null, records };
     phase = "oracle";
+    assert.ok(records.every((r) => !r.owned || r.owned.subscriptions <= r.owned.listeners), "unaccounted subscription");
+    const earliest = lifecycle.timeOrigin + lifecycle.contextCreatedAt - timing.timeOrigin - 1;
+    const latest = lifecycle.timeOrigin + clock() - timing.timeOrigin + 1;
+    assert.ok(records.every(({ at }) => at >= earliest && at <= latest)
+      && [timing.mount, ...timing.operations].every(({ startedAt, endedAt }) => startedAt >= earliest && endedAt <= latest),
+    "browser-clock-outside-context");
     const oracle = validateClientCapture(workload, capture, settings);
     pass = { capture, oracle, readyMs, actions: measure ? actions : null, resourceDetails: await page.evaluate(() => window.clientObserver.listenerDetails()), failure: null };
   } catch (error) {
@@ -159,9 +171,14 @@ export async function journey(browser, url, app, workload, settings, timeoutMs, 
     clearTimeout(timer); lifecycle.deadline.cancelledAt = clock();
     if (context) lifecycle.close = await closeContext();
   }
-  if (!passReady({ oracle: pass.oracle, lifecycle })) { pass.readyMs = null; pass.actions = null; }
   for (const receipt of http) if (receipt.endedAt === null) {
     receipt.endedAt = clock(); receipt.failure = { name: "RequestIncomplete", diagnosticSha256: sha256("context-closed-before-response") };
+  }
+  if (!passReady({ oracle: pass.oracle, lifecycle }) || lifecycle.deadline.cancelledAt > lifecycle.deadline.scheduledAt + timeoutMs + 1
+    || requests.length !== networkAt || errors.length) {
+    pass.readyMs = null; pass.actions = null;
+    pass.oracle.functionalPassed = false;
+    pass.failure ??= { phase: "terminal", diagnostic: "deadline, closure, network or browser error" };
   }
   return { ...pass, timing, lifecycle, requests: http };
 }
@@ -169,39 +186,55 @@ export async function journey(browser, url, app, workload, settings, timeoutMs, 
 const contextCloseObserved = (life) => life?.close?.returned === true && life.close.observed === true && life.close.failure == null;
 const passReady = ({ oracle, lifecycle }) => oracle.functionalPassed === true && contextCloseObserved(lifecycle) && lifecycle.deadline?.firedAt === null;
 
-export async function qualifyAndMeasure(capture) {
-  const qualification = await capture("qualification");
-  if (!passReady(qualification)) return { qualification, measurement: null, readyForMeasurement: false };
-  const measurement = await capture("measurement");
-  return { qualification, measurement, readyForMeasurement: passReady(measurement) };
-}
-
-const stopOnUnclosedContext = (pass) => assert.ok(pass.lifecycle.contextCreatedAt === null
-  || contextCloseObserved(pass.lifecycle), "native-context-not-closed");
-
 export async function captureComparison(output, order, capture, checkActive) {
-  for (const app of output.selectedApps) {
-    checkActive();
-    if (output.builds[app].outcome !== "built") continue;
-    const cell = output.cells[app] = { outcome: "failed", qualification: null, measurements: [], readyForMeasurement: false };
-    cell.qualification = await capture(app, "qualification");
-    stopOnUnclosedContext(cell.qualification);
-  }
-  for (const block of order) for (const app of block) {
-    checkActive();
-    const cell = output.cells[app];
-    if (!cell?.qualification || !passReady(cell.qualification)) continue;
-    const measurement = await capture(app, "measurement");
-    cell.measurements.push(measurement);
-    stopOnUnclosedContext(measurement);
-    if (cell.measurements.length === order.length && cell.measurements.every(passReady)) {
-      cell.outcome = "passed";
-      cell.readyForMeasurement = true;
+  const { selectedApps, effectiveWorkload: workload } = output;
+  assert.equal(order.length, comparisonBlocks, "missing comparison block");
+  let lastClose = 0;
+  for (const [index, block] of [selectedApps, ...order].entries()) {
+    assert.deepEqual(new Set(block), new Set(selectedApps), "incomplete block");
+    assert.equal(block.length, selectedApps.length, "duplicate app");
+    const measure = index > 0;
+    for (const app of block) {
+      checkActive();
+      const build = output.builds[app];
+      if (build.outcome !== "built") continue;
+      if (!measure) output.cells[app] = { outcome: "failed", qualification: null, measurements: [], readyForMeasurement: false };
+      const cell = output.cells[app];
+      if (measure && !passReady(cell.qualification)) continue;
+      const pass = await capture(app, measure ? "measurement" : "qualification");
+      if (measure) cell.measurements.push(pass);
+      else cell.qualification = pass;
+      const { lifecycle, requests, actions, readyMs } = pass;
+      if (lifecycle.contextCreatedAt !== null) {
+        assert.ok(contextCloseObserved(lifecycle), "native-context-not-closed");
+        assert.ok(lifecycle.contextCreatedAt >= lastClose && lifecycle.close.endedAt >= lifecycle.contextCreatedAt,
+          "overlapping browser contexts");
+        lastClose = lifecycle.close.endedAt;
+      }
+      if (!passReady(pass)) continue;
+      const paths = new Set();
+      for (const request of requests) {
+        const path = request.path === `/${app}/` ? "index.html" : request.path.slice(app.length + 2);
+        if (!request.path.startsWith(`/${app}/`) || request.method !== "GET" || request.failure || request.status !== 200
+          || !Object.hasOwn(build.artifacts, path) || request.body?.sha256 !== build.artifacts[path]
+          || performance.timeOrigin + request.startedAt > pass.timing.timeOrigin + pass.capture.records[0].at + 1) break;
+        paths.add(path);
+      }
+      if (paths.size !== Object.keys(build.artifacts).length || requests.length !== paths.size
+        || !Number.isFinite(readyMs) || readyMs < 0 || (measure && (actions?.length !== workload.operations.length
+          || !workload.operations.every(({ id, kind }, i) => actions[i]?.operation === id && actions[i].kind === kind
+            && Number.isFinite(actions[i].elapsedMs) && actions[i].elapsedMs >= 0)))) {
+        pass.failure = { phase: "sample", diagnostic: "invalid distribution or incomplete timings" };
+        pass.oracle.functionalPassed = false;
+        pass.readyMs = null; pass.actions = null;
+      }
+      if (cell.measurements.length === comparisonBlocks && cell.measurements.every(passReady)) {
+        cell.outcome = "passed";
+        cell.readyForMeasurement = true;
+      }
     }
   }
 }
-
-const unmeasured = (output) => output.schema === comparisonSchema ? { measurements: [] } : { measurement: null };
 
 export async function finishRun(output, out, { browser, server, closeBrowser = () => browser.close(), interruptCleanup, isInterrupted, signals = [] }) {
   output.cleanupFailures = [];
@@ -215,18 +248,25 @@ export async function finishRun(output, out, { browser, server, closeBrowser = (
     const receipt = instance ? await closeObserved(resource, close, observed) : { resource, state: "not-created" };
     output.terminal.resources.push(receipt);
     if (receipt.failure) output.cleanupFailures.push({ resource, ...receipt.failure });
-    if (instance && (receipt.returned !== true || receipt.observed !== true)) output.passed = false;
+    if (!instance || receipt.returned !== true || receipt.observed !== true) output.passed = false;
   }
   const interrupted = isInterrupted();
-  if (interrupted) output.failure = { reason: "native-runner-interrupted", name: "Interrupted", diagnosticSha256: sha256(json(signals)) };
-  if (interrupted || output.cleanupFailures.length) output.passed = false;
+  if (output.cleanupFailures.length) output.passed = false;
   for (const app of output.selectedApps) {
     const buildFailed = output.builds?.[app]?.outcome === "failed";
     output.cells[app] ??= { outcome: buildFailed ? "failed" : "not-run", reason: buildFailed ? "native-build-failed"
-      : interrupted ? "native-runner-interrupted" : "runner-failed-before-adapter", qualification: null, ...unmeasured(output), readyForMeasurement: false };
+      : interrupted ? "native-runner-interrupted" : "runner-failed-before-adapter", qualification: null, measurements: [], readyForMeasurement: false };
     await writeFile(join(out, `${app}.json`), json(output.cells[app]));
   }
-  await writeFile(join(out, "result.json"), json(output));
+  const staged = join(out, "result.json.tmp");
+  await writeFile(staged, json(output), { flag: "wx" });
+  // Include cancellation during the write before the atomic publication.
+  if (interrupted || isInterrupted()) {
+    output.failure = { reason: "native-runner-interrupted", name: "Interrupted", diagnosticSha256: sha256(json(signals)) };
+    output.passed = false;
+    writeFileSync(staged, json(output));
+  }
+  renameSync(staged, join(out, "result.json"));
 }
 
 export async function run(args) {
@@ -236,19 +276,16 @@ export async function run(args) {
   await mkdir(dirname(config.out), { recursive: true });
   await mkdir(config.out, { recursive: false });
   const evidence = new Evidence(root, config.out);
-  const provenance = { commit: null, sourceBefore: "evidence/source-before.json", sourceAfter: "evidence/source-after.json",
-    node: process.version, platform: platform(), release: release(), cpu: cpus()[0]?.model ?? "unknown", logicalCpus: cpus().length,
-    browser: null, browserInstances: 1, rendererProcessLimit: 1, concurrentPages: 1, passes: 1 + (order?.length ?? 1),
-    note: "Native capture only; no throughput, ranking or OS isolation claim without independent admission." };
-  const output = { schema: order ? comparisonSchema : schema, group: "client-heavy", round: config.round, effectiveWorkload: config.workload, settings: config.settings, timeoutMs: config.timeoutMs, provenance,
-    latestStable: null,
-    selectedApps: selectedApps("client-heavy"), definition: definition("client-heavy"),
-    builds: Object.fromEntries(selectedApps("client-heavy").map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])),
-    cells: {}, passed: false, readyForLoad: false,
-    collection: { accounting: "incomplete", proof: "blocked", blockers: evidence.blockers, isolation: "unknown", rankingEligible: false,
-      reviewSubject: "review-subject.json" } };
-  let server, browser, closeBrowser, interrupted = false, interruptCleanup, sourceBefore;
-  const signals = [], abort = new AbortController(), dependencyBefore = new Map();
+  const provenance = { commit: null, node: process.version, platform: platform(), release: release(),
+    cpu: cpus()[0]?.model ?? "unknown", logicalCpus: cpus().length, browser: null, passes: 1 + order.length };
+  const apps = selectedApps("client-heavy");
+  const output = { schema: comparisonSchema, group: "client-heavy", round: config.round, profile: config.invocation.effective.profile,
+    effectiveWorkload: config.workload, settings: config.settings, timeoutMs: config.timeoutMs, provenance,
+    measurementOrder: order, selectedApps: apps, definition: definition("client-heavy"),
+    builds: Object.fromEntries(apps.map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])),
+    cells: {}, passed: false, readyForLoad: false, collection: { rankingEligible: false } };
+  let server, browser, closeBrowser, interrupted = false, interruptCleanup;
+  const signals = [], abort = new AbortController();
   const interrupt = (signal) => {
     interrupted = true;
     abort.abort(signal); signals.push({ signal, at: clock(), aborted: abort.signal.aborted });
@@ -259,83 +296,38 @@ export async function run(args) {
   const onInt = () => interrupt("SIGINT"), onTerm = () => interrupt("SIGTERM");
   process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
   try {
-    output.latestStable = readLatestStable();
-    for (const row of output.latestStable.candidates.filter((row) => row.status === "unsupported")) output.cells[row.app] = {
-      outcome: "unsupported", reason: row.reason, qualification: null, ...unmeasured(output), readyForMeasurement: false };
-    await evidence.save("native/workload.json", config.workload);
-    await evidence.save("native/build.json", output.builds);
-    sourceBefore = await evidence.source("before"); provenance.commit = sourceBefore.commit;
-    const inheritedConfigurationNames = configurationNames(process.env);
-    await evidence.save("plan.json", { schema: "client-heavy-plan/v1", round: config.round, commit: provenance.commit,
-      invocation: config.invocation, workload: config.workload, settings: config.settings, timeoutMs: config.timeoutMs,
-      selectedApps: output.selectedApps, definition: output.definition, sourceBefore: provenance.sourceBefore,
-      root, platform: process.platform, ...(order ? { measurementOrder: order } : {}),
-      nodeClock: { clock: "node-performance", timeOrigin: performance.timeOrigin }, inheritedConfigurationNames });
-    try { await evidence.save("evidence/node.json", await nodeIdentity(evidence)); }
-    catch { evidence.blockers.push("node-executable-bytes-unavailable"); }
-    const cargoIdentity = await evidence.tool(config.cargo, ["--version", "--verbose"], "cargo-version");
-    assert.ok(cargoIdentity.receipt.status === 0 && cargoIdentity.receipt.failure === null, "native-cargo-unavailable");
-    for (const [label, directory] of [["node-dependencies", "node_modules"], ["browser-dependencies", "bench/browser/node_modules"]])
-      dependencyBefore.set(label, await evidence.tree(join(root, directory), label, "before"));
+    provenance.commit = evidence.source();
+    const policy = readLatestStable();
+    output.latestStable = policy.candidates.map(({ app, status, latestStableEligible, blockers }) => ({ app, status, latestStableEligible, blockers }));
+    for (const row of policy.candidates.filter((row) => row.status === "unsupported")) output.cells[row.app] = {
+      outcome: "unsupported", reason: row.reason, qualification: null, measurements: [], readyForMeasurement: false };
+    const cargo = await evidence.tool("cargo", ["--version", "--verbose"], "cargo-version");
+    assert.equal(cargo.receipt.status, 0, "native-cargo-unavailable");
+    provenance.cargo = cargo.stdout.toString().split(/\r?\n/)[0];
     const nativeDirectory = join(config.out, "native");
-    // Receipts and self-consistent hashes cannot prove which framework produced a
-    // bundle. Compile the native sources in this invocation, including the Rust generator.
-    await buildApps(config.workload, nativeDirectory, config.cargo, evidence, output.builds);
+    await buildApps(config.workload, nativeDirectory, "cargo", evidence, output.builds, policy);
     assert.ok(!interrupted, "native-runner-interrupted");
     // Keep build failures even when no browser can be launched for the other apps.
     for (const app of output.selectedApps) if (output.builds[app].outcome === "failed") output.cells[app] = {
-      outcome: "failed", reason: "native-build-failed", qualification: null, ...unmeasured(output), readyForMeasurement: false };
+      outcome: "failed", reason: "native-build-failed", qualification: null, measurements: [], readyForMeasurement: false };
     const { chromium } = await import("playwright");
     server = await serve(nativeDirectory);
     const launched = await launchBrowser(chromium);
     browser = launched.browser; closeBrowser = launched.close;
     assert.ok(!interrupted, "native-runner-interrupted");
     provenance.browser = browser.version();
-    try {
-      await evidence.save("evidence/browser.json", await browserIdentity(evidence, launched));
-    }
-    catch { evidence.blockers.push("browser-executable-bytes-unavailable"); }
-    if (order) await captureComparison(output, order,
-      (app, phase) => journey(browser, server.url, app, config.workload, config.settings, config.timeoutMs, undefined, phase === "measurement"),
+    provenance.nodeImage = (await nodeIdentity(evidence)).executable;
+    provenance.browserImage = (await browserIdentity(evidence, launched)).executable;
+    await captureComparison(output, order, (app, phase) =>
+      journey(browser, server.url, app, config.workload, config.settings, config.timeoutMs, undefined, phase === "measurement"),
       () => assert.ok(!interrupted, "native-runner-interrupted"));
-    else for (const app of output.selectedApps) {
-      assert.ok(!interrupted, "native-runner-interrupted");
-      if (output.cells[app]?.outcome === "unsupported") {
-        assert.equal(output.builds[app].reason, output.cells[app].reason, "unsupported-disposition-differs-from-build");
-      } else if (output.builds[app].outcome !== "built") {
-        output.cells[app] = { outcome: "failed", reason: "native-build-failed", qualification: null, measurement: null, readyForMeasurement: false };
-      } else {
-        const result = await qualifyAndMeasure((phase) => journey(browser, server.url, app, config.workload, config.settings, config.timeoutMs, undefined, phase === "measurement"));
-        output.cells[app] = { outcome: result.readyForMeasurement ? "passed" : "failed", ...result };
-      }
-      await writeFile(join(config.out, `${app}.json`), json(output.cells[app]));
-      console.log(`${app}: ${output.cells[app].outcome}`);
-    }
-    output.passed = output.selectedApps.every((app) => output.cells[app].outcome === "passed");
+    assert.equal(evidence.source(), provenance.commit, "source changed during comparison");
+    output.passed = apps.every((app) => output.cells[app].outcome === "passed");
   } catch (error) {
-    output.failure = { reason: interrupted ? "native-runner-interrupted" : output.latestStable === null ? "candidate-policy-unavailable" : "runner-failed",
-      name: error.name, diagnosticSha256: sha256(String(error)) };
+    output.failure = { reason: interrupted ? "native-runner-interrupted" : "runner-failed", ...failure(error) };
   } finally {
-    try {
-      await finishRun(output, config.out, { browser, server, closeBrowser, interruptCleanup, isInterrupted: () => interrupted, signals });
-      const sourceAfter = await evidence.source("after");
-      if (!sourceBefore || sourceBefore.commit !== sourceAfter.commit || JSON.stringify(sourceBefore.entries) !== JSON.stringify(sourceAfter.entries))
-        evidence.blockers.push("source-bytes-changed-during-invocation");
-      for (const [label, directory] of [["node-dependencies", "node_modules"], ["browser-dependencies", "bench/browser/node_modules"]]) {
-        if (!dependencyBefore.has(label)) continue;
-        const after = await evidence.tree(join(root, directory), label, "after");
-        if (JSON.stringify(dependencyBefore.get(label)?.entries) !== JSON.stringify(after.entries)
-          || JSON.stringify(dependencyBefore.get(label)?.layout) !== JSON.stringify(after.layout)) evidence.blockers.push(`${label}-changed-during-invocation`);
-      }
-      for (const resource of output.terminal.resources) if (resource.state !== "not-created" && (resource.returned !== true || resource.observed !== true))
-        evidence.blockers.push(`terminal-${resource.resource}-closure-not-observed`);
-      for (const app of output.selectedApps) if (output.cells[app].outcome !== "passed") evidence.blockers.push(`unqualified-cell:${app}`);
-      await evidence.save("evidence/configuration-after.json", { names: configurationNames(process.env) });
-      if (interrupted) output.passed = false;
-      output.collection.accounting = "complete"; output.collection.blockers = [...new Set(evidence.blockers)];
-      await writeFile(join(config.out, "result.json"), json(output));
-      await evidence.seal({ group: "client-heavy", round: config.round, commit: provenance.commit });
-    } finally { process.off("SIGINT", onInt); process.off("SIGTERM", onTerm); }
+    try { await finishRun(output, config.out, { browser, server, closeBrowser, interruptCleanup, isInterrupted: () => interrupted, signals }); }
+    finally { process.off("SIGINT", onInt); process.off("SIGTERM", onTerm); }
   }
   return output;
 }

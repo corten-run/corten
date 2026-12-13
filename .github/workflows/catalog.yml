@@ -70,8 +70,6 @@ jobs:
         with:
           node-version-file: .node-version
       - run: npm ci --no-audit --no-fund
-      # Native replay's binding parser loads the classic TypeScript compiler (bench/package.json).
-      - run: npm --prefix bench ci --no-audit --no-fund
       # The Docker-backed checks in Playwright use this runner's daemon and keep their image pins.
       - name: Add Google's Docker Hub cache to Docker's registry mirrors
         run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"
@@ -535,8 +533,6 @@ jobs:
         with:
           node-version-file: .node-version
       - run: npm ci --no-audit --no-fund
-      # Native replay's binding parser loads the classic TypeScript compiler (bench/package.json).
-      - run: npm --prefix bench ci --no-audit --no-fund
       - run: npm run check:json-api
 
   json-aot:

@@ -1,15 +1,10 @@
 // Exact paths only. Other workloads files can supply shared parity inputs.
-const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs",
-  "multicore/README.md", "multicore/topology.mjs", "multicore-topology.test.mjs",
-  "ci.test.mjs"].map(name => "bench/workloads/" + name));
+const workloadFilesForCortenOnly = new Set(["README.md", "ci.test.mjs"].map(name => "bench/workloads/" + name));
 const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "count-pairs.mjs", "count-perf.mjs",
   "count-pairs.test.mjs", "round.mjs", "round.test.mjs", "summarize.mjs"].map(name => "bench/fullstack/" + name));
 // These tests are not Catalog driver inputs. Keep checks that build from the root context.
 const liveTestsForCortenOnly = new Set(["bench/live/review.test.mjs"]);
-const browserDOMVerifier = "bench/fullstack-browser/native-browser-dom.mjs";
-const browserFilesForCortenOnly = new Set([browserDOMVerifier, "bench/fullstack-browser/native-responses.test.mjs",
-  "bench/fullstack-browser/README.md", "bench/fullstack-browser/lifecycle-proof.test.mjs",
-  "bench/fullstack-browser/LIFECYCLE.md"]);
+const browserFilesForCortenOnly = new Set(["bench/fullstack-browser/README.md", "bench/fullstack-browser/runner.test.mjs"]);
 // These exact files belong to separate Live builds or workload tests, not Catalog.
 // Evidence and kernel still see all of them.
 const notCatalogInputs = new Set([
@@ -20,8 +15,6 @@ const notCatalogInputs = new Set([
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",
 ]);
 const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs",
-  // The classic TypeScript compiler native replay's binding parser loads, and its package.
-  "bench/typescript.mjs", "bench/package.json", "bench/package-lock.json",
   "bench/catalog", "bench/client-heavy", "bench/fullstack-browser", "bench/hardening",
   "bench/json-api", "bench/live", "bench/marketplace", "bench/mixed-production", "bench/workloads",
   // The catalog and marketplace checkers read these for every app.
@@ -54,8 +47,6 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
       // The harness runs the cleanup test; neighboring Catalog files can be shared parity drivers.
       selected.add("corten");
-      // The built Next.js parity test imports the Browser DOM verifier.
-      if (path === browserDOMVerifier) selected.add("nextjs");
       json = true;
     } else if (matches(path, tooling) || matches(path, catalogShared)) {
       return { apps: allApps, json: true };

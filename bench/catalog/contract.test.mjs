@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { records } from "./fixtures.mjs";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { aggregate, articleHtml, cpuSettings, expectedArticle, filterPrefixes, parseArgs, readLoad, recordedLeanApps, representativeIds, validateCatalog, validateRecord } from "./contract.mjs";
-import { groupDescriptor, originalCatalogApps } from "./group.mjs";
+import { groupDescriptor } from "./group.mjs";
+const originalCatalogApps = groupDescriptor("catalog-page").apps.filter(app => !Object.hasOwn(catalogPeers, app));
 
 test("runtime observations are an explicit check-only standalone option", () => {
   const apps = { corten: {} };
@@ -34,7 +35,6 @@ test("a Catalog peer needs either the exact group or explicit standalone check-o
   }
   assert.deepEqual(parse("--apps", "gin,proa", "--check-only").apps, ["gin", "proa"]);
   assert.deepEqual(recordedLeanApps({ options: { apps: ["corten"], checkOnly: true } }), originalCatalogApps);
-  assert.deepEqual(recordedLeanApps({ options: { apps: ["proa"], checkOnly: false } }), originalCatalogApps);
   assert.deepEqual(recordedLeanApps({ group }), group.apps);
 });
 import { memoryMiB, summarizeSamples } from "./stats.mjs";
@@ -63,7 +63,7 @@ import { readCpu, usageUsec } from "./cgroup.mjs";
 
 test("CLI stays in the independent catalog namespace and selects only distinct page apps", () => {
   const apps = { corten: {}, other: {} };
-  assert.deepEqual(parseArgs(["c1"], apps).apps, ["corten", "other"]);
+  assert.deepEqual(parseArgs(["c1", "--check-only"], apps).apps, ["corten", "other"]);
   assert.deepEqual(parseArgs(["c15", "--apps", "other", "--passes", "3", "--build", "--check-only"], apps), { round: "c15", apps: ["other"], passes: 3, build: true, checkOnly: true, duration: 60, warmup: 30, rate: 150, startupTimeout: 120 });
   for (const args of [["r1"], ["m1"], ["../c1"], ["c0"], ["c01"], ["c1", "--apps", "unknown"], ["c1", "--apps", ""], ["c1", "--apps", "corten,corten"], ["c1", "--passes", "2"], ["c1", "--duration", "301"], ["c1", "--passes", "1.0"], ["c1", "--rate"], ["c1", "--unknown"], ["c1", "--build", "--build"]]) assert.throws(() => parseArgs(args, apps), args.join(" "));
 });

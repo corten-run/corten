@@ -1,6 +1,7 @@
 // Synthetic offline observations only. These are not native qualification evidence.
 import { createHash } from "node:crypto";
-import { loadLimitsBinding, phaseEnvironment, phaseSchema, readTimedLoad, timedRawSchema, verifyTimedPhase } from "./timed.mjs";
+import { loadLimitsBinding, phaseEnvironment, readTimedLoad, verifyTimedPhase } from "./timed.mjs";
+import { digest, workerCommand, workerPhaseSchema } from "./apparatus.mjs";
 import { aggregate, phases } from "./contract.mjs";
 import { summarizeSamples } from "./stats.mjs";
 import { timingPlan } from "./group.mjs";
@@ -27,7 +28,7 @@ export function loadSummary({ timeouts = 0, httpErrors = 0, dropped = 0, invalid
 
 export function timedFixture(f, failure = { app: "fastapi", source: "api", pass: 1, phase: "sat256", timeouts: 6 }) {
   const s = f.summary, checkout = "/synthetic/checkout", stamp = (t) => new Date(t).toISOString();
-  s.savedEvidence.schema = timedRawSchema; s.host = { checkout }; s.attemptComplete = true; s.targetFailures = [];
+  s.host = { checkout }; s.attemptComplete = true; s.targetFailures = [];
   s.tools.upstream.execution = { Entrypoint: ["docker-entrypoint.sh"], Cmd: ["node"] };
   s.tools.checker.execution = { Entrypoint: null, Cmd: ["/bin/bash"] };
   s.tools.k6Execution = { Entrypoint: ["k6"], Cmd: null };
@@ -43,12 +44,19 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
     entrypoint, command, env: env.sort(), owner: s.runId, networks: [`${s.runId}-net`], mounts,
   });
   const upstreamInfo = () => info(upstreamName, s.tools.upstream.imageId, "api", 512 * 2 ** 20, initial,
-    ["node", "/bench/catalog/upstream.mjs"], ["docker-entrypoint.sh"], [],
+    workerCommand, ["docker-entrypoint.sh"], [],
     [mount(`${checkout}/bench`, "/bench"), mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")]);
   const checkInfo = (v) => ({ Id: v.id, Image: v.image, RestartCount: v.restarts, Path: v.path, Args: v.args,
     State: v.state, HostConfig: v.budget, networks: v.networks, mounts: v.mounts,
     Config: { Entrypoint: v.entrypoint, Cmd: v.command, Env: v.env, Labels: { "run.corten.catalog": v.owner } } });
-  let tick = initial + 1000, upstreamCounter = 100;
+  const ids = ["coordinator", "worker-1", "worker-2"].map((role, i) => ({ role, pid: i + 1, start: String(i + 1),
+    boot: "12345678-1234-1234-1234-123456789abc", cgroup: "0::/", native: true }));
+  function control(epoch) {
+    const configuration = digest(JSON.stringify({ status: 200, override: null }));
+    return { epoch, requests: {}, status: 200, configuration, coordinator: ids[0],
+      workers: ids.slice(1).map((identity) => ({ identity, epoch, requests: {}, status: 200, configuration })) };
+  }
+  let tick = initial + 1000, upstreamCounter = 100, epoch = 0;
   for (const [app, entry] of Object.entries(s.apps)) {
     entry.imageExecution = { Entrypoint: ["/synthetic-app"], Cmd: [] };
     f.put(`image-${app}.json`, { imageId: entry.imageId, imageBytes: entry.imageBytes, commit: s.commit, built: true, execution: entry.imageExecution });
@@ -56,11 +64,11 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
   for (const source of s.group.sources) for (const app of s.group.apps) {
     const entry = s.apps[app], appName = `${s.runId}-${app}`;
     const runtime = info(appName, entry.imageId, "app", 2 ** 30, tick, [], ["/synthetic-app"],
-      [`CATALOG_SOURCE=${source}`, "CATALOG_FIXTURE_PATH=/fixtures/catalog.json", `API_BASE=http://${upstreamName}:8080`],
+      ["PROFILE=catalog-lean", `CATALOG_SOURCE=${source}`, "CATALOG_FIXTURE_PATH=/fixtures/catalog.json", `API_BASE=http://${upstreamName}:8080`],
       [mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")]);
     runtime.id = id(`${source}/${app}/check-app`);
     const checker = info(`${appName}-check`, s.tools.checker.imageId, "load", 2 ** 31, tick + 10,
-      ["node", "/repo/bench/catalog/check.mjs", "http://127.0.0.1:8080", source, `http://${upstreamName}:8080`, "/results/checks.json"], null, [],
+      ["node", "/repo/bench/catalog/check.mjs", "http://127.0.0.1:8080", source, `http://${upstreamName}:8080`, "/results/checks.json", app], null, [],
       [mount(checkout, "/repo"), { ...mount(`${checkout}/bench/catalog/results/${s.round}/${source}/${app}`, "/results"), RW: true }], "exited");
     checker.id = id(`${source}/${app}/checker`); checker.budget.NetworkMode = `container:${runtime.id}`;
     if (s.measurement.loadLayout === "c16-generator-v1") {
@@ -68,10 +76,11 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
     }
     checker.state.FinishedAt = stamp(tick + 100);
     f.put(`${source}/${app}/checker.json`, { runtime: checkInfo(runtime), upstream: checkInfo(upstreamInfo()), checker: checkInfo(checker),
+      workerBefore: control(0), workerAfter: control(0),
       exit: { code: 0, signal: null, expired: false, interrupted: false } });
     tick += 1000;
   }
-  for (const { app, source, pass } of timingPlan(s.options, s.group.sources, s.group.targets, s.group.contractSha256)) {
+  for (const { app, source, pass } of timingPlan(s.options)) {
     const entry = s.apps[app], run = entry.runs[`${source}-page`].find((r) => r.pass === pass);
     const raw = `${source}/${app}/p${run.pass}-page`, appName = `${s.runId}-${app}`;
     const runStartedAt = tick, cold = { ...run.cold, containerStartedAt: stamp(tick), first200At: stamp(tick + 200) };
@@ -86,7 +95,7 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
       const negative = app === failure?.app && source === failure.source && run.pass === failure.pass && phase === failure.phase;
       const native = loadSummary(negative ? failure : {}), basic = readTimedLoad(native);
       const runtime = info(appName, entry.imageId, "app", 2 ** 30, runStartedAt, [], ["/synthetic-app"],
-        [`CATALOG_SOURCE=${source}`, "CATALOG_FIXTURE_PATH=/fixtures/catalog.json", `API_BASE=http://${upstreamName}:8080`], [mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")]);
+        ["PROFILE=catalog-lean", `CATALOG_SOURCE=${source}`, "CATALOG_FIXTURE_PATH=/fixtures/catalog.json", `API_BASE=http://${upstreamName}:8080`], [mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")]);
       runtime.id = instance.id;
       const upstream = upstreamInfo();
       const load = info(loadName, s.tools.k6.imageId, "load", 2 ** 31, initial, ["run", "--quiet", "--summary-export", "/tmp/catalog-summary.json", "/bench/catalog/load.js"], ["k6"],
@@ -95,7 +104,7 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
       load.state.StartedAt = "0001-01-01T00:00:00Z";
       const afterLoad = structuredClone(load);
       Object.assign(afterLoad.state, { Status: "exited", Running: false, ExitCode: basic.outcome === "failed" ? 99 : 0, StartedAt: stamp(nativeStart), FinishedAt: stamp(nativeEnd) });
-      const receipt = { schema: phaseSchema, exit: { code: afterLoad.state.ExitCode, signal: null, expired: false, interrupted: false }, errors: [],
+      const receipt = { schema: workerPhaseSchema, exit: { code: afterLoad.state.ExitCode, signal: null, expired: false, interrupted: false }, errors: [],
         before: { runtime, upstream, load }, after: { runtime, upstream, load: afterLoad }, observedAt: finishedAt + 10 };
       if (s.measurement.loadLayout === "c16-generator-v1") {
         const path = `/system.slice/docker-${load.id}.scope`, events = "populated 1\nfrozen 0\n";
@@ -107,24 +116,36 @@ export function timedFixture(f, failure = { app: "fastapi", source: "api", pass:
             eventsBefore: events, eventsAfter: events, effectiveCpus: "4-15\n",
             quotas: [{ path, cpuMax: "1200000 100000\n" }, { path: "/system.slice", cpuMax: "max 100000\n" }, { path: "/", cpuMax: null }] })) };
       }
-      const names = [appName, ...(source === "api" ? [upstreamName] : [])], sampled = [...names, loadName];
+      const names = [appName, upstreamName], sampled = [...names, loadName];
       const samples = Object.fromEntries(sampled.map((name) => [name, Array.from({ length: seconds + 1 }, (_, i) => ({ t: nativeStart + i * 1000,
         cpu: name === appName ? 99 : name === loadName ? (s.measurement.loadLayout ? 391.36 : 50) : 4, mem: 8 }))]));
       const stats = Object.fromEntries(sampled.map((name) => [name, summarizeSamples(samples[name])]));
-      const before = { [appName]: appCounter, ...(source === "api" ? { [upstreamName]: upstreamCounter } : {}) };
+      const before = { [appName]: appCounter, [upstreamName]: upstreamCounter };
       const after = Object.fromEntries(names.map((name) => [name, before[name] + seconds * (name === appName ? 900000 : 40000)]));
       f.put(`${raw}/${phase}.json`, native); f.put(`${raw}/${phase}.log`, "synthetic threshold observation\n");
       f.put(`${raw}/${phase}-boundary.json`, receipt);
-      f.put(`${raw}/${phase}-cpu-counters.json`, { ids: { [appName]: runtime.id, ...(source === "api" ? { [upstreamName]: upstream.id } : {}) }, before, after, startedAt, finishedAt });
+      f.put(`${raw}/${phase}-cpu-counters.json`, { ids: { [appName]: runtime.id, [upstreamName]: upstream.id }, before, after, startedAt, finishedAt });
       f.put(`${raw}/${phase}-cpu.json`, Object.fromEntries(names.map((name) => [name, { usec: after[name] - before[name] }])));
       f.put(`${raw}/${phase}-stats.log.json`, { summary: stats, samples });
       f.put(`${raw}/${phase}-stats.log`, sampled.flatMap((Name) => samples[Name].map((v) => JSON.stringify({ Name, CPUPerc: `${v.cpu}%`, MemUsage: "8MiB / 1GiB" }))).join("\n") + "\n");
+      const times = [];
+      for (let t = nativeStart - 10; t < nativeEnd + 10; t += 500) times.push(t);
+      times.push(nativeEnd + 10);
+      epoch++;
+      f.put(`${raw}/${phase}-workers.json`, { schema: "catalog-worker-observations/v1",
+        binding: { commit: s.commit, container: upstream.id, image: upstream.image, startedAt: upstream.state.StartedAt,
+          budget: upstream.budget, app, source, target: "page", phase }, before: control(epoch), after: control(epoch),
+        processes: ids.map((identity, i) => ({ identity, samples: times.map((time) => {
+          const t = time + i * 2;
+          return { wallMs: t, beginNs: String(BigInt(t - initial) * 1000000n),
+            endNs: String(BigInt(t - initial) * 1000000n + 1000n), cpuUsec: (t - initial) * 10 };
+        }) })) });
       const metrics = verifyTimedPhase(s, { app, source, target: "page", phase, seconds, instance }, {
         readJson: (key) => f.reader.readJson(`${raw}/${key}`), readText: (key) => f.reader.readText(`${raw}/${key}`),
       }).metrics;
       if (phase === "warmup") run.warmup = metrics; else run.phases[phase] = metrics;
       if (negative) s.targetFailures.push({ app, source, target: "page", pass: run.pass, phase, failed: metrics.failed, timeouts: metrics.timeouts, httpErrors: metrics.httpErrors, dropped: metrics.dropped });
-      appCounter = after[appName]; if (source === "api") upstreamCounter = after[upstreamName]; tick = finishedAt + 1000;
+      appCounter = after[appName]; upstreamCounter = after[upstreamName]; tick = finishedAt + 1000;
     }
     run.outcome = phases.some((p) => run.phases[p].outcome === "failed") ? "failed" : "passed";
   }

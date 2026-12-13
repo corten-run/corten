@@ -25,7 +25,6 @@ const records = (payload, targets, pageLocales = [null]) => sources.flatMap((sou
   }))));
 
 // Reviewed challenger selection, not a ranking or an implementation-status filter.
-// Keep old marketplace group identities in marketplace/groups.mjs immutable for saved rounds.
 export const groups = freeze({
   "catalog-page": { ...group("Catalog page", ["aspnet", "express", "fastapi"], ["axum-maud", "drogon", "gin", "proa"],
     ["typed-record", "escaped-fields-and-links", "get-filter", "request-time-source", "no-output-cache"], records("catalog-v1", ["page"])),
@@ -42,7 +41,7 @@ export const groups = freeze({
     sources.flatMap((source) => locales.map((locale) => ({ key: `${source}-${locale}-mix`, source, locale, target: "mix" })))),
   "fullstack-browser": group("Full-stack browser experience", ["nextjs", "nuxt", "react-router", "rails", "laravel"],
     ["sveltekit", "astro", "tanstack-start", "leptos"],
-    ["ssr", "native-navigation", "filter-sort", "valid-invalid-forms", "js-and-no-js", "desktop-mobile", "readiness-actions-bytes"],
+    ["localized-items", "links", "filter-sort-show-all", "valid-invalid-forms", "missing-item-404", "js-and-no-js", "desktop-mobile"],
     sources.flatMap((source) => locales.flatMap((locale) => ["desktop", "mobile"].flatMap((device) => [true, false].map((js) =>
       ({ key: `${source}-${locale}-${device}-${js ? "js" : "no-js"}`, source, locale, device, js, target: "journey" })))))),
   "client-heavy": group("Client-heavy screens", ["react", "vue"], ["solid", "svelte", "remix"],
@@ -93,28 +92,9 @@ export function contractSha256(name) {
 // Auxiliary evidence is retained, not silently relabeled as new-workload measurements.
 export const retainedFamilies = freeze([
   { id: "cold-efficiency-latency", entry: "bench/marketplace/run.mjs" },
-  { id: "html-css-js-wasm-bytes", entry: "bench/fullstack/bytes.mjs" },
-  { id: "browser-readiness-actions", entry: "bench/fullstack/browser.mjs" },
-  { id: "clean-incremental-dev-build", entry: "bench/fullstack/build.mjs" },
-  { id: "test-build-disk-core-scaling", entry: "bench/fullstack/build.mjs" },
-  { id: "editor-diagnostics", entry: "bench/fullstack/rust-analyzer.mjs" },
-  { id: "docker-rebuild", entry: "bench/fullstack/docker-rebuild.mjs" },
-  { id: "save-to-reload", status: "not-implemented", reason: "No matched cross-framework save-to-reload harness exists; see the separate Watchlist diagnostic." },
-  { id: "hardware-instructions", entry: "bench/fullstack/count.mjs" },
-  { id: "client-runtime", entry: "bench/browser/README.md" },
-  { id: "default-cost", entry: "bench/fullstack/cost-by-default.mjs", scope: "corten-only" },
   { id: "render-allocation-and-json-cost", entry: "examples/card-market/src/app.rs", scope: "corten-only", kind: "ignored-rust-tests", tests: ["render_cost", "read_cost"] },
-  { id: "cost-under-load", entry: "bench/fullstack/cost-under-load.mjs", scope: "corten-only" },
-  { id: "tcp-nodelay", entry: "bench/nodelay/README.md", scope: "corten-only" },
-  { id: "watchlist-save-to-reload", entry: "bench/fullstack/watchlist-reload.mjs", scope: "corten-only" },
   { id: "distributed-reliability", entry: "examples/listings-feed/bench/run.mjs", scope: "corten-only" },
   { id: "distributed-failover", entry: "examples/listings-feed/bench/failover.mjs", scope: "corten-only" },
-]);
-
-// Separate from retainedFamilies (including its historical wording), which is
-// serialized verbatim into official workload plans and receipts.
-export const standaloneDiagnostics = freeze([
-  { id: "paired-save-to-reload", entry: "bench/fullstack/paired-reload.mjs", apps: ["corten", "nextjs"] },
 ]);
 
 export function validateInventory() {

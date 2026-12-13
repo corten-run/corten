@@ -10,7 +10,6 @@ import { verifyResources, verifyResourceBounds, verifyResourceLifecycle } from "
 export const fanoutProfile = Object.freeze({ schema: "native-live-fanout-profile/v1", clients: [1, 2, 4],
   seed: 17, rowCount: 5, eventCount: 60, rate: 20, deadlineMs: 90000, maxScheduleLagMs: 500,
   limits: "one local repeat; bounded browser fan-out, not saturation, dedicated-host throughput or a ranking" });
-export const fanoutTeardownRefusals = Object.freeze(["context-close", "fetch", "malformed", "unavailable", "timeout"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Context close can finish before the native endpoint drops its readers.
@@ -90,7 +89,7 @@ export function checkResources(r, clients, settings, released = false) {
 }
 
 export function verifyFanout(a, { app, group, provenance, qualification, settings, wire }) {
-  assert.ok(["native-live-fanout/v1", "native-live-fanout/v2", "native-live-fanout/v3"].includes(a.schema));
+  assert.equal(a.schema, "native-live-fanout/v3");
   assert.equal(a.app, app); assert.equal(a.group, group);
   assert.deepEqual(a.profile, fanoutProfile); assert.ok(fanoutProfile.clients.includes(a.clients));
   assert.deepEqual(a.provenance, provenance); assert.deepEqual(a.qualification, qualification);
@@ -204,7 +203,7 @@ export function verifyFanout(a, { app, group, provenance, qualification, setting
   return summary;
 }
 
-export async function fanoutJourney(browser, base, settings, clients, { wire }, kernelCounters, recordRenderer, teardown = {}) {
+export async function fanoutJourney(browser, base, settings, clients, { wire }, kernelCounters, teardown = {}) {
   const workload = createLiveWorkload(fanoutProfile), contexts = [], readers = [];
   const host = { timeOrigin: performance.timeOrigin, base, requests: [] }, resourceObservations = {};
   /** @type {PublisherLag | undefined} */
@@ -232,7 +231,6 @@ export async function fanoutJourney(browser, base, settings, clients, { wire }, 
     for (let i = 0; i < clients; i++) {
       const context = await browser.newContext(); contexts.push(context);
       const page = await context.newPage(); page.setDefaultTimeout(15000);
-      recordRenderer?.(true);
       const cdp = await context.newCDPSession(page); await cdp.send("Network.enable"); await cdp.send("Performance.enable");
       const identityReceipt = await cdp.send("Target.getTargetInfo");
       const identity = { receipt: identityReceipt, targetId: identityReceipt.targetInfo.targetId, contextId: identityReceipt.targetInfo.browserContextId };
@@ -313,7 +311,6 @@ export async function fanoutJourney(browser, base, settings, clients, { wire }, 
     }))) };
     throw error;
   } finally {
-    recordRenderer?.(false);
     clearTimeout(deadline);
     if (!await confirmContextCloses(closeContexts(), teardown.deadline)) {
       teardown.failure = "context-close";
