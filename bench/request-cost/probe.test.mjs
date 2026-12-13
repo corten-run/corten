@@ -10,7 +10,7 @@ import { mkdtempSync, appendFileSync, existsSync, readFileSync, rmSync, statSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { Connection, checkFileRepresentation, connect, send, sendEach, start } from "./probe.mjs";
+import { Connection, checkFileRepresentation, connect, feedReleases, send, sendEach, start } from "./probe.mjs";
 import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
@@ -19,7 +19,7 @@ import { WARM } from "./figures.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
 import { abandonedUpload, cases, CONTINUE, postReadBounds, resetUpload } from "./requests.mjs";
-import { checkPostReads, checkRefusalClose, checkSplitReads, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { checkFeedClose, checkPostReads, checkRefusalClose, checkSplitReads, followFeeds, followReads, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { answer } from "./test-answer.mjs";
 import { reportCase, syscallWindow } from "./syscalls.mjs";
 
@@ -591,6 +591,59 @@ test("the discard trace binds the interim, separate first byte, cap and final re
     assert.ok(why instanceof RegExp && Array.isArray(lines));
     await assert.rejects(checkDiscardReads(lines, plan), why);
   }
+});
+
+test("each idle feed waits after writing, reads FIN and closes before descriptor reuse", async () => {
+  const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  const good = [accept, data, write(), park, wake, eof, close];
+  assert.deepEqual(await checkFeedClose([...good, ...good], 37, 2), { requestBytes: 37, connections: 2, sequence: "idle-feed-fin/v1" });
+  for (const bad of [good.slice(0, -1), [accept, data, park, wake, write(), eof, close],
+    [accept, data, write(), park, eof, wake, close], [accept, data, eof, write(), park, wake, close],
+    [accept, data, write(), park, wake, eof, write(), close], [accept, data, write(), park, wake, accept, eof, close],
+    ...[data, write(), eof, close].map(line => good.map(row => row === line ? row.replace("( 4", "( 8") : row)),
+    ...[read("[sync] --> Failure(0x68)"), read("[sync] --> Success(0x0)", 4, 0), data].map(row => [...good.slice(0, -2), row, close])]) {
+    await assert.rejects(checkFeedClose([...good, ...bad], 37, 2), /idle feed/);
+  }
+  const call = "cfn=probe::feed_released\ncalls=240 0\n";
+  assert.equal(feedReleases(call + call.replace("240", "1")), 241);
+  assert.equal(feedReleases(call.replace("cfn=", "fn=") + call.replace("released", "released_late")), 0);
+});
+
+test("idle feed FIN waits for the entire opening chunk and the accepted socket's reactor wait", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "feed-trace-"));
+  const path = join(dir, "log");
+  writeFileSync(path, "");
+  const steps = followFeeds(path, 37);
+  const name = "idle-feed-own";
+  const bytes = answer(name).toString().replace("date: -", "date: Sun, 13 Dec 2026 16:20:50 GMT");
+  const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
+  const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
+  let ended = false;
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    socket.once("data", () => socket.write(bytes.slice(0, -1)));
+    socket.once("end", () => {
+      ended = true;
+      appendFileSync(path, [wake, eof, close, ""].join("\n"));
+      socket.end();
+    });
+    socket.once("data", async () => {
+      await sleep(20);
+      assert.equal(ended, false);
+      socket.write(bytes.slice(-1));
+      const n = cases[name].request(port).length;
+      appendFileSync(path, [accept, read("[sync] --> Success(" + n + ")"), write("[sync] --> Success(" + bytes.length + ")"), ""].join("\n"));
+      await sleep(20);
+      assert.equal(ended, false);
+      appendFileSync(path, park + "\n");
+    });
+  });
+  t.after(() => { server.close(); steps.close(); rmSync(dir, { recursive: true }); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = /** @type {net.AddressInfo} */ (server.address());
+  assert.deepEqual(await sendEach(name, port, 1, 2000, { feedSteps: steps }), answer(name));
+  assert.equal(ended, true);
 });
 
 test("each serial accepted socket reads the whole request and EOF before replying", async () => {

@@ -139,6 +139,21 @@ for (const [field, why] of [["Connection: close", /unexpected Connection: close/
   });
 }
 
+test("only a single opening SSE chunk, without the final chunk, is an idle feed capture", () => {
+  const name = "idle-feed-own";
+  const live = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\ndate: Sun, 13 Dec 2026 16:20:50 GMT\r\n\r\nD\r\nretry: 1000\n\n\r\n";
+  const saved = recorded(name, Buffer.from(live), undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  assert.ok(recorded(name, saved.bytes, undefined, { live: true }).why);
+  for (const wrong of [live.slice(0, -1), live + "0\r\n\r\n", live + "3\r\n:\n\n\r\n", live.replace("1000", "1001"),
+    live.replace("200 OK", "204 No Content"), live.replace("event-stream", "plain"), live.replace("chunked", "gzip"),
+    ...["content-length: 13", "content-encoding: gzip", "connection: close", "transfer-encoding: chunked",
+      "content-type: text/event-stream", "bad field: x"].map(line => live.replace("date:", line + "\r\ndate:"))]) {
+    assert.ok(recorded(name, Buffer.from(wrong)).why);
+  }
+});
+
 test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
   const name = "half-close-reply-own";
   const type = "content-type: text/plain; charset=utf-8\r\n";

@@ -154,7 +154,9 @@ function feedTrace(requestBytes) {
   });
   return {
     consume(/** @type {string} */ line) {
-      received += read(line);
+      // Accept resets the per-socket total, even when the descriptor is reused.
+      const bytes = read(line);
+      received += bytes;
       closePark(close, line);
       if (close.invalid) fail();
     },
