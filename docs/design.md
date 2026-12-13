@@ -3608,7 +3608,7 @@ rules something out.
     read 21,654 to 21,672 (+18), both with 12 allocations. Every request the connection reads
     paid 7 to 10 more (`get` 14,766 to 14,773, `unstaged` and `pipeline` +8, `page-browser`
     +10), the planned rows without an offer rose by 27 to 70 (at most +0.43%, curl's head), the
-    Cookie fallback fell by 25 and the `X-Api-Key` decline rose by 8; Node `fetch` took 18,248 to
+    Cookie fallback fell by 25 and the `X-Api-Key` decline rose by 8. Node `fetch` took 18,248 to
     14,611, Firefox `fetch` 21,156 to 17,659 and `read()` 21,171 to 17,724 (12 allocations to
     7), the identity head 17,984 to 17,840, and `json-compressed-own` 179,011 to 174,476 (19 to
     14). All 18 captured answers matched byte for byte with `Date` masked. The planned read
