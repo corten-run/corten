@@ -2789,7 +2789,10 @@ rules something out.
     says, a page of the app's cannot load it as a script (`script-src 'self'` trusts every URL of
     the app's), and a file it sends (an uploaded picture) runs no script on the app's origin; a
     client that reads it as data sees nothing else change, and a PDF the browser opens still shows
-    in Chrome's, Edge's and Firefox's viewers; an answer that sets a cookie is
+    in Chrome's, Edge's and Firefox's viewers; in an app whose `Policy` says `hsts`, it and every
+    answer the router makes at its path (the host check's refusal, the router's `404`, `405` and
+    `501`, a panic's `500`) carry `Strict-Transport-Security`, as a staged answer does, since a browser
+    that meets the app first at such a path must learn it is HTTPS only there too; an answer that sets a cookie is
     `private, no-cache` (`private, no-store` when it says `no-store`) with no CDN caching header, so no shared cache hands one
     visitor's cookie to another, and a `NoStore` answer is `private, no-store` with none either,
     whatever the handler wrote after it; a panic is logged and answered `500` by the lane. It
@@ -3569,7 +3572,12 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the `json-read-wide` Request Cost row and the other planned rows at
+    Last checked: 2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
+    `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
+    case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's
+    `unstaged` and `get` cases (which set no `hsts`) counted within 1 instruction of `9a14402477` in
+    [#3219 Send Strict-Transport-Security on unstaged answers and the floor's refusals](https://github.com/corten-run/corten/pull/3219);
+    2026-12-12, the `json-read-wide` Request Cost row and the other planned rows at
     `1c81645ad2` against `0c7febe72e`, both builds counted the same way, and the header-room test
     at the twelve-slot boundary;
     2026-12-12, the client-head Request Cost rows, the late-decline row and the
@@ -13854,7 +13862,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
     An unstaged route has
     no same-origin check, deadline, middleware,
-    error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
+    error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,
+    `Strict-Transport-Security`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
     and, under an API's prefix, the API's JSON for a failure stay; it answers reads only; a wrong
     method or a missing suffix at its path is a plain 405 (501 for a method no route in the app
