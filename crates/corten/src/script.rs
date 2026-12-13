@@ -1673,7 +1673,6 @@ pub struct Script {
     pub types: &'static [__private::HandlerType],
 }
 
-
 /// Builds a script literal with the offline metadata only when Corten has the types feature.
 #[cfg(feature = "types")]
 #[doc(hidden)]
