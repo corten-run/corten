@@ -12,6 +12,7 @@ use futures_util::{Stream, TryStream};
 use http_body::{Frame, SizeHint};
 
 use crate::assets::PendingMatch;
+use crate::security::PolicyIndex;
 use crate::upgrade::TunnelCommit;
 
 /// Why a body could not be read or sent: the connection broke, or the stream it came from failed.
@@ -63,9 +64,9 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
-    /// Only a plain outgoing whole body can exchange its box for one bearing its head's policy.
-    fn take_for_policy(self: Pin<&mut Self>) -> Option<Bytes> {
-        None
+    /// Only a plain outgoing whole body can take its head's policy, and only once.
+    fn defer_policy(self: Pin<&mut Self>, _policy: PolicyIndex) -> bool {
+        false
     }
 
     fn tunnel_commit(&self) -> Option<&TunnelCommit> {
@@ -87,7 +88,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
 
 /// The body supplies its framing and any deferred response fields in one virtual call.
 pub(crate) enum Framing<'a> {
-    Ordinary(crate::h1::head::Known, Option<&'a crate::security::DeferredPolicy>),
+    Ordinary(crate::h1::head::Known, Option<PolicyIndex>),
     Planned(&'a Whole<false, crate::app::ReadFields>),
     RelayedHead,
 }
@@ -171,29 +172,26 @@ impl<const RECEIVED: bool, M: Unpin> http_body::Body for Whole<RECEIVED, M> {
     }
 }
 
-impl<const RECEIVED: bool> Piece for Whole<RECEIVED> {
+impl Piece for Whole<true> {
     fn for_head(self: Pin<Box<Self>>) -> Body {
-        if RECEIVED {
-            Body::piece(Head::<true, false>)
-        } else {
-            Body::empty()
-        }
+        Body::piece(Head::<true, false>)
     }
 
     fn whole_mut(self: Pin<&mut Self>, include_received: bool) -> Option<&mut Bytes> {
-        (!RECEIVED || include_received).then_some(&mut self.get_mut().0)
-    }
-
-    fn held(&self) -> Option<&Bytes> {
-        (!RECEIVED).then_some(&self.0)
-    }
-
-    fn take_for_policy(self: Pin<&mut Self>) -> Option<Bytes> {
-        (!RECEIVED).then(|| std::mem::take(&mut self.get_mut().0))
+        include_received.then_some(&mut self.get_mut().0)
     }
 }
 
-impl Piece for Whole<false, crate::security::DeferredPolicy> {
+impl Piece for Whole<false, Option<PolicyIndex>> {
+    fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
+        let slot = &mut self.get_mut().1;
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(policy);
+        true
+    }
+
     fn for_head(self: Pin<Box<Self>>) -> Body {
         Body::empty()
     }
@@ -209,7 +207,7 @@ impl Piece for Whole<false, crate::security::DeferredPolicy> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, Some(&self.1))
+        Framing::Ordinary(known, self.1)
     }
 }
 
@@ -362,14 +360,12 @@ impl Body {
     }
 
     /// No change to a stream, incoming frame, asset or unboxed empty body.
-    pub(crate) fn defer_policy(&mut self, policy: &crate::security::DeferredPolicy) -> bool {
-        let Some(bytes) = self.0.as_mut().and_then(|body| body.as_mut().take_for_policy()) else { return false };
-        self.0 = Some(Box::pin(Whole::<false, _>(bytes, policy.clone())));
-        true
+    pub(crate) fn defer_policy(&mut self, policy: PolicyIndex) -> bool {
+        self.0.as_mut().is_some_and(|body| body.as_mut().defer_policy(policy))
     }
 
     #[cfg(test)]
-    pub(crate) fn policy(&self) -> Option<&crate::security::DeferredPolicy> {
+    pub(crate) fn policy(&self) -> Option<PolicyIndex> {
         match self.framing() {
             Framing::Ordinary(_, policy) => policy,
             Framing::Planned(_) | Framing::RelayedHead => None,
@@ -525,7 +521,7 @@ macro_rules! whole {
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
                 let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false>(bytes, ())))) }
+                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<PolicyIndex>)))) }
             }
         }
     )*};

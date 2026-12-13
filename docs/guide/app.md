@@ -1578,8 +1578,9 @@ be given those lines in one pass without looking up their names in the scope; an
 (a page, an answer with a header of its own), and any answer the stages would treat
 differently (one whose request took a nonce, for example), has each inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
-response head rather than first copying them into the header map. The wire order and bytes are
-the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
+response head rather than first copying them into the header map. The plain buffered body has
+room for a policy index, so deferring the lines needs no second box. The wire order and bytes
+are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
 `&'static str` route, with `Host` and only the fields it allows) takes that planned path
 and never uses this deferral; one it declines takes the ordinary stages and can still defer.
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
