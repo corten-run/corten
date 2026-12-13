@@ -12,6 +12,10 @@ def supervise(log, probe):
     PR_SET_CHILD_SUBREAPER = 36
     if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         raise RuntimeError("cannot adopt the probe")
+    # Don't inherit auto-reaping: we rely on IDs staying ours until wait.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    if not os.access("/proc/thread-self/children", os.R_OK):
+        return 1
     # Keep strace itself as our child: -D would fork away from the death
     # signal armed by --exec. The tracer in turn owns the probe via EXITKILL.
     launcher = os.path.join(os.path.dirname(__file__), "byte-window.py")
@@ -41,14 +45,19 @@ def supervise(log, probe):
         os.killpg(tracer, signal.SIGKILL)
     # strace returns the tracee's status. Any adopted child means that
     # strace did not finish the job itself, even if it exited successfully.
-    statuses = {}
+    _, status = os.waitpid(tracer, 0)
     try:
         while True:
-            child, status = os.wait()
-            statuses[child] = status
+            # The group leader is gone. As in byte-window.py, stop only
+            # direct, unreaped children, including any newly adopted ones.
+            with open("/proc/thread-self/children") as children:
+                for child in children.read().split():
+                    os.kill(int(child), signal.SIGKILL)
+            os.wait()
+            cancelled = True
     except ChildProcessError:
         pass
-    if cancelled or pid is None or statuses != {tracer: 0}:
+    if cancelled or pid is None or status != 0:
         return 1
     with open(log + ".pid", "x") as receipt:
         print(pid, file=receipt)
