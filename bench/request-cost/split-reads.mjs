@@ -4,10 +4,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export const POST_CLOSE_SEQUENCE = "held-fin/v1";
 export const REFUSAL_CLOSE_SEQUENCE = "parked-fin/v2";
+export const FEED_CLOSE_SEQUENCE = "idle-feed-fin/v1";
 
 /** Decode reads of the accepted socket by the serving thread. A nonblocking miss or EOF adds no bytes.
  * @param {(() => void) | undefined} [onAccept] When absent, only one connection is expected.
- * @param {{ shutWrite?(): void, receive?(asked: number, ok: boolean, result: number): void, reading?(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
+ * @param {{ shutWrite?(): void, wrote?(bytes: number): void, receive?(asked: number, ok: boolean, result: number): void, reading?(asked: number, ok: boolean, result: number): void, closed(): void }} [closing] */
 function socketReads(onAccept, closing) {
   let call;
   let operation = "";
@@ -15,14 +16,15 @@ function socketReads(onAccept, closing) {
   let socket;
   let writeClosed = false;
   return (/** @type {string} */ line) => {
-    const start = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(accept4?|recvfrom|shutdown|close)\s*\(\s*(\d+)(?=\s*[,)])/.exec(line);
+    const start = /^(SYSCALL\[\d+,1\]\(\d+\)) sys_(accept4?|recvfrom|shutdown|close|writev?|sendto|sendmsg)\s*\(\s*(\d+)(?=\s*[,)])/.exec(line);
     if (start) {
       operation = /** @type {string} */ (start[2]);
       const receive = operation === "recvfrom" && /,\s*(0x[\da-f]+|\d+),\s*0,\s*0x0,\s*0x0\s*\)/i.exec(line);
       const shutWrite = closing && operation === "shutdown" && /,\s*(?:1|0x1)\s*\)/.test(line);
       const closeSocket = closing && operation === "close";
       asked = receive ? Number(receive[1]) : 0;
-      call = operation.startsWith("accept") || (Number(start[3]) === socket && (receive || shutWrite || closeSocket)) ? start[1] : undefined;
+      const write = closing?.wrote && /^(write|send)/.test(operation);
+      call = operation.startsWith("accept") || (Number(start[3]) === socket && (receive || shutWrite || closeSocket || write)) ? start[1] : undefined;
     }
     if (!call || !line.startsWith(call)) return 0;
     const result = /--> (Success|Failure)\((0x[\da-f]+|\d+)\)/i.exec(line);
@@ -33,6 +35,10 @@ function socketReads(onAccept, closing) {
     call = undefined;
     const ok = result[1] === "Success";
     const value = Number(result[2]);
+    if (/^(write|send)/.test(operation)) {
+      closing?.wrote?.(ok ? value : 0);
+      return 0;
+    }
     if (operation === "shutdown") {
       if (ok && value === 0) {
         closing?.shutWrite?.();
@@ -97,12 +103,108 @@ function waiting(close, parked) {
   return close.first === "waiting" && (!parked || (close.parked === true && !close.invalid));
 }
 
+/** @param {string} path @param {(line: string) => void} consume */
+function followLines(path, consume) {
+  const fd = openSync(path, "r");
+  const buffer = Buffer.alloc(32768);
+  let partial = "";
+  function advance() {
+    const n = readSync(fd, buffer, 0, buffer.length, null);
+    if (!n) return false;
+    const lines = (partial + buffer.toString("latin1", 0, n)).split("\n");
+    partial = /** @type {string} */ (lines.pop());
+    for (const line of lines) consume(line);
+    return true;
+  }
+  return { advance, close() { closeSync(fd); } };
+}
+
+/** Apply the same accepted-socket checks live and to the complete log.
+ * @param {number} requestBytes */
+function feedTrace(requestBytes) {
+  let accepted = 0, received = 0, written = 0;
+  let close = /** @type {CloseRead} */ ({});
+  const fail = () => { throw new Error("expected idle feed write, reactor wait, FIN and close on connection " + accepted); };
+  const read = socketReads(() => {
+    if (accepted && !close.closed) fail();
+    accepted++;
+    received = written = 0;
+    close = {};
+  }, {
+    wrote(bytes) {
+      if (!bytes || received !== requestBytes || close.parked) fail();
+      written += bytes;
+      close.first = "waiting";
+    },
+    reading(asked, ok, result) {
+      if (!asked || close.eof || (!ok && result !== 11)) fail();
+      if (!ok) return;
+      if (result) {
+        if (written || result > asked || received + result > requestBytes) fail();
+      } else {
+        if (!waiting(close, true) || close.poll) fail();
+        close.eof = true;
+      }
+    },
+    shutWrite() { if (!close.eof) fail(); },
+    closed() {
+      if (!close.eof) fail();
+      close.closed = true;
+    },
+  });
+  return {
+    consume(/** @type {string} */ line) {
+      received += read(line);
+      closePark(close, line);
+      if (close.invalid) fail();
+    },
+    ready(/** @type {number} */ connection, /** @type {number} */ bytes, /** @type {boolean} */ drained) {
+      if (accepted > connection || (!drained && accepted === connection && close.eof)) fail();
+      if (accepted !== connection || !(drained ? close.closed : close.poll)) return false;
+      if (written !== bytes) fail();
+      return true;
+    },
+    finish(/** @type {number} */ connections) {
+      if (accepted !== connections || !close.closed) fail();
+    },
+  };
+}
+
+/** @param {string} path @param {number} requestBytes */
+export function followFeeds(path, requestBytes) {
+  const trace = feedTrace(requestBytes);
+  const log = followLines(path, trace.consume);
+  let connection = 0, bytes = 0;
+  async function wait(/** @type {AbortSignal} */ signal, /** @type {boolean} */ drained) {
+    while (!trace.ready(connection, bytes, drained)) {
+      signal.throwIfAborted();
+      if (!log.advance()) await sleep(1, undefined, { signal });
+    }
+    signal.throwIfAborted();
+  }
+  return {
+    waiting(/** @type {AbortSignal} */ signal, /** @type {number} */ size) {
+      connection++;
+      bytes = size;
+      return wait(signal, false);
+    },
+    drained(/** @type {AbortSignal} */ signal) { return wait(signal, true); },
+    close: log.close,
+  };
+}
+
+/** @param {Iterable<string> | AsyncIterable<string>} lines @param {number} requestBytes @param {number} connections */
+export async function checkFeedClose(lines, requestBytes, connections) {
+  const trace = feedTrace(requestBytes);
+  for await (const line of lines) trace.consume(line);
+  trace.finish(connections);
+  return { requestBytes, connections, sequence: FEED_CLOSE_SEQUENCE };
+}
+
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
  * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
  * @param {boolean | "parked" | "reset"} [watchClose] Observe the first direct read after shut-write and, for a refusal, its reactor turn. */
 export function followReads(path, multiple = false, watchClose = false) {
-  const fd = openSync(path, "r");
-  const buffer = Buffer.alloc(32768);
   let accepted = 0;
   let close = /** @type {CloseRead} */ ({});
   let reset = false;
@@ -120,19 +222,12 @@ export function followReads(path, multiple = false, watchClose = false) {
     shutWrite: () => { if (!reset) close.invalid = true; },
     closed: () => { close.closed = true; },
   } : watchClose ? { receive: (asked, ok, result) => closeRead(close, asked, ok, result, watchClose === "parked"), closed: () => { close.closed = true; } } : undefined);
-  let partial = "";
   let received = 0;
-  function advance() {
-    const n = readSync(fd, buffer, 0, buffer.length, null);
-    if (!n) return false;
-    const lines = (partial + buffer.toString("latin1", 0, n)).split("\n");
-    partial = /** @type {string} */ (lines.pop());
-    for (const line of lines) {
-      received += read(line);
-      if (watchClose === "parked") closePark(close, line);
-    }
-    return true;
-  }
+  const log = followLines(path, line => {
+    received += read(line);
+    if (watchClose === "parked") closePark(close, line);
+  });
+  const { advance } = log;
   /** @param {number} connection @param {AbortSignal} signal @param {boolean} drained */
   async function awaitClose(connection, signal, drained) {
     for (;;) {
@@ -172,7 +267,7 @@ export function followReads(path, multiple = false, watchClose = false) {
     drained(/** @type {number} */ connection, /** @type {AbortSignal} */ signal) {
       return awaitClose(connection, signal, true);
     },
-    close() { closeSync(fd); },
+    close: log.close,
   };
 }
 

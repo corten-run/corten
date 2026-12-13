@@ -169,7 +169,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -362,6 +362,7 @@ const historicalCases = {
   "unsendable-head-own": { configuration: "unsendable-head", own: true, turnover: "no-answer", request: get("/unsendable-head"), body: "" },
   "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },
   "quiet-timeout-10-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.0", request: get("/wait", [], "1.0"), status: 503, body: "" },
+  "idle-feed-own": { configuration: "idle-feed", own: true, turnover: "close", request: get("/feed"), body: "D\r\nretry: 1000\n\n\r\n" },
   "half-close-reply-own": { configuration: "fin-reply", own: true, turnover: "close", replyAfterFin: true, request: get("/wait"), type: "text/plain; charset=utf-8", body: "waited" },
   "abandoned-upload-cap-own": {
     configuration: "discard", own: true, turnover: "close", discardUpload: true, status: 503, body: "",
@@ -604,6 +605,21 @@ export class Answers {
  * @param {Omit<Case, "status"> & { status?: number }} [expected] A paired run may name a source-selected historical expectation.
  * @param {{ live?: boolean }} [options] A live capture cannot supply a previously masked Date. */
 export function recorded(name, bytes, expected = cases[name], { live = false } = {}) {
+  // FIN cuts the subscription, not a finished chunked response. Never pass this exception
+  // to the ordinary complete-answer parser.
+  if (expected?.configuration === "idle-feed") {
+    const end = bytes.indexOf("\r\n\r\n");
+    const head = bytes.latin1Slice(0, end);
+    const dates = fieldValues(head, "date:");
+    if (end < 0 || !head.startsWith("HTTP/1.1 200 OK\r\n") || !hasValidFields(head) ||
+        head.split("\r\n").some(line => /[\x00-\x08\x0a-\x1f\x7f]/.test(line)) ||
+        dates.length !== 1 || !(isImfFixdate(dates[0]) || (!live && dates[0] === "-")) ||
+        fieldValues(head, "content-type:").join() !== "text/event-stream" ||
+        fieldValues(head, "transfer-encoding:").join() !== "chunked" ||
+        ["content-length:", "content-encoding:", "connection:"].some(field => fieldValues(head, field).length) ||
+        bytes.latin1Slice(end + 4) !== expected.body) return { bytes, why: "not one idle feed opening chunk" };
+    return { bytes: masked(bytes, true), why: null };
+  }
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
   if (expected?.turnover === "switch") {
