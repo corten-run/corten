@@ -1,0 +1,3 @@
+- [Fullstack Browser](https://github.com/corten-run/corten/blob/main/bench/fullstack-browser/README.md) now also uses Rust 1.100.1 and Node 26.15.0 for new builds.
+  Earlier results keep their recorded toolchains.
+  [#2555 Every Rust benchmark image builds on rust:1.100.0 while 1.100.1, the Iterator inference regression fix, has an official rust:1.100.1-trixie image since 2026-11-30](https://github.com/corten-run/corten/issues/2555) and [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684).

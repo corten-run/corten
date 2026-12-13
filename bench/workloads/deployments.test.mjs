@@ -117,7 +117,7 @@ test("actual launch topologies stay distinct, without a framework replacement or
 test("server deployment descriptions match the refreshed production runtimes", () => {
   for (const [group, app, runtime] of [
     ["live-delivery", "express", "Node 26.15.0"],
-    ["fullstack-browser", "nextjs", "Node 26.13.1"],
+    ["fullstack-browser", "nextjs", "Node 26.15.0"],
     ["catalog-page", "fastapi", "CPython 3.15.3"],
     ["localized-marketplace", "django", "CPython 3.15.3"],
     ["json-api", "spring", "Temurin 27.0.1.1+4 JRE"],
