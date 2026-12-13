@@ -565,48 +565,49 @@ fn float_bounds<T: Float, const WIDGET: bool>(
     let hi = hint("\" max=\"", max);
     let spacing = hint("\" step=\"", step);
     out.push('"');
-    if WIDGET {
+    let may_truncate = hi.len() > "-0.".len() + NATIVE_DECIMAL_PLACES && out[hi.clone()].starts_with("-0.");
+    if WIDGET || may_truncate {
         let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
-        out.push_str(" data-grid-last=\"");
-        if let [Some(from), Some(cap), Some(gap)] = grid {
-            write_last(from, cap, gap, Bounds::new(min, max).step(step), out);
+        if WIDGET {
+            out.push_str(" data-grid-last=\"");
+            if let [Some(from), Some(cap), Some(gap)] = grid {
+                write_last(from, cap, gap, Bounds::new(min, max).step(step), out);
+            }
+            out.push('"');
         }
-        out.push('"');
-    }
-    if hi.len() > NATIVE_NEGATIVE_LEN {
-        if let Some(last) = negative_native_max(&out[lo.clone()], &out[hi.clone()], &out[spacing.clone()]) {
-            out.replace_range(hi, last.text());
-            return None;
+        if may_truncate {
+            if let Some(last) = negative_native_max(grid) {
+                out.replace_range(hi, last.text());
+                return None;
+            }
         }
     }
     Some([lo, hi, spacing])
 }
 
-const NATIVE_NEGATIVE_LEN: usize = "-0.".len() + NATIVE_DECIMAL_PLACES;
-
 // A native input can drop fractional digits after the 18th. For a negative
 // cap this rounds *up*. Tighten max only if that shorter spelling is a step:
 // it can't read as the cap (whose Display spelling was already shortest).
-fn negative_native_max(min: &str, max: &str, step: &str) -> Option<Buf> {
-    if !max.starts_with("-0.") {
-        return None;
-    }
-    let from = Decimal::hint(min)?;
-    let gap = Decimal::hint(step)?;
+fn negative_native_max([min, max, step]: [Option<Decimal>; 3]) -> Option<Buf> {
+    let (from, cap, gap) = (min?, max?, step?);
     let exponent = from.exponent.min(gap.exponent).min(0);
-    if exponent < -(NATIVE_DECIMAL_PLACES as i32) {
+    let places = exponent.unsigned_abs() as usize;
+    let scale = NATIVE_SCALES[NATIVE_DECIMAL_PLACES.checked_sub(places)?];
+    // The cap has discarded digits, so truncation is one unit above floor.
+    let truncated = cap.native_floor_at(-(NATIVE_DECIMAL_PLACES as i32))? + 1;
+    if truncated % scale != 0 {
         return None;
     }
-    let upper = Decimal::hint(&max[..NATIVE_NEGATIVE_LEN])?.at(exponent)?;
-    let from = from.at(exponent)?;
-    let gap = gap.at(exponent)?;
+    let upper = truncated / scale;
+    let from = from.native_floor_at(exponent)?;
+    let gap = gap.native_floor_at(exponent)?;
     // With a nonpositive upper step the preceding step also fits between
     // the origin and zero. Do not round an origin or a stride to get here.
-    if from <= -NATIVE_DECIMAL_LIMIT || from >= upper || gap <= 0 || (upper - from) % gap != 0 {
+    if from <= -(NATIVE_DECIMAL_LIMIT as i64) || from >= upper || gap <= 0 || (upper - from) % gap != 0 {
         return None;
     }
     let mut last = Buf { bytes: [0; 32], len: 0 };
-    Decimal { digits: upper - gap, exponent }.write_fixed(&mut last).ok()?;
+    Decimal { digits: i128::from(upper - gap), exponent }.write_fixed(&mut last).ok()?;
     Some(last)
 }
 
