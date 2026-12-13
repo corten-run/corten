@@ -4656,10 +4656,9 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
         }
-        // Only a `GET`'s or a `POST`'s answer reaches the writer with the body the block rides on:
-        // the router empties a `HEAD`'s and a `CONNECT`'s (`crate::router::Fix`), as the stages
-        // defer theirs (`crate::app`).
-        let wire = if HSTS { self.wire.filter(|_| matches!(*req.method(), http::Method::GET | http::Method::POST)) } else { None };
+        // Only a `GET`'s answer reaches the writer with the body the block rides on: the router
+        // empties a `HEAD`'s (`crate::router::Fix`), the other read a route here answers.
+        let wire = if HSTS { self.wire.filter(|_| *req.method() == http::Method::GET) } else { None };
         Box::pin(laned(self, route.call(req), wire))
     }
 }

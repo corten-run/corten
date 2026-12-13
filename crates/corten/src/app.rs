@@ -2159,7 +2159,13 @@ impl<M: Middleware> App<M> {
         let mut router = if plain {
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct, policies)
         } else {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, direct, policies)
+            staged(
+                table,
+                self.connect,
+                Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) },
+                direct,
+                policies,
+            )
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {

@@ -446,7 +446,7 @@ async fn an_unstaged_handler_s_own_hsts_is_replaced_under_hsts_and_kept_without_
 
 #[crate::routes]
 mod lane_wire_url {
-    #[route("/lane/{kind}", get = lane_answer, post = lane_answer, unstaged)]
+    #[route("/lane/{kind}", get = lane_answer, unstaged)]
     pub struct Kind<'a> {
         pub kind: &'a str,
     }
@@ -511,11 +511,9 @@ async fn an_unstaged_lane_s_lines_are_identical_with_and_without_deferral() {
     let close10 = "GET /lane/json HTTP/1.0\r\nHost: shop.example\r\n\r\n";
     let upgrade = "GET /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
     let other_host = "GET /lane/text HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n";
-    let delete = "DELETE /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n";
     let ok: &[u16] = &[200];
-    let cases: [(&str, String, &[u16], usize); 28] = [
+    let cases: [(&str, String, &[u16], usize); 27] = [
         ("text", get("/lane/text"), ok, 1),
-        ("POST", post.into(), ok, 1),
         ("long text", get("/lane/long"), ok, 1),
         ("buffer without Content-Type", get("/lane/untyped"), ok, 1),
         ("JSON", get("/lane/json"), ok, 1),
@@ -541,7 +539,7 @@ async fn an_unstaged_lane_s_lines_are_identical_with_and_without_deferral() {
         ("its own Strict-Transport-Security", get("/lane/own-hsts"), ok, 0),
         ("its own preload", get("/lane/own-preload"), ok, 0),
         ("another host", other_host.into(), &[421], 0),
-        ("a method the route does not take", delete.into(), &[405], 0),
+        ("a method no route here takes", post.into(), &[501], 0),
     ];
     for hsts in [false, true] {
         for access_log in [false, true] {
