@@ -884,6 +884,51 @@ finally:
   assert.equal(result.status, 0, result.stderr);
 });
 
+test("the syscall guard signals only a group it leads, on a Unix socket", { skip }, async () => {
+  // A harness in its own session stands for whoever might run the guard
+  // directly: refusals must leave it alive, and only its own group is at risk.
+  const run = spawn("python3", ["-I", "-c", `
+import os, signal, socket, subprocess, sys
+def guard(stdin, own):
+    return subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=stdin,
+                            process_group=0 if own else None).wait(timeout=5)
+assert os.getpgrp() == os.getpid()
+for own in (False, True):
+    assert guard(subprocess.DEVNULL, own) == 1
+    with socket.socket() as foreign:
+        assert guard(foreign, own) == 1
+# Inherited group, end of the run: an unchecked guard kills this harness.
+held, peer = socket.socketpair()
+with peer:
+    proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer)
+assert held.recv(1) == b""
+held.close()
+assert proc.wait(timeout=5) == 1
+held, peer = socket.socketpair()
+with held:
+    with peer:
+        proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer,
+                                process_group=0)
+    assert held.recv(1) == b"r"
+    held.sendall(b"d")
+    assert proc.wait(timeout=5) == 0
+held, peer = socket.socketpair()
+with peer:
+    proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer,
+                            process_group=0)
+assert held.recv(1) == b"r"
+held.close()
+assert proc.wait(timeout=5) == -signal.SIGKILL
+print("alive")
+`, join(kit, "trace-probe.py")], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  run.stdout.setEncoding("utf8").on("data", text => { out += text; });
+  run.stderr.setEncoding("utf8").on("data", text => { out += text; });
+  const [status, signal] = await once(run, "close");
+  assert.deepEqual([status, signal], [0, null], out);
+  assert.equal(out, "alive\n");
+});
+
 const skipTrace = skip || spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0;
 for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM"])) {
   test(`syscall Node driver ${death} stops the supervisor, tracer and probe`, { skip: skipTrace }, async t => {

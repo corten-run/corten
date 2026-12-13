@@ -13,6 +13,16 @@ def guard():
     # nor a launcher exec'd by that child could protect the initial stop.
     # Only the supervisor holds the other end. Kill our own group on EOF,
     # never a group looked up after losing its leader.
+    # Run any other way, group 0 could be whoever started us: act only as
+    # the leader of our own group, on a Unix socket for stdin.
+    if os.getpgrp() != os.getpid():
+        return 1
+    try:
+        with socket.socket(fileno=os.dup(0)) as end:
+            if end.family != socket.AF_UNIX:
+                return 1
+    except OSError:
+        return 1
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     os.write(0, b"r")
     if os.read(0, 1) != b"d":
