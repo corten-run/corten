@@ -3266,17 +3266,17 @@ rules something out.
     leaves the larger map with its request, so the next request is decoded into a new map, as
     after a staged answer: both paths take six allocations more than for curl's head. That count
     reproduced the other rows here within one instruction at the candidate and three at the base.
-    The `Host`-only control,
-    planned in both builds, took 9,625 instead of 9,602, and `text-planned` 9,999 instead of
-    9,976 (+23 each, +0.24%), for the inlined field scan's wider planned method and the check of
-    the decoded map's room; the scan is inlined into each planned handler's method, so every
-    planned route carries its own copy. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's
-    `read()` in that browser sent coding offers and stayed staged, taking 15 instructions more each (+0.08%,
-    +0.07%, +0.07%). The planned text route's Cookie fallback took 15,052 instead of 15,003
-    (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which the scan declines on its last
-    name, 16,189 instead of 16,111 (+78, +0.48%), with 13 allocations in both. At the previous
-    head `d1aa0da232`, counted the same way, the scan looked up `Accept`'s value before reaching
-    the declining name: that head took 16,379 (+1.66%) and the Cookie fallback 15,070 (+0.45%).
+    The `Host`-only control, planned in both builds, took 9,625 instead of 9,602, and
+    `text-planned` 9,999 instead of 9,976 (+23 each, +0.24%), for the inlined field scan's wider
+    planned method and the check of the decoded map's room; the scan is inlined into each planned
+    handler's method, so every planned route carries its own copy. Node 24.22.1 `fetch`, Firefox
+    159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed staged, taking
+    15 instructions more each (+0.08%, +0.07%, +0.07%). The planned text route's Cookie fallback
+    took 15,052 instead of 15,003 (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which
+    the scan declines on its last name, 16,189 instead of 16,111 (+78, +0.48%), with 13
+    allocations in both. At the previous head `d1aa0da232`, counted the same way, the scan looked
+    up `Accept`'s value before reaching the declining name: that head took 16,379 (+1.66%) and
+    the Cookie fallback 15,070 (+0.45%).
     Reading every name before any value took the late decline to 16,232, and inlining the scan
     into the planned method, which saved a call's registers, to the figure above. An earlier head
     took the Cookie fallback to 15,164 (+1.15%) in another build directory. `get`, `unstaged`,
@@ -8039,7 +8039,12 @@ rules something out.
     The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
     `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
     bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
-    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. An app serving
+    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. The same test
+    serves through the free `serve_wrapped` and `serve_wrapped_with` too, by way of `run_wrapped`
+    and `run_wrapped_with`, which take a stop of their own. Those readings came after the
+    evidence tag and are in
+    [#3223 Hold less memory for each idle connection](https://github.com/corten-run/corten/pull/3223)'s
+    description, not here. An app serving
     HttpArena's routes over plain HTTP and over TLS 1.3 through `serve_wrapped` (tokio-rustls
     0.26.6, rustls 0.23 with ring, jemalloc 5.3.0 preloaded), held by keep-alive connections
     that each send one `GET` every four seconds, read its cgroup's `memory.current` at 1,024 and
