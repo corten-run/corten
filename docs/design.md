@@ -2714,7 +2714,12 @@ rules something out.
     fields. The writer adds the selected
     coding after the compiled fields and frames the encoded length. A HEAD runs the same
     selection before the router removes the body, and uses that storage for its length. An
-    explicit HEAD handler is classified separately. No second path match or author option. Forms
+    explicit HEAD handler is classified separately. No second path match or author option.
+    On a planned read the method borrows `MatchedPath` once and passes it directly to each
+    `Params` reader. The reader itself is the private proof that the argument needs only the
+    URL. No middleware or earlier argument can rewrite it, so the matched query is still the
+    request's. The ordinary path keeps the matched ranges but reads the current query: an
+    app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
     of the answer that can bring their own headers, status or stream stay staged, as do routes
     outside an API, where HEAD can get a page tag and failures can use an error page. The public
     service, an outer layer, an access log, requests with a field outside the list, and error
@@ -3724,6 +3729,12 @@ rules something out.
     `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
     bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
+    three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
+    per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
+    stayed at 15,119 and 12,670 respectively. The two rows kept seven and fourteen allocations
+    per request respectively at depth 1. These are instruction counts, not timings.
     2026-12-13, the planned JSON write composed with the planned reads that take a
     coding offer: the six `json-write` rows and the `json-read` rows in hosted Request Cost at
     `b1cb78ffee` against `c8e6b338cc`, all 112 slots answering the same, and
