@@ -1,0 +1,1 @@
+- The [README](https://github.com/corten-run/corten/blob/main/README.md) now leads with status, requirements and a quick start through edit, check and build, compares Corten with other choices, and dates each benchmark result.
