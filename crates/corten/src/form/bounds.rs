@@ -881,23 +881,32 @@ fn write_short_prefill(value: f64, places: usize, out: &mut String) -> bool {
         }
         return true;
     }
-    // Through 10^22 the odd factor 5^22 fits the 53 significant bits
-    // of f64, so each scale is exact, as is each half integer below 2^52.
-    // Rounding the product cannot cross such a midpoint without landing
-    // on it. Defer that case (including true ties) to the formatter.
-    if places > 22 {
+    // Scale the binary fraction by 10^places exactly, not in floating
+    // point: even the rounded product 2.675 * 100 loses the side of a tie.
+    // A 53-bit significand times a u64 fits u128 with room for rounding.
+    let Some(fives) = 5_u64.checked_pow(places as u32) else { return false };
+    let bits = magnitude.to_bits();
+    let shift = 1075 - (bits >> 52) as i32 - places as i32;
+    if shift <= 0 {
         return false;
     }
-    let scaled = magnitude * Decimal::scale(places as i32).unwrap() as f64;
-    let nearest = scaled.round_ties_even();
-    if scaled < 4_503_599_627_370_496.0 && (scaled - nearest).abs() < 0.5 {
-        if value.is_sign_negative() {
-            out.push('-');
-        }
-        Decimal { digits: i128::from(nearest as i64), exponent: -(places as i32) }.write_fixed(out).unwrap();
-        return true;
+    let digits = if shift >= 128 {
+        // Includes all subnormals, which have no implicit leading one.
+        0
+    } else {
+        let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+        let product = u128::from(significand) * u128::from(fives);
+        let floor = product >> shift;
+        let remainder = product - (floor << shift);
+        let half = 1 << (shift - 1);
+        floor + u128::from(remainder > half || remainder == half && floor % 2 != 0)
+    };
+    let Ok(digits) = u64::try_from(digits) else { return false };
+    if value.is_sign_negative() {
+        out.push('-');
     }
-    false
+    Decimal { digits: i128::from(digits), exponent: -(places as i32) }.write_fixed(out).unwrap();
+    true
 }
 
 // The shortest spelling of the least positive f64 has 324 fractional places.
@@ -1362,6 +1371,56 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn fixed_prefills_match_precision_formatting_at_and_around_half_units() {
+        for places in 0..=28 {
+            let scale = 10_u128.pow(places as u32) as f64;
+            for n in [0.0, 1.0, 2.0, 100.0, 267.0, 4_503_599_627_370_495.0] {
+                let half = (n + 0.5) / scale;
+                for value in [half.next_down(), half, half.next_up(), n, n / scale] {
+                    for v in [value, -value, f64::from(value as f32), f64::from(-(value as f32))] {
+                        let mut out = String::new();
+                        if write_short_prefill(v, places, &mut out) {
+                            assert_eq!(out, format!("{v:.places$}"), "{v} at {places} places");
+                        } else {
+                            assert!(out.is_empty());
+                        }
+                    }
+                }
+            }
+        }
+        for v in [2.675, 2.685, 0.125, 0.375, -0.001, 1.0000000000000002] {
+            for places in [2, 17] {
+                let mut out = String::new();
+                assert!(write_short_prefill(v, places, &mut out));
+                assert_eq!(out, format!("{v:.places$}"));
+            }
+        }
+        let mut out = String::new();
+        assert!(write_short_prefill(-0.0, 324, &mut out));
+        assert_eq!(out, format!("{:.324}", -0.0));
+    }
+
+    #[test]
+    fn grid_operands_and_integer_readback_match_the_decimal_reader() {
+        for shift in -1..=40 {
+            assert_eq!(Decimal::scale(shift), 10_i128.checked_pow(shift as u32));
+        }
+        for biased in 0..=2047 {
+            for fraction in [0, 1, 0x3456789abcdef, (1 << 52) - 1] {
+                let value = f64::from_bits((biased << 52) | fraction);
+                for v in [value, -value] {
+                    assert_eq!(Decimal::hint(&v.to_string()), Decimal::of(v), "{v}");
+                }
+            }
+        }
+        for n in [i128::MIN, i128::MAX, 0, (1 << 24) + 1, (1 << 53) + 3, (1 << 126) + (1 << 102) + 1] {
+            let text = n.to_string();
+            assert_eq!(Some(f64::from_integer(n)), f64::read(&text));
+            assert_eq!(Some(f32::from_integer(n)), f32::read(&text));
+        }
+    }
 
     #[test]
     fn the_widget_only_adds_a_decimal_endpoint_to_the_native_float_attributes() {
