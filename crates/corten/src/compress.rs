@@ -1106,8 +1106,8 @@ impl Precompressed {
         None
     }
 
-    /// Whether making the stored forms has started (tests of held JSON, `json::Raw`).
-    #[cfg(all(test, feature = "json"))]
+    /// Whether making the stored forms has started (the held-JSON test that reads zstd).
+    #[cfg(all(test, feature = "json", feature = "compress"))]
     pub fn started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }

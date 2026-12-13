@@ -567,6 +567,8 @@ impl Raw {
 
 #[cfg(all(test, feature = "compress-rust"))]
 impl Raw {
+    /// For the test that reads a held value's zstd answer (`compress`).
+    #[cfg(feature = "compress")]
     pub(crate) fn stored_started(&self) -> bool {
         self.0.started()
     }
