@@ -400,20 +400,29 @@ can see its HTML context, so a ref cannot silently move out of that root. Nestin
 component, expression or `raw` is not checked; nor is table foster parenting. Keep the rendered
 tree inside its root ([views](views.md)).
 
-A view keeps the component scope in which it was built. That scope belongs to the view's
+A view from `html!` keeps the component scope in which it was built. That scope belongs to the view's
 shared handlers and to any markup it builds later, including in a loop or a branch.
-Rendering the view under another root or with `req.rendered` does not change its owner.
-A view built outside any component scope has no owner: its shared handlers use the
-nearest root where they render.
+Rendering the view under another root does not change its owner. A view built outside
+any component scope has no owner. Its shared handlers use the nearest root, except that
+a handler passed as a prop can supply its own home: an unowned `scope` then uses the
+root where the handler call was bound.
 
 For example, if `Outside` builds `<Pane>{button()}</Pane>`, the button's shared handler
 gets `Outside`'s root, just as if you wrote the button inline. This holds even if
 `button()` returns a view that builds the button later. If the expression returns a
 view already built in `First`, that view's handlers and deferred markup belong to
-`First`. A scoped component such as `Pane` still builds its own markup in its own scope.
+`First`. This includes a single tag such as `<Plain f={button} />` whose component has
+no root of its own. If you cache that view and render it under another root, the handler
+names `First` (`$c/first`), so the destination must still have a `First` ancestor.
+A scoped component such as `Pane` still builds its own markup in its own scope.
 The handler finds the nearest ancestor root of the owner's name, so nested copies of the
 same component resolve to the nearest copy. A component script with its own scope,
 including one called from a part, still uses its declared owner.
+
+`req.rendered(view)` renders the view **now**. The result is HTML, not a view that
+can choose an address again. When `First` renders its own button, the address is
+relative (`$c`, not `$c/first`). Moving that HTML under `Pane` makes the button address
+`Pane`. Pass the view instead and render it in its destination to keep targeting `First`.
 
 ## Handlers as props
 

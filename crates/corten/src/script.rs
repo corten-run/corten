@@ -3458,14 +3458,14 @@ pub mod __private {
     pub type Owner = &'static Option<&'static str>;
 
     #[inline]
-    pub(crate) fn markup_scope() -> Owner {
+    pub fn markup_scope() -> Owner {
         SCOPES.get().building
     }
 
     /// Restore only the construction context. Refs and relative handler addresses still
     /// resolve against the nearest root in the output.
     #[inline]
-    pub(crate) fn with_markup_scope(owner: Owner, draw: impl FnOnce()) {
+    pub(crate) fn with_markup_scope<T>(owner: Owner, draw: impl FnOnce() -> T) -> T {
         struct Restore(Owner);
         impl Drop for Restore {
             #[inline]
@@ -3475,7 +3475,7 @@ pub mod __private {
         }
         let previous = SCOPES.replace(Scopes { building: owner, ..SCOPES.get() });
         let _restore = Restore(previous.building);
-        draw();
+        draw()
     }
 
     impl<A: Args> Bind for Call<A> {

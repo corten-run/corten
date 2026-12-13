@@ -670,8 +670,12 @@ Structured data for search engines is a head tag too: `head={JsonLd { value: &pr
 `\u003c`, so a description that says `</script>` cannot end it. An expression written inside
 `<script>` in `html!` does not compile, because it would be escaped as HTML.
 
-`html!` that is one component is that component: its props are evaluated where the markup is,
-so `req={&req}` borrows the handler's `req`. A prop that borrows something the function made
+`html!` that is one component evaluates the props where the markup is,
+so `req={&req}` borrows the handler's `req`. The view holds the props and the
+[scope in which it was built](scripts.md#components-and-their-roots). Return a view as
+`impl Render` (or `impl Document` for a layout). To return the props struct itself,
+construct it directly, for example `Label { text }` instead of `html! { <Label text={text} /> }`.
+A prop that borrows something the function made
 for the view is made inside the markup, where the view owns it:
 
 ```rust,ignore

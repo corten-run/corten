@@ -129,9 +129,9 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 &[draw],
             )
         }
-        // One component: the component itself, its props evaluated where the markup is, so a
-        // layout stays a document and borrows what the handler has (`req={&req}`). Its children
-        // own what they use, as a view does.
+        // Build the props here, not in a closure: they can borrow the handler's `req`.
+        // A struct literal also extends temporary borrows. Save the owner alongside the
+        // component, whose body may build more views when it eventually renders.
         Ok(nodes) if matches!(nodes.as_slice(), [Node::Component { .. }]) => {
             let [Node::Component { path, props, children }] = nodes.as_slice() else { unreachable!() };
             let gen = Gen::default();
@@ -140,7 +140,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 "{
                     #[allow(unused_imports)]
                     use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
-                    __A0
+                    ::corten::view::__private::Built(__A0, ::corten::script::__private::markup_scope())
                 }",
                 &[built],
             )

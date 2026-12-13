@@ -539,6 +539,13 @@ mod deferred_scope {
         html! { <section ref={p}>{children}</section> }
     }
 
+    #[component]
+    fn Outside(prebuilt: impl Render) -> impl Render {
+        let a = refs();
+        let get = move || prebuilt;
+        html! { <article ref={a}><Pane>{get()}</Pane></article> }
+    }
+
     async fn request(render: fn(&Req) -> String) -> String {
         use crate::router::{get, Table};
         let routes = Table::new().route("/", get(move |req: Req| async move { render(&req) }));
@@ -547,15 +554,54 @@ mod deferred_scope {
         answer.text().to_owned()
     }
 
-    #[tokio::test]
-    async fn returning_or_rendering_a_prebuilt_view_keeps_its_owner_including_no_owner() {
+    #[test]
+    fn a_single_component_keeps_its_construction_scope_with_or_without_a_binding() {
         #[component]
-        fn Outside(prebuilt: impl Render) -> impl Render {
-            let a = refs();
-            let get = move || prebuilt;
-            html! { <article ref={a}><Pane>{get()}</Pane></article> }
+        fn Plain<T: Render>(f: fn() -> T) -> impl Render {
+            html! { <div>{f()}</div> }
         }
 
+        fn passes() -> impl Render {
+            let plain = html! { <Plain f={button} /> };
+            let bound = html! {
+                let _n = 1;
+                <Plain f={button} />
+            };
+            html! {
+                <Outside prebuilt={plain} />
+                <Outside prebuilt={bound} />
+            }
+        }
+
+        #[component]
+        fn First() -> impl Render {
+            let f = refs();
+            let views = passes();
+            html! { <main ref={f}>{views}</main> }
+        }
+
+        let unowned = passes().to_html();
+        let owned = First {}.to_html();
+        assert_eq!(unowned.matches("shared.run($c)").count(), 2, "{unowned}");
+        assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
+    }
+
+    #[tokio::test]
+    async fn serializing_before_placement_keeps_addresses_relative_to_the_original_root() {
+        #[component]
+        fn First<'a>(req: &'a Req) -> impl Render {
+            let f = refs();
+            let done = req.rendered(pair());
+            html! { <main ref={f}><Pane>{done}</Pane></main> }
+        }
+
+        let page = request(|req| First { req }.to_html()).await;
+        assert!(page.contains(r#"<section data-scope="pane" data-ref="p"><aside>"#), "{page}");
+        assert_eq!(page.matches("shared.run($c)").count(), 2, "{page}");
+    }
+
+    #[tokio::test]
+    async fn returning_or_rendering_a_prebuilt_view_keeps_its_owner_including_no_owner() {
         #[component]
         fn Through<'a>(req: &'a Req, prebuilt: impl Render) -> impl Render {
             let a = refs();
@@ -667,7 +713,8 @@ mod deferred_scope {
             format!("{} {}", std::mem::size_of_val(&page), std::mem::size_of_val(&page.children))
         })
         .await;
-        assert_eq!(sizes, "40 16");
+        // The single-tag view adds one owner pointer to the 40-byte props struct.
+        assert_eq!(sizes, "48 16");
     }
 }
 

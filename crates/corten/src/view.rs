@@ -2780,6 +2780,40 @@ pub mod __private {
         view.render(out)
     }
 
+    /// A single component's props are already built. Run its body with the same
+    /// construction scope as a component following a `let`, without deferring the props.
+    pub struct Built<T>(pub T, pub crate::script::__private::Owner);
+
+    impl<T> std::ops::Deref for Built<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            &self.0
+        }
+    }
+
+    impl<T: Render> Render for Built<T> {
+        #[inline]
+        fn render(&self, out: &mut String) {
+            crate::script::__private::with_markup_scope(self.1, || self.0.render(out));
+        }
+
+        #[inline]
+        fn to_html(&self) -> String {
+            crate::script::__private::with_markup_scope(self.1, || self.0.to_html())
+        }
+    }
+
+    impl<T: super::Document> super::Document for Built<T> {
+        #[inline]
+        fn render_part(&self, out: &mut String, part: super::Part) {
+            crate::script::__private::with_markup_scope(self.1, || self.0.render_part(out, part));
+        }
+    }
+
+    impl<T: super::Patch> PatchSealed for Built<T> {}
+    impl<T: super::Patch> super::Patch for Built<T> {}
+
     /// `html!` that is `let`s and then one component: built when it renders, as any view is, so
     /// its props may borrow what the `let`s made. The closure returns [`IsDoc`] when the
     /// component is a [`super::Document`] (a layout), so the view is one too, [`IsPatch`] when it
