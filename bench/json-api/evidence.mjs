@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { verifyRecordAttempt, verifyCheckerExit, verifyAttemptWindow } from "../catalog/record-attempt.mjs";
-import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
-import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife, verifyWorkerReset } from "./production.mjs";
+import { aggregate, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
+import { successfulUpstream, verifyLife, verifyWorkerReset } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
 // byte forwarding can pass this gate; the observed checks do not prove how JSON was produced.
@@ -11,7 +11,7 @@ export function verifyFunctional(functional, events, profile, records) {
   return functionalVerifier(profile, records)(functional, events);
 }
 
-export function verifyFunctionalFailure(failure, events, expected, records, { historical = false, workers = false } = {}) {
+export function verifyFunctionalFailure(failure, events, expected, records) {
   assert.deepEqual(failure.identity, expected, "wrong failed checker identity");
   verifyCheckerExit(failure.exit);
   const p = payloads[expected.payload], attempt = failure.attempt;
@@ -36,24 +36,20 @@ export function verifyFunctionalFailure(failure, events, expected, records, { hi
   const control = JSON.parse(counter.body);
   assert.deepEqual(control.requests, expected.source === "api" ? Object.fromEntries(attempt.requests.map((r) => [r.id, 1])) : {});
   if (expected.source === "api") {
-    if (!historical || control.status !== undefined) assert.equal(control.status, 200, "failed API sweep: unhealthy configured upstream status");
+    assert.equal(control.status, 200, "failed API sweep: unhealthy configured upstream status");
     if (control.answers !== undefined) assert.deepEqual(control.answers, { 200: attempt.requests.length }, "failed API sweep: non-200 upstream answers");
-    if (!historical || counter.sweepEnd !== undefined) {
-      assert.deepEqual(counter.sweepEnd?.upstreamReads, control.requests, "failed API sweep: upstream read boundary differs or is missing");
-      assert.ok(successfulUpstream(counter.sweepEnd.upstreamResponses, control.requests), "failed API sweep: not every upstream read finished with 200");
-      if (workers) {
-        const end = counter.sweepEnd.upstreamControl;
-        assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
-          && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
-        verifyWorkerReset(end);
-        const initial = JSON.parse(events[0].body);
-        verifyWorkerReset(initial);
-        const empty = workerSnapshot(initial);
-        assert.ok(isDeepStrictEqual(empty.upstreamReads, {}) && successfulUpstream(empty.upstreamResponses, {}),
-          "failed API sweep: upstream reset not empty");
-        joinWorkers({ control: initial }, { control: end });
-      }
-    }
+    assert.deepEqual(counter.sweepEnd?.upstreamReads, control.requests, "failed API sweep: upstream read boundary differs or is missing");
+    assert.ok(successfulUpstream(counter.sweepEnd.upstreamResponses, control.requests), "failed API sweep: not every upstream read finished with 200");
+    const end = counter.sweepEnd.upstreamControl;
+    assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
+      && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
+    verifyWorkerReset(end);
+    const initial = JSON.parse(events[0].body);
+    verifyWorkerReset(initial);
+    const empty = workerSnapshot(initial);
+    assert.ok(isDeepStrictEqual(empty.upstreamReads, {}) && successfulUpstream(empty.upstreamResponses, {}),
+      "failed API sweep: upstream reset not empty");
+    joinWorkers({ control: initial }, { control: end });
   }
   if (expected.source === "api") reset(events.at(-1));
   assert.ok(events.slice(1, expected.source === "api" ? -2 : -1).every((e) => e.kind === "application"), "unexpected sweep control");
@@ -151,10 +147,8 @@ export function verifyCold(raw, expected, options, context) {
   verifyRuntime(raw.runtime, expected, context);
   verifyParticipants(raw, expected, { ...context, cold: true }, ["upstream", "probe"]);
   const c = raw.result;
-  if (context.timed) {
-    verifyLife(raw.upstreamLife, raw.participants.upstream, { at: Date.parse(c.containerStartedAt) });
-    assert.ok(Date.parse(raw.upstreamLife.startedAt) >= Date.parse(context.runStartedAt), "cold upstream predates suite");
-  }
+  verifyLife(raw.upstreamLife, raw.participants.upstream, { at: Date.parse(c.containerStartedAt) });
+  assert.ok(Date.parse(raw.upstreamLife.startedAt) >= Date.parse(context.runStartedAt), "cold upstream predates suite");
   assert.equal(c.status, 200); assert.equal(c.type, "application/json", "cold response must be JSON");
   assert.equal(c.path, route(expected), "cold probe must target the native JSON payload");
   const elapsed = Date.parse(c.first200At) - Date.parse(c.containerStartedAt);
@@ -169,44 +163,12 @@ export function verifyCold(raw, expected, options, context) {
   return c;
 }
 
-export function verifyRun(run, expected, options, load, tools, context) {
-  assert.deepEqual(run.identity, expected, "wrong timing identity");
-  assert.equal(run.complete, true, "timing run incomplete"); assert.equal(run.failed, undefined, "timing run failed");
-  assert.deepEqual(Object.keys(run.phases ?? {}).sort(), [...phases].sort(), "missing/extra timing phases");
-  assert.deepEqual(verifyCold(load(run.cold.raw), expected, options, context), run.cold.result, "cold summary differs from raw evidence");
-  for (const phase of ["warmup", ...phases]) {
-    const saved = phase === "warmup" ? run.warmup : run.phases[phase];
-    assert.ok(saved, "missing timing phase");
-    const raw = load(saved.raw);
-    assert.deepEqual(raw.config, loadConfig(options, phase));
-    assert.deepEqual(deriveLoad(raw, expected, phase, options, tools, context), saved.metrics, `${phase} metrics differ from raw evidence`);
-  }
-  return true;
-}
 export function verifyAggregates(saved, runs, asked) {
   assert.deepEqual(Object.keys(saved ?? {}).sort(), [...phases].sort(), "missing/extra aggregates");
   for (const phase of phases) {
     const derived = { ...aggregate(runs.filter((r) => r.phases?.[phase]?.metrics).map((r) => r.phases[phase].metrics)), asked };
     assert.ok(isDeepStrictEqual(saved[phase], derived), `${phase} aggregate differs from individual runs/requested passes`);
   }
-}
-
-export function readTimedPhase(saved, phase, load) {
-  const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
-  const raw = load(saved.raw);
-  same(Object.keys(raw.files ?? {}).sort(), ["clock", "stderr", ...(phase === "fixed" ? [] : ["stdout"]), "summary"], "raw auxiliary byte references missing");
-  for (const [name, field] of [["stderr", "logs"], ["summary", "k6"], ["clock", "clock"]]) {
-    assert.equal(typeof load.bytes, "function", "bounded native byte replay required");
-    const bytes = load.bytes(raw.files[name], name === "stderr" ? captureLimits.stderrBytes : captureLimits.auxiliaryBytes);
-    let value;
-    try {
-      const text = new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      value = name === "stderr" ? text : JSON.parse(text);
-    } catch { throw new Error("invalid retained native auxiliary artifact"); }
-    same(raw[field], value, "embedded native artifact differs from retained raw bytes");
-  }
-  if (phase !== "fixed") assert.equal(load.bytes(raw.files.stdout, captureLimits.auxiliaryBytes).length, 0, "closed native stdout not empty");
-  return { raw, stream: phase === "fixed" ? load.stream?.(raw.eventStream) : undefined };
 }
 
 // The same pair serves every case of a payload. Cold reads can advance counts
@@ -226,64 +188,43 @@ export function joinWorkers(previous, next) {
   }
 }
 
-export function replayTimedRun(run, expected, options, load, tools, context, { prefix = false, collectMetricMismatch = false } = {}) {
+export function verifyRun(cold, observations, tail, previous) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
-  same(run.identity, expected, "wrong v2 timing identity");
-  if (!prefix) {
-    assert.equal(run.complete, true, "v2 timing run incomplete"); assert.equal(run.failed, undefined, "v2 runner failure");
-    same(Object.keys(run.phases ?? {}).sort(), [...phases].sort(), "missing/extra v2 timing phases");
-  }
-  const cold = load(run.cold.raw);
-  same(verifyCold(cold, expected, options, context), run.cold.result, "v2 cold differs from raw");
-  const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
-  let timedUpstreamLife, metricMismatch, firstWorkers, lastWorkers;
+  const payload = cold.identity.payload;
+  same(cold.upstreamReads.before, previous.reads[payload] ?? {}, "cross-case upstream reads/contamination");
+  if (previous.lives[payload]) same(cold.upstreamLife, previous.lives[payload], "upstream replaced/restarted between timing cases");
+  assert.ok(Date.parse(cold.result.containerStartedAt) >= previous.end, "overlapping timing cases");
+  const previousCounters = {};
+  let lastWorkers = previous.workers[payload];
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
-  for (const phase of ["warmup", ...phases]) {
-    const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
-    // A prefix replay keeps the joined phases before the first one the runner did not
-    // finish (no metrics) or that fails replay. It never stands in for the full run's
-    // teardown/window joins, so its run stays incomplete.
-    if (prefix && !saved?.metrics) break;
-    try {
-      assert.ok(saved, "missing v2 phase"); const { raw, stream } = readTimedPhase(saved, phase, load);
-      assert.equal(raw.before?.runtime?.containerId, appId, "app replaced between cold/load phases");
-      assert.equal(raw.before?.liveness?.app?.startedAt, cold.result.containerStartedAt, "app restarted after cold probe");
-      same(raw.before?.liveness?.upstream, cold.upstreamLife, "upstream replaced/restarted between cold/load phases");
-      assert.ok(!loadIds.has(raw.before?.participants?.load?.containerId), "load container reused across phases");
-      loadIds.add(raw.before?.participants?.load?.containerId);
-      same(raw.upstreamReads?.before, previousReads, "cross-phase upstream reads/contamination");
-      if (lastWorkers) same(raw.before.upstreamControl, lastWorkers.control, "upstream workers changed between phases");
-      assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
-      const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
-      if (context.workers) {
-        const boundary = (control, index) => ({ control,
-          samples: expected.source === "api" ? raw.processes.map(p => p.samples.at(index)) : undefined });
-        const before = boundary(raw.before.upstreamControl, 0);
-        firstWorkers ??= before;
-        joinWorkers(lastWorkers, before);
-        lastWorkers = boundary(raw.settledControl, -1);
-      }
-      timedUpstreamLife = raw.after.liveness.upstream;
-      if (!isDeepStrictEqual(saved.metrics, derived)) {
-        const message = `${phase} saved metrics differ from independent raw replay`;
-        if (!collectMetricMismatch) assert.fail(message);
-        metricMismatch ??= message;
-      }
-      for (const [role, counter] of Object.entries(raw.counters)) {
-        if (previousCounters[role] !== undefined) assert.ok(counter.before >= previousCounters[role], "CPU counters reset between phases");
-        previousCounters[role] = counter.after;
-      }
-      if (phase !== "warmup") observations[phase] = derived;
-      previousReads = raw.upstreamReads.after; previousEnd = raw.settledAt;
-      priorTailUnobserved ||= derived.counts.timeout > 0;
-    } catch (error) { if (prefix) break; throw error; }
+  assert.ok(!previous.ids.has(appId), "native app reused across timing passes/cases");
+  previous.ids.add(appId);
+  assert.deepEqual(observations.map(r => r.phase), ["warmup", ...phases], "missing or reordered timing phase");
+  for (const raw of observations) {
+    assert.equal(raw.before?.runtime?.containerId, appId, "app replaced between cold/load phases");
+    assert.equal(raw.before?.liveness?.app?.startedAt, cold.result.containerStartedAt, "app restarted after cold probe");
+    same(raw.before?.liveness?.upstream, cold.upstreamLife, "upstream replaced/restarted between cold/load phases");
+    assert.ok(!previous.ids.has(raw.before?.participants?.load?.containerId), "load container reused across phases");
+    previous.ids.add(raw.before?.participants?.load?.containerId);
+    same(raw.upstreamReads?.before, previousReads, "cross-phase upstream reads/contamination");
+    if (raw.phase !== "warmup") same(raw.before.upstreamControl, lastWorkers.control, "upstream workers changed between phases");
+    assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
+    const boundary = (control, index) => ({ control,
+        samples: cold.identity.source === "api" ? raw.processes.map(p => p.samples.at(index)) : undefined });
+    const before = boundary(raw.before.upstreamControl, 0);
+    joinWorkers(lastWorkers, before);
+    lastWorkers = boundary(raw.settledControl, -1);
+    for (const [role, counter] of Object.entries(raw.counters)) {
+      if (previousCounters[role] !== undefined) assert.ok(counter.before >= previousCounters[role], "CPU counters reset between phases");
+      previousCounters[role] = counter.after;
+    }
+    previousReads = raw.upstreamReads.after; previousEnd = raw.settledAt;
   }
-  if (prefix) return { pass: run.pass, phases: observations, window: null };
-  const tail = load(run.tail);
   same(tail.before, previousReads, "post-phase upstream tail reads"); same(tail.after, tail.before, "upstream reads during app teardown");
   assert.ok(Number.isSafeInteger(tail.beforeStopAt) && tail.beforeStopAt >= previousEnd
     && Number.isSafeInteger(tail.afterStopAt) && tail.afterStopAt >= tail.beforeStopAt, "missing/invalid app cleanup read window");
-  assert.ok(tail.afterStopAt <= Date.parse(context.runFinishedAt), "teardown outside terminal run clock");
-  return { pass: run.pass, phases: observations, metricMismatch, window: { appId, startedAt: Date.parse(cold.result.containerStartedAt), finishedAt: tail.afterStopAt,
-    firstWorkers, lastWorkers, upstreamLife: timedUpstreamLife, readsBefore: cold.upstreamReads.before, readsAfter: tail.after } };
+  previous.reads[payload] = tail.after;
+  previous.lives[payload] = cold.upstreamLife;
+  previous.workers[payload] = { control: lastWorkers.control, samples: lastWorkers.samples ?? previous.workers[payload]?.samples };
+  previous.end = tail.afterStopAt;
 }

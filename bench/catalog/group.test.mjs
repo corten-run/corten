@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,46 +7,16 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { allApps, catalogPeers } from "../fullstack/inventory.mjs";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
-import { aggregate, parseArgs, phases, sources, targets } from "./contract.mjs";
-import { records } from "./fixtures.mjs";
-import { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } from "./group.mjs";
+import { parseArgs, sources } from "./contract.mjs";
+import { groupDescriptor, timingPlan } from "./group.mjs";
 import { inspectCatalog, renderCatalog } from "./report.mjs";
-import { syntheticDocumentHeaders } from "./workers-fixture.mjs";
+import { workerRound } from "./workers-fixture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const inventory = Object.fromEntries(Object.entries({ ...allApps, ...catalogPeers }).filter(([, app]) => app.pages !== false));
 const names = ["corten", "aspnet", "express", "fastapi", "axum-maud", "drogon", "gin", "proa"];
-const imageId = `sha256:${"b".repeat(64)}`;
-
-// Synthetic evidence for validator tests, not measurements or qualification claims.
-function result() {
-  const group = groupDescriptor("catalog-page");
-  const catalog = records();
-  const options = parseArgs(["c1", "--group", "catalog-page"], inventory);
-  const phase = { requests: 6000, rps: 100, p50: 1, p95: 2, p99: 3, failed: 0, dropped: 0,
-    perCpuSecond: 110, cpuUsec: 55000000, cpuAvgPct: 99, memMaxMiB: 8, upstream: { cpuAvgPct: 50, highCpu: false } };
-  const check = { jsonRecords: 500, pages: 120, profiles: [false, true].flatMap((javaScriptEnabled) =>
-    ["desktop-light", "desktop-dark", "phone-light", "phone-dark"].map((profile) => ({ profile, javaScriptEnabled, forms: true, related: true, styles: true }))),
-  upstream: { readsPerRequest: 1, uncachedPage: true, uncachedJson: true, jsonReserialized: true, errors: true } };
-  const summary = { schema: groupResultSchema, group, options, workload: "catalog-v1", round: "c1", commit: "a".repeat(40),
-    dirty: false, commitAfter: "a".repeat(40), dirtyAfter: false, complete: true, checksPassed: true, failures: [], cleanupFailures: [],
-    startedAt: "2026-11-07T16:00:00Z", finishedAt: "2026-11-07T22:00:00Z",
-    fixtureSha256: createHash("sha256").update(`${JSON.stringify(catalog)}\n`).digest("hex"),
-    measurement: { encoding: "identity", fixedRate: 150, cpus: { app: { quota: 1, cpuset: "0" }, load: { quota: 4, cpuset: "4-7" }, api: { quota: 2, cpuset: "2-3" } } },
-    apps: Object.fromEntries(names.map((app) => [app, { imageId, checks: Object.fromEntries(sources.map((source) =>
-      [source, { ...structuredClone(check), documentHeaders: syntheticDocumentHeaders(catalog, source),
-        qualification: qualificationIdentity(group, app, source, imageId) }])), runs: {} }])) };
-  for (const { app, pass, ...profile } of timingPlan(options, sources, targets)) {
-    const key = `${profile.source}-${profile.target}`;
-    (summary.apps[app].runs[key] ??= []).push({ pass, evidence: { app, ...profile, imageId }, complete: true,
-      cold: { path: "/catalog/record_1", first200At: "2026-11-07T16:00:00.200Z", containerStartedAt: "2026-11-07T16:00:00.000Z",
-        first200MsFromContainerStart: 200, measuredBeforeReadinessOrWarmup: true, attempts: 2, bytes: 1000, successfulRequestMs: 2 },
-      warmup: structuredClone(phase), phases: Object.fromEntries(phases.map((p) => [p, structuredClone(phase)])) });
-  }
-  for (const entry of Object.values(summary.apps)) entry.phases = Object.fromEntries(Object.entries(entry.runs).map(([key, runs]) =>
-    [key, Object.fromEntries(phases.map((phase) => [phase, { ...aggregate(runs.map((r) => r.phases[phase])), asked: options.passes }]))]));
-  return summary;
-}
+const sample = workerRound().summary;
+const result = () => structuredClone(sample);
 
 test("explicit catalog-page selection is exactly the registry eight, not a default or subset", () => {
   const descriptor = groupDescriptor("catalog-page");
@@ -60,9 +29,9 @@ test("explicit catalog-page selection is exactly the registry eight, not a defau
   assert.deepEqual(descriptor.sources, sources);
   assert.deepEqual(descriptor.correctnessTargets, ["page", "json"]);
   assert.deepEqual(parseArgs(["c1", "--group", "catalog-page"], inventory).apps, names);
-  assert.equal(parseArgs(["c1"], inventory).group, undefined);
-  assert.equal(parseArgs(["c1"], Object.fromEntries(Object.entries(allApps).filter(([, a]) => a.pages !== false))).apps.length, 20);
-  assert.deepEqual(parseArgs(["c1", "--apps", "gin"], inventory).apps, ["gin"]);
+  assert.throws(() => timingPlan(parseArgs(["c1"], inventory)), /catalog-page/);
+  assert.equal(parseArgs(["c1", "--check-only"], Object.fromEntries(Object.entries(allApps).filter(([, a]) => a.pages !== false))).apps.length, 20);
+  assert.deepEqual(parseArgs(["c1", "--check-only", "--apps", "gin"], inventory).apps, ["gin"]);
   descriptor.apps.pop();
   assert.deepEqual(groupDescriptor("catalog-page").apps, names, "caller mutation cannot change selection");
 });
@@ -78,7 +47,7 @@ test("group CLI rejects other/missing/duplicate groups, overrides and incomplete
 
 test("the consumed timing plan covers both sources and every pass, with no JSON cold/warmup/load timing", () => {
   const options = parseArgs(["c1", "--group", "catalog-page"], inventory);
-  const plan = timingPlan(options, sources, targets);
+  const plan = timingPlan(options);
   assert.equal(plan.length, 8 * 2 * 3);
   assert.equal(new Set(plan.map((p) => `${p.app}:${p.key}:${p.pass}`)).size, 48);
   for (const app of names) for (const source of sources) for (const pass of [1, 2, 3]) {
@@ -86,16 +55,13 @@ test("the consumed timing plan covers both sources and every pass, with no JSON 
       [{ app, pass, ...definition("catalog-page").cases.find((c) => c.source === source) }]);
   }
   assert.ok(plan.every((p) => p.target === "page" && p.payload === "catalog-v1" && p.locale === null));
-  assert.throws(() => timingPlan({ ...options, apps: ["corten"] }, sources, targets), /exact registry apps/);
-  const legacy = timingPlan(parseArgs(["c1", "--apps", "corten", "--passes", "1"], inventory), sources, targets);
-  assert.deepEqual(legacy, sources.flatMap((source) => targets.map((target) => ({ app: "corten", pass: 1, source, target }))));
+  assert.throws(() => timingPlan({ ...options, apps: ["corten"] }), /exact registry apps/);
   const runner = readFileSync(join(here, "run.mjs"), "utf8");
-  assert.match(runner, /const plan = timingPlan\(options, sources, targets\)/);
+  assert.match(runner, /timingPlan\(options\)/);
   assert.match(runner, /for \(const \{ app, pass, source, target, \.\.\.profile \} of plan\)/);
   assert.match(runner, /coldStart\(name, source, target,/);
-  assert.match(runner, /load\(name, target, "warmup",/);
-  assert.match(runner, /load\(name, target, phase,/);
-  assert.ok(runner.includes("`TARGET=${target}`"), "k6 receives the plan's target");
+  assert.ok(runner.includes('load({ app, source, target, phase: "warmup"'));
+  assert.ok(runner.includes("load({ app, source, target, phase, seconds: options.duration"));
 });
 
 test("complete group evidence reports only eight apps and page columns, disclosing stronger native gates", () => {
@@ -109,7 +75,7 @@ test("complete group evidence reports only eight apps and page columns, disclosi
   assert.match(markdown, /page AND JSON; JSON is not timed/);
   assert.match(markdown, /Document header contract: `catalog-document-headers\/v1`/);
   assert.ok(markdown.includes(`After-run commit: \`${"a".repeat(40)}\`; tree dirty after run: false.`));
-  assert.match(markdown, /Memory page req\/s \| HTTP page req\/s/);
+  assert.match(markdown, /Memory page successful req\/s \| HTTP page successful req\/s/);
   assert.doesNotMatch(markdown, /Memory JSON req\/s|HTTP JSON req\/s/);
 });
 
@@ -156,8 +122,8 @@ test("group aggregates must exactly rederive from every saved phase and requeste
     (s) => { s.apps.corten.phases["fixture-page"].fixed.rps.min = 1; },
     (s) => { s.apps.corten.phases["fixture-page"].sat64.cpuUsec.max = 1; },
     (s) => { s.apps.gin.phases["api-page"].sat256.memMaxMiB.median = 999; },
-    (s) => { s.apps.corten.phases["fixture-page"].fixed.asked = 1; },
-    (s) => { s.apps.corten.phases["fixture-page"].fixed.passes = 1; },
+    (s) => { s.apps.corten.phases["fixture-page"].fixed.asked = 3; },
+    (s) => { s.apps.corten.phases["fixture-page"].fixed.passes = 3; },
     (s) => { s.apps.corten.phases["fixture-page"].fixed.extra = 1; },
     (s) => { s.apps.corten.runs["fixture-page"][0].phases.fixed.perCpuSecond *= 2; },
   ]) {
@@ -189,7 +155,7 @@ test("wrong app/source/target/payload/image and duplicate pass/profile evidence 
     (s) => { s.apps.corten.checks.api.qualification.targets = ["page", "page"]; },
     (s) => { s.apps.corten.runs["fixture-json"] = s.apps.corten.runs["fixture-page"]; },
     (s) => { s.apps.corten.runs["other-page"] = []; },
-    (s) => { s.apps.corten.runs["fixture-page"][1].pass = 1; },
+    (s) => { s.apps.corten.runs["fixture-page"].push(s.apps.corten.runs["fixture-page"][0]); },
     (s) => { s.apps.corten.runs["fixture-page"][0].evidence.app = "gin"; },
     (s) => { s.apps.corten.runs["fixture-page"][0].evidence.source = "api"; },
     (s) => { s.apps.corten.runs["fixture-page"][0].evidence.target = "json"; },

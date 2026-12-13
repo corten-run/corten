@@ -1,46 +1,15 @@
-// Worker-aware evidence is opt-in and never changes legacy v2/v3 interpretation.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
-export const workerRawSchema = "catalog-saved-evidence/v4";
-export const runtimeRawSchema = "catalog-saved-evidence/v5";
-export const runtimeReceiptFile = "runtime-observations.json";
-export const runtimeReceiptSchema = "catalog-runtime-observations/v1";
 export const workerPhaseSchema = "catalog-timed-phase/v2";
 export const apparatus = Object.freeze({ schema: "node-cluster-2/v1", workers: 2, coordinator: 1,
   quota: 2, memoryBytes: 512 * 2 ** 20, sampleMs: 500, maxGapMs: 2000, processPeakLimitPct: 80, containerPeakLimitPct: 160 });
 export const workerCommand = ["node", "--max-old-space-size=64", "/bench/catalog/upstream.mjs", "--fixed-workers"];
-export const runtimeAware = (summary) => summary.savedEvidence?.schema === runtimeRawSchema;
-export const workerAware = (summary) => runtimeAware(summary) || summary.savedEvidence?.schema === workerRawSchema;
 export const digest = (text) => createHash("sha256").update(text).digest("hex");
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 // Apparatus closure; application/framework/build input closure remains the campaign source audit.
-export const apparatusSources = ["apparatus.mjs", "upstream.mjs", "upstream-workers.mjs", "timed.mjs", "preflight.mjs", "run.mjs",
-  "raw.mjs", "verify.mjs", "report.mjs", "group.mjs", "contract.mjs", "fixtures.mjs", "stats.mjs", "output.mjs", "cold.mjs",
-  "check.mjs", "check-result.mjs", "record-attempt.mjs", "styles.mjs", "cgroup.mjs", "load.js", "load-outcome.js", "catalog.css"]
-  .map((p) => `bench/catalog/${p}`).concat(["bench/load-tool.mjs", "bench/fullstack/apps.mjs", "bench/fullstack/inventory.mjs",
-    "bench/fullstack/conformance.mjs", "bench/fullstack/passes.mjs", "bench/workloads/registry.mjs", "bench/marketplace/contract.mjs",
-    "scripts/steady.mjs", "bench/fullstack/apps/axum-maud/static/style.css", "bench/fullstack/apps/axum-maud/static/components.css", "package.json", "package-lock.json"]);
-export const runtimeApparatusSources = [...apparatusSources, "bench/catalog/runtime-version.mjs"];
-export const roundApparatusSources = (summary) => runtimeAware(summary) ? runtimeApparatusSources : apparatusSources;
-export function sourceProof(commit, schema = workerRawSchema) {
-  return { schema: "catalog-apparatus-source/v1", commit,
-    files: Object.fromEntries(roundApparatusSources({ savedEvidence: { schema } }).map((path) =>
-      [path, digest(readFileSync(new URL(`../../${path}`, import.meta.url)))])) };
-}
-export function verifySource(summary, reader) {
-  same(summary.measurement.apparatus, apparatus, "worker apparatus differs");
-  assert.equal(summary.measurement.cpus.api.quota, 2); assert.equal(summary.measurement.upstreamMemoryBytes, apparatus.memoryBytes);
-  const raw = reader.readText("apparatus-source.json"), proof = JSON.parse(raw);
-  assert.equal(digest(raw), summary.savedEvidence.apparatusSourceSha256, "apparatus source digest differs");
-  assert.equal(proof.schema, "catalog-apparatus-source/v1"); assert.equal(proof.commit, summary.commit, "apparatus source commit differs");
-  same(Object.keys(proof.files), roundApparatusSources(summary), "apparatus source inventory differs");
-  for (const hash of Object.values(proof.files)) assert.match(hash, /^[a-f0-9]{64}$/);
-}
-
 // Replay admits only normalized image observations, never runs the probe.
 const runtimeEngines = new Map([
   ...["astro", "express", "nextjs", "nuxt", "react-router", "sveltekit", "tanstack-start"].map(app => [app, "node"]),
@@ -82,17 +51,6 @@ export function validRuntimeObservation(row, app, image) {
       return exact(row, [...base, "version"]) && matches(triplet, row.version);
   }
 }
-export function verifyRuntimeReceipt(receipt, summary) {
-  assert.ok(exact(receipt, ["schema", "commit", "apps"]) && receipt.schema === runtimeReceiptSchema
-    && receipt.commit === summary.commit && exact(receipt.apps, summary.group.apps), "runtime observation inventory differs");
-  for (const app of summary.group.apps) {
-    const row = receipt.apps[app], image = summary.apps[app].imageId;
-    assert.ok(exact(row, ["imageId", "observation"]) && runtimeImageId(image) && row.imageId === image
-      && validRuntimeObservation(row.observation, app, image), "runtime observation fields or image binding differ");
-  }
-  return receipt.apps;
-}
-
 export function verifyControl(control, native = false) {
   assert.ok(count(control.epoch), "worker epoch missing");
   assert.ok([200, 503].includes(control.status), "worker status missing");
@@ -125,7 +83,7 @@ export function verifyControl(control, native = false) {
 }
 export function verifyWorkers(summary, subject, evidence, { start, end, container, previous } = {}) {
   assert.equal(evidence.schema, "catalog-worker-observations/v1");
-  same(evidence.binding, { commit: summary.commit, sourceSha256: summary.savedEvidence.apparatusSourceSha256,
+  same(evidence.binding, { commit: summary.commit,
     container: container.id, image: container.image, startedAt: container.state.StartedAt,
     budget: container.budget, app: subject.app, source: subject.source, target: subject.target, phase: subject.phase }, "worker source/container binding differs");
   same(summary.measurement.apparatus, apparatus, "worker topology not admitted");
