@@ -437,6 +437,7 @@ impl<T: Numeric> Stepped for T {}
 
 trait Float: Numeric + std::fmt::LowerExp {
     const DIGITS: u32;
+    fn from_integer(digits: i128) -> Self;
     fn subnormal(self) -> bool;
     fn previous(self) -> Self;
     fn write_value(self, out: &mut String);
@@ -623,6 +624,9 @@ macro_rules! float {
     ($($t:ty),*) => {$(
         impl Float for $t {
             const DIGITS: u32 = <$t>::DIGITS;
+            fn from_integer(digits: i128) -> Self {
+                digits as Self
+            }
             fn subnormal(self) -> bool {
                 self.is_subnormal()
             }
@@ -1034,6 +1038,11 @@ fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Optio
 fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<T>, out: &mut String) {
     fn read<T: Float>(digits: i128, exponent: i32) -> Option<T> {
         use std::fmt::Write;
+        // Every i128 is in range for both floats. At scale one the direct
+        // cast rounds the same integer once, just like parsing its digits.
+        if exponent == 0 {
+            return Some(T::from_integer(digits));
+        }
         let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
         write!(text, "{digits}e{exponent}").ok()?;
         T::read(text.text())
@@ -1076,7 +1085,11 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<
             last = high - (high - from) % stride;
         }
     }
-    last.render(out);
+    if let Ok(short) = i64::try_from(last) {
+        short.render(out);
+    } else {
+        last.render(out);
+    }
     if exponent != 0 {
         out.push('e');
         exponent.render(out);
@@ -1091,12 +1104,22 @@ impl Decimal {
         }
         let bytes = text.as_bytes();
         let magnitude = bytes.strip_prefix(b"-").unwrap_or(bytes);
-        let mut significant = magnitude;
-        while let Some(rest) = significant.strip_suffix(b"0") {
-            significant = rest;
-        }
+        let (significant, mut exponent) = if let Some(mut fraction) = magnitude.strip_prefix(b"0.") {
+            // Display has no trailing fractional zeroes. Count all the
+            // places, but don't multiply through hundreds of leading zeroes.
+            let exponent = -(fraction.len() as i32);
+            while let Some(rest) = fraction.strip_prefix(b"00000000") {
+                fraction = rest;
+            }
+            (fraction, exponent)
+        } else {
+            let mut significant = magnitude;
+            while let Some(rest) = significant.strip_suffix(b"0") {
+                significant = rest;
+            }
+            (significant, (magnitude.len() - significant.len()) as i32)
+        };
         let mut digits = 0_i64;
-        let mut exponent = (magnitude.len() - significant.len()) as i32;
         for (i, &b) in significant.iter().enumerate() {
             if b == b'.' {
                 exponent = i as i32 + 1 - significant.len() as i32;
@@ -1163,8 +1186,7 @@ impl Decimal {
         if exponent <= self.exponent {
             return self.at(exponent);
         }
-        let cut = (exponent - self.exponent) as u32;
-        Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
+        Some(Self::scale(exponent - self.exponent).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
     }
 
     // Native origins and steps scale up exactly. A cap can have finer places;
@@ -1241,8 +1263,21 @@ impl Decimal {
         if self.digits == 0 {
             return Some(0);
         }
-        let shift = u32::try_from(self.exponent - exponent).ok()?;
-        self.digits.checked_mul(10i128.checked_pow(shift)?)
+        self.digits.checked_mul(Self::scale(self.exponent - exponent)?)
+    }
+
+    // The same power is needed for each operand at the common scale.
+    fn scale(shift: i32) -> Option<i128> {
+        const SCALES: [i128; i128::MAX.ilog10() as usize + 1] = {
+            let mut scales = [1; i128::MAX.ilog10() as usize + 1];
+            let mut i = 1;
+            while i < scales.len() {
+                scales[i] = 10 * scales[i - 1];
+                i += 1;
+            }
+            scales
+        };
+        SCALES.get(shift as usize).copied()
     }
 }
 
