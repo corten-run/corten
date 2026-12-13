@@ -169,7 +169,8 @@ function feedTrace(requestBytes) {
       if (accepted > connection || (!drained && accepted === connection && close.eof)) fail();
       // The first ready turn is the socket registration or the timer waker. Hold
       // the request and FIN until the next non-zero-timeout wait is outstanding.
-      if (accepted !== connection || !(drained ? close.closed : close.poll && turns === 2)) return false;
+      if (accepted !== connection || (bytes && !written)) return false;
+      if (!(drained ? close.closed : close.poll && turns === 2)) return false;
       if (written !== bytes) fail();
       return true;
     },
