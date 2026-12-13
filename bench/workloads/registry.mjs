@@ -25,7 +25,6 @@ const records = (payload, targets, pageLocales = [null]) => sources.flatMap((sou
   }))));
 
 // Reviewed challenger selection, not a ranking or an implementation-status filter.
-// Keep old marketplace group identities in marketplace/groups.mjs immutable for saved rounds.
 export const groups = freeze({
   "catalog-page": { ...group("Catalog page", ["aspnet", "express", "fastapi"], ["axum-maud", "drogon", "gin", "proa"],
     ["typed-record", "escaped-fields-and-links", "get-filter", "request-time-source", "no-output-cache"], records("catalog-v1", ["page"])),

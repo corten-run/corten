@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { sha256 } from "./capture.mjs";
 
@@ -49,10 +49,11 @@ export function prepareExecutionInputs({ folder, buildRoot, commit, cacheRoots, 
     join(homedir(), "npm-cache"), process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "npm-cache"), join(homedir(), ".npm")].filter(Boolean);
   const receipt = { schema: "mixed-native-execution-inputs/v1", commit, lockSha256: sha256(lockBody),
     mounts: { source: mountSourceHash(realpathSync(buildRoot)), dependencies: mountSourceHash(join(realpathSync(folder), "execution/dependencies")), output: mountSourceHash(realpathSync(folder)) },
-    harnessFiles: [...harnessPaths].sort().map((path) => {
+    sourcePathsSha256: sha256(JSON.stringify([...harnessPaths].sort())),
+    harnessFiles: harnessPaths.filter((path) => /\.(?:mjs|cjs|js|json)$/.test(path)).sort().map((path) => {
       const hash = harnessHash(buildRoot, path); assert.equal(harnessHash(repo, path), hash, "native host executable differs from archived commit"); return { path, sha256: hash };
     }), packages: [] };
-  for (const [index, name] of toolPackages.entries()) {
+  for (const name of toolPackages) {
     const entry = lock.packages[`node_modules/${name}`]; assert.ok(entry && typeof entry.integrity === "string");
     const key = Buffer.from(entry.integrity.slice(7), "base64").toString("hex"); let archive;
     for (const cache of caches) {
@@ -64,40 +65,34 @@ export function prepareExecutionInputs({ folder, buildRoot, commit, cacheRoots, 
     const files = packageFiles(archive, entry.integrity), root = `execution/dependencies/${name}`;
     for (const file of files) { const target = join(folder, root, file.path); mkdirSync(join(target, ".."), { recursive: true }); writeFileSync(target, file.body, { flag: "wx" }); }
     const packageJSON = JSON.parse(files.find((f) => f.path === "package.json").body); assert.equal(packageJSON.name, name); assert.equal(packageJSON.version, entry.version);
-    const path = `execution/packages/${index}.tgz`; mkdirSync(join(folder, "execution/packages"), { recursive: true }); writeFileSync(join(folder, path), archive, { flag: "wx" });
-    receipt.packages.push({ name, version: entry.version, integrity: entry.integrity, archive: { path, sha256: sha256(archive) },
+    receipt.packages.push({ name, version: entry.version, integrity: entry.integrity,
       files: files.map(({ path, body }) => ({ path: `${root}/${path}`, sha256: sha256(body) })) });
   }
   const body = JSON.stringify(receipt), path = "execution/inputs.json"; writeFileSync(join(folder, path), body, { flag: "wx" });
   return { path, sha256: sha256(body) };
 }
 
-export function finalizeExecutionInputs({ folder, repo }) {
-  const receipt = JSON.parse(readFileSync(join(folder, "execution/inputs.json"))), harnessFiles = receipt.harnessFiles.map(({ path }) => ({ path, sha256: harnessHash(repo, path) }));
-  writeFileSync(join(folder, "execution/inputs-final.json"), JSON.stringify({ schema: "mixed-native-execution-inputs-final/v1", commit: receipt.commit, harnessFiles }), { flag: "wx" });
-  assert.deepEqual(harnessFiles, receipt.harnessFiles, "native host executable changed during execution");
-}
-
-export function replayExecutionInputs({ receipt, tracked, fs, commit }) {
-  assert.deepEqual(Object.keys(receipt).sort(), ["schema", "commit", "lockSha256", "mounts", "harnessFiles", "packages"].sort());
-  assert.equal(receipt.schema, "mixed-native-execution-inputs/v1"); assert.equal(receipt.commit, commit);
-  assert.deepEqual(Object.keys(receipt.mounts).sort(), ["dependencies", "output", "source"]);
-  for (const value of Object.values(receipt.mounts)) assert.match(value, /^[a-f0-9]{64}$/);
-  assert.equal(receipt.lockSha256, sha256(tracked["package-lock.json"]));
-  const harnessFiles = Object.keys(tracked).filter((p) => /\.(?:mjs|cjs|js|json)$/.test(p)).sort()
-    .map((path) => ({ path, sha256: sha256(tracked[path].toString("utf8").replaceAll("\r\n", "\n")) }));
-  assert.deepEqual(receipt.harnessFiles, harnessFiles);
-  assert.deepEqual(fs.read("execution/inputs-final.json"), { schema: "mixed-native-execution-inputs-final/v1", commit, harnessFiles });
-  const lock = JSON.parse(tracked["package-lock.json"]); assert.deepEqual(receipt.packages.map((p) => p.name), toolPackages);
-  const expected = [], sourceFiles = [];
-  for (const [index, pkg] of receipt.packages.entries()) {
-    assert.deepEqual(Object.keys(pkg).sort(), ["name", "version", "integrity", "archive", "files"].sort());
-    assert.deepEqual(Object.keys(pkg.archive).sort(), ["path", "sha256"]);
-    const entry = lock.packages[`node_modules/${pkg.name}`]; assert.deepEqual([pkg.version, pkg.integrity, pkg.archive.path], [entry.version, entry.integrity, `execution/packages/${index}.tgz`]);
-    const archive = fs.body(pkg.archive.path); assert.equal(sha256(archive), pkg.archive.sha256);
-    const files = packageFiles(archive, entry.integrity).map(({ path, body }) => ({ path: `execution/dependencies/${pkg.name}/${path}`, sha256: sha256(body) }));
-    assert.deepEqual(pkg.files, files); for (const file of files) { assert.equal(fs.digest(file.path), file.sha256); expected.push(file.path); sourceFiles.push(file); }
-  }
-  assert.deepEqual([...fs.files.keys()].filter((p) => p.startsWith("execution/dependencies/")).sort(), expected.sort());
-  return sourceFiles;
+export function finalizeExecutionInputs({ folder, repo, buildRoot, input, fixtureSha256 }) {
+  assert.equal(sha256(readFileSync(join(folder, "marketplace.json"))), fixtureSha256, "native fixture changed");
+  const bytes = readFileSync(join(folder, "execution/inputs.json"));
+  assert.equal(sha256(bytes), input.sha256);
+  const receipt = JSON.parse(bytes);
+  const paths = readdirSync(buildRoot, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory()).map((entry) => {
+      assert.ok(entry.isFile());
+      return relative(buildRoot, join(entry.parentPath, entry.name)).replaceAll("\\", "/");
+    });
+  assert.equal(sha256(JSON.stringify(paths.sort())), receipt.sourcePathsSha256, "mounted source inventory changed");
+  for (const file of receipt.harnessFiles) for (const root of [repo, buildRoot])
+    assert.equal(harnessHash(root, file.path), file.sha256, "native executable changed during execution");
+  const expected = receipt.packages.flatMap((p) => p.files);
+  const actual = readdirSync(join(folder, "execution/dependencies"), { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory()).map((entry) => {
+      assert.ok(entry.isFile());
+      const path = join(entry.parentPath, entry.name);
+      assert.equal(lstatSync(path).nlink, 1);
+      return relative(folder, path).replaceAll("\\", "/");
+    });
+  assert.deepEqual(actual.sort(), expected.map((f) => f.path).sort(), "mounted dependency inventory changed");
+  for (const file of expected) assert.equal(sha256(readFileSync(join(folder, file.path))), file.sha256, "mounted dependency changed");
 }

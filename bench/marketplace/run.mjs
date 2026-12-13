@@ -1,49 +1,63 @@
-// Marketplace-v2: official r17 onward; wN permits explicit development subsets/checks.
-// node bench/marketplace/run.mjs r17 --build --passes 3
+// Localized Marketplace: remote group measurement or CI parity checks.
+import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterPhase, appArgs as appContainerArgs, appUpstreamSysctls, browserRowsSchema, clientSocketArgs, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, profileEncoding, rawPassName, readLoadSummary, readOutcome, recordRuntimeObservations, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfilesFor, upstreamErrors } from "./run-contract.mjs";
+import { afterPhase, appArgs as appContainerArgs, appUpstreamSysctls, clientSocketArgs, cpuSettings, imageBuildTimeoutMs, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, phases, readLoadSummary, readOutcome, resultSchema, sources, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
 import { locales, workload } from "./contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { validateMarketplace } from "./records.mjs";
 import { commandRunner } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
-import { browserAcceptEncoding, containerReceipt, encodingSampleWindowMs, evidenceVersion, imageReceipt, loadCommand, nodeImage, readLoadWithCoding, runtimeObservationsFile, sourceTree, validateEncodingSamples } from "./raw-contract.mjs";
-import { retainLoadEvidence } from "./load-evidence.mjs";
+import { containerReceipt, evidenceVersion, imageReceipt, loadCommand, loadEnvironment, nodeImage, sourceTree, validateLocaleCounters } from "./raw-contract.mjs";
+import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
+import { checkoutLimits, validateColdStart, validateSummary } from "./report.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const options = parseArgs(process.argv.slice(2), inventory);
-const schema = options.browserRows ? browserRowsSchema : resultSchema;
-const timedProfiles = timedProfilesFor(schema);
 const cpus = cpuSettings(process.env);
 const runId = `marketplace-${options.round}-${randomBytes(5).toString("hex")}`;
 const network = `${runId}-net`;
 const label = "run.corten.marketplace";
-// One droplet's part of a split round (#816) writes results/<round>/d<k>; the collector merges them.
-const folder = options.part ? join(here, "results", options.round, `d${options.part.index}`) : join(here, "results", options.round);
+const folder = join(here, "results", options.round);
 mkdirSync(dirname(folder), { recursive: true });
 // Atomic reservation: another invocation or an old failed run cannot be overwritten.
 mkdirSync(folder);
-const summary = { schema, evidenceVersion, workload, round: options.round, runId, options, startedAt: new Date().toISOString(), complete: false, checksPassed: false, failures: [], cleanupFailures: [], apps: {}, host: { hostname: hostname(), platform: platform(), release: release() },
+const summary = { schema: resultSchema, evidenceVersion, workload, round: options.round, runId, options, startedAt: new Date().toISOString(), complete: false, checksPassed: false, failures: [], cleanupFailures: [], apps: {}, host: { hostname: hostname(), platform: platform(), release: release() },
   scope: "marketplace-v2 rich localized rendering/JSON load only; fullstack bytes, build-cost, instructions and browser-timing measurements are not ported",
-  measurement: { profiles: timedProfiles, cpus, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, encoding: options.browserRows ? "identity+browser" : "identity",
-    ...(options.browserRows ? { browserAcceptEncoding } : {}), fixedRate: options.rate, appUpstreamSysctls,
-    upstream: "single Node process, even with a two-CPU quota; high upstream CPU can limit API-mode throughput; closed-loop VUs alone do not prove app saturation",
-    cpuWindow: "cgroup v2 usage_usec before/after docker start -a of k6; includes small Docker command/idle windows, not only HTTP handler CPU", coldClock: "Docker-host container StartedAt to first complete 200, not process exec" } };
+  measurement: { profiles: timedProfiles, cpus, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20, encoding: "identity",
+    fixedRate: options.rate, appUpstreamSysctls,
+    ...checkoutLimits, coldClock: "Docker-host container StartedAt to first complete 200, not process exec" } };
 const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
 const log = (message) => { const line = `${new Date().toISOString()} ${message}`; console.log(line); appendFileSync(join(folder, "run.log"), `${line}\n`); };
 if (options.group) Object.assign(summary.measurement, { featureProfile: boundedFeatureProfile, qualificationSettings: boundedQualificationSettings });
 const active = new Set();
 const created = [], removed = [], images = {}, toolImages = {};
 const retain = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
-const receipt = async (name) => containerReceipt(await inspect(name));
+const receipt = async (name, checkedApp) => {
+  const c = containerReceipt(await inspect(name));
+  assert.equal(c.owner, runId);
+  assert.equal(c.name, name);
+  assert.ok(created.some((item) => item.name === name && item.id === c.id), "container not created by this run");
+  if (checkedApp) {
+    assert.ok(c.network === `container:${checkedApp.id}` || c.network === `container:${checkedApp.name}`,
+      "checker used a different app network");
+    const qualification = name.endsWith("-qualification");
+    assert.ok(c.entrypoint === null && isDeepStrictEqual(c.cmd, ["node", `/repo/bench/marketplace/${qualification ? "qualify" : "check"}.mjs`,
+      "http://127.0.0.1:8080", checkedApp.env.MARKETPLACE_SOURCE, apiBase, qualification ? "/results/qualification.json" : "/results/checks.json"]),
+    "unexpected checker command");
+    assert.equal(c.imageId, summary.tools.checker.imageId, "gate used a different checker image");
+    assert.ok(c.state.Running === false && c.state.OOMKilled === false && c.state.ExitCode === 0 &&
+      !c.state.Error && !c.state.Restarting, "checker did not exit cleanly");
+  }
+  return c;
+};
 let tree;
 let interrupted = false;
 const { command, interrupt } = commandRunner({ cwd: repo, interrupted: () => interrupted, interruptMessage: "marketplace run interrupted" });
@@ -68,6 +82,20 @@ const owned = async (args, name) => {
   active.add(name);
   await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)]);
   const info = await inspect(name);
+  const image = images[name.slice(runId.length + 1)];
+  if (image) {
+    assert.equal(info.Image, image.id, "app differs from built image");
+    const c = containerReceipt(info);
+    assert.ok(isDeepStrictEqual(c.cmd, image.cmd) && isDeepStrictEqual(c.entrypoint, image.entrypoint), "app launch differs from built image");
+    assert.equal(c.network, network);
+    for (const [i, arg] of args.entries()) {
+      if (arg !== "-e") continue;
+      const [key, value] = args[i + 1].split("=");
+      assert.ok(c.env[key] === value, `wrong app ${key}`);
+    }
+    assert.deepEqual(c.appUpstreamSysctls, c.env.MARKETPLACE_SOURCE === "api" ? appUpstreamSysctls : undefined);
+    if (options.group) assert.ok(c.ulimits?.some((u) => u.Name === "nofile" && u.Soft === 65536 && u.Hard === 65536), "missing native capacity setting");
+  }
   created.push({ kind: "container", id: info.Id, name });
   // All runner-supplied mounts are binds; image-declared volumes are anonymous.
   for (const m of info.Mounts.filter((m) => m.Type === "volume")) {
@@ -104,8 +132,8 @@ const cpuName = `${runId}-cpu`;
 const apiBase = `http://${upstreamName}:8080`;
 // StartedAt of the containers a load phase depends on, from when each was created: a stop of the
 // app is its outcome only while they are still the same running containers (phaseEnd).
-const startedAt = {};
-let upstreamUrl = null;
+const startedAt = {}, lastCpu = new Map();
+let upstreamUrl = null, lastUpstream;
 async function upstreamCounters() {
   const response = await fetch(`${upstreamUrl}/__marketplace/control`, { signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200, "upstream counters unavailable");
@@ -127,32 +155,6 @@ async function ready(base) {
   }
   throw new Error(`not ready in ${options.startupTimeout}s: ${last}`);
 }
-async function encodingSample(app, source, checkedApp) {
-  const binding = async () => {
-    let i;
-    try { i = JSON.parse(await docker(["inspect", checkedApp.id], { timeout: 5000 }))[0]; }
-    catch { throw new Error("encoding sample app inspection failed"); }
-    const port = i?.NetworkSettings?.Ports?.["8080/tcp"]?.[0];
-    assert.ok(i?.Id === checkedApp.id && i.Image === checkedApp.imageId && i.Config?.Labels?.[label] === runId &&
-      i.Config.Env?.includes(`MARKETPLACE_SOURCE=${source}`) && i.State?.Running && !i.State.OOMKilled &&
-      i.State.StartedAt === checkedApp.state.StartedAt && !i.State.Restarting &&
-      port?.HostIp === "127.0.0.1" && /^\d{1,5}$/.test(port.HostPort), "encoding sample app identity or private port differs");
-    return { id: i.Id, startedAt: i.State.StartedAt, base: `http://127.0.0.1:${port.HostPort}` };
-  };
-  const { base } = await binding();
-  const { sampleBrowserEncoding } = await import("./qualify.mjs");
-  const startedAt = new Date().toISOString();
-  const samples = await sampleBrowserEncoding({ base });
-  const finishedAt = new Date().toISOString();
-  assert.ok(Date.parse(finishedAt) >= Date.parse(startedAt) && Date.parse(finishedAt) - Date.parse(startedAt) <= encodingSampleWindowMs,
-    "encoding sample window exceeded its bound");
-  const after = await binding();
-  assert.ok(after.base === base, "encoding sample private port changed");
-  const checkedAfter = { appId: after.id, startedAt: after.startedAt, observedAt: new Date().toISOString() };
-  assert.ok(checkedAfter.observedAt >= finishedAt, "encoding sample recheck clock moved backwards");
-  validateEncodingSamples(samples);
-  return { identity: { app, source, appId: checkedApp.id, imageId: checkedApp.imageId }, startedAt, finishedAt, checkedAfter, samples };
-}
 async function coldStart(name, source, target, image, raw) {
   await owned(["create", ...appArgs(name, source, image)], name);
   const probe = `${name}-probe`;
@@ -170,12 +172,17 @@ async function coldStart(name, source, target, image, raw) {
     const output = await docker(["logs", probe]);
     writeFileSync(join(raw, "cold.log"), output);
     assert.equal(exit, "0", `cold probe: ${output}`);
-    const result = JSON.parse(output.split("\n").findLast((line) => line.startsWith("{")));
+    const lines = output.trim().split("\n");
+    assert.equal(lines.length, 2, "incomplete/extra cold probe observations");
+    assert.equal(lines[0], "catalog-probe-ready");
+    const result = JSON.parse(lines[1]);
     const info = await inspect(name);
     retain(join(raw, "cold-container.json"), containerReceipt(info));
     const ms = Date.parse(result.first200At) - Date.parse(info.State.StartedAt);
     assert.ok(ms >= 0 && ms <= options.startupTimeout * 1000, "invalid Docker-host cold clock");
     const cold = { ...result, first200MsFromContainerStart: ms, containerStartedAt: info.State.StartedAt, clock: "Docker host wall clock; container start, not process exec; polling interval 10ms", measuredBeforeReadinessOrWarmup: true };
+    validateColdStart(cold, path, options.startupTimeout);
+    startedAt[name] = info.State.StartedAt;
     writeFileSync(join(raw, "cold.json"), JSON.stringify(cold, null, 2));
     return cold;
   } finally { await remove(probe); }
@@ -188,10 +195,11 @@ async function cpu(containers) {
 async function load(name, profile, phase, seconds, raw, pass) {
   const { source, locale, target } = profile;
   const container = `${runId}-k6`;
-  const env = [...(target === "page" ? ["-e", `LOCALE=${summary.currentLocale}`] : []), "-e", `BASE=http://${name}:8080`, "-e", `TARGET=${target}`, "-e", `DURATION=${seconds}s`, "-e", `MODE=${phase === "fixed" ? "fixed" : "closed"}`,
-    "-e", `RATE=${options.rate}`, "-e", `VUS=${phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64}`];
-  const samples = phase === "warmup" ? [] : [name, ...(summary.currentSource === "api" ? [upstreamName] : [])];
-  const reads = summary.currentSource === "api" ? await upstreamCounters() : null;
+  const expected = loadEnvironment(summary, profile, phase, name);
+  const env = Object.entries(expected).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+  const samples = phase === "warmup" ? [] : [name, ...(source === "api" ? [upstreamName] : [])];
+  const reads = source === "api" ? await upstreamCounters() : null;
+  if (reads && lastUpstream) assert.equal(upstreamErrors(lastUpstream, reads), 0, "upstream failed between phases");
   // Before the k6 container exists: an app that stopped earlier stopped outside this phase (phaseEnd).
   const phaseStartMs = Date.now();
   let before = {};
@@ -203,7 +211,7 @@ async function load(name, profile, phase, seconds, raw, pass) {
   let step = "k6";
   try {
     await owned(["create", "--network", network, ...cpus.load.args, "--memory", "2g", ...clientSocketArgs, ...mount, ...env,
-      k6Image, ...loadCommand(profile)], container);
+      k6Image, ...loadCommand()], container);
     step = "cpu";
     before = samples.length ? await cpu(samples) : {};
     // Starting the sampler is not a stats read: a failure here is never explained by a stop.
@@ -233,30 +241,35 @@ async function load(name, profile, phase, seconds, raw, pass) {
     const counters = Object.fromEntries(samples.filter((n) => before[n] !== undefined && after[n] !== undefined).map((n) => { assert.ok(after[n] >= before[n], "CPU counter moved backwards"); return [n, { usec: after[n] - before[n] }]; }));
     writeFileSync(join(raw, `${phase}-cpu.json`), JSON.stringify(counters, null, 2));
     const upstreamReads = reads ? { before: reads, after: await upstreamCounters() } : null;
+    const loadReceipt = await receipt(container), cpuReceipt = await receipt(cpuName);
+    const upstream = reads ? await receipt(upstreamName) : null;
+    const end = Date.now();
     retain(join(raw, `${phase}-receipt.json`), { evidenceVersion,
-      identity: { app: name.slice(runId.length + 1), source, locale, target, pass, phase, ...(options.browserRows ? { encoding: profileEncoding(profile) } : {}) },
-      app: appReceipt, load: await receipt(container), cpu: await receipt(cpuName), upstream: reads ? await receipt(upstreamName) : null,
-      before, after, upstreamReads, finishedAt: new Date().toISOString(),
+      identity: { app: name.slice(runId.length + 1), source, locale, target, pass, phase },
+      app: appReceipt, load: loadReceipt, cpu: cpuReceipt, upstream,
+      before, after, upstreamReads, finishedAt: new Date(end).toISOString(),
       seen: { ...seen, summary: undefined, errors: seen.errors.map((e) => ({ ...e, error: String(e.error?.message ?? e.error) })) } });
     // Throws for a harness or parity failure, including one the app's stop does not explain (#1128).
     const stop = phaseEnd(seen);
-    let coding;
-    if (options.browserRows) ({ coding } = readLoadWithCoding(seen.summary, profile.encoding === "browser"));
-    else readLoadSummary(seen.summary);
-    if (stop) {
-      // An upstream error answer may be what stopped the app: that stays the harness's failure.
-      if (reads) {
-        const upstream = upstreamErrors(upstreamReads.before, upstreamReads.after);
-        assert.equal(upstream, 0, `the upstream answered ${upstream} record reads with an error during ${phase}, and the app stopped: a harness failure, not the app's outcome`);
-      }
-      throw new AppStopped(stop);
+    const metrics = stop ? readLoadSummary(seen.summary) : readOutcome(seen.summary);
+    assert.equal(loadReceipt.imageId, summary.tools.k6.imageId);
+    assert.deepEqual(loadReceipt.env, expected);
+    assert.ok(isDeepStrictEqual(loadReceipt.cmd, loadCommand()) && isDeepStrictEqual(loadReceipt.entrypoint, ["k6"]), "unexpected k6 launch");
+    assert.equal(loadReceipt.network, network);
+    assert.equal(appReceipt.state.StartedAt, startedAt[name], "app restarted between cold and load");
+    for (const sidecar of [cpuReceipt, upstream].filter(Boolean)) {
+      assert.equal(sidecar.state.StartedAt, startedAt[sidecar.name]);
+      assert.ok(sidecar.state.Running && !sidecar.state.OOMKilled && !sidecar.state.Restarting && !sidecar.state.Error);
     }
-    const metrics = readOutcome(seen.summary);
-    if (coding) Object.assign(metrics, coding);
+    const clock = JSON.parse(readFileSync(join(raw, `${phase}-clock.json`), "utf8"));
+    validateLoadExecution({ load: loadReceipt, summary: seen.summary, clock, start: phaseStartMs, end, seconds,
+      stop, events: seen.events, app: appReceipt, upstream, stats, before, after, lastCpu, raw, phase, cpus, online: summary.host.onlineCpus });
+    validateLocaleCounters(profile, seen.summary.metrics, clock.testRunDurationMs, seconds, expected);
     if (reads) {
-      const errors = upstreamErrors(upstreamReads.before, upstreamReads.after);
-      assert.equal(errors, 0, `the upstream answered ${errors} record reads with an error during ${phase}: a harness failure, not the app's outcome`);
+      assert.equal(upstreamErrors(reads, upstreamReads.after, metrics), 0, "upstream error during load");
+      lastUpstream = upstreamReads.after;
     }
+    if (stop) throw new AppStopped(stop);
     if (metrics.appOutcome) log(`${name} ${phase}: app outcome, ${metrics.failed} of ${metrics.requests} requests failed, ${metrics.dropped} iterations dropped, ${metrics.checksFailed} checks failed`);
     if (samples.length) {
       assert.ok(counters[name].usec > 0, "phase used no CPU");
@@ -364,6 +377,8 @@ try {
         const base = await portOf(name);
         await ready(base);
         const checkedApp = await receipt(name);
+        assert.equal(checkedApp.imageId, entry.imageId, "checked app differs from the selected image");
+        assert.equal(checkedApp.env.MARKETPLACE_SOURCE, source);
         retain(join(out, "app-container.json"), checkedApp);
         if (options.group) {
           const qualificationContainer = `${name}-qualification`;
@@ -371,7 +386,7 @@ try {
             await owned(["create", "--network", `container:${name}`, ...cpus.load.args, "--memory", "512m", "-v", `${repo}:/repo:ro`, "-v", `${out}:/results`,
               checker.Id, "node", "/repo/bench/marketplace/qualify.mjs", "http://127.0.0.1:8080", source, apiBase, "/results/qualification.json"], qualificationContainer);
             await docker(["start", "-a", qualificationContainer], { timeout: 8 * 60000, file: join(out, "qualification.log") });
-            retain(join(out, "qualification-container.json"), await receipt(qualificationContainer));
+            retain(join(out, "qualification-container.json"), await receipt(qualificationContainer, checkedApp));
             const q = validateActiveQualification(JSON.parse(readFileSync(join(out, "qualification.json"), "utf8")));
             assert.equal(q.source, source, "qualification came from a different source");
             (entry.qualification ??= {})[source] = q;
@@ -386,7 +401,7 @@ try {
           "-e", "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright", checker.Id, "node", "/repo/bench/marketplace/check.mjs", "http://127.0.0.1:8080", source, apiBase, "/results/checks.json"], checkContainer);
         try {
           await docker(["start", "-a", checkContainer], { timeout: 15 * 60 * 1000, file: join(out, "checks.log") });
-          retain(join(out, "check-container.json"), await receipt(checkContainer));
+          retain(join(out, "check-container.json"), await receipt(checkContainer, checkedApp));
         }
         finally { await remove(checkContainer); }
         const checked = JSON.parse(readFileSync(join(out, "checks.json"), "utf8"));
@@ -395,15 +410,9 @@ try {
         assert.equal(checked.workload, workload);
         assert.equal(checked.source, source);
         assert.equal(checked.pages, 264);
-        assert.ok(checked.profiles.every((p) => p.passed));
+        assert.deepEqual(checked.profiles.map((p) => [p.locale, p.javaScriptEnabled, p.mobile, p.passed]),
+          locales.flatMap((l) => [false, true].flatMap((j) => [false, true].map((m) => [l, j, m, true]))));
         if (source === "api") assert.deepEqual(checked.upstream, { readsPerRequest: 1, uncachedPage: true, uncachedJson: true, jsonReserialized: true, errors: true });
-        assert.equal(checked.profiles.length, 12, "incomplete browser profiles");
-        if (options.browserRows) {
-          assert.ok(checkedApp.imageId === entry.imageId, "encoding sample app image differs from the selected image");
-          const sample = await encodingSample(app, source, checkedApp);
-          retain(join(out, "encoding-samples.json"), sample);
-          (entry.encodingSamples ??= {})[source] = sample.samples;
-        }
       } catch (e) { fail(app, source, "checks", e); }
       finally {
         if (active.has(checkContainer)) await remove(checkContainer);
@@ -435,12 +444,10 @@ try {
       const entry = summary.apps[app];
       if (skip) { log(`skipping ${app} ${source} ${target} pass ${pass}: its container stopped in pass ${skip.pass} during ${skip.phase}`); continue; }
       const name = `${runId}-${app}`;
-      const raw = join(folder, source, app, rawPassName(schema, profile, pass));
+      const raw = join(folder, source, app, `p${pass}-${locale ?? "neutral"}-${target}`);
       mkdirSync(raw);
-      const run = { pass, locale, ...(options.browserRows ? { encoding: profileEncoding(profile) } : {}), startedAt: new Date().toISOString(), complete: false, phases: {} };
+      const run = { pass, locale, startedAt: new Date().toISOString(), complete: false, phases: {} };
       (entry.runs[key] ??= []).push(run);
-      summary.currentSource = source;
-      summary.currentLocale = locale;
       try {
         log(`cold ${app} ${source} ${target} pass ${pass}`);
         run.cold = await coldStart(name, source, target, entry.imageId, raw);
@@ -465,17 +472,10 @@ try {
       for (const phase of phases) (entry.phases[key] ??= {})[phase] = stageAggregate(entry.runs[key], phase, options.passes);
       save();
     }
-    if (recordRuntimeObservations && summary.failures.length === 0 && !interrupted) {
-      const { captureRuntimeObservations } = await import("./runtime-observation-run.mjs");
-      const observations = await captureRuntimeObservations(summary, docker);
-      retain(join(folder, runtimeObservationsFile), observations);
-      for (const [app, { observation }] of Object.entries(observations.apps)) summary.apps[app].runtimeObservation = observation;
-    }
   }
   summary.finishedCommit = await command("git", ["rev-parse", "HEAD"]);
   summary.finishedDirty = (await command("git", ["status", "--porcelain"])).length > 0;
-  retain(join(folder, "source.json"), { evidenceVersion, commit: summary.commit, tree, dirty: summary.dirty, finishedCommit: summary.finishedCommit, finishedDirty: summary.finishedDirty,
-    ...(options.browserRows ? { browserRows: true } : {}) });
+  retain(join(folder, "source.json"), { evidenceVersion, commit: summary.commit, tree, dirty: summary.dirty, finishedCommit: summary.finishedCommit, finishedDirty: summary.finishedDirty });
   if (!options.checkOnly) {
     assert.equal(summary.finishedCommit, summary.commit, "checkout moved during measurement");
     assert.equal(summary.finishedDirty, false, "checkout changed during measurement");
@@ -502,10 +502,12 @@ finally {
     retain(join(folder, "cleanup.json"), { evidenceVersion, runId, startedAt: cleanupStartedAt, finishedAt: new Date().toISOString(), created, removed, remaining });
     assert.deepEqual(remaining, { containers: "", networks: "" }, "owned resources survived cleanup");
   } catch (e) { summary.cleanupFailures.push({ resource: runId, error: e.message }); }
-  delete summary.currentSource;
-  delete summary.currentLocale;
   summary.finishedAt = new Date().toISOString();
   summary.complete &&= !interrupted && summary.cleanupFailures.length === 0;
+  if (summary.complete && !options.checkOnly) {
+    try { validateSummary(summary); }
+    catch (error) { summary.complete = false; fail(null, null, "summary", error); }
+  }
   save();
 }
 log(`${workload} ${options.round}: ${summary.complete ? "PASS" : "FAIL"}; ${join(folder, "summary.json")}`);

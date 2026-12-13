@@ -4,13 +4,21 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve, relative, isAbsolute } from "node:path";
-import { options, qualifyAndMeasure, captureComparison, finishRun, serve, run } from "./run.mjs";
+import { options, captureComparison, finishRun, serve, run } from "./run.mjs";
 import { here, root } from "./build.mjs";
 import { Evidence } from "./evidence.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
 
-// Unit gate fixture only, never native closure evidence.
-const lifecycle = () => ({ close: { returned: true, observed: true }, deadline: { firedAt: null } });
+const argv = ["remote", "--profile", "client-heavy-comparison-v1", "--out", "work"];
+const workload = options(argv).workload;
+const artifacts = { "index.html": "html", "app.js": "js" };
+const sample = {
+  oracle: { functionalPassed: true }, readyMs: 1,
+  lifecycle: { contextCreatedAt: 1, close: { endedAt: 2, returned: true, observed: true }, deadline: { firedAt: null } },
+  timing: { timeOrigin: performance.timeOrigin }, capture: { records: [{ at: 1 }] },
+  requests: Object.entries(artifacts).map(([name, sha256]) => ({ path: `/react/${name}`, method: "GET", status: 200, startedAt: 0, body: { sha256 } })),
+  actions: workload.operations.map(({ id, kind }) => ({ operation: id, kind, elapsedMs: 1 })),
+};
 
 for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) test(`policy failure retains every candidate before any build (${kind})`, { timeout: 15000 }, async () => {
   const work = resolve(here, "work");
@@ -26,26 +34,19 @@ for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) tes
     throw Object.assign(new Error("private policy input diagnostic"), { code: "ENOENT" });
   });
   syncBuiltinESMExports();
-  // Exercise actual runner finalization without scanning unrelated installed trees.
-  mock.method(Evidence.prototype, "source", async function(stage) {
-    const value = { commit: null, entries: [], stage };
-    await this.save(`evidence/source-${stage}.json`, value);
-    return value;
-  });
+  mock.method(Evidence.prototype, "source", () => "a".repeat(40));
   try {
-    const output = await run(["policy-accounting", "--out", out]);
+    const output = await run([...argv.slice(0, -1), out]);
     assert.equal(reads, 1);
-    assert.equal(output.failure.reason, "candidate-policy-unavailable");
-    assert.equal(output.latestStable, null);
+    assert.equal(output.failure.reason, "runner-failed");
     assert.equal(output.passed, false);
-    assert.equal(output.collection.accounting, "complete");
     assert.equal(output.collection.rankingEligible, false);
     assert.deepEqual(output.selectedApps, selectedApps("client-heavy"));
     for (const app of output.selectedApps) {
       assert.equal(output.builds[app].outcome, "not-run");
       assert.equal(output.cells[app].outcome, "not-run");
       assert.equal(output.cells[app].qualification, null);
-      assert.equal(output.cells[app].measurement, null);
+      assert.deepEqual(output.cells[app].measurements, []);
       assert.equal(output.cells[app].readyForMeasurement, false);
       assert.deepEqual(JSON.parse(await readFile(join(out, `${app}.json`), "utf8")), output.cells[app]);
     }
@@ -53,9 +54,7 @@ for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) tes
     assert.deepEqual(saved, output);
     assert.ok(!JSON.stringify(saved).includes("private policy input diagnostic"));
     assert.ok(output.terminal.resources.every((row) => row.state === "not-created"));
-    const subject = JSON.parse(await readFile(join(out, "review-subject.json"), "utf8"));
-    for (const app of output.selectedApps) assert.ok(subject.files.some((row) => row.path === `${app}.json`));
-    await assert.rejects(run(["policy-accounting", "--out", out]), { code: "EEXIST" });
+    await assert.rejects(run([...argv.slice(0, -1), out]), { code: "EEXIST" });
   } finally {
     mock.restoreAll(); syncBuiltinESMExports();
     const rel = relative(work, scratch);
@@ -64,34 +63,34 @@ for (const kind of ["invalid-policy", "missing-policy", "missing-manifest"]) tes
   }
 });
 
-test("explicit bounded round/fixture inputs and no contender filter", () => {
-  const o = options(["bounded", "--rows", "14", "--large", "194", "--append", "3", "--cards", "8"]);
-  assert.equal(o.workload.largeRowCount, 194);
+test("only the fixed remote comparison, complete roster and workload are accepted", () => {
+  const comparison = options(argv);
   assert.deepEqual(selectedApps("client-heavy"), ["corten", "react", "vue", "solid", "svelte", "remix"]);
-  for (const args of [[], ["../x"], ["x", "--apps", "corten"], ["x", "--rows", "0"], ["x", "--rows", "8", "--rows", "8"], ["x", "--observation-ms", "0"], ["x", "--timeout-ms", "1"], ["x", "--rows"]]) assert.throws(() => options(args));
-});
-
-test("comparison profile is fixed and does not change diagnostic defaults", () => {
-  const diagnostic = options(["diagnostic"]);
-  const comparison = options(["comparison", "--profile", "client-heavy-comparison-v1"]);
-  assert.equal(diagnostic.workload.rowCount, 14);
+  for (const args of [[], ["remote"], ["../x", ...argv.slice(1)], argv.slice(0, -1), [...argv, "--apps", "corten"],
+    ["remote", "--profile", "unknown", "--out", "work"]]) assert.throws(() => options(args));
   assert.equal(comparison.workload.rowCount, 100);
   assert.equal(comparison.workload.largeRowCount, 1000);
   assert.equal(comparison.workload.appendCount, 100);
   assert.equal(comparison.workload.dashboardCount, 200);
   for (const override of [["--rows", "14"], ["--seed", "99"], ["--timeout-ms", "60000"], ["--cargo", "other"]])
-    assert.throws(() => options(["comparison", "--profile", "client-heavy-comparison-v1", ...override]));
+    assert.throws(() => options([...argv, ...override]));
 });
 
 test("comparison completes qualification first, rotates the full roster and never retries a failed sample", async () => {
-  const apps = selectedApps("client-heavy"), { measurementOrder } = options(["comparison", "--profile", "client-heavy-comparison-v1"]);
+  const apps = selectedApps("client-heavy"), { measurementOrder } = options(argv);
   assert.deepEqual(measurementOrder, [apps, [...apps.slice(2), ...apps.slice(0, 2)], [...apps.slice(4), ...apps.slice(0, 4)]]);
-  const output = { selectedApps: apps, builds: Object.fromEntries(apps.map((app) => [app, { outcome: app === "solid" ? "not-run" : "built" }])),
+  const output = { selectedApps: apps, effectiveWorkload: workload, builds: Object.fromEntries(apps.map((app) => [app, { artifacts, outcome: app === "solid" ? "not-run" : "built" }])),
     cells: { solid: { outcome: "unsupported", measurements: [] } } }, calls = [];
   await captureComparison(output, measurementOrder, async (app, phase) => {
     calls.push({ app, phase });
-    return { oracle: { functionalPassed: !(app === "vue" && phase === "qualification") },
-      lifecycle: { ...lifecycle(), contextCreatedAt: calls.length, deadline: { firedAt: app === "react" && calls.length === 7 ? 1 : null } } };
+    const pass = structuredClone(sample);
+    pass.lifecycle.contextCreatedAt = calls.length;
+    pass.lifecycle.close.endedAt = calls.length + 1;
+    pass.requests[0].path = `/${app}/`;
+    pass.requests[1].path = `/${app}/app.js`;
+    if (app === "vue" && phase === "qualification") pass.oracle.functionalPassed = false;
+    if (app === "react" && calls.length === 7) pass.lifecycle.deadline.firedAt = 1;
+    return pass;
   }, () => {});
   assert.deepEqual(calls, [
     ...apps.filter((app) => app !== "solid").map((app) => ({ app, phase: "qualification" })),
@@ -104,53 +103,73 @@ test("comparison completes qualification first, rotates the full roster and neve
 });
 
 test("comparison retains an unclosed sample and does not start another context", async () => {
-  const apps = selectedApps("client-heavy"), { measurementOrder } = options(["comparison", "--profile", "client-heavy-comparison-v1"]);
-  const output = { selectedApps: apps, builds: Object.fromEntries(apps.map((app) => [app, { outcome: "built" }])), cells: {} };
-  const closed = { ...lifecycle(), contextCreatedAt: 1 };
-  let measured = 0;
-  await assert.rejects(captureComparison(output, measurementOrder, async (_app, phase) => ({
-    oracle: { functionalPassed: true }, lifecycle: phase === "qualification" ? closed
-      : { ...closed, contextCreatedAt: ++measured, close: { returned: true, observed: false } },
-  }), () => {}), /native-context-not-closed/);
+  const apps = selectedApps("client-heavy"), { measurementOrder } = options(argv);
+  const output = { selectedApps: apps, effectiveWorkload: workload, builds: Object.fromEntries(apps.map((app) => [app, { artifacts, outcome: "built" }])), cells: {} };
+  let measured = 0, at = 0;
+  await assert.rejects(captureComparison(output, measurementOrder, async (app, phase) => {
+    const pass = structuredClone(sample);
+    pass.lifecycle.contextCreatedAt = ++at;
+    pass.lifecycle.close.endedAt = at + 1;
+    pass.requests[0].path = `/${app}/`;
+    pass.requests[1].path = `/${app}/app.js`;
+    if (phase === "measurement") { measured++; pass.lifecycle.close.observed = false; }
+    return pass;
+  }, () => {}), /native-context-not-closed/);
   assert.equal(measured, 1);
   assert.equal(output.cells[apps[0]].measurements.length, 1);
   assert.equal(output.cells[apps[0]].readyForMeasurement, false);
 });
 
-test("unqualified native journey is never measured", async () => {
-  for (const functionalPassed of [false, null]) {
-    const calls = [];
-    const result = await qualifyAndMeasure(async (phase) => { calls.push(phase); return { oracle: { functionalPassed } }; });
-    assert.deepEqual(calls, ["qualification"]);
-    assert.equal(result.measurement, null);
-    assert.equal(result.readyForMeasurement, false);
-  }
+for (const [name, damage] of [
+  ["wrong distribution", (p) => { p.requests[1].body.sha256 = "other"; }],
+  ["missing bundle", (p) => { p.requests.pop(); }],
+  ["missing action", (p) => { p.actions.pop(); }],
+  ["wrong action", (p) => { p.actions[0].kind = "clear"; }],
+  ["negative time", (p) => { p.actions[0].elapsedMs = -1; }],
+  ["missing mount", (p) => { p.readyMs = null; }],
+  ["failed oracle", (p) => { p.oracle.functionalPassed = false; }],
+]) test(`a single bad sample fails the comparison: ${name}`, async () => {
+  const output = { selectedApps: ["react"], effectiveWorkload: workload, builds: { react: { outcome: "built", artifacts } }, cells: {} };
+  let calls = 0;
+  await captureComparison(output, Array(3).fill(output.selectedApps), async () => {
+    const pass = structuredClone(sample);
+    pass.lifecycle.contextCreatedAt = ++calls;
+    pass.lifecycle.close.endedAt = calls + 1;
+    if (calls === 3) damage(pass);
+    return pass;
+  }, () => {});
+  assert.equal(calls, 4);
+  assert.equal(output.cells.react.outcome, "failed");
+  assert.equal(output.cells.react.measurements[1].oracle.functionalPassed, false);
 });
 
-test("measurement happens only after qualification and must pass its own oracle", async () => {
-  for (const measuredPass of [false, true]) {
-    const calls = [];
-    const result = await qualifyAndMeasure(async (phase) => { calls.push(phase); return { oracle: { functionalPassed: phase === "qualification" || measuredPass }, lifecycle: lifecycle() }; });
-    assert.deepEqual(calls, ["qualification", "measurement"]);
-    assert.equal(result.readyForMeasurement, measuredPass);
-  }
+test("a later context failure preserves an app's completed third measurement", async () => {
+  const apps = ["react", "vue"], builds = Object.fromEntries(apps.map((app) => [app, { artifacts, outcome: "built" }]));
+  const output = { selectedApps: apps, effectiveWorkload: workload, builds, cells: {} };
+  let at = 0;
+  await assert.rejects(captureComparison(output, Array(3).fill(apps), async (app) => {
+    const pass = structuredClone(sample);
+    pass.lifecycle.contextCreatedAt = ++at;
+    pass.lifecycle.close.endedAt = at + 1;
+    for (const r of pass.requests) r.path = r.path.replace("/react/", "/" + app + "/");
+    if (at === 8) pass.lifecycle.close.observed = false;
+    return pass;
+  }, () => {}), /native-context-not-closed/);
+  assert.equal(output.cells.react.outcome, "passed");
+  assert.equal(output.cells.vue.outcome, "failed");
 });
 
-test("an oracle pass without positive context closure cannot start or qualify measurement", async () => {
-  for (const bad of [undefined, { close: { returned: true, observed: null }, deadline: { firedAt: null } },
-    { close: { returned: false, observed: true }, deadline: { firedAt: null } },
-    { close: { returned: true, observed: true }, deadline: { firedAt: 1 } }]) {
-    const calls = [];
-    const result = await qualifyAndMeasure(async (phase) => { calls.push(phase); return { oracle: { functionalPassed: true }, lifecycle: bad }; });
-    assert.deepEqual(calls, ["qualification"]); assert.equal(result.readyForMeasurement, false);
-    assert.equal(result.measurement, null);
+test("a missing block, a missing app or a reused sample cannot pass", async () => {
+  const output = { selectedApps: ["react"], effectiveWorkload: workload, builds: { react: { outcome: "built", artifacts } }, cells: {} };
+  for (const order of [[["react"]], [["react"], [], ["react"]], Array(3).fill(["react"])]) {
+    await assert.rejects(captureComparison(output, order, async () => structuredClone(sample), () => {}),
+      /missing comparison block|incomplete block|overlapping browser contexts/);
+    assert.notEqual(output.cells.react?.outcome, "passed");
   }
-  const result = await qualifyAndMeasure(async (phase) => ({ oracle: { functionalPassed: true }, lifecycle: phase === "qualification" ? lifecycle() : undefined }));
-  assert.equal(result.readyForMeasurement, false);
 });
 
 test("external build receipts and source-unbound generator binaries cannot qualify apps", () => {
-  for (const flag of ["--built", "--generator"]) assert.throws(() => options(["forged", flag, "forged.json"]), /unknown/);
+  for (const flag of ["--built", "--generator"]) assert.throws(() => options([...argv, flag, "forged.json"]), /unknown/);
 });
 
 for (const interrupted of [false, true]) test(`failed browser cleanup still closes the server and saves evidence (${interrupted ? "interrupted" : "normal"})`, async () => {
@@ -180,6 +199,23 @@ for (const interrupted of [false, true]) test(`failed browser cleanup still clos
     assert.ok(rel && !rel.startsWith("..") && !isAbsolute(rel), "remove only the owned scratch directory");
     await rm(out, { recursive: true });
   }
+});
+
+for (const file of ["react.json", "result.json.tmp"]) test(`an interrupt during ${file} output prevents diagnostic success`, async (t) => {
+  const work = resolve(here, "work");
+  await mkdir(work, { recursive: true });
+  const out = await mkdtemp(join(work, "interrupt-test-"));
+  t.after(async () => {
+    const path = relative(work, out);
+    assert.ok(path && !isAbsolute(path) && !path.startsWith(".."));
+    await rm(out, { recursive: true });
+  });
+  const output = { selectedApps: ["react"], cells: { react: { outcome: "passed" } }, passed: true };
+  await finishRun(output, out, { browser: { close() {}, isConnected: () => false }, server: { close() {}, isClosed: () => true },
+    isInterrupted: () => fs.existsSync(join(out, file)) });
+  const saved = JSON.parse(await readFile(join(out, "result.json")));
+  assert.equal(saved.passed, false);
+  assert.equal(saved.failure.reason, "native-runner-interrupted");
 });
 
 test("server cleanup failure is saved and makes an otherwise passing run fail", async () => {

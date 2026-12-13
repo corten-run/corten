@@ -118,11 +118,11 @@ async function count() {
       return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
+    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
       instructions: discardReads ? discardReads.counted.instructions : turnover ? serving + others : serving,
       seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
-      ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
+      ...(feedClose && { feedClose }), ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }),
     }));
     const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
@@ -176,10 +176,10 @@ async function allocations() {
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
-    const { watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads } = window;
+    const { watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads } = window;
     const measured = { ...of("allocations", name), allocations, frees, calls, ...(wholeCalls && { serving, others }), ...(turnover && { watchFrees, watchProfiles, pace }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
-      ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
+      ...(feedClose && { feedClose }), ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
     const unit = postReads || offerReads ? "connection" : "request";

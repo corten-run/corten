@@ -205,7 +205,8 @@ each upstream 512 MiB. `JSON_API_APP_CPUS`, `JSON_API_LOAD_CPUS`, `JSON_API_API_
 pin disjoint CPU sets. Legacy tier/subset and catalog CPU selectors cannot change this group.
 The CPU sidecar reads cgroup v2 counters. Docker stats provide app and upstream
 CPU/memory samples. New load-generator samples read the live container's cgroup directly.
-Each payload's upstream is one Node process; its CPU limit does not imply parallelism.
+Each payload uses [Catalog's fixed pair of Node workers](../catalog/README.md#fixed-upstream-workers)
+and coordinator inside that same upstream budget. No extra runner flag is needed.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
 #### Opt-in c-16 load placement
@@ -230,8 +231,8 @@ fixed line naming the layout. An unmarked summary is the default placement, repl
 exactly as before; neither field is ever written without the selector.
 
 No headroom fence changes. The load bound remains below 80% of k6's quota per
-allocated core, which is 320% on the default and 960% on c-16. The single-process
-upstream bounds stay below 80% of one core, sampled and counted. The layout changes
+allocated core, which is 320% on the default and 960% on c-16. Each upstream
+process must stay below 80% of one core, sampled and counted. The layout changes
 apparatus placement for future runs only. It does not by itself resolve the separate
 upstream peak seen in the Corten API warmups, it is not a measured speedup, and
 timings across placements are not comparable. See [the remote runner](../REMOTE.md) for remote execution.
@@ -467,11 +468,20 @@ stay below its memory budget, using cgroup-based observations in newer rounds. A
 Docker stats report observed memory, not an extra memory-cap gate; Docker OOM failures still refuse.
 Counted app CPU and, for API mode, upstream CPU stay mandatory. Observed generator peak CPU
 must be below 80% of its configured quota.
-The existing upstream is **one Node process**, not a worker pool: API attribution requires
-both sampled peak and counted average below 80% of one core. A busy upstream row received
+For API attribution, each worker and the coordinator must stay below 80% of one core,
+both at the sampled peak and by counted CPU over k6's duration. The coordinator samples
+its own process and each worker samples itself every 500 ms. Replay requires all three
+identities across the load, with ticks 450 to 750 ms apart and continuous
+process counters across phases and cases. To prove CPU progress, two readings
+and the tick preceding them must fall inside the load lifetime. Very short runs
+can lack that evidence. Capture allows 1,800 ms after k6 exits for two delayed
+ticks and the recorder's short tail. Replay requires both ticks and at least 1,300 ms.
+The final, possibly merged interval must start after load so it cannot hide a peak.
+Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
+cannot offset a busy one. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
-The standalone `headroom.mjs` reader shows that same bound while keeping its peak and
-estimates based on samples inside the k6 lifetime.
+The standalone `headroom.mjs` reader covers historical single-process phases only,
+with their original 80% bound. Compare runs only with the same upstream setup.
 These observations include
 the instrumented load's added I/O; synthetic fixtures do not establish native headroom.
 Counter windows conservatively include observation overhead; these limits do not prove
@@ -490,10 +500,8 @@ bodies. Only a completed HTTP exchange can return its connection to the source's
 (up to 1,000 connections per source, checked for expiry after four seconds at checkout). A failed,
 cancelled or timed-out exchange drops its socket without waiting for a background task.
 A send that loses a race with a peer close is not retried. This does not prove the peer finished its own work. Page and
-form reads keep their existing pooled clients. Gin still opens a fresh connection for each native
-JSON read to avoid replay by its Go transport. Its HTTP-source cost therefore includes
-connection setup that these Rust adapters now amortize; fixture-source measurements do not.
-Remove this caveat once [#3140 Pool Gin's native JSON record client without replaying a fetch, as the other adapters now do](https://github.com/corten-run/corten/issues/3140) lands.
+form reads keep their existing pooled clients. Gin also pools native JSON record
+connections with a four-second idle limit at checkout and does not retry a lost GET.
 
 Express's native Catalog and Marketplace record routes discard an upstream 404's
 body without buffering it. Only a complete response denotes a missing record;
@@ -516,11 +524,10 @@ To check Drogon's exact transport behavior, run
 production build and check both API payloads. Catalog parity does not run
 that control.
 
-For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
-The original control body reports request starts and configured status. On the same
-control GET the observer returns actual record responses finished by HTTP status, plus
-aborted responses; control and health requests are not counted. A successful control
-reset begins a new counter epoch. Before, after and settled phase observations must
+The workers count record starts, finished responses by HTTP status and aborts locally.
+Control and health requests are not counted. A control GET freezes both workers and
+sums their per-record counters. A successful reset begins a new epoch on both.
+Replay checks each worker as well as the sum. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
 Without a completed 200 for every API request, the failed load remains observed
 but unattributed.
@@ -623,7 +630,7 @@ executable attestation. Every custom-clock counter count/rate must join the full
 and latency average must match its raw sum/point count, not just its extrema.
 
 Replay results with the measured checkout so the verifier reads the original
-load assets and upstream observer rather than a mutable local producer. Historical
+load assets and upstream implementation rather than a mutable local producer. Historical
 v1 evidence stays on its original verifier.
 
 The disjoint successor `timed-outcomes.mjs` derives complete or incomplete load observations

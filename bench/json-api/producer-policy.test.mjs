@@ -61,9 +61,10 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   const path = join(root, scheduledProducerMarker);
   mkdirSync(dirname(path), { recursive: true });
   const writeSources = (producer) => {
+    mkdirSync(join(root, "bench/catalog"), { recursive: true });
     for (const name of Object.keys(producer.sources))
       writeFileSync(join(dirname(path), name), readFileSync(new URL(name, import.meta.url)));
-    git("add", "--", "bench/json-api");
+    git("add", "--", "bench/json-api", "bench/catalog");
   };
   writeSources(producerProvenance());
   git("commit", "-qm", "legacy producer");
@@ -114,7 +115,7 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   writeFileSync(join(dirname(path), "contract.mjs"), readFileSync(new URL("./contract.mjs", import.meta.url)));
   const unmarked = structuredClone(producer);
   delete unmarked.appUpstreamSockets;
-  delete unmarked.sources["contract.mjs"];
+  for (const name of ["contract.mjs", "upstream.mjs", "check.mjs", "../catalog/upstream-workers.mjs"]) delete unmarked.sources[name];
   unmarked.sources["run.mjs"] = sha256(predecessorSource("run.mjs"));
   assert.throws(() => verifyProducer(unmarked), /timed producer source\/I\/O\/caps differ from verifier/);
   unmarked.sources["load-resource-proof.mjs"] = sha256(predecessorSource("load-resource-proof.mjs"));
@@ -153,7 +154,8 @@ test("strict scheduled replay accepts the measured predecessor and refuses its r
   const git = (where, ...args) => execFileSync("git", ["-C", where, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${noHooks}`, ...args], { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
   const historic = structuredClone(producerProvenance(scheduledProducerSchema));
-  delete historic.appUpstreamSockets; delete historic.sources["contract.mjs"];
+  delete historic.appUpstreamSockets;
+  for (const name of ["contract.mjs", "upstream.mjs", "check.mjs", "../catalog/upstream-workers.mjs"]) delete historic.sources[name];
   for (const name of [...Object.keys(historic.sources), "contract.mjs", "production.mjs"]) {
     const bytes = predecessorSource(name);
     writeFileSync(join(dir, name), bytes);

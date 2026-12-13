@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
 import { budgets, validateBudget, matrix, apps, phases, cases, sources, parseArgs, selected, groupReady, schema } from "./plan.mjs";
-import { artifacts, verifyArtifacts, verifyParity } from "./evidence.mjs";
+import { verifyParity } from "./evidence.mjs";
 
 test("all selected native candidates, sources, deployments and phases remain visible", () => {
   const cells = matrix(); assert.equal(cells.length, apps.length * sources.length * cases.length * phases.length);
@@ -32,15 +29,13 @@ test("immutable effective profiles charge equal total budgets including every na
   }
 });
 
-test("raw evidence cannot escape the result directory, mutate or disappear after sealing", () => {
-  const folder = mkdtempSync(join(tmpdir(), "native-hardening-test-"));
-  try {
-    writeFileSync(join(folder, "raw.jsonl"), '{"observed":true}\n'); const manifest = artifacts(folder); verifyArtifacts(folder, manifest);
-    assert.throws(() => verifyArtifacts(folder, [{ ...manifest[0], path: "../outside" }]), /escaped/);
-    assert.throws(() => verifyArtifacts(folder, [{ ...manifest[0], path: resolve(folder, "raw.jsonl") }]));
-    writeFileSync(join(folder, "raw.jsonl"), '{"observed":false}\n'); assert.throws(() => verifyArtifacts(folder, manifest), /modified/);
-    rmSync(join(folder, "raw.jsonl")); assert.throws(() => verifyArtifacts(folder, manifest), /missing/);
-  } finally { assert.ok(resolve(folder).startsWith(resolve(tmpdir()))); rmSync(folder, { recursive: true }); }
+test("the live matrix refuses swapped inputs even with intact keys", () => {
+  const cells = matrix();
+  for (const key of ["app", "source", "mode", "phase"]) {
+    const changed = structuredClone(cells);
+    changed[0][key] = "other";
+    assert.throws(() => groupReady(changed), /matrix/);
+  }
 });
 
 test("a shared oracle receipt or passing subset is never native parity", () => {

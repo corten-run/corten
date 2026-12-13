@@ -3,14 +3,13 @@ import { after, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, linkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appSourceRows, budgets, parseArgs } from "./plan.mjs";
 import { nginxConf, edgeOffset } from "../fullstack/edge.mjs";
 import { qualificationSettings } from "../marketplace/feature-contract.mjs";
-import { committedInputs, sourceGit, savedFiles, snapshotDependencies, verifyOwnedReceipts, verifyRunInputs, readyScript, buildNativeImage, digest, savedProofVersion, verifyNativeLimits, phaseInputs, proxyConfig } from "./evidence.mjs";
-import { ownedCleanupObservation, verifyOwnedCleanup, ownedContainerRecorder } from "./lifecycle.mjs";
-import { verifyFailedControl, verifySavedProof } from "./verify.mjs";
+import { committedInputs, sourceGit, savedFiles, snapshotDependencies, verifyOwnedReceipts, readyScript, buildNativeImage, digest, verifyNativeLimits, proxyConfig } from "./evidence.mjs";
+import { ownedCleanupObservation, verifyOwnedCleanup, verifyResourceCleanup, ownedContainerRecorder } from "./lifecycle.mjs";
 import { assessNative } from "./native.mjs";
 import { livePaths } from "../fullstack/conformance.mjs";
 import { boundedQualification } from "./qualification.mjs";
@@ -177,31 +176,31 @@ test(`ordinary ${mode} preflight failure (${discovery ? "discovery" : "allowed h
   writeFileSync(join(out, "failure.json"), JSON.stringify({ stage: cell.failedStage, kind: cell.failureKind }));
   const config = join(out, "nginx.conf"), expectedConfig = proxyConfig();
   if (edge) writeFileSync(config, expectedConfig);
-  const paths = new Set(savedFiles(dir).map(f => f.path)), launches = edge ? receipts : receipts.slice(0, 5), control = launches.at(-1);
+  const launches = edge ? receipts : receipts.slice(0, 5), control = launches.at(-1);
   control.start.stdout = stdout;
-  const replay = (list) => verifyFailedControl(dir, cell, paths, summary, list);
-  assert.equal(replay(launches), true);
+  const check = (list) => verifyOwnedReceipts(list, summary, dir, cell);
+  assert.doesNotThrow(() => check(launches));
   if (edge) {
-    rmSync(config); assert.equal(replay(launches), false);
-    writeFileSync(config, "# different deployment"); assert.throws(() => replay(launches), /edge configuration/);
+    rmSync(config); assert.throws(() => check(launches));
+    writeFileSync(config, "# different deployment"); assert.throws(() => check(launches), /edge configuration/);
     writeFileSync(config, expectedConfig);
   }
-  assert.equal(replay([]), false);
-  assert.equal(replay(launches.slice(0, -1)), false);
+  assert.throws(() => check([]));
+  assert.throws(() => check(launches.slice(0, -1)));
   delete raw.host.allowed.host; writeFileSync(capture, JSON.stringify(raw));
-  assert.equal(replay(launches), false);
+  assert.throws(() => check(launches));
   raw.host.allowed.host = new URL(base).host; writeFileSync(capture, JSON.stringify(raw));
   const row = p.liveness[0], url = row.url;
   delete row.url; writeFileSync(qualification, JSON.stringify(boundedQualification(p, cell.source)));
-  assert.equal(replay(launches), false);
+  assert.throws(() => check(launches));
   row.url = (edge ? "http://127.0.0.1:8080" : "https://localhost:8080") + row.path;
   writeFileSync(qualification, JSON.stringify(boundedQualification(p, cell.source)));
-  assert.throws(() => replay(launches), /request url differs/);
+  assert.throws(() => check(launches), /request url differs/);
   row.url = url; writeFileSync(qualification, JSON.stringify(q));
-  control.start.stdout = "{}"; assert.throws(() => replay(launches), /owned control output/);
+  control.start.stdout = "{}"; assert.throws(() => check(launches), /owned control output/);
   control.start.stdout = JSON.stringify(assessment);
   control.created.HostConfig.NetworkMode = control.terminal.HostConfig.NetworkMode = "container:" + launches[0].created.Id;
-  assert.throws(() => replay(launches), /namespace differs/);
+  assert.throws(() => check(launches), /namespace differs/);
 });
 
 for (const [name, mutate] of [
@@ -376,13 +375,6 @@ test("cleanup cannot be inferred from empty failure lists or zero client intent"
   const { summary } = fixture(); assert.throws(() => verifyOwnedCleanup({ commandClients: 0, activeContainers: 0 }, summary));
 });
 
-test("historical source/apparatus/finalizer proof is blocked, not backfilled", () => {
-  const dir = join(root, "historical"); mkdirSync(dir);
-  const proof = verifySavedProof(dir, {}); assert.equal(proof.resources, "blocked"); assert.equal(proof.sources, "blocked"); assert.equal(proof.cleanupComplete, false);
-  assert.ok(proof.blockers.includes("historical-capture-missing-execution-proof"));
-  assert.deepEqual(verifySavedProof(dir, { savedProofVersion: 1 }), proof);
-});
-
 test("saved closure includes nested captures/manifests and rejects hardlinks", () => {
   const dir = join(root, "seal"); mkdirSync(join(dir, "cell"), { recursive: true });
   writeFileSync(join(dir, "cell/capture.json"), "{}"); writeFileSync(join(dir, "cell/manifest.json"), "[]");
@@ -398,89 +390,42 @@ test("dependency snapshot preserves actual bytes, excludes unused bin launchers 
   writeFileSync(join(to, "worker.mjs"), "changed"); assert.notDeepEqual(savedFiles(to), original);
 });
 
-test("Git archive build and harness inputs replay committed bytes read-only, including root context files", async (t) => {
+test("the live build binds the source, commit and archive actually sent to Docker", async () => {
   const repository = fileURLToPath(new URL("../../", import.meta.url)), dir = join(root, "source"); mkdirSync(dir);
   const commit = sourceGit(repository, ["rev-parse", "HEAD"]).toString().trim(), files = committedInputs(repository, commit);
   const io = { command: async (binary, args) => execFileSync(binary, args, { cwd: repository, windowsHide: true,
     env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" }, stdio: ["ignore", "pipe", "pipe"] }) };
   const context = await nativeBuildContext(io, dir, commit, "corten", files.map(({ path, sha256 }) => ({ path, sha256 })));
-  const lock = JSON.parse(readFileSync(join(dir, "corten-build-context/package-lock.json")));
-  for (const name of ["@playwright/test", "playwright", "playwright-core"]) {
-    const path = join(dir, "dependencies", name, "package.json"); mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify({ version: lock.packages[`node_modules/${name}`].version }));
+  const source = digest(JSON.stringify(appSourceRows("corten", files)));
+  const labels = { "run.corten.hardening.context": context.sha256, "run.corten.marketplace.commit": commit, "run.corten.hardening.source": source };
+  const buildImage = image(1);
+  buildImage.Config.Labels = { ...labels };
+  const build = () => buildNativeImage(async (args, options) => {
+    if (args[0] === "build") { assert.equal(digest(options.input), context.sha256); return ""; }
+    return JSON.stringify([buildImage]);
+  }, { context, runId, commit, source, tag: `${runId}-corten` });
+  assert.equal((await build()).imageId, buildImage.Id);
+  const originalDockerfile = context.dockerfile;
+  context.dockerfile = "Dockerfile";
+  await assert.rejects(build(), /wrong native build invocation/);
+  context.dockerfile = originalDockerfile;
+  for (const key of Object.keys(labels)) {
+    buildImage.Config.Labels = { ...labels, [key]: "other" };
+    await assert.rejects(build());
   }
-  const input = { schema: "native-hardening-inputs/v1", commit, files, dependencies: savedFiles(join(dir, "dependencies")) };
-  writeFileSync(join(dir, "inputs.json"), JSON.stringify(input));
-  const sourceLabel = "run.corten.hardening.source";
-  const sourceRows = appSourceRows("corten", files), source = digest(JSON.stringify(sourceRows));
-  const cortenBuild = (source) => {
-    const buildImage = image(1);
-    buildImage.Config.Labels = { "run.corten.hardening.context": context.sha256, "run.corten.marketplace.commit": commit, [sourceLabel]: source };
-    return buildNativeImage(async (args) => args[0] === "build" ? "" : JSON.stringify([buildImage]),
-      { context, runId, commit, source, tag: `${runId}-corten`, files });
-  };
-  const build = await cortenBuild(source);
-  const summary = { commit, runId, cells: [{ app: "corten", phase: "request-limit", status: "observed" }], builds: { corten: build } };
-  if (phaseInputs("request-limit").some((path) => !files.some((file) => file.path === path))) {
-    assert.throws(() => verifyRunInputs(dir, summary), /native hardening input is not in the committed source/);
-    return t.skip("the current Git commit predates the v3 sources; positive replay requires a committed v3 checkout");
-  }
-  const before = savedFiles(dir); assert.deepEqual(verifyRunInputs(dir, summary), input); assert.deepEqual(savedFiles(dir), before);
   for (const file of ["corten-source-http.rs", "native_pool.rs", "native_pool_tests.rs"]) {
-    await t.test(`Corten source identity cannot omit ${file}`, async () => {
-      const rows = sourceRows.filter(([path]) => path !== `bench/json-api/${file}`);
-      assert.equal(rows.length, sourceRows.length - 1);
-      const omitted = digest(JSON.stringify(rows)), incomplete = await cortenBuild(omitted);
-      assert.throws(() => verifyRunInputs(dir, { ...summary, builds: { corten: incomplete } }),
-        { code: "ERR_ASSERTION", actual: omitted, expected: source });
-    });
+    const rows = appSourceRows("corten", files).filter(([path]) => path !== `bench/json-api/${file}`);
+    buildImage.Config.Labels = { ...labels, "run.corten.hardening.source": digest(JSON.stringify(rows)) };
+    await assert.rejects(build(), /wrong application source/);
   }
-  await t.test("non-Corten Git context replays only the producer's exact archive bytes", async () => {
-    const app = "aspnet", prefix = `bench/fullstack/apps/${app}`;
-    const appFiles = files.filter((f) => f.path.startsWith(prefix + "/"));
-    const appContext = await nativeBuildContext(io, dir, commit, app, appFiles.map(({ path, sha256 }) => ({ path, sha256 })));
-    const appSource = digest(JSON.stringify(appFiles.map((f) => [f.path, f.sha256])));
-    const receipt = (context) => {
-      const appImage = image(2);
-      appImage.Config.Labels = { "run.corten.hardening.context": context.sha256, "run.corten.marketplace.commit": commit,
-        "run.corten.hardening.source": appSource };
-      return buildNativeImage(async (args) => args[0] === "build" ? "" : JSON.stringify([appImage]),
-        { context, runId, commit, source: appSource, tag: `${runId}-${app}`, files: appFiles });
-    };
-    const attempt = { ...summary, cells: [...summary.cells, { app, phase: "dependency-recovery", status: "observed" }],
-      builds: { ...summary.builds, [app]: await receipt(appContext) } };
-    assert.deepEqual(verifyRunInputs(dir, attempt), input);
-    const archive = join(dir, `${app}-build-context.tar`);
-    try {
-      // Same committed files, but a different tar timestamp and matching saved receipt.
-      const input = sourceGit(repository, ["archive", "--format=tar", "--mtime=2001-01-01T00:00:00Z", `${commit}:${prefix}`]);
-      const sha256 = digest(input); assert.notEqual(sha256, appContext.sha256);
-      writeFileSync(archive, input);
-      attempt.builds[app] = await receipt({ ...appContext, input, sha256 });
-      assert.throws(() => verifyRunInputs(dir, attempt), /native build-context archive differs from committed inputs/);
-    } finally { rmSync(archive); rmSync(join(dir, `${app}-build-context`), { recursive: true }); }
-  });
-  assert.ok(files.some((f) => f.path === ".dockerignore"));
-  const full = fixture(); Object.assign(full.summary, { commit, savedProofVersion, startedAt: "2000-01-01T00:00:00Z", finishedAt: "2100-01-01T00:00:00Z", builds: summary.builds });
-  // Use the same retained application image identity as the actual-config vector.
-  summary.builds.corten.imageId = full.receipts[1].created.Image; summary.builds.corten.image.Id = summary.builds.corten.imageId;
-  const cell = full.summary.cells[0], out = join(dir, cell.key); mkdirSync(out, { recursive: true });
+  buildImage.Config.Labels = labels;
+  context.input = Buffer.from("swapped"); await assert.rejects(build());
+});
+
+test("cleanup requires the same image and network and every command acknowledgement", () => {
+  const full = fixture(), build = full.summary.builds.corten;
   const network = { Id: id(90), Name: `${runId}-net`, Containers: {}, Labels: {
     "run.corten.hardening": runId, "agent.owner": "codex", "agent.task": runId } };
-  const processes = ["upstream", "application"].map((role) => {
-    const r = full.receipts.find((r) => r.intent.step === role);
-    writeFileSync(join(out, role + "-before.json"), JSON.stringify({ info: r.created }));
-    writeFileSync(join(out, role + "-lifecycle.json"), JSON.stringify({ after: r.terminal, health: { response: null } }));
-    return { id: role, role, containerId: r.created.Id };
-  });
-  writeFileSync(join(out, "deployment.json"), JSON.stringify({ processes, network }));
-  mkdirSync(join(dir, "owned-containers"));
-  const ownedFiles = full.receipts.map((r, i) => {
-    const file = `${String(i).padStart(8, "0")}.json`; writeFileSync(join(dir, "owned-containers", file), JSON.stringify(r)); return file;
-  });
-  writeFileSync(join(dir, "owned-containers.json"), JSON.stringify({ schema: "native-hardening-owned-containers/v1", files: ownedFiles }));
-  const finalizer = await ownedCleanupObservation(async () => "", runId, 0, 0);
-  writeFileSync(join(dir, "final-cleanup.json"), JSON.stringify(finalizer));
   full.summary.ownedNetworks = [network.Name]; full.summary.ownedImages = [`${runId}-corten`];
   const command = (args, stdout) => ({ args, stdout, exitCode: 0, startedAt: stamp, finishedAt: stamp });
   const resourceCleanup = [
@@ -492,76 +437,29 @@ test("Git archive build and harness inputs replay committed bytes read-only, inc
       command(["image", "inspect", build.imageId], JSON.stringify([{ Id: build.imageId, RepoTags: [`${runId}-corten:latest`], Config: { Labels: network.Labels } }])),
       command(["image", "rm", build.imageId], `Deleted: ${build.imageId}`)] },
   ];
-  writeFileSync(join(dir, "resource-cleanup.json"), JSON.stringify(resourceCleanup));
-  writeFileSync(join(dir, "run-manifest.json"), JSON.stringify(savedFiles(dir)));
-  const sealed = savedFiles(dir), proof = verifySavedProof(dir, full.summary);
-  assert.equal(proof.sources, "verified"); assert.equal(proof.resources, "verified"); assert.equal(proof.cleanupComplete, true); assert.deepEqual(proof.blockers, []);
-  assert.equal(proof.cpuRoles, undefined, "standalone receipts do not prove CPU isolation");
-  assert.deepEqual(savedFiles(dir), sealed);
-  const reseal = () => writeFileSync(join(dir, "run-manifest.json"), JSON.stringify(savedFiles(dir).filter((f) => f.path !== "run-manifest.json")));
-  for (const kind of ["image", "network"]) await t.test(`sealed proof blocks a known-used ${kind} disappearing before owned removal`, () => {
-    const changed = structuredClone(resourceCleanup), r = changed.find((r) => r.kind === kind);
-    r.commands = [{ ...r.commands[0], stdout: "" }]; writeFileSync(join(dir, "resource-cleanup.json"), JSON.stringify(changed)); reseal();
-    try {
-      const result = verifySavedProof(dir, full.summary);
-      assert.equal(result.cleanupComplete, false); assert.ok(result.blockers.length);
-    } finally { writeFileSync(join(dir, "resource-cleanup.json"), JSON.stringify(resourceCleanup)); reseal(); }
-  });
-  for (const [label, mutate] of [
-    ["unrelated creation command", (r) => r.creation.args = ["not-a-docker-create-command"]],
-    ["coherently substituted creation intent and acknowledgement", (r) => { r.intent.args = ["create", "alpine", "true"]; acknowledgeCreation(r); }],
-    ["bounded probe gaining host PID access", (r) => {
-      r.created.HostConfig.PidMode = "host"; r.terminal.HostConfig.PidMode = "host";
-      r.intent.args.splice(1, 0, "--pid=host"); acknowledgeCreation(r);
-    }],
-    ["bounded probe gaining host cgroup access", (r) => {
-      r.created.HostConfig.CgroupnsMode = "host"; r.terminal.HostConfig.CgroupnsMode = "host";
-      r.intent.args.splice(1, 0, "--cgroupns=host"); acknowledgeCreation(r);
-    }],
-  ]) await t.test(`sealed proof rejects ${label}`, () => {
-    const r = structuredClone(full.receipts.find((r) => r.intent.step === "probe")), path = join(dir, "owned-containers", ownedFiles[r.index]);
-    mutate(r); writeFileSync(path, JSON.stringify(r)); reseal();
-    try { assert.throws(() => verifySavedProof(dir, full.summary)); }
-    finally { writeFileSync(path, JSON.stringify(full.receipts[r.index])); reseal(); }
-  });
-  for (const key of ["creation", "removal", "absence"]) await t.test(`sealed proof blocks a missing ${key} acknowledgement`, () => {
-    const r = structuredClone(full.receipts[7]), path = join(dir, "owned-containers", ownedFiles[r.index]);
-    delete r[key]; writeFileSync(path, JSON.stringify(r)); reseal();
-    try {
-      const result = verifySavedProof(dir, full.summary);
-      assert.equal(result.resources, "blocked"); assert.equal(result.cleanupComplete, false); assert.ok(result.blockers.length);
-    } finally { writeFileSync(path, JSON.stringify(full.receipts[r.index])); reseal(); }
-  });
-  await t.test("sealed partial build retains cleanup without claiming source closure", () => {
-    const partial = structuredClone(full.summary); partial.builds = {}; partial.cells[0].status = "not-run";
-    const result = verifySavedProof(dir, partial);
-    assert.equal(result.sources, "blocked"); assert.equal(result.resources, "blocked"); assert.equal(result.cleanupComplete, true);
-  });
-  const probe = full.receipts.find((r) => r.intent.step === "probe");
-  for (const [label, relative, mutate] of [
-    ["probe start exitCode", `owned-containers/${ownedFiles[probe.index]}`, (value) => delete value.start.exitCode],
-    ["build timedOut", "@summary", (value) => delete value.builds.corten.command.timedOut],
-    ["image removal exitCode", "resource-cleanup.json", (value) => delete value[1].commands[2].exitCode],
-  ]) await t.test(`sealed proof blocks missing ${label} but rejects explicit failure`, () => {
-    const original = relative === "@summary" ? full.summary : JSON.parse(readFileSync(join(dir, relative)));
-    const value = structuredClone(original); mutate(value);
-    if (relative !== "@summary") { writeFileSync(join(dir, relative), JSON.stringify(value)); reseal(); }
-    try {
-      const result = verifySavedProof(dir, relative === "@summary" ? value : full.summary);
-      assert.ok(result.blockers.length); assert.ok(result.resources !== "verified" || result.sources !== "verified" || result.cleanupComplete === false);
-      if (relative === "@summary") value.builds.corten.command.timedOut = true;
-      else {
-        if (relative.startsWith("owned-containers")) value.start.exitCode = 1;
-        else value[1].commands[2].exitCode = 1;
-        writeFileSync(join(dir, relative), JSON.stringify(value)); reseal();
-      }
-      assert.throws(() => verifySavedProof(dir, relative === "@summary" ? value : full.summary), (e) => e.code === "ERR_ASSERTION");
-    } finally {
-      if (relative !== "@summary") { writeFileSync(join(dir, relative), JSON.stringify(original)); reseal(); }
-    }
-  });
-  // This is proof-layer replay only; verify(folder) still requires the complete
-  // canonical 108-cell ledger and independent bounded request/parity replay first.
-  writeFileSync(join(dir, "corten-build-context/.dockerignore"), "changed"); assert.throws(() => verifyRunInputs(dir, summary));
-  assert.throws(() => verifySavedProof(dir, full.summary), /run-wide saved byte closure differs/);
+  verifyResourceCleanup(resourceCleanup, full.summary, [network.Id]);
+  assert.throws(() => verifyResourceCleanup(resourceCleanup, full.summary, [id(91)]));
+  for (const index of [0, 1]) {
+    const changed = structuredClone(resourceCleanup);
+    delete changed[index].commands[2].exitCode;
+    assert.throws(() => verifyResourceCleanup(changed, full.summary));
+    changed[index].commands[2].exitCode = 1;
+    assert.throws(() => verifyResourceCleanup(changed, full.summary));
+    changed[index].commands.length = 1;
+    assert.throws(() => verifyResourceCleanup(changed, full.summary));
+  }
+});
+
+test("a probe needs a complete lifetime and may not gain host access", () => {
+  for (const key of ["created", "terminal", "creation", "start", "removal", "absence"]) {
+    const { receipts, summary } = fixture();
+    delete receipts.find((r) => r.intent.step === "probe")[key];
+    assert.throws(() => verifyOwnedReceipts(receipts, summary));
+  }
+  for (const [option, field] of [["--pid=host", "PidMode"], ["--cgroupns=host", "CgroupnsMode"]]) {
+    const { receipts, summary } = fixture(), probe = receipts.find((r) => r.intent.step === "probe");
+    probe.created.HostConfig[field] = probe.terminal.HostConfig[field] = "host";
+    probe.intent.args.splice(1, 0, option); acknowledgeCreation(probe);
+    assert.throws(() => verifyOwnedReceipts(receipts, summary));
+  }
 });
