@@ -738,11 +738,34 @@ JSON API's, whose cycles were 13% lower.
 
 ## Response compression
 
-The starter enables `compress`: zstd, Brotli and gzip for responses compressed per request;
+The starter enables `compress`: zstd, then gzip, then Brotli for responses compressed per request
+up to 16 KiB, and zstd, then Brotli, then gzip past it (a client that offers gzip and Brotli at the
+same weight gets gzip at level 1 for a body up to 16 KiB, which there was smaller than Brotli at
+quality 1 on 99 of the 103 distinct bodies measured, and Brotli 1 for a longer one; a client that
+ranks one of them higher gets it; [Choice 82](../design.md#choice-request-gzip-first));
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
-the whole body in one call. The scratch does not cache a response or share a compression dictionary.
+the whole body in one call. Since gzip takes the tie up to 16 KiB, that scratch now serves only a
+client that takes Brotli without gzip or ranks Brotli above gzip
+([Choice 23](../design.md#choice-jemalloc-image)). The scratch does not cache a response or share a
+compression dictionary.
+Behind CloudFront with gzip and Brotli both on in its cache policy (the [Caching](#caching) table),
+a viewer that names both, as every current browser does, has the app sent `Accept-Encoding: br,gzip`
+without its other values or weights, so its pages compressed per request leave the app as gzip up
+to 16 KiB and as Brotli past it.
+
+Measured across placements on one host at one CPU, this change at `9480ab38dd` against
+`438f3c461b` ([result](https://github.com/corten-run/corten/pull/3226#issuecomment-7676318199)):
+JSON and text answers of 1.4 to 16 KB that went from Brotli 1 (through that scratch) to gzip 1
+took 19.9% to 23.8% fewer user plus kernel cycles a request at the median, with upper bounds of
+-19.7% to -23.7%, each past the 2% reduction declared for them. These were read as
+ordinary-path requests; a planned text or JSON read calls the same coder, so the saving is
+expected to carry to it but was not read ([Choice 82](../design.md#choice-request-gzip-first)).
+An answer to a client that offers gzip alone, now Corten's gzip in place of flate2's, took 11.5%
+fewer (bound -10.8%, no reduction declared), and zstd and uncompressed answers were unchanged
+within the +2% margin. These are cycles on that host, not latency, and do not cover other sizes,
+offers, worker counts or TLS.
 
 Buffered compression uses only a body the app handed over whole in memory (a string, bytes,
 a rendered page, held JSON). Neither the compressor nor the ETag step reads a custom

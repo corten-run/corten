@@ -95,7 +95,7 @@ json = ["serde/derive", "dep:serde_json", "dep:serde_path_to_error"]
 # reading of the types that #[derive(ToJson)] and #[derive(FromJson)] write and read them by.
 # serde_json's `raw_value` (no dependency): a `Box<RawValue>` field is described as any JSON.
 types = ["json", "serde_json/raw_value", "dep:typeid"]
-# corten::compress: pages compressed per request (zstd, brotli, gzip), the runtime and assets
+# corten::compress: pages compressed per request (zstd, gzip, brotli), the runtime and assets
 # compressed once at the highest brotli and gzip levels.
 compress = ["dep:brotli", "dep:flate2", "dep:zstd"]
 # corten::feed: live data for scripts (snapshot + ordered patches over server-sent events).
