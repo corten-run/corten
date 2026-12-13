@@ -105,5 +105,5 @@ identical initial rows. Do not share a pre-rendered HTML service between framewo
 Copy shared labels/styles into each app's normal build assets. Add ecosystem-local tests for
 formatting and request-time source handling, then run both sources through the independent
 whole-page gate described in [the README](README.md#running). A formatting capture alone is
-not conformance. Keep catalog and legacy behavior unchanged; never rewrite historical results
-or use an incomplete/check-only round as a performance baseline.
+not conformance. Use the [remote group](README.md#running) for measurements.
+A CI check of an individual adapter is not a performance baseline.

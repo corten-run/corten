@@ -43,7 +43,7 @@ export function sampleStats(names, file, seconds) {
       if (buffer.trim()) failed("stats-truncated-row");
       if (receipt.failures.length) throw Error("native stats client failed");
       const summary = Object.fromEntries(names.map((name) => [name, summarizeSamples(samples[name])]));
-      writeFileSync(`${file}.json`, JSON.stringify({ summary, samples }, null, 2)); return summary;
+      return { summary, samples };
     })();
   } };
 }
