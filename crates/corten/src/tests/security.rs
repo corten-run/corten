@@ -2798,7 +2798,8 @@ fn CountedLayout(req: &Req, children: impl Render) -> impl Document {
 async fn a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred() {
     let count = LinesCount::default();
     let app = || {
-        let page = get(|req: Req| async move { req.page::<ForOne>(CountedLayout { req: &req, children: html! { <p>"home"</p> } }) });
+        let page =
+            get(|req: Req| async move { req.page::<ForOne>(CountedLayout { req: &req, children: html! { <p>"home"</p> } }) });
         App::new(Routes::from(Table::new().route("/", page))).layout_read(count.clone())
     };
     let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
