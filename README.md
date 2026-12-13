@@ -196,34 +196,35 @@ its parameters and JSDoc from the call. The script stays plain JavaScript.
 
 ## Performance
 
-These [workload results](bench/results/README.md) measure `d3053ab76bf9c493b4275f8283052487fa230dbf`
+These [workload results](bench/results/README.md) measure `12de6b2574ff49873b0ce25ebfdee0931e84972d`
 on c-8 hosts (c-32 for Catalog Page), except JSON API, which measures `ac299f4fc886d8e12647da8fa54fef367fa46f9d` on c-32.
 
-At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten led at 43,198 successful requests/s from memory and
-12,371 over HTTP, versus 37,172 and 11,639 for axum + Maud. FastAPI's failures leave the baseline incomplete.
+At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten led at 41,451 successful requests/s from memory and
+12,601 over HTTP, versus 36,059 and 11,608 for axum + Maud. FastAPI's failures leave the baseline incomplete.
 
 At 64 users in [Localized Marketplace](bench/results/localized-marketplace/report.md), Corten led by median requests/s in all four cases:
-in-memory HTML (20,094 vs. Topcoat's 4,475), HTTP-backed HTML (5,324 vs. 2,910), in-memory JSON (24,285 vs. 18,302), and
-HTTP-backed JSON (9,194 vs. Topcoat's 4,742). Next.js and Drogon failed all four 256-user profiles, and Django failed the
-fixed-rate HTTP-backed HTML profile; the report marks each failed row.
+in-memory HTML (25,132 vs. Topcoat's 6,445), HTTP-backed HTML (6,957 vs. 3,942), in-memory JSON (30,197 vs. 23,246), and
+HTTP-backed JSON (12,070 vs. Topcoat's 6,459). Next.js failed all four 256-user profiles and Drogon both 256-user HTML profiles;
+the report marks each failed row.
 
 In [JSON API](bench/results/json-api/report.md) on c-32 at 64 users, Corten led both in-memory cases: 51,459 req/s for catalog-v1 versus ntex's 48,832,
 and 41,091 for marketplace-v2 versus ntex's 33,430. With an HTTP upstream it trailed: catalog-v1 at 3,997 versus ASP.NET's 7,854,
 and marketplace-v2 at 3,557 versus ASP.NET's 5,062. That run predates the fix for [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130). FastAPI is excluded for client timeouts.
-The 2026-12-12 JSON API run did not verify its timing (warmup observation incomplete, [#2057 JSON API r67 has insufficient apparatus headroom during fast adapters’ warmups](https://github.com/corten-run/corten/issues/2057)), so these figures stay at the earlier commit.
+The 2026-12-13 JSON API run did not verify its timing: the single-process HTTP upstream lacked CPU headroom for the fastest adapters
+([#2057 JSON API r67 has insufficient apparatus headroom during fast adapters’ warmups](https://github.com/corten-run/corten/issues/2057)), so these figures stay at the earlier commit.
 
 In [Hardening](bench/results/hardening/report.md), Corten qualified with 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.
-In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 53/53 functional checks, as did ASP.NET, Express, FastAPI, Gin and Drogon;
-Spring, Django and Topcoat failed checks, so the group failed its functional gate and the load-paced rates are not throughput comparisons.
+In [Mixed Production](bench/results/mixed-production/report.md), all nine adapters, Corten included, passed 53/53 functional checks and the group
+passed its functional gate. The load-paced rates are not throughput comparisons.
 
-Corten passed 24/24 cases in [Fullstack Browser](bench/results/fullstack-browser/report.md). The group captured 238/240 and did not qualify
-because two Rails cases failed. In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest diagnostic median for creating
-1000 rows (71.0 ms vs. Solid's 74.0 ms); React had the lowest mount-ready median (40.7 ms vs. Corten's 55.7 ms). Three samples per adapter, not a ranking.
+Corten passed 24/24 cases in [Fullstack Browser](bench/results/fullstack-browser/report.md). The group captured 228/240 and did not qualify
+because Leptos's 12 JavaScript cases failed. In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest diagnostic medians for
+mount-ready (41.0 ms vs. React's 42.1 ms) and for creating 1000 rows (57.8 ms vs. Solid's 60.2 ms). Three samples per adapter, not a ranking.
 
-At four clients in [Live Delivery](bench/results/live-delivery/report.md), Corten recorded the lowest container CPU time (54.3 ms vs. Leptos's
-54.6 ms); p95 was 28.0 ms vs. Express's 27.9 ms. Both live groups ran once per fan-out level, so small latency or CPU gaps are not conclusive.
-In [Recoverable Live](bench/results/recoverable-live/report.md), Corten passed 6/6 journeys and recovered from a disconnect in 61.3 ms
-(other adapters 8.5 to 73.1 ms). The group completed its parity and measurement gates.
+At four clients in [Live Delivery](bench/results/live-delivery/report.md), Corten recorded the lowest container CPU time (53.9 ms vs. Leptos's
+55.1 ms); p95 was 27.5 ms vs. Leptos's 22.7 ms. Both live groups ran once per fan-out level, so small latency or CPU gaps are not conclusive.
+In [Recoverable Live](bench/results/recoverable-live/report.md), Corten passed 6/6 journeys and recovered from a disconnect in 30.2 ms
+(other adapters 9.9 to 77.5 ms). The group completed its parity and measurement gates.
 
 ### Historical Marketplace baseline
 
