@@ -2265,15 +2265,32 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped: no listeners to serve on"));
     }
+    run_wrapped(listeners, wrap, app, crate::shutdown_signal()).await
+}
+
+/// [`serve_wrapped`]'s serving, until `stop`: the app's step adapted to a connection's step.
+pub(crate) fn run_wrapped<L, W, F, Io, E, M>(
+    listeners: Vec<L>,
+    wrap: W,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+) -> impl Future<Output = std::io::Result<()>>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<Io, E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    M: Middleware,
+{
     run(
         listeners,
         // A combinator, not an `async` block: a block awaiting the step it captured keeps room
         // for that step twice in each connection's task.
         move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|io| (io, ()))),
         app,
-        crate::shutdown_signal(),
+        stop,
     )
-    .await
 }
 
 /// [`serve_wrapped`] with a value learned by the step, such as a verified client certificate,
@@ -2300,15 +2317,33 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped_with: no listeners to serve on"));
     }
+    run_wrapped_with(listeners, wrap, app, crate::shutdown_signal()).await
+}
+
+/// [`serve_wrapped_with`]'s serving, until `stop`: the app's step adapted to a connection's step.
+pub(crate) fn run_wrapped_with<L, W, F, Io, E, T, M>(
+    listeners: Vec<L>,
+    wrap: W,
+    app: App<M>,
+    stop: impl Future<Output = ()>,
+) -> impl Future<Output = std::io::Result<()>>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, T), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    T: Clone + Send + Sync + 'static,
+    M: Middleware,
+{
     run(
         listeners,
         // A combinator, not an `async` block: a block awaiting the step it captured keeps room
         // for that step twice in each connection's task.
         move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|(io, info)| (io, crate::ConnectionInfo(info)))),
         app,
-        crate::shutdown_signal(),
+        stop,
     )
-    .await
 }
 
 /// The step on a connection that has none: the listener's IO itself.

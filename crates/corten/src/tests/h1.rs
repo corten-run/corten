@@ -4638,7 +4638,10 @@ fn answer(_: crate::handler::Request) -> std::future::Ready<Result<crate::respon
 /// has room for the larger of them, not for both: a wider stream makes the task wider by as much
 /// as the stream, once. Each of `Server::serve_wrapped` and `Server::serve_wrapped_with` is
 /// measured as it adapts the app's step, with a step that gives the TCP stream and one that gives
-/// a wider stream.
+/// a wider stream, and so is each of the free `serve_wrapped` and `serve_wrapped_with` through
+/// what serves for it (`run_wrapped` and `run_wrapped_with`), with a stop of the test's: the free
+/// functions stop only on the process's shutdown, which a test in this binary asks for and
+/// nothing takes back.
 #[tokio::test]
 async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
     let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
@@ -4671,10 +4674,37 @@ async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
         crate::Server::default().serve_wrapped_with(vec![listener], widen_with, service, stops(stopped))
     })
     .await;
+    let app = || App::new(Routes::from(Table::new().route("/", get(|| async { "ok" }))));
+    let free = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide = task_size(|listener, _, stopped| crate::app::run_wrapped(vec![listener], widen, app(), stops(stopped))).await;
+    let free_with = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide_with =
+        task_size(|listener, _, stopped| crate::app::run_wrapped_with(vec![listener], widen_with, app(), stops(stopped))).await;
     eprintln!(
-        "connection task: serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; serve_wrapped_with {tcp_with} and {wide_with}"
+        "connection task: Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
     );
-    for (name, tcp, wide) in [("serve_wrapped", tcp, wide), ("serve_wrapped_with", tcp_with, wide_with)] {
+    for (name, tcp, wide) in [
+        ("Server::serve_wrapped", tcp, wide),
+        ("Server::serve_wrapped_with", tcp_with, wide_with),
+        ("serve_wrapped", free, free_wide),
+        ("serve_wrapped_with", free_with, free_wide_with),
+    ] {
         assert!(tcp > 0 && wide > tcp && wide - tcp <= wider + 64, "{name}: {tcp} bytes over TCP, {wide} over the wider stream");
     }
 }

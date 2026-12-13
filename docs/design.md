@@ -7821,8 +7821,9 @@ rules something out.
     (`8216da7071`) it took 1,288: `until_done` was 416 bytes, as it kept second copies of four of
     its arguments (32 bytes) and the drain's deadline (`closing`, `until`, `by`, 88 bytes) in room
     of their own, where the `async` block takes 296, and a connection opened for one request paid
-    124 instructions more in the `close` case, 84 in copying the task, 39 in polling the extra
-    layer and 11 in dropping it, less 9 in `serve_listener` (by function, two windows a build).
+    about 124 instructions more in the `close` case, 84 in copying the task, 39 in polling the
+    extra layer and 11 in dropping it, less 9 in `serve_listener` and under 1 across the rest
+    (by function, two windows a build).
     The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
     `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
     bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
