@@ -48,6 +48,7 @@ use crate::{assets::PendingMatch, body::Body, response::Response};
 
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
+#[cfg(feature = "zstd")]
 const ZSTD_LEVEL: i32 = 1;
 const BROTLI_LEVEL: u32 = 1;
 const GZIP_LEVEL: u32 = 1;
