@@ -1,6 +1,7 @@
 // Differential against the ordinary-grid rule on main: native arrows, ten native
 // steps per page, Home at min and End at the last grid point. Use the same engine
 // for its native editing, event order and validity; never copy the widget's hints.
+import { decimal, spell, equal } from "./number-grid.mjs";
 import { base, check } from "./helpers.mjs";
 
 /** The binary64 next to `x` (`by` is 1n or -1n), in its shortest spelling. */
@@ -122,66 +123,53 @@ function reference([min, max, step, last, scripted = true]) {
   });
 }
 
-async function sample(page, url, hints, key, draft, caret, control) {
-  await page.goto(url);
-  if (control) await page.evaluate(reference, hints);
-  const field = page.locator("input[type=number]");
-  await field.fill(draft);
-  if (caret) await field.press(caret);
-  const trace = await field.evaluateHandle(i => {
+async function sample(page, draft, key) {
+  const input = page.locator("input[type=number]");
+  await input.fill(draft);
+  const trace = await input.evaluateHandle(i => {
     const events = [];
-    window.addEventListener("keydown", e => events.push("cancelled:" + e.defaultPrevented), {once: true});
-    for (const type of ["input", "change"]) i.addEventListener(type, e => events.push(type + ":" + e.isTrusted));
-    return events;
+    const log = e => events.push(e.type);
+    for (const type of ["input", "change"]) i.addEventListener(type, log);
+    return () => {
+      for (const type of ["input", "change"]) i.removeEventListener(type, log);
+      return [i.value, events.join(), i.validity.valid];
+    };
   });
-  await field.press(key);
-  if (caret) await field.press("2");
-  await field.blur();
-  const events = await trace.jsonValue();
+  await input.press(key);
+  const result = await trace.evaluate(read => read());
   await trace.dispose();
-  const draftAfter = await field.inputValue();
-  if (!await field.evaluate(i => i.form.checkValidity())) return [events, draftAfter, null, "blocked"];
-  const [reply] = await Promise.all([
-    page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
-    page.waitForEvent("load"),
-    field.evaluate(i => i.form.requestSubmit()),
-  ]);
-  return [events, draftAfter, new URLSearchParams(reply.request().postData()).get("value"), reply.status()];
+  return result;
+}
+
+// Independently scale the entire draft, including all its fractional digits.
+// Main's native result is the control only where it actually selected this
+// decimal. In particular don't bless a backward step or a rejected cap.
+function expected(grid, draft, key) {
+  const [route, min, , step, last] = grid;
+  const parts = [min, step, last, draft || "0"].map(decimal);
+  const e = Math.min(...parts.map(p => p.exponent));
+  const [lo, stride, hi, from] = parts.map(p => p.digits * 10n ** BigInt(p.exponent - e));
+  const same = n => n === from || (route === "number-grid" && Number(spell(n, e)) === Number(draft));
+  const up = key.endsWith("Up");
+  let result = key === "Home" ? lo : hi;
+  if (key !== "Home" && key !== "End") {
+    if (draft && (up ? from >= hi : from <= lo)) return draft;
+    // Start at the nearer endpoint in the requested direction, and
+    // count whole steps back towards the draft.
+    const direction = up ? stride : -stride;
+    const end = up ? hi : lo;
+    result = end - ((end - from - (up ? 1n : -1n)) / direction) * direction;
+    if (draft && same(result)) result += direction;
+    if (key.startsWith("Page")) result += 9n * direction;
+    result = result < lo ? lo : result > hi ? hi : result;
+  }
+  return draft && same(result) ? draft : spell(result, e);
 }
 
 export async function nativeGridSweep(browser) {
   const widget = await browser.newPage(), oracle = await browser.newPage();
   const bare = await browser.newPage({javaScriptEnabled: false});
   try {
-    // These exact strides round to tenths at every index. Firefox cannot advance
-    // past the first point with the longer hint. Compare to an independent native
-    // input with the equivalent stride, then walk both ways without resetting it.
-    for (const [min, max, count] of [[10, "10.45", 5], [1000, "1006.35", 64]]) {
-      const url = base + "/number-grid/" + min + "/" + max + "/0.10000000000000002";
-      for (const page of [widget, bare]) {
-        await page.goto(url);
-        const field = page.locator("input[type=number]");
-        check(url + " keeps native validation", await field.getAttribute("step") === "0.1");
-        for (const direction of [1, -1]) {
-          for (let i = 1; i < count; i++) {
-            const k = direction > 0 ? i : count - 1 - i;
-            const expected = String((min * 10 + k) / 10);
-            await field.press(direction > 0 ? "ArrowUp" : "ArrowDown");
-            const sent = await field.inputValue();
-            const reply = await page.request.post(url, {headers: {origin: base}, form: {value: sent}});
-            check(url + " native " + direction + " reaches " + expected + (page === bare ? " without script" : ""),
-              sent === expected && await field.evaluate(i => i.validity.valid) &&
-              reply.status() === 200 && Number(await reply.text()) === Number(expected), sent);
-          }
-        }
-      }
-      const hints = [String(min), max, "0.1", String((min * 10 + count - 1) / 10)];
-      for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]) {
-        const [expected, actual] = await Promise.all([oracle, widget].map((page, n) =>
-          sample(page, url, hints, key, String(min + 0.2), "", n === 0)));
-        check(url + " native " + key, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
-      }
-    }
     for (const [cap, step] of coarsePairs) {
       const coarse = base + "/number-grid/0/" + cap + "/" + step;
       await bare.goto(coarse);
@@ -195,34 +183,46 @@ export async function nativeGridSweep(browser) {
         sent === String(Number(step)) && posted.status() === 200,
         sent + ", HTTP " + posted.status());
     }
-    let cases = 0;
+    let pairs = 0, agreed = 0;
     for (const grid of grids()) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
-      // Main draws an integer field's maximum at its last point, a float's cap as itself.
       const hints = [fixed(min), route === "integer-grid" ? last : fixed(max), step, last];
-      if (min === "-0.01") {
-        for (const [key, draft] of [["ArrowUp", "-0.002"], ["PageUp", min]]) {
-          const expected = await sample(bare, url, [...hints, false], key, draft, "", true);
-          const actual = await sample(bare, url, hints, key, draft, "", false);
-          check("Negative cap " + max + " " + key + " without script", JSON.stringify(actual) === JSON.stringify(expected),
-            JSON.stringify(actual) + " expected " + JSON.stringify(expected));
-        }
-      }
-      const starts = [[min, ""], [max, ""], ...drafts.map(draft => [draft, ""]), ["", ""], [min, "ArrowRight"], [last, "ArrowLeft"]];
+      await Promise.all([oracle.goto(url), widget.goto(url)]);
+      await oracle.evaluate(reference, hints);
       for (const key of ["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"]) {
-        for (const [draft, caret] of starts) {
-          const [expected, actual] = await Promise.all([oracle, widget].map((page, n) =>
-            sample(page, url, hints, key, draft, caret, n === 0)));
-          const a = JSON.stringify(actual), e = JSON.stringify(expected);
-          cases++;
-          const label = draft.length > 1000 ? draft.slice(0, 3) + "..." + draft.at(-1) + " (" + draft.length + " chars)" : draft;
-          check(route + " " + [min, max, step].join("/") + " " + key + " from " + JSON.stringify(label) + " " + caret,
-            a === e, a === e ? "" : a + " expected " + e);
+        for (const draft of [min, max, ...drafts, ""]) {
+          const [main, actual] = await Promise.all([oracle, widget].map(page => sample(page, draft, key)));
+          const target = expected(grid, draft, key);
+          const [sent, events, valid] = actual;
+          const moved = target !== draft;
+          const post = await widget.request.post(url, {headers: {origin: base}, form: {value: sent}});
+          const matches = equal(main[0], target) && main[1] === (moved ? "input,change" : "") && main[2];
+          if (matches) agreed++;
+          pairs++;
+          const ok = (moved ? equal(sent, target) && valid && post.status() === 200 : sent === draft) &&
+            events === (moved ? "input,change" : "") && (!matches || (equal(sent, main[0]) && main[1] === events && main[2] === valid));
+          check(grid.slice(0, 4).join("/") + " " + key + " from " + JSON.stringify(draft.slice(0, 40)),
+            ok, ok ? "" : JSON.stringify({main, actual, target, status: post.status()}).slice(0, 400));
         }
       }
     }
-    check("Native-grid differential covers " + cases + " paired cases", cases > 0);
+    check("Main's ordinary values and event sequences agree on " + agreed + " of " + pairs + " decimal controls", agreed > pairs / 2);
+    for (const key of ["Home", "End"]) {
+      const url = base + "/number-grid/11/999/1";
+      await Promise.all([oracle.goto(url), widget.goto(url)]);
+      await oracle.evaluate(reference, ["11", "999", "1", "999"]);
+      for (const page of [oracle, widget]) {
+        const field = page.locator("input[type=number]");
+        await field.fill(key === "Home" ? "11" : "999");
+        if (key === "End") await field.press("ArrowLeft");
+        await field.press(key);
+        await field.press("2");
+      }
+      const text = await widget.locator("input[type=number]").inputValue();
+      check(key + " at the endpoint consumes the key without moving the caret",
+        text === await oracle.locator("input[type=number]").inputValue() && text === (key === "Home" ? "112" : "9929"), text);
+    }
   } finally {
     await bare.close();
     await oracle.close();

@@ -4,7 +4,7 @@
 import { runSmoke } from "./smoke/helpers.mjs";
 import { openGallery, noConsoleErrors, openOrders } from "./smoke/fixtures.mjs";
 import { closedTopLayer, modalDialogs, dialogLayout } from "./smoke/dialog.mjs";
-import { fineSteps, integerSteps, numberField, numberPrefills } from "./smoke/number-field.mjs";
+import { integerSteps, numberField, numberPrefills } from "./smoke/number-field.mjs";
 import { numberGridSweep } from "./smoke/number-grid.mjs";
 import { nativeGridSweep } from "./smoke/native-grid.mjs";
 import { comboBox } from "./smoke/combo-box.mjs";
@@ -49,7 +49,6 @@ await runSmoke(async (browser) => {
   await closedTopLayer(page);
   const { qty, qtyButtons } = await numberField(page);
   await integerSteps(browser);
-  await fineSteps(browser);
   await numberGridSweep(browser);
   await nativeGridSweep(browser);
   await numberPrefills(browser);

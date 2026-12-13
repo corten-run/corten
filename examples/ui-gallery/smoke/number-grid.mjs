@@ -1,16 +1,15 @@
-// @ts-check
 import { base, check } from "./helpers.mjs";
 
 /** Independent decimal test data, using integer coefficients at a common scale.
  * @param {string} text */
-function decimal(text) {
+export function decimal(text) {
   const [significand, power = "0"] = text.split("e");
   const [whole, fraction = ""] = significand.split(".");
   return { digits: BigInt(whole + fraction), exponent: Number(power) - fraction.length };
 }
 
 /** @param {bigint} digits @param {number} exponent @param {boolean} [scientific] */
-function spell(digits, exponent, scientific = false) {
+export function spell(digits, exponent, scientific = false) {
   if (digits === 0n) return "0";
   const sign = digits < 0n ? "-" : "";
   const text = String(digits < 0n ? -digits : digits);
@@ -47,238 +46,205 @@ function* cases() {
   }
 }
 
-/** @param {import("playwright").Browser} browser */
+const field = page => page.getByLabel("Grid value", { exact: true });
+const post = (page, url, value) => page.request.post(url, { headers: { origin: base }, form: { value } });
+
+export function equal(a, b) {
+  if (!a || !b) return a === b;
+  const x = decimal(a), y = decimal(b), e = Math.min(x.exponent, y.exponent);
+  return x.digits * 10n ** BigInt(x.exponent - e) === y.digits * 10n ** BigInt(y.exponent - e);
+}
+
+// The expected decimal and its typed reading are different assertions: a
+// rounded string can read as the same float without being the requested step.
+async function move(page, grid, draft, key, expected, repeat = false, route = "number-grid") {
+  const url = base + "/" + route + "/" + grid;
+  await page.goto(url);
+  const input = field(page);
+  await input.fill(draft);
+  const events = await input.evaluateHandle(i => {
+    const trace = [];
+    for (const type of ["input", "change"]) i.addEventListener(type, () => trace.push(type));
+    return trace;
+  });
+  await input.press(key);
+  const value = await input.inputValue();
+  if (repeat) await input.press(key);
+  const fired = await events.jsonValue();
+  await events.dispose();
+  const label = grid + " " + key + " from " + draft.slice(0, 42);
+  const stayed = draft === expected;
+  check(label + " selects " + expected,
+    (stayed ? value === draft : equal(value, expected)) && value === await input.inputValue() &&
+    fired.join() === (stayed ? "" : "input,change"), JSON.stringify({ value, fired }));
+  if (!await input.evaluate(i => i.form.checkValidity())) {
+    check(label + " reaches native submission", false, value);
+    return;
+  }
+  const [reply] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+    page.waitForEvent("load"),
+    input.evaluate(i => i.form.requestSubmit()),
+  ]);
+  const sent = new URLSearchParams(reply.request().postData()).get("value");
+  check(label + " reaches the typed handler", sent === value && reply.status() === 200 &&
+    Number(await reply.text()) === Number(expected), sent + ", HTTP " + reply.status());
+}
+
 export async function numberGridSweep(browser) {
   const js = await browser.newPage(), bare = await browser.newPage({ javaScriptEnabled: false });
   try {
     for (const [min, max, step] of cases()) {
-      const url = base + "/number-grid/" + [min, max, step].map(encodeURIComponent).join("/");
+      const grid = [min, max, step].join("/");
+      const url = base + "/number-grid/" + grid;
       const [origin, cap, gap] = [min, max, step].map(decimal);
       const e = Math.min(origin.exponent, gap.exponent, cap.exponent) - 1;
-      /** @param {ReturnType<typeof decimal>} n */
       const at = n => n.digits * 10n ** BigInt(n.exponent - e);
       const lo = at(origin), hi = at(cap), stride = at(gap);
-      // The exact arithmetic decides the expected draft. Only the typed POST
-      // decides whether a spelling and point are accepted by Corten.
       let last = lo + (hi - lo) / stride * stride;
       if (Number(spell(last + stride, e, true)) === Number(max)) last += stride;
-      const previous = last - stride;
       const pageStart = last - 2n * stride >= lo ? last - 2n * stride : lo;
-      const name = `[${min}, ${max}] step ${step}`;
-
-      /** @param {import("playwright").Page} page @param {string} action @param {string} expected @param {string} input */
-      const submit = async (page, action, expected, input) => {
-        const field = page.getByLabel("Grid value", { exact: true });
-        const valid = await field.evaluate(i => i.form.checkValidity());
-        if (!valid) {
-          check(name + " " + action + " reaches typed POST", false, input);
-          return;
-        }
-        const [response] = await Promise.all([
-          page.waitForResponse(r => r.url() === url && r.request().method() === "POST"),
-          page.waitForEvent("load"),
-          page.getByRole("button", { name: "Submit" }).click(),
-        ]);
-        const sent = new URLSearchParams(response.request().postData() ?? "").get("value");
-        const body = response.status() === 200 ? await response.text() : "";
-        check(name + " " + action + " reaches typed POST",
-          sent === input && response.status() === 200 && Number(body) === Number(expected),
-          `sent ${sent}, HTTP ${response.status()}, got ${body}, expected ${expected}`);
-      };
-
-      for (const [key, start] of [["End", lo], ["PageUp", pageStart], ["ArrowUp", previous]]) {
-        await js.goto(url);
-        const field = js.getByLabel("Grid value", { exact: true });
-        await field.fill(spell(BigInt(start), e, true));
-        await field.press(String(key));
-        await submit(js, String(key), spell(last, e, true), await field.inputValue());
+      for (const [key, start] of [["End", lo], ["PageUp", pageStart], ["ArrowUp", last - stride]]) {
+        await move(js, grid, spell(start, e, true), key, spell(last, e), true);
       }
-      if (lo === -stride) {
-        for (const [key, target] of [["End", last], ["PageUp", last], ["ArrowUp", stride]]) {
-          await js.goto(url);
-          const field = js.getByLabel("Grid value", { exact: true });
-          await field.fill("0");
-          await field.press(String(key));
-          await submit(js, key + " from zero", spell(BigInt(target), e, true), await field.inputValue());
+      // Consecutive steps through zero, and both spellings of an interior point.
+      for (const start of new Set([spell(lo + stride, e), spell(lo + stride, e, true)])) {
+        for (const [key, count] of [["ArrowUp", 1n], ["PageUp", 10n], ["ArrowDown", -1n], ["PageDown", -10n]]) {
+          const n = lo + (1n + count) * stride;
+          await move(js, grid, start, key, spell(n < lo ? lo : n > last ? last : n, e));
         }
       }
-      // Each key starts from the same interior draft. Check direction independently
-      // of native validity, for both fixed and exponent text on every generated grid.
-      await js.goto(url);
-      const field = js.getByLabel("Grid value", { exact: true });
-      for (const start of [spell(lo + stride, e), spell(lo + stride, e, true)]) {
-        for (const [key, sign] of /** @type {const} */ ([["ArrowUp", 1], ["PageUp", 1], ["ArrowDown", -1], ["PageDown", -1]])) {
-          await field.fill(start);
-          await field.press(key);
-          const end = await field.inputValue();
-          check(name + " " + key + " direction from " + start, !!end && sign * (Number(end) - Number(start)) >= 0, end);
-        }
-      }
-      for (const value of new Set([spell(last, e), spell(last, e, true), String(Number(spell(last, e, true)))])) {
-        await bare.goto(url);
-        await bare.getByLabel("Grid value", { exact: true }).fill(value);
-        await submit(bare, "without script " + value, value, value);
-      }
-      await bare.goto(url);
-      await submit(bare, "untouched without script", min, await bare.getByLabel("Grid value", { exact: true }).inputValue());
       for (const [kind, value] of [["off grid", lo + stride / 2n], ["above cap", hi + stride], ["below min", lo - stride]]) {
-        const text = spell(BigInt(value), e, true);
-        const response = await bare.request.post(url, { headers: { origin: base }, form: { value: text } });
-        check(name + " typed POST refuses " + kind, response.status() === 422, `${text}, HTTP ${response.status()}`);
+        const text = spell(value, e, true);
+        const response = await post(bare, url, text);
+        check(grid + " typed POST refuses " + kind, response.status() === 422, text + ", HTTP " + response.status());
       }
     }
-    await gridSpelling(js, bare);
-    await interiorSteps(js, bare);
-    await nativeKeys(js, bare);
-    await fallbackSweep(js, bare);
+    await regressions(js);
+    await edits(js);
+    await aliases(js);
+    await withoutScript(bare);
   } finally {
     await js.close();
     await bare.close();
   }
 }
 
-/** Exact decimal fixtures, independent of the rendered hints. Compare the actual
- * form bodies as well as the binary64 readings returned by the typed handler.
- * @param {import("playwright").Page} js @param {import("playwright").Page} bare */
-async function interiorSteps(js, bare) {
-  for (const [grid, start, expected] of [
-    ["-0.013/0.0075/0.0010000000000000005", "0.00600000000000001", "0.00700000000000001"],
-    ["0/1/3e-18", "0.009999999999999999", "0.010000000000000029"],
-  ]) {
-    const url = base + "/number-grid/" + grid;
-    for (const page of [js, bare]) {
-      await page.goto(url);
-      const field = page.getByLabel("Grid value", {exact: true});
-      await field.fill(page === js ? start : expected);
-      if (page === js) await field.press("PageUp");
-      const label = grid + (page === js ? " PageUp from " + start : " without script");
-      if (!await field.evaluate(i => i.form.checkValidity())) {
-        check(label + " is submittable", false, await field.inputValue());
-        continue;
+async function regressions(page) {
+  const fine = "0/1e-9/2.9e-18";
+  const near = "0/2.0000000000000005e-18/1.0000000000000003e-18";
+  const below = "0/2e-18/1.0000000000000003e-18";
+  const further = "0/1e-8/2.91e-17";
+  const dense = "0/1e-16/1.0000000000000003e-18";
+  const negative = "-0.01/-0.0010000000000000002/0.001";
+  const high = "1000/1006.45/0.10000000000000002";
+  for (const key of ["End", "PageUp"]) {
+    for (const [grid, draft, expected] of [
+      ["0.25/0.9/0.5", "0.25", "0.75"],
+      [fine, "0.0000000009999999936", "9.999999994e-10"],
+      [fine, "9.999999994e-10", "9.999999994e-10"],
+      [further, "9.9999999219e-9", "9.9999999801e-9"],
+      [near, "0", "2.0000000000000006e-18"],
+      [below, "0", "1.0000000000000003e-18"],
+      [negative, "-0.01", "-0.002"],
+      ["-2.9e-18/3e-17/2.9e-18", "0", "2.9e-17"],
+      ["-0.013/0.0075/0.0010000000000000005", "0.00600000000000001", "0.00700000000000001"],
+      ["1.0000000000000002/1.15/0.09999999999999995", "1.0000000000000002", "1.10000000000000015"],
+      [high, "1006.3", "1006.40000000000000128"],
+      [high, "1006.4", "1006.4"],
+    ]) await move(page, grid, draft, key, expected, true);
+  }
+  for (const args of [
+    [fine, "0", "PageUp", "2.9e-17"],
+    [fine, "9.999999994e-10", "PageDown", "9.999999704e-10"],
+    [near, "2.0000000000000006e-18", "End", "2.0000000000000006e-18"],
+    [below, "1.00000000000000031e-18", "End", "1.00000000000000031e-18"],
+    [dense, "2.5e-18", "ArrowUp", "3.0000000000000009e-18"],
+    [dense, "2.5e-18", "ArrowDown", "2.0000000000000006e-18"],
+    [negative, "-0.002", "ArrowUp", "-0.002"],
+    ["1/10/0.5", "0.0000000000000000002e19", "ArrowUp", "2.5"],
+    ["0/1/3e-18", "0.009999999999999999", "PageUp", "0.010000000000000029"],
+    ["1/1e39/1e21", "1", "PageUp", "10000000000000000000001"],
+    ["1/1000/1e-22", "12", "End", "1000"],
+    ["1/1000/1e-22", "12", "Home", "1"],
+    ["1e-19/0.9/0.1", "0", "Home", "1e-19"],
+  ]) await move(page, ...args);
+  for (const key of ["ArrowUp", "PageUp"]) {
+    const start = "-0.0000000000000000002e16";
+    await move(page, negative, start, key, start);
+  }
+  for (const max of ["0.01", "9e-17"]) {
+    for (const start of ["0.0000000000000000003e1", "3e-18"]) {
+      for (const [key, expected] of [["ArrowUp", "5e-18"], ["PageUp", "2.3e-17"], ["ArrowDown", "1e-18"], ["PageDown", "1e-18"]]) {
+        await move(page, "1e-18/" + max + "/2e-18", start, key, expected);
       }
-      const [reply] = await Promise.all([
-        page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
-        page.getByRole("button", {name: "Submit"}).click(),
-      ]);
-      const sent = new URLSearchParams(reply.request().postData() ?? "").get("value");
-      check(label + " submits " + expected,
-        sent === expected && reply.status() === 200 && Number(await reply.text()) === Number(expected),
-        sent + ", HTTP " + reply.status());
     }
+  }
+  for (const [key, expected] of [["ArrowDown", "9007199254740990"], ["PageDown", "9007199254740981"]]) {
+    await move(page, "0/9007199254740991/1", "9007199254740990.5", key, expected, false, "integer-grid");
+  }
+  for (const [grid, bad] of [[near, "2.000000000000001e-18"], [near, "2e-18"], [below, "2.0000000000000005e-18"],
+    [fine, "1e-9"], [fine, "9.999999993e-10"], [further, "9.999999994e-9"], [negative, "-0.001"]]) {
+    check(grid + " still rejects " + bad, (await post(page, base + "/number-grid/" + grid, bad)).status() === 422);
   }
 }
 
-/** Compare with the same engine's unenhanced field, including its event order and spelling.
- * @param {import("playwright").Page} js @param {import("playwright").Page} bare */
-async function nativeKeys(js, bare) {
-  for (const [grid, draft, key, cancel] of /** @type {const} */ ([
-    ["0.25/0.9/0.5", "0.25", "ArrowUp", true],
-    ["0.25/0.9/0.5", "0.75", "ArrowDown", true],
-    ["0.25/0.9/0.5", "", "ArrowDown", false],
-    ["0/2/0.01", "0.99", "ArrowUp", false],
-    ["0/2/0.25", "0.25", "ArrowUp", false],
-    ["0/2/0.25", "0.250", "ArrowUp", false],
-    ["1e-18/9e-17/2e-18", "0.0000000000000000003e1", "ArrowUp", true],
-  ])) {
-    const results = [];
-    await js.goto(base + "/number-grid/" + grid);
-    const widget = js.getByLabel("Grid value", {exact: true});
-    await widget.evaluate(i => {
-      const native = document.createElement("input");
-      Object.assign(native, {id: "native", type: "number", min: i.min, max: i.max, step: i.step, defaultValue: i.defaultValue});
-      document.body.append(native);
-    });
-    for (const field of [js.locator("#native"), widget]) {
-      await field.fill(draft);
-      const trace = await field.evaluateHandle((i, cancel) => {
-        const events = /** @type {string[]} */ ([]);
-        if (cancel) window.addEventListener("keydown", e => e.preventDefault(), {capture: true, once: true});
-        window.addEventListener("keydown", e => events.push("cancelled:" + e.defaultPrevented), {once: true});
-        for (const type of ["input", "change"]) i.addEventListener(type, e => events.push(type + ":" + e.isTrusted));
-        return events;
-      }, cancel);
-      await field.press(key);
-      results.push(JSON.stringify([await field.inputValue(), await trace.jsonValue()]));
-      await trace.dispose();
-    }
-    check(grid + " native " + key + " from " + JSON.stringify(draft) + (cancel ? " (cancelled)" : ""),
-      results[0] === results[1], results.join(" vs "));
+async function edits(page) {
+  const url = base + "/number-grid/0/1e-9/2.9e-18";
+  await page.goto(url);
+  const input = field(page);
+  const more = page.getByRole("button", {name: "Raise grid value"});
+  const step = await input.getAttribute("step");
+  await input.press("End");
+  check("Increase stops at the last point below the cap", await more.isDisabled());
+  await input.press("PageDown");
+  await more.click();
+  check("The fine-grid button adds one step", equal(await input.inputValue(), "9.999999733e-10"));
+  await input.press("ArrowDown");
+  check("Arrow Down takes one fine step", equal(await input.inputValue(), "9.999999704e-10"));
+  await input.fill("0.0000000009999999995");
+  await input.press("PageUp");
+  check("Page Up never lowers an above-grid draft and manual input restores native validation",
+    await input.inputValue() === "0.0000000009999999995" && await input.getAttribute("step") === step);
+  await input.press("End");
+  await input.evaluate(i => i.form.reset());
+  await page.waitForFunction(step => document.querySelector("input").step === step, step);
+  check("Reset restores the original step", await input.getAttribute("step") === step);
+  await input.fill("");
+  await input.pressSequentially("1e");
+  const unfinished = await input.evaluate(i => i.validity.badInput);
+  for (const key of ["PageUp", "End", "ArrowDown"]) await input.press(key);
+  check("An unfinished number isn't a blank step from zero", unfinished && await input.evaluate(i => i.validity.badInput));
+  await input.fill("0");
+  for (const condition of ["cancelled", "disabled", "readonly"]) {
+    const result = await input.evaluate((i, condition) => {
+      if (condition === "cancelled") window.addEventListener("keydown", e => e.preventDefault(), {capture: true, once: true});
+      else i.setAttribute(condition, "");
+      const edits = [];
+      for (const type of ["input", "change"]) i.addEventListener(type, () => edits.push(type));
+      i.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowUp", bubbles: true, cancelable: true}));
+      if (condition !== "cancelled") i.parentElement.lastElementChild.click();
+      i.removeAttribute(condition);
+      return [i.value, edits.length];
+    }, condition);
+    check(condition + " prevents edits", result[0] === "0" && result[1] === 0);
   }
-  for (const key of ["Home", "End"]) {
-    const url = base + "/number-grid/1/1000/1e-22";
-    for (const page of [bare, js]) {
-      await page.goto(url);
-      const field = page.getByLabel("Grid value", {exact: true});
-      await field.fill("12");
-      if (key === "End") await field.press("ArrowLeft");
-      await field.press(key);
-      await field.press("3");
-      const [reply] = await Promise.all([
-        page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
-        page.getByRole("button", {name: "Submit"}).click(),
-      ]);
-      const sent = new URLSearchParams(reply.request().postData() ?? "").get("value");
-      check(key + " positions the caret on a manual grid " + (page === js ? "with script" : "without script"),
-        sent === (key === "Home" ? "312" : "123") && reply.status() === 200, String(sent));
-    }
+  await page.goto(base + "/number-grid/0/1e-16/1.0000000000000003e-18");
+  for (const expected of ["1.0000000000000003e-18", "2.0000000000000006e-18", "3.0000000000000009e-18"]) {
+    await input.press("ArrowUp");
+    check("Successive arrows visit " + expected, equal(await input.inputValue(), expected));
   }
-}
-
-/** @param {import("playwright").Page} js @param {import("playwright").Page} bare */
-async function gridSpelling(js, bare) {
-  // Keep the typed checks on the native differential's grid. Raising only
-  // the cap makes the last point need more than 15 significant digits:
-  // now the widget must step from either spelling of the same reading.
-  const native = base + "/number-grid/1e-18/9e-17/2e-18";
-  const url = base + "/number-grid/1e-18/0.01/2e-18";
-  const post = (/** @type {string} */ value) => bare.request.post(native, {headers: {origin: base}, form: {value}});
-  await js.goto(url);
-  check("The fine spelling control has a lost point", await js.locator("input").getAttribute("data-grid-step") === "2e-18");
-  const long = "0.0000000000000000003e1";
-  for (const start of [long, "3e-18"]) {
-    check("Typed grid accepts " + start, (await post(start)).status() === 200);
-    for (const [key, expected] of [["ArrowUp", "5e-18"], ["PageUp", "2.3e-17"], ["ArrowDown", "1e-18"], ["PageDown", "1e-18"]]) {
-      await js.goto(url);
-      const field = js.getByLabel("Grid value", {exact: true});
-      await field.fill(start);
-      await field.press(key);
-      const sent = await field.inputValue();
-      if (!await field.evaluate(i => i.validity.valid)) {
-        check(start + " " + key + " reaches the handler", false, sent);
-        continue;
-      }
-      const [reply] = await Promise.all([
-        js.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
-        js.getByRole("button", {name: "Submit"}).click(),
-      ]);
-      check(start + " " + key + " submits " + expected,
-        Number(sent) === Number(expected) && reply.status() === 200 && Number(await reply.text()) === Number(expected), sent);
-    }
-  }
-  check("Typed grid still refuses 2e-18", (await post("2e-18")).status() === 422);
-  const refused = await bare.goto(base + "/number-grid/1e-100/1/1");
+  await input.fill("2.0000000000000005e-18");
+  await more.click();
+  check("A button also advances from a rounded step", equal(await input.inputValue(), "3.0000000000000009e-18"));
+  const refused = await page.goto(base + "/number-grid/1e-100/1/1");
   check("Gallery refuses an unverifiable prefill before offering the form",
-    refused?.status() === 400 && await bare.getByRole("button", {name: "Submit"}).count() === 0);
+    refused?.status() === 400 && await page.getByRole("button", {name: "Submit"}).count() === 0);
 }
 
-/** Exercise the domain of readable values, independently enumerating exact points
- * in small grids and asking the real handler about every resulting draft.
- * @param {import("playwright").Page} js @param {import("playwright").Page} bare */
-async function fallbackSweep(js, bare) {
-  const field = js.getByLabel("Grid value", { exact: true });
-  const url = (/** @type {string[]} */ parts) => base + "/number-grid/" + parts.join("/");
-  for (const e of [-19, -22, -40]) {
-    for (const sign of [-1n, 1n]) {
-      const min = spell(sign, e, true);
-      const at = url([min, "1", spell(1n, e + 1, true)]);
-      await bare.goto(at);
-      const [reply] = await Promise.all([
-        bare.waitForResponse(r => r.request().method() === "POST" && r.url() === at),
-        bare.getByRole("button", { name: "Submit" }).click(),
-      ]);
-      check("Untouched fallback prefill " + min, reply.status() === 200 && Number(await reply.text()) === Number(min));
-    }
-  }
+async function aliases(js) {
+  const input = field(js);
+  const url = parts => base + "/number-grid/" + parts.join("/");
   for (const whole of [-2n, -1n, 1n, 2n]) {
     for (const spacing of [1n, 3n]) {
       const origin = whole * 10n ** 17n;
@@ -286,14 +252,14 @@ async function fallbackSweep(js, bare) {
       const at = url([String(whole), spell(origin + 80n * spacing, -17), spell(spacing, -17)]);
       for (const [key, count] of /** @type {const} */ ([["ArrowUp", 1], ["ArrowDown", -1], ["PageUp", 10], ["PageDown", -10]])) {
         await js.goto(at);
-        if (count < 0) await field.press("End");
+        if (count < 0) await input.press("End");
         const ordered = count < 0 ? points.toReversed() : points;
         let expected = ordered[0];
         for (;;) {
           const next = ordered.findIndex(n => count > 0 ? n > expected : n < expected);
           if (next !== -1) expected = ordered[Math.min(next + Math.abs(count) - 1, ordered.length - 1)];
-          await field.press(key);
-          const sent = await field.inputValue();
+          await input.press(key);
+          const sent = await input.inputValue();
           const reply = await js.request.post(at, {headers: {origin: base}, form: {value: sent}});
           check(whole + " by " + spacing + "e-17 " + key + " reaches " + expected,
             reply.status() === 200 && Number(await reply.text()) === expected, sent);
@@ -305,21 +271,61 @@ async function fallbackSweep(js, bare) {
   for (const e of [-40, -41, -60]) {
     const at = url(["0", "1", "1e" + e]);
     await js.goto(at);
-    await field.press("End");
-    await field.press("PageUp");
-    const sent = await field.inputValue();
-    const post = (/** @type {string} */ value) => js.request.post(at, {headers: {origin: base}, form: {value}});
-    const reply = await post(sent);
-    check("End stops at the exact-arithmetic budget for 1e" + e,
-      reply.status() === 200 && Number(await reply.text()) === Number("1e" + (e + 20)) && (await post("1")).status() === 422, sent);
+    await input.press("End");
+    await input.press("PageUp");
+    const sent = await input.inputValue();
+    const reply = await post(js, at, sent);
+    check("End stays within the typed reconstruction limit for 1e" + e,
+      reply.status() === 200 && equal(sent, spell(2n ** 127n - 1n, e)) && (await post(js, at, "1")).status() === 422, sent);
   }
   for (const s of ["1e-22", "3e-25"]) {
     const at = url(["1", "2", s]);
     await js.goto(at);
-    await field.press("End");
-    await field.press("ArrowUp");
-    check("An origin outside the widget budget leaves manual entry for " + s,
-      Number(await field.inputValue()) === 1 && await js.getByRole("button", {name: "Raise grid value"}).isDisabled() &&
-      (await js.request.post(at, {headers: {origin: base}, form: {value: "2"}})).status() === 200);
+    await input.press("End");
+    await input.press("ArrowUp");
+    const sent = await input.inputValue();
+    check("A large coefficient does not disable the grid by " + s,
+      Number(sent) === 2 && (await post(js, at, sent)).status() === 200, sent);
+  }
+}
+
+async function withoutScript(page) {
+  const input = field(page);
+  await page.goto(base + "/number-grid/0/9e-17/1e-18");
+  const nativeGrid = await input.evaluate(i => {
+    const probe = i.cloneNode();
+    const accepted = Array.from({ length: 91 }, (_, n) => [n + "e-18", "0." + String(n).padStart(18, "0")]).flat()
+      .every(value => { probe.value = value; return probe.validity.valid; });
+    const rejected = Array.from({ length: 90 }, (_, n) => (10 * n + 5) + "e-19")
+      .every(value => { probe.value = value; return probe.validity.stepMismatch; });
+    probe.value = "0";
+    probe.stepUp();
+    return accepted && rejected && probe.valueAsNumber === 1e-18;
+  });
+  check("The working tiny grid keeps 91 native steps, rejects 90 half steps and steps up", nativeGrid);
+  for (const [grid, values] of [
+    ["0/1e-9/2.9e-18", ["0.0000000000000000029", "9.999999994e-10", "0.0000000009999999994", "9.999999993e-10", "1e-9"]],
+    ["0/1e-8/2.91e-17", ["9.9999999801e-9", "9.999999994e-9"]],
+    ["0/2.0000000000000005e-18/1.0000000000000003e-18", ["2.0000000000000006e-18"]],
+    ["0/2e-18/1.0000000000000003e-18", ["1.00000000000000031e-18"]],
+    ["1e-19/0.9/0.1", ["0.0"]],
+  ]) {
+    const url = base + "/number-grid/" + grid;
+    await page.goto(url);
+    const [min, max, step] = grid.split("/").map(text => {
+      const { digits, exponent } = decimal(text);
+      return spell(digits, exponent);
+    });
+    check(grid + " has main's native attributes", await input.evaluate((i, hints) =>
+      i.min === hints[0] && i.max === hints[1] && i.step === hints[2], [min, max, step]));
+    for (const value of values) {
+      await input.fill(value);
+      const same = await input.evaluate((i, hints) => {
+        const ref = document.createElement("input");
+        Object.assign(ref, { type: "number", min: hints[0], max: hints[1], step: hints[2], value: i.value });
+        return i.validity.valid === ref.validity.valid;
+      }, [min, max, step]);
+      check(grid + " without script has native validity for " + value, same);
+    }
   }
 }
