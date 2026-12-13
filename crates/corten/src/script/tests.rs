@@ -247,9 +247,8 @@ struct Live;
 fn a_float_argument_is_written_as_display_writes_it() {
     for (n, text) in [(2.0f64, "2"), (1e21, "1000000000000000000000"), (-0.0, "-0"), (f64::NAN, "null"), (f64::INFINITY, "null")]
     {
-        let html = scoped(X, || {
-            html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html()
-        });
+        let html =
+            scoped(X, || html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{text},true)")), "{html}");
     }
 }
@@ -516,6 +515,22 @@ fn children_build_markup_in_the_callers_scope() {
             receiver.repeat(2),
         )
     );
+}
+
+#[test]
+fn a_child_with_only_local_expressions_fits_in_the_same_space_as_static_children() {
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        html! { <section>{children}</section> }
+    }
+
+    let text = html! { <Pane>"Items"</Pane> };
+    let rows = html! {
+        <Pane>
+            for n in 0..120u32 { <p>{n} {n * 7}</p> }
+        </Pane>
+    };
+    assert_eq!(std::mem::size_of_val(&rows.children), std::mem::size_of_val(&text.children));
 }
 
 #[test]
