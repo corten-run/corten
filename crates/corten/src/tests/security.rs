@@ -2723,7 +2723,12 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             if let Some(expected_statuses) = expected_statuses {
                 assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{said}: {wire}");
             }
-            assert_eq!(wire, String::from_utf8_lossy(&expected), "{said}");
+            // Under `corten dev` each server has its own shell key and reload id, and neither defers.
+            if dev {
+                assert_eq!(statuses(&wire), statuses(&String::from_utf8_lossy(&expected)), "{said}");
+            } else {
+                assert_eq!(wire, String::from_utf8_lossy(&expected), "{said}");
+            }
             deferred_total += used;
             compared += 1;
         }
@@ -2731,9 +2736,11 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
         // deferred, and is sent with the same lines.
         let (keyed, used) = capture(direct, &get("/keyed", "")).await;
         assert_eq!(used, 0, "{name}: a keyed page");
-        let head = |bytes: &[u8]| bytes[..find(bytes, b"\r\n\r\n").unwrap()].to_vec();
-        let (eager_keyed, _) = capture(eager, &get("/keyed", "")).await;
-        assert_eq!(head(&keyed), head(&eager_keyed), "{name}: a keyed page's lines");
+        if !dev {
+            let head = |bytes: &[u8]| bytes[..find(bytes, b"\r\n\r\n").unwrap()].to_vec();
+            let (eager_keyed, _) = capture(eager, &get("/keyed", "")).await;
+            assert_eq!(head(&keyed), head(&eager_keyed), "{name}: a keyed page's lines");
+        }
         stop_direct.send(()).unwrap();
         stop_eager.send(()).unwrap();
         serve_direct.await.unwrap().unwrap();
