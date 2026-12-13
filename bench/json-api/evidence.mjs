@@ -43,7 +43,7 @@ export function verifyFunctionalFailure(failure, events, expected, records, { hi
       assert.ok(successfulUpstream(counter.sweepEnd.upstreamResponses, control.requests), "failed API sweep: not every upstream read finished with 200");
       if (workers) {
         const end = counter.sweepEnd.upstreamControl;
-        assert.ok(end && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
+        assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
           && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
       }
     }

@@ -64,13 +64,18 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
     const verify = () => verifyFunctionalFailure(failure, raw.events, checked.identity, records, { workers: true });
     assert.throws(verify, /upstream worker/);
     const requests = counter.sweepEnd.upstreamReads;
-    counter.sweepEnd.upstreamControl = { coordinator: { role: "coordinator" }, requests, status,
-      workers: [{ identity: { role: "worker-1" }, requests, status, completed: { 200: 8 }, aborted: 0 },
-        { identity: { role: "worker-2" }, requests: {}, status, completed: {}, aborted: 0 }] };
+    const end = counter.sweepEnd.upstreamControl = { coordinator: { role: "coordinator" }, requests, status, epoch: 1,
+      workers: [{ identity: { role: "worker-1" }, requests, status, epoch: 1, completed: { 200: 8 }, aborted: 0 },
+        { identity: { role: "worker-2" }, requests: {}, status, epoch: 1, completed: {}, aborted: 0 }] };
+    counter.body = JSON.stringify(end);
     assert.equal(verify(), true);
+    end.epoch++;
+    for (const w of end.workers) w.epoch++;
+    assert.throws(verify, /upstream worker/);
     const [first, second] = counter.sweepEnd.upstreamControl.workers;
     first.completed[200]--;
     second.completed[200] = 1;
+    counter.body = JSON.stringify(end);
     assert.throws(verify, /upstream worker/);
   } else {
     assert.ok(report.warnings.some((w) => w.includes("upstream")));

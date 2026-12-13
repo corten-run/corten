@@ -73,6 +73,12 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   }
   for (const change of [
     r => r.processes.pop(), r => r.processes[1].samples.shift(),
+    r => { for (const row of r.processes[1].samples) row.cpuUsec = 100; },
+    r => { // Still a valid 300 ms last interval, but 100 ms short of the observation tail.
+      const row = r.processes[1].samples.at(-1);
+      row.wallMs -= 100;
+      for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) - 100000000);
+    },
     r => r.processes[2].samples.splice(-2, 1), // terminal sample alone could hide an in-load peak
     r => { // Removing the busy tick would turn 85% then idle into an apparent 42.5%.
       const rows = r.processes[1].samples;

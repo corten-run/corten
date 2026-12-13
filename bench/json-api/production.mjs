@@ -131,7 +131,7 @@ function processPeaks(raw, identities, start, end) {
     // after load, so no completed in-load sample can disappear into idle time.
     assert.ok(Array.isArray(samples) && samples.length >= 3 && samples.length <= 700
       && samples[0].wallMs >= raw.before.at && samples[0].wallMs <= start
-      && samples.at(-2).wallMs >= end && samples.at(-1).wallMs <= raw.after.at,
+      && samples.at(-2).wallMs >= end && samples.at(-1).wallMs >= end + 800 && samples.at(-1).wallMs <= raw.after.at,
       "upstream CPU window incomplete");
     let peak = 0, prior;
     for (const row of samples) {
@@ -150,6 +150,7 @@ function processPeaks(raw, identities, start, end) {
       }
       prior = row;
     }
+    assert.ok(prior.cpuUsec > samples[0].cpuUsec, "upstream process CPU counter did not advance");
     return { role: identity.role, peak, counted: (prior.cpuUsec - samples[0].cpuUsec) / (duration * 10) };
   });
 }
