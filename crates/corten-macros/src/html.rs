@@ -93,7 +93,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 pub fn expand(input: TokenStream) -> TokenStream {
-    expand_with_loss(input, |_| {})
+    expand_with_loss(restore_scope(input), |_| {})
 }
 
 fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> TokenStream {
@@ -212,13 +212,44 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
 fn bind_scope() -> TokenStream {
-    q("#[allow(unused_variables)] let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
+    q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
 }
 
-// Keep the keyword's spelling so a nested markup expansion can bind it again.
-// Only the binding and keyword references get this expansion's hygiene.
 fn scope_var(at: Span) -> TokenStream {
-    TokenTree::Ident(Ident::new("scope", Span::mixed_site().located_at(at))).into()
+    TokenTree::Ident(Ident::new("__corten_markup_scope", Span::mixed_site().located_at(at))).into()
+}
+
+// Macro input may become a handler expression or another view. Leave a single
+// token tree that expands to the supplier's binding unless it reaches html!
+// first. Only that expansion knows which positions are handlers in the new view.
+fn forwarded_scope(id: &Ident) -> TokenTree {
+    let mut group = Group::new(Delimiter::Parenthesis, q("::corten::__scope_kw!(__A0)", &[scope_var(id.span())]));
+    group.set_span(id.span());
+    group.into()
+}
+
+// Restore the original token before parsing, including in ordinary Rust
+// expressions where the new view must not treat it as a handler keyword.
+fn restore_scope(input: TokenStream) -> TokenStream {
+    input.into_iter().map(|token| {
+        let TokenTree::Group(group) = token else { return token };
+        if group.delimiter() == Delimiter::Parenthesis {
+            let tokens: Vec<_> = group.stream().into_iter().take(9).collect();
+            if let [a, b, name, c, d, marker, bang, TokenTree::Group(arg)] = tokens.as_slice() {
+                if [a, b, c, d].iter().all(|t| is_punct(Some(t), ':'))
+                    && is_ident(Some(name), "corten")
+                    && is_ident(Some(marker), "__scope_kw")
+                    && is_punct(Some(bang), '!')
+                    && arg.stream().to_string() == "__corten_markup_scope"
+                {
+                    return Ident::new("scope", group.span()).into();
+                }
+            }
+        }
+        let mut copy = Group::new(group.delimiter(), restore_scope(group.stream()));
+        copy.set_span(group.span());
+        copy.into()
+    }).collect()
 }
 
 fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
@@ -3360,6 +3391,10 @@ pub(crate) fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
 /// event `event_ty` and the element `target_ty`. A field (`x.event`), a path segment, a struct
 /// field name (`event: ..`), a call (`event()`) or a macro keeps its own meaning.
 fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream) -> TokenStream {
+    handler_tokens(tokens, event_ty, target_ty, false)
+}
+
+fn handler_tokens(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream, in_macro: bool) -> TokenStream {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let mut out = TokenStream::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -3373,6 +3408,10 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "event" => q("::corten::script::__private::EventKw::<__A0>::NEW", std::slice::from_ref(event_ty)),
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
+                    _ if in_macro => {
+                        out.extend([forwarded_scope(id)]);
+                        continue;
+                    }
                     _ => {
                         out.extend(scope_var(id.span()));
                         continue;
@@ -3385,7 +3424,8 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                 }));
             }
             TokenTree::Group(g) => {
-                let mut copy = Group::new(g.delimiter(), keywords(g.stream(), event_ty, target_ty));
+                let nested = in_macro || (i > 0 && is_punct(tokens.get(i - 1), '!'));
+                let mut copy = Group::new(g.delimiter(), handler_tokens(g.stream(), event_ty, target_ty, nested));
                 copy.set_span(g.span());
                 out.extend([TokenTree::Group(copy)]);
             }

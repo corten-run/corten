@@ -713,6 +713,25 @@ mod deferred_scope {
     }
 
     #[test]
+    fn a_renamed_view_restores_scope_as_a_variable_outside_its_handlers() {
+        use corten::html as markup;
+
+        #[component]
+        fn Outside() -> impl Render {
+            let scope = "Mode";
+            html! {
+                <article>
+                    <Receiver on:go={move || (shared::run(scope), markup! {
+                        <button on:click={shared::run(scope)}>{scope}</button>
+                    })} />
+                </article>
+            }
+        }
+        let page = Outside {}.to_html();
+        assert!(page.contains(r#"<button data-on='click:shared.run($c)'>Mode</button>"#), "{page}");
+    }
+
+    #[test]
     fn renamed_markup_in_a_handler_prop_rebinds_a_forwarded_handler() {
         use corten::html as markup;
 
