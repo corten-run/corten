@@ -20,6 +20,8 @@
 //!    a message that says which (#1399).
 //! 9. `FromJson` names the conflicting serde attributes, or tells how to write a malformed
 //!    conversion attribute.
+//! 10. A `scope` a macro in a handler receives is refused at the word `scope`, not at the whole
+//!     `html!` (#3240).
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -178,6 +180,27 @@ fn a_part_read_again_from_a_route_that_may_answer_its_page_says_why() {
     );
     let (ok, stderr) = build_main("patches-message", &app(true, "HtmlResult<Patches>"));
     assert!(ok, "the same app with HtmlResult<Patches>: {stderr}");
+}
+
+/// `scope` in a macro call in a handler (`format!` here) still points its errors at the word the
+/// author wrote, not at the whole `html!` (#3240).
+#[test]
+fn a_scope_a_macro_receives_in_a_handler_is_refused_at_the_word() {
+    write(
+        &Path::new(env!("CARGO_TARGET_TMPDIR")).join("scope-message/src/cart.js"),
+        "// @ts-check\n/** @param {HTMLElement} root */\nexport function run(root) {}\n",
+    );
+    let main = "use corten::prelude::*;\n\n#[component(js)]\nfn Cart() -> impl Render {\n    html! {\n        <button on:click={{ let _ = format!(\"{}\", scope); js::run(scope) }}></button>\n    }\n}\n\nfn main() {\n    let _ = Cart {}.to_html();\n}\n";
+    let (ok, stderr) = build_main("scope-message", main);
+    assert!(!ok, "formatting scope compiled");
+    assert!(stderr.contains("error[E0277]"), "a missing Display: {stderr}");
+    // `scope` in `format!` on line 6, by the first `scope)` there.
+    let column = main.lines().nth(5).unwrap().find("scope)").unwrap() + 1;
+    let at = format!("main.rs:6:{column}");
+    assert!(
+        stderr.contains(&format!("src/{at}")) || stderr.contains(&format!("src\\{at}")),
+        "the error points at `scope`, {at}: {stderr}"
+    );
 }
 
 /// A `patches` route mounted by hand (`Area::route`) with a `get` handler that returns a plain

@@ -735,8 +735,11 @@ mod deferred_scope {
         assert!(page.contains(r#"<button data-on='click:shared.run($c)'>Mode</button>"#), "{page}");
     }
 
+    // `scope` keeps the meaning of the place it is written. A macro that forwards
+    // a handler into a view does not move it there, whether the view puts it in
+    // `on:` directly or binds it in a `let` first.
     #[test]
-    fn renamed_markup_in_a_handler_prop_rebinds_a_forwarded_handler() {
+    fn a_handler_forwarded_into_a_renamed_view_keeps_its_supplier() {
         use corten::html as markup;
 
         macro_rules! view {
@@ -744,15 +747,72 @@ mod deferred_scope {
                 markup! { <aside><button on:click={$handler}></button>{button()}</aside> }
             };
         }
+        macro_rules! hoist {
+            ($handler:expr) => {
+                markup! {
+                    let handler = $handler;
+                    <aside><button on:click={handler}></button>{button()}</aside>
+                }
+            };
+        }
         #[component]
-        fn Outside() -> impl Render {
+        fn Direct() -> impl Render {
             html! {
                 <article>
                     <Receiver on:go={move || (shared::run(scope), view!(shared::run(scope)))} />
                 </article>
             }
         }
-        assert_targets(Outside {}.to_html());
+        #[component]
+        fn Hoisted() -> impl Render {
+            html! {
+                <article>
+                    <Receiver on:go={move || (shared::run(scope), hoist!(shared::run(scope)))} />
+                </article>
+            }
+        }
+        for (root, page) in [("direct", Direct {}.to_html()), ("hoisted", Hoisted {}.to_html())] {
+            assert_eq!(
+                page,
+                format!(
+                    concat!(
+                        r#"<article data-scope="{0}"><section data-scope="receiver" data-ref="root">"#,
+                        r#"<button data-on='click:shared.run($c/{0})'></button><aside>"#,
+                        r#"<button data-on='click:shared.run($c/{0})'></button>"#,
+                        r#"<button data-on='click:shared.run($c)'></button></aside></section></article>"#,
+                    ),
+                    root
+                ),
+                "{root}"
+            );
+        }
+    }
+
+    // A macro that matches an identifier gets one: the keyword is a single
+    // identifier, as it is everywhere else in a handler.
+    #[test]
+    fn a_macro_matching_an_identifier_receives_scope_as_one() {
+        macro_rules! only {
+            ($root:ident) => {
+                shared::run($root)
+            };
+        }
+        macro_rules! either {
+            ($root:ident) => {
+                shared::run($root)
+            };
+            ($other:expr) => {
+                None::<script::Handler<'static>>
+            };
+        }
+        let page = scoped(X, || {
+            html! {
+                <button on:click={only!(scope)}></button>
+                <button on:click={either!(scope)}></button>
+            }
+        })
+        .to_html();
+        assert_eq!(page, r#"<button data-on='click:shared.run($c/x)'></button><button data-on='click:shared.run($c/x)'></button>"#);
     }
 
     #[test]
