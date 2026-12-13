@@ -43,7 +43,7 @@ use crate::kept::Verdict;
 
 /// A request's answer on its way: what an [`Endpoint`] and the stages give.
 pub(crate) type Answering = Pin<Box<dyn Future<Output = Response> + Send>>;
-type ReadWriter = dyn Fn(Request) -> Answering + Sync;
+type ReadWriter = dyn Fn(Request, crate::app::ReadOffer) -> Answering + Sync;
 
 /// A route's handler for one or more methods, with its state: what the router calls.
 pub(crate) trait Endpoint: Send + Sync + 'static {
@@ -56,8 +56,10 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Select the compiled writer, or name the original handler for the ordinary stages.
-    /// `offered` says the stages already negotiated a coding, which the writer cannot apply.
-    fn planned(&self, _: &Request, _offered: bool) -> Result<&ReadWriter, Option<&Route>> {
+    /// The writer takes the coding the stages already negotiated. `names` is what the connection
+    /// found of the field names as it read the head ([`crate::h1::names`]), so the plan does not
+    /// read them again, or 0 for a request it did not read.
+    fn planned(&self, _: &Request, _names: u8) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
 
@@ -121,10 +123,10 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Some(Arc::new(ReadMethod {
             plan: plan.clone(),
             ordinary: self,
-            planned: move |req| {
+            planned: move |req, offer| {
                 let bound = bound.clone();
                 Box::pin(async move {
-                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                    bound.1.run(req, offer, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
                 }) as Answering
             },
         }))
@@ -1002,13 +1004,13 @@ struct ReadMethod<F> {
     ordinary: Route,
 }
 
-impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
     fn call(&self, req: Request) -> Answering {
         self.ordinary.call(req)
     }
 
-    fn planned(&self, req: &Request, offered: bool) -> Result<&ReadWriter, Option<&Route>> {
-        if !offered && self.plan.accepts(req) {
+    fn planned(&self, req: &Request, names: u8) -> Result<&ReadWriter, Option<&Route>> {
+        if self.plan.accepts(req, names) {
             Ok(&self.planned)
         } else {
             Err(Some(&self.ordinary))

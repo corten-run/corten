@@ -423,20 +423,27 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-encoded": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: ${"a".repeat(4093)}%4a:8123\r\n\r\n`, "*"],
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
+    "unstaged-fields": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}X-Request-Id: 4bf92f3577b34da6\r\nTraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\r\n`],
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
     "json-read-host": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}\r\n`],
     "json-read-curl": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
     "json-read-nginx": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
-    "json-read-node": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}Connection: keep-alive\r\nAccept: */*\r\nAccept-Language: *\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAccept-Encoding: gzip, deflate\r\n\r\n`],
     ...Object.fromEntries([
-      ["browser", "*/*", "gzip, deflate, br, zstd", "u=0"],
-      ["corten", "application/json", "gzip, deflate, br, zstd", "u=4"],
-      ["identity", "application/json", "identity", "u=4"],
-    ].map(([client, accept, encoding, priority]) => [`json-read-${client}`, ["json-read", `GET /read/7 HTTP/1.1\r\n${host}` +
+      ["node", ""],
+      ["node-auth", "Authorization: Bearer probe\r\n"],
+      ["node-apikey", "X-Api-Key: probe\r\n"],
+    ].map(([client, more]) => [`json-read-${client}`, ["json-read",
+      `GET /read/7 HTTP/1.1\r\n${host}Connection: keep-alive\r\nAccept: */*\r\nAccept-Language: *\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAccept-Encoding: gzip, deflate\r\n${more}\r\n`]])),
+    ...Object.fromEntries([
+      ["browser", "*/*", "gzip, deflate, br, zstd", "u=0", ""],
+      ["corten", "application/json", "gzip, deflate, br, zstd", "u=4", ""],
+      ["identity", "application/json", "identity", "u=4", ""],
+      ["browser-cookie", "*/*", "gzip, deflate, br, zstd", "u=0", "Cookie: probe=1\r\n"],
+    ].map(([client, accept, encoding, priority, more]) => [`json-read-${client}`, ["json-read", `GET /read/7 HTTP/1.1\r\n${host}` +
       `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0\r\nAccept: ${accept}\r\nAccept-Language: en-US\r\nAccept-Encoding: ${encoding}\r\n` +
-      `Referer: http://localhost:8123/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: ${priority}\r\n\r\n`]])),
+      `Referer: http://localhost:8123/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: ${priority}\r\n${more}\r\n`]])),
     "json-read-api-key": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nX-Api-Key: probe\r\n\r\n`],
     "json-read-wide": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\n` +
       `Cache-Control: no-cache\r\nPragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n` +
@@ -481,6 +488,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
   const all = {
     ...expected,
     ...Object.fromEntries(own.map((name) => [`${name}-own`, [...expected[/** @type {keyof typeof expected} */ (name)], "own"]])),
+    "json-compressed-own": ["planned-json", `GET /json/50?m=1 HTTP/1.1\r\n${host}Accept-Encoding: gzip, br\r\n\r\n`, "own"],
     "get-handed-own": [...expected.get, "own", "post"],
     "get-10-log-own": [...expected["get-10"], "own", "log"],
     "reset-own": [...expected.get, "reset", "own"],
@@ -627,6 +635,19 @@ test("unencoded means no Content-Encoding field, and compressed means one zstd c
   }
 });
 
+test("the planned JSON case requires a framed Brotli response and the exact decoded rows", () => {
+  const name = "json-compressed-own";
+  const body = String(cases[name]?.body);
+  const coding = "Content-Encoding: br\r\n";
+  const fields = `Content-Type: application/json\r\nVary: accept-encoding\r\n${coding}`;
+  const br = (/** @type {string} */ text) => zlib.brotliCompressSync(Buffer.from(text)).latin1Slice();
+  assert.equal(unexpected(name, answer(br(body), fields)), null);
+  assert.match(String(unexpected(name, answer(br(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
+  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not br/);
+  assert.match(String(unexpected(name, answer(br(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
+  assert.match(String(unexpected(name, answer(body, fields))), /not a br body/);
+});
+
 test("an answer is the case's only as a 200 with the case's body and encoding", () => {
   const row = (/** @type {number} */ n) => `<tr><td>${n}</td><td>A row of the page, about as long as a row of a listing is</td><td>${n * 7}</td></tr>`;
   const page = `<!DOCTYPE html><html lang="en"><head></head><body><main><h1>Items</h1><table>${row(118)}${row(119)}</table></main></body></html>`;
@@ -655,6 +676,7 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
     "unstaged-any-encoded": "3",
     "unstaged-any-short": "3",
     "unstaged-subdomain": "3",
+    "unstaged-fields": "3",
     "get-own": "3",
     "post-own": "23",
     "unstaged-own": "3",
