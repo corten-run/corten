@@ -1,0 +1,116 @@
+--------------------------------------------------------------------------------
+Profile data file '/round2/close-profiles/base/run-dyDdpL/callgrind.2-02' (creator: callgrind-3.24.0)
+--------------------------------------------------------------------------------
+I1 cache: 
+D1 cache: 
+LL cache: 
+Timerange: Basic block 1594329 - 5536484
+Trigger: dump
+Profiled target:  /kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b 8080 switch (PID 28, part 2, thread 2)
+Events recorded:  Ir
+Events shown:     Ir
+Event sort order: Ir
+Thresholds:       100
+Include dirs:     
+User annotated:   
+Auto-annotation:  on
+
+--------------------------------------------------------------------------------
+Ir      
+--------------------------------------------------------------------------------
+132,245  PROGRAM TOTALS
+
+--------------------------------------------------------------------------------
+Ir       file:function
+--------------------------------------------------------------------------------
+132,245  ./misc/../sysdeps/unix/sysv/linux/x86_64/clone.S:clone [/usr/lib/x86_64-linux-gnu/libc.so.6]
+132,245  ./nptl/./nptl/pthread_create.c:start_thread [/usr/lib/x86_64-linux-gnu/libc.so.6]
+132,245  ???:<std::sys::thread::unix::Thread>::new::thread_start [/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b]
+132,245  ???:<std::thread::lifecycle::spawn_unchecked<<corten::watch::Clock>::start::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0} [/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b]
+ 38,124  ???:free [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+ 36,805  ???:0x00000000000aac90 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+ 24,320  ???:0x00000000000a8f50 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+ 23,264  ???:std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()> [/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b]
+  1,292  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S:__memcpy_avx_unaligned_erms [/usr/lib/x86_64-linux-gnu/libc.so.6]
+    789  ???:0x000000000007f8a0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    730  ???:0x0000000000084670 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    655  ???:0x0000000000084270 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    578  ./nptl/./nptl/pthread_mutex_trylock.c:pthread_mutex_trylock@@GLIBC_2.34 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+    456  ???:0x00000000000a99e0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    446  ???:0x0000000000086680 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    425  ./nptl/./nptl/pthread_mutex_unlock.c:__pthread_mutex_unlock_usercnt [/usr/lib/x86_64-linux-gnu/libc.so.6]
+    407  ???:0x0000000000082ab0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    283  ???:0x00000000000868a0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    265  ???:0x0000000000082090 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    258  ???:0x0000000000087920 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    198  ???:0x00000000000ae5b0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    194  ???:0x0000000000085270 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    182  ???:0x00000000000a8790 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    178  ???:0x0000000000036f40 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    162  ???:0x0000000000089690 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    146  ???:0x0000000000094380 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    134  ???:0x0000000000088290 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    134  ???:0x0000000000088c80 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    132  ???:0x0000000000095580 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    126  ???:0x0000000000083eb0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    109  ???:0x00000000000ac320 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+    108  ???:<std::sys::pal::unix::time::Timespec>::sub_timespec [/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b]
+     85  ???:0x00000000000875d0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     81  ./nptl/./nptl/cancellation.c:__internal_syscall_cancel [/usr/lib/x86_64-linux-gnu/libc.so.6]
+     71  ???:0x000000000007f620 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     71  ???:0x0000000000095c50 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     70  ???:0x0000000000084980 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     60  ???:0x0000000000085820 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     59  ???:0x0000000000034380 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     50  ???:0x0000000000035700 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     48  ???:<std::sys::pal::unix::time::Timespec>::now [/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b]
+     47  ???:0x0000000000085e00 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     46  ???:0x00000000000355c0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     45  ./time/../sysdeps/unix/sysv/linux/clock_nanosleep.c:clock_nanosleep@@GLIBC_2.17 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+     42  ./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:__syscall_cancel_arch [/usr/lib/x86_64-linux-gnu/libc.so.6]
+     41  ???:0x0000000000088a60 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     40  ./time/../sysdeps/unix/sysv/linux/clock_gettime.c:clock_gettime@@GLIBC_2.17 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+     40  ???:0x0000000000085ed0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     39  ???:0x0000000000080750 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     36  ???:0x0000000000083620 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     34  ./nptl/./nptl/pthread_mutex_unlock.c:pthread_mutex_unlock@@GLIBC_2.2.5 [/usr/lib/x86_64-linux-gnu/libc.so.6]
+     34  ???:0x0000000000034e60 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     32  ???:0x00000000000ae3f0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     29  ???:0x0000000000036e40 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     28  ???:0x0000000000081cb0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     24  ???:0x0000000000086630 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     21  ???:0x0000000000093d30 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     20  ???:0x000000000008ae60 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     18  ???:0x0000000000083db0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     18  ???:0x00000000000a96b0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     17  ???:0x0000000000083df0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     12  ???:0x000000000003d190 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     12  ???:0x0000000000093c20 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+     12  ???:0x0000000000093c50 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      9  ???:0x0000000000093c30 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      8  ???:0x0000000000083e20 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      7  ???:0x0000000000095ef0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      6  ???:0x0000000000096a10 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      6  ???:0x00000000000a9930 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      5  ./misc/../sysdeps/unix/syscall-template.S:madvise [/usr/lib/x86_64-linux-gnu/libc.so.6]
+      5  ???:0x0000000000093cb0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      4  ???:0x0000000000093c70 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      4  ???:0x0000000000093c90 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      3  ???:0x0000000000093a70 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      3  ???:0x0000000000093b70 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+      3  ???:0x0000000000093ba0 [/usr/lib/x86_64-linux-gnu/libjemalloc.so.2]
+
+--------------------------------------------------------------------------------
+The following files chosen for auto-annotation could not be found:
+--------------------------------------------------------------------------------
+  ./misc/../sysdeps/unix/syscall-template.S
+  ./misc/../sysdeps/unix/sysv/linux/x86_64/clone.S
+  ./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+  ./nptl/./nptl/cancellation.c
+  ./nptl/./nptl/pthread_create.c
+  ./nptl/./nptl/pthread_mutex_trylock.c
+  ./nptl/./nptl/pthread_mutex_unlock.c
+  ./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+  ./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+  ./time/../sysdeps/unix/sysv/linux/clock_nanosleep.c
+

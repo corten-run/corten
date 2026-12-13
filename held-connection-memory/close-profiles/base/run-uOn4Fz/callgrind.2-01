@@ -1,0 +1,3599 @@
+# callgrind format
+version: 1
+creator: callgrind-3.24.0
+pid: 18
+cmd:  /kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b 8080 switch
+part: 2
+thread: 1
+
+
+desc: I1 cache: 
+desc: D1 cache: 
+desc: LL cache: 
+
+desc: Timerange: Basic block 1597448 - 5542077
+desc: Trigger: dump
+
+positions: line
+events: Ir
+summary: 23857351
+
+
+ob=/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+fl=???
+fn=0x000000000001d340
+cob=/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b
+cfi=???
+cfn=(below main)
+calls=0 0 
+0 23857351
+
+ob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+fl=???
+fn=0x0000000000093c50
+0 12
+
+fn=0x00000000000a9930
+0 450
+
+fn=0x000000000003d190
+0 165
+
+fn=0x0000000000087920
+0 374
+cfn=0x0000000000084980
+calls=17 0 
+0 1445
+0 54
+cfn=0x00000000000868a0
+calls=1 0 
+0 147
+0 6
+cfn=0x00000000000875d0
+calls=1 0 
+0 467
+0 116
+cfn=0x0000000000084980
+calls=16 0 
+0 2236
+0 88
+cfn=0x00000000000868a0
+calls=10 0 
+0 1547
+0 60
+cfn=0x00000000000875d0
+calls=10 0 
+0 5042
+0 263
+
+fn=0x0000000000086680
+0 782
+cfn=0x00000000000a8790
+calls=46 0 
+0 1179
+0 1656
+cfn=0x0000000000081cb0
+calls=46 0 
+0 184
+0 338
+cfn=0x0000000000082090
+calls=9 0 
+0 199
+0 148
+cfn=0x0000000000082090
+calls=37 0 
+0 2763
+0 2279
+
+fn=0x00000000000360c0
+0 612
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=12 27 
+0 408
+0 12
+0 431
+cfn=0x0000000000082430
+calls=14 0 
+0 128
+0 218
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=12 368 
+0 324
+0 12
+0 504
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=6 368 
+0 162
+0 6
+0 36
+cfn=0x0000000000034f20
+calls=6 0 
+0 10166
+0 24
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=6 27 
+0 204
+0 6
+0 233
+cfn=0x0000000000033340
+calls=17 0 
+0 11847
+0 68
+
+fn=malloc
+0 11652
+cfn=0x00000000000ae5b0
+calls=150 0 
+0 72040
+0 260
+cfn=0x0000000000022250
+calls=10 0 
+0 210
+0 190
+cfn=0x00000000000a99e0
+calls=10 0 
+0 380
+0 70
+cfn=0x00000000000a9950
+calls=10 0 
+0 17364
+0 539050
+
+fn=0x00000000000a8f50
+0 12781
+
+fn=0x0000000000085e00
+0 275
+cfn=0x0000000000083eb0
+calls=11 0 
+0 693
+0 121
+cfn=0x0000000000083eb0
+calls=11 0 
+0 693
+0 121
+
+fn=0x00000000000a96b0
+0 18
+
+fn=0x0000000000086630
+0 12
+
+fn=0x0000000000093c90
+0 4
+
+fn=0x0000000000082430
+0 128
+
+fn=0x00000000000952e0
+0 102
+cfn=0x000000000003d190
+calls=6 0 
+0 18
+0 132
+cfn=0x0000000000095200
+calls=6 0 
+0 8214
+0 24
+
+fn=0x0000000000089b30
+0 126
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=6 27 
+0 204
+0 6
+0 90
+cfn=0x00000000000868a0
+calls=6 0 
+0 1304
+0 30
+cfn=0x0000000000084270
+calls=6 0 
+0 424
+0 162
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=3 368 
+0 81
+0 3
+0 30
+cfn=0x0000000000089a90
+calls=3 0 
+0 42
+0 24
+cfn=0x0000000000089a90
+calls=3 0 
+0 42
+0 144
+cfn=0x0000000000086a90
+calls=6 0 
+0 2388
+0 36
+cfn=0x0000000000084270
+calls=3 0 
+0 193
+0 15
+cfn=0x0000000000086680
+calls=3 0 
+0 537
+0 9
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=3 368 
+0 81
+0 3
+0 24
+cfn=0x0000000000087b20
+calls=3 0 
+0 1883
+0 15
+
+fn=0x0000000000083eb0
+0 1764
+
+fn=0x0000000000084270
+0 4452
+
+fn=realloc
+0 188
+cfn=0x00000000000386d0
+calls=2 0 
+0 9891
+0 188
+
+fn=0x000000000008c230
+0 48
+
+fn=0x0000000000083620
+0 143
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=11 27 
+0 374
+0 11
+0 88
+cfn=0x0000000000080750
+calls=11 0 
+0 878
+0 121
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=11 368 
+0 297
+0 11
+
+fn=0x0000000000034380
+0 18
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=1 27 
+0 34
+0 1
+0 20
+cfn=0x0000000000095c50
+calls=1 0 
+0 1180
+0 6
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=1 368 
+0 27
+0 1
+0 13
+
+fn=0x0000000000089fb0
+0 90
+cfn=0x0000000000089b30
+calls=6 0 
+0 7896
+0 36
+
+fn=0x00000000000a8820
+0 18
+cfn=0x00000000000a8790
+calls=6 0 
+0 154
+0 18
+
+fn=0x0000000000084980
+0 165
+cfn=0x0000000000084670
+calls=33 0 
+0 3450
+0 66
+
+fn=0x00000000000a99e0
+0 14364
+
+fn=0x0000000000081cc0
+0 542
+
+fn=0x000000000003d750
+0 60
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S
+cfn=__memset_avx2_unaligned_erms
+calls=6 199 
+0 70
+0 6
+0 44
+
+fn=0x0000000000033340
+0 700
+cfn=0x00000000000afc00
+calls=29 0 
+0 609
+0 10538
+
+fn=0x00000000000afc00
+0 609
+
+fn=0x0000000000035700
+0 516
+cfn=0x0000000000094380
+calls=43 0 
+0 35762
+0 516
+cfn=0x0000000000034e60
+calls=43 0 
+0 731
+0 43
+
+fn=0x0000000000080750
+0 878
+
+fn=0x0000000000093a70
+0 3
+
+fn=0x0000000000093cb0
+0 5
+
+fn=0x0000000000093c20
+0 12
+
+fn=0x00000000000ae3f0
+0 4816
+
+fn=0x0000000000095200
+0 126
+cfn=0x0000000000089fb0
+calls=6 0 
+0 8022
+0 66
+
+fn=0x0000000000086a90
+0 126
+cfn=0x00000000000a8820
+calls=6 0 
+0 190
+0 1570
+cfn=0x0000000000081cc0
+calls=8 0 
+0 454
+0 48
+
+fn=0x0000000000080360
+0 152
+
+fn=0x00000000000ac310
+0 3473
+cfn=0x00000000000a99e0
+calls=151 0 
+0 5738
+0 4855
+cfn=0x00000000000aac90
+calls=33 0 
+0 36637
+0 665
+
+fn=0x00000000000a9950
+0 216
+cfn=0x00000000000360c0
+calls=12 0 
+0 25401
+0 192
+
+fn=0x00000000000ac320
+0 3450
+cfn=0x00000000000a99e0
+calls=150 0 
+0 5700
+0 4796
+cfn=0x00000000000aac90
+calls=32 0 
+0 54334
+0 652
+
+fn=0x00000000000aac90
+0 1235
+cfn=0x00000000000a99e0
+calls=65 0 
+0 2470
+0 3055
+cfn=0x00000000000a8f50
+calls=65 0 
+0 12781
+0 3315
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=65 27 
+0 2210
+0 65
+0 10664
+cfn=0x0000000000036f40
+calls=11 0 
+0 677
+0 5500
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=65 368 
+0 1755
+0 65
+0 1646
+cfn=0x0000000000036f40
+calls=2 0 
+0 116
+0 515
+cfn=0x0000000000035700
+calls=2 0 
+0 1203
+0 80
+cfn=0x0000000000035700
+calls=8 0 
+0 5108
+0 130
+cfn=0x0000000000035700
+calls=13 0 
+0 19153
+0 66
+cfn=0x0000000000035700
+calls=5 0 
+0 2874
+0 35
+cfn=0x0000000000035700
+calls=5 0 
+0 3062
+0 35
+cfn=0x0000000000035700
+calls=5 0 
+0 2958
+0 35
+cfn=0x0000000000035700
+calls=5 0 
+0 3210
+0 1245
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=65 256 
+0 741
+0 65
+0 1425
+cfn=0x00000000000a96b0
+calls=1 0 
+0 18
+0 5
+cfn=0x00000000000355c0
+calls=1 0 
+0 1359
+0 244
+cfn=0x0000000000036e40
+calls=27 0 
+0 756
+0 450
+cfn=0x0000000000036e40
+calls=14 0 
+0 280
+0 184
+cfn=0x0000000000036e40
+calls=2 0 
+0 29
+0 152
+
+fn=0x000000000007f8a0
+0 15
+cfn=0x0000000000093a70
+calls=1 0 
+0 3
+0 5
+cfn=0x0000000000093c30
+calls=1 0 
+0 9
+0 19
+cfn=0x0000000000093c20
+calls=1 0 
+0 4
+0 4
+cfn=0x0000000000093c70
+calls=1 0 
+0 4
+0 3
+cfn=0x0000000000093cb0
+calls=1 0 
+0 5
+0 4
+cfn=0x0000000000093c20
+calls=1 0 
+0 4
+0 3
+cfn=0x0000000000093c90
+calls=1 0 
+0 4
+0 3
+cfn=0x0000000000093c50
+calls=1 0 
+0 4
+0 2
+cfn=0x000000000007f620
+calls=1 0 
+0 83
+0 9
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1 256 
+0 136
+0 1
+0 765
+
+fn=0x0000000000095ef0
+0 7
+
+fn=0x000000000007f620
+0 12
+cfn=0x0000000000093c20
+calls=1 0 
+0 4
+0 4
+cfn=0x0000000000093c50
+calls=1 0 
+0 4
+0 13
+cfn=0x0000000000093ba0
+calls=1 0 
+0 3
+0 32
+cfn=0x0000000000093b70
+calls=1 0 
+0 3
+0 3
+cfn=0x0000000000093c50
+calls=1 0 
+0 4
+0 1
+
+fn=0x0000000000038460
+0 94012
+
+fn=0x00000000000940b0
+0 150
+cfn=0x00000000000952e0
+calls=6 0 
+0 8490
+0 84
+cfn=0x0000000000085820
+calls=6 0 
+0 526
+0 118
+cfn=0x0000000000084aa0
+calls=2 0 
+0 198
+0 36
+
+fn=0x0000000000087b20
+0 60
+cfn=0x0000000000083560
+calls=3 0 
+0 767
+0 108
+cfn=0x0000000000085c80
+calls=3 0 
+0 630
+0 75
+cfn=0x0000000000085dc0
+calls=3 0 
+0 177
+0 51
+cfn=0x0000000000083e10
+calls=3 0 
+0 9
+0 6
+
+fn=0x0000000000036e40
+0 637
+cfn=0x0000000000082ab0
+calls=10 0 
+0 282
+0 146
+
+fn=0x0000000000085ed0
+0 440
+
+fn=0x0000000000085c80
+0 159
+cfn=0x0000000000083eb0
+calls=3 0 
+0 189
+0 33
+cfn=0x0000000000083eb0
+calls=3 0 
+0 189
+0 60
+
+fn=0x0000000000085dc0
+0 93
+cfn=0x0000000000084210
+calls=3 0 
+0 66
+0 18
+
+fn=0x0000000000022250
+0 210
+
+fn=0x0000000000034f20
+0 96
+cfn=0x000000000003d190
+calls=6 0 
+0 18
+0 96
+cfn=0x00000000000940b0
+calls=6 0 
+0 9602
+0 108
+cfn=0x000000000003d750
+calls=6 0 
+0 180
+0 66
+
+fn=0x00000000000386d0
+0 92
+cfn=0x00000000000374c0
+calls=2 0 
+0 222
+0 160
+cfn=0x000000000008c0c0
+calls=2 0 
+0 48
+0 12
+cfn=0x000000000008c230
+calls=2 0 
+0 48
+0 12
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=2 256 
+0 630
+0 2
+0 16
+cfn=0x00000000000337d0
+calls=2 0 
+0 38
+0 42
+cfn=0x00000000000a99e0
+calls=2 0 
+0 76
+0 14
+cfn=0x00000000000a9950
+calls=2 0 
+0 8445
+0 34
+
+fn=0x00000000000374c0
+0 222
+
+fn=free
+0 13050
+cfn=0x00000000000ae5b0
+calls=150 0 
+0 87084
+0 775500
+
+fn=0x0000000000036f40
+0 269
+cfn=0x0000000000082090
+calls=7 0 
+0 183
+0 109
+cfn=0x0000000000082090
+calls=5 0 
+0 105
+0 127
+
+fn=0x0000000000089690
+0 774
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=43 27 
+0 1462
+0 43
+0 619
+cfn=0x0000000000087920
+calls=6 0 
+0 3299
+0 77
+cfn=0x0000000000087920
+calls=11 0 
+0 8546
+0 117
+cfn=0x0000000000084270
+calls=6 0 
+0 462
+0 185
+cfn=0x0000000000084270
+calls=37 0 
+0 2526
+0 258
+cfn=0x0000000000086680
+calls=43 0 
+0 8991
+0 559
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=43 368 
+0 1161
+0 43
+0 172
+
+fn=0x000000000008ae60
+0 220
+
+fn=0x0000000000093c30
+0 9
+
+fn=0x00000000000a9910
+0 453
+
+fn=0x00000000000a8790
+0 1789
+
+fn=0x0000000000083560
+0 36
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=3 27 
+0 102
+0 3
+0 21
+cfn=0x0000000000080360
+calls=3 0 
+0 152
+0 18
+cfn=0x00000000000811c0
+calls=3 0 
+0 312
+0 18
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=3 368 
+0 81
+0 3
+0 21
+
+fn=0x0000000000084670
+0 2449
+cfn=0x0000000000084270
+calls=11 0 
+0 847
+0 154
+
+fn=0x0000000000081cb0
+0 252
+
+fn=0x0000000000085820
+0 1816
+
+fn=0x00000000000868a0
+0 238
+cfn=0x00000000000a8790
+calls=17 0 
+0 456
+0 697
+cfn=0x0000000000082ab0
+calls=17 0 
+0 794
+0 34
+cfn=0x0000000000081cb0
+calls=17 0 
+0 68
+0 597
+cfn=0x0000000000081cc0
+calls=4 0 
+0 88
+0 26
+
+fn=0x00000000000ae5b0
+0 14805
+cfn=0x00000000000ae3f0
+calls=150 0 
+0 2400
+0 6467
+cfn=0x00000000000ae3f0
+calls=151 0 
+0 2416
+0 2114
+cfn=0x0000000000096990
+calls=151 0 
+0 453
+0 1962
+cfn=0x00000000000a9930
+calls=150 0 
+0 450
+0 1500
+cfn=0x0000000000096a10
+calls=150 0 
+0 450
+0 902
+cfn=0x00000000000ac310
+calls=151 0 
+0 51368
+0 451
+cfn=0x00000000000ac320
+calls=150 0 
+0 68932
+0 1056
+cfn=0x00000000000a9910
+calls=151 0 
+0 453
+0 3171
+
+fn=posix_memalign
+0 166000
+cfn=0x0000000000038460
+calls=2000 0 
+0 94012
+0 14003
+cfn=0x00000000000ae5b0
+calls=1 0 
+0 226
+0 1
+
+fn=0x0000000000094380
+0 602
+cfn=0x0000000000085820
+calls=43 0 
+0 1290
+0 1204
+cfn=0x0000000000085270
+calls=43 0 
+0 1910
+0 602
+cfn=0x000000000003d190
+calls=43 0 
+0 129
+0 430
+cfn=0x0000000000089690
+calls=43 0 
+0 29294
+0 301
+
+fn=0x00000000000355c0
+0 23
+cfn=0x0000000000034380
+calls=1 0 
+0 1300
+0 12
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 3
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 5
+cfn=0x0000000000095ef0
+calls=1 0 
+0 7
+0 3
+
+fn=0x0000000000095c50
+0 23
+cfn=0x0000000000093d30
+calls=1 0 
+0 31
+0 2
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 3
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 5
+cfn=0x000000000007f8a0
+calls=1 0 
+0 1089
+0 21
+
+fn=0x00000000000811c0
+0 312
+
+fn=0x0000000000082090
+0 3250
+
+fn=0x0000000000093ba0
+0 3
+
+fn=0x0000000000084210
+0 66
+
+fn=0x0000000000083e10
+0 9
+
+fn=0x0000000000089a90
+0 84
+
+fn=0x0000000000083e20
+0 55
+cfn=0x000000000008ae60
+calls=11 0 
+0 220
+0 33
+
+fn=0x0000000000093c70
+0 4
+
+fn=0x0000000000093d30
+0 11
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+cfn=clock_gettime@@GLIBC_2.17
+calls=1 38 
+0 10
+0 1
+0 9
+
+fn=0x0000000000093b70
+0 3
+
+fn=0x0000000000096990
+0 453
+
+fn=0x0000000000096a10
+0 450
+
+fn=0x0000000000082ab0
+0 1076
+
+fn=0x000000000008c0c0
+0 48
+
+fn=0x00000000000337d0
+0 38
+
+fn=0x0000000000084aa0
+0 198
+
+fn=0x0000000000085270
+0 1910
+
+fn=0x0000000000034e60
+0 731
+
+fn=0x00000000000875d0
+0 363
+cfn=0x0000000000085e00
+calls=11 0 
+0 1903
+0 330
+cfn=0x0000000000085ed0
+calls=11 0 
+0 440
+0 44
+cfn=0x0000000000083620
+calls=11 0 
+0 1923
+0 176
+cfn=0x0000000000083e20
+calls=11 0 
+0 308
+0 22
+
+ob=/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b
+fl=???
+fn=<tokio::io::util::read_buf::ReadBuf<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, bytes::bytes_mut::BytesMut> as core::future::future::Future>::poll
+0 50250
+cfn=<corten::watch::Watched<tokio::net::tcp::stream::TcpStream> as tokio::io::async_read::AsyncRead>::poll_read
+calls=2010 0 
+0 433320
+0 34090
+
+fn=main
+cfn=std::rt::lang_start_internal
+calls=0 0 
+0 23857351
+
+fn=<tokio::runtime::io::registration_set::RegistrationSet>::allocate
+0 22000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=posix_memalign
+calls=1000 0 
+0 137004
+0 9000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 23000
+
+fn=corten::app::serve_on::<tokio::net::tcp::listener::TcpListener, ()>::{closure#0}
+0 31000
+cfn=corten::app::serve_on_caller::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router, corten::app::run_with<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), probe::Pass, corten::shutdown_signal::{closure#0}>::{closure#0}::{closure#0}>::{closure#0}
+calls=1000 0 
+0 4335514
+0 49000
+
+fn=__rustc::__rust_alloc
+0 9000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27020
+
+fn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+0 405000
+
+fn=bytes::bytes::static_drop
+0 14000
+
+fn=corten::app::run_with::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), probe::Pass, corten::shutdown_signal::{closure#0}>::{closure#0}::{closure#0}
+0 15000
+cfn=corten::shutdown_signal::{closure#0}
+calls=1000 0 
+0 687000
+0 13000
+
+fn=tokio::util::wake::clone_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+0 10000
+
+fn=<tokio::runtime::scheduler::current_thread::Context>::park_internal
+0 32672
+cfn=<tokio::runtime::time::Driver>::park_internal
+calls=1021 0 
+0 900111
+0 24504
+
+fn=<tokio::runtime::time::handle::Handle>::process_at_time
+0 119203
+
+fn=httparse::parse_version
+0 19000
+
+fn=httparse::parse_headers_iter_uninit
+0 243000
+cfn=httparse::simd::avx2::match_header_value_vectored
+calls=2000 0 
+0 90000
+0 137000
+
+fn=corten::h1::head::has_token
+0 71000
+cfn=<str>::trim_matches::<<char>::is_whitespace>
+calls=1000 0 
+0 51000
+0 137000
+
+fn=<str>::trim_matches::<<char>::is_whitespace>
+0 51000
+
+fn=bytes::bytes_mut::shared_v_drop
+0 30000
+
+fn=<corten::signal::Signal as http::extensions::AnyClone>::as_any
+0 3000
+
+fn=<futures_util::future::either::Either<futures_util::future::either::Either<core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>, corten::middleware::handle::{closure#2}>, core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>> as core::future::future::Future>::poll
+0 14000
+cfn=<futures_util::future::either::Either<corten::answer::Made<<probe::socket_or_text as corten::handler::Handler<(corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()>>::call_with_headers<corten::handler::StandardHeaders>::{closure#0}, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>> as core::future::future::Future>::poll
+calls=1000 0 
+0 1524943
+
+fn=core::ptr::drop_glue::<corten::page::page_or_error<corten::page::within_deadline<corten::app::Plain<()>, false>::{closure#0}, corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}::{closure#1}>::{closure#0}>
+0 15000
+
+fn=corten::compress::compressible
+0 10000
+
+fn=core::ptr::drop_glue::<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>
+0 8000
+cfn=core::ptr::drop_glue::<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>
+calls=1000 0 
+0 342100
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 70885
+0 2000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+0 4000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+0 4000
+cfn=core::ptr::drop_glue::<http::header::map::HeaderMap>
+calls=1000 0 
+0 127000
+0 31000
+cfn=core::ptr::drop_glue::<corten::h1::Quiet>
+calls=1000 0 
+0 9000
+0 17000
+
+fn=core::ptr::drop_glue::<core::pin::PinMacroHelper<corten::h1::serve_with_readiness<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}>>
+0 19000
+
+fn=<alloc::sync::Arc<std::sync::once_lock::OnceLock<corten::security::Nonce>>>::drop_slow
+0 13000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+
+fn=<http::header::map::HeaderMap>::get_all::<http::header::name::HeaderName>
+0 68000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=4000 0 
+0 96000
+0 326000
+
+fn=std::rt::lang_start::<core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>::{closure#0}
+cfn=std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>, core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>
+calls=0 0 
+0 23857351
+
+fn=bytes::bytes::shared_clone
+0 10000
+
+fn=<tokio::runtime::io::registration::Registration>::poll_ready
+0 321130
+cfn=tokio::runtime::task::waker::clone_waker
+calls=1010 0 
+0 7070
+cfn=tokio::util::wake::clone_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+calls=1000 0 
+0 5000
+0 168700
+
+fn=<tokio::runtime::scheduler::current_thread::Handle as tokio::util::wake::Wake>::wake_by_ref
+0 23000
+
+fn=<bytes::bytes_mut::BytesMut>::split_to
+0 19000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27004
+0 42000
+
+fn=corten::page::run::<corten::page::within_deadline<corten::app::Plain<()>, false>::{closure#0}, corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}::{closure#1}>::{closure#0}
+0 69000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 4000
+cfn=corten::middleware::handle
+calls=1000 0 
+0 377020
+0 42000
+cfn=<futures_util::future::either::Either<futures_util::future::either::Either<core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>, corten::middleware::handle::{closure#2}>, core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>> as core::future::future::Future>::poll
+calls=1000 0 
+0 1538943
+0 54000
+cfn=core::ptr::drop_glue::<core::pin::PinMacroHelper<corten::deadline::Timer>>
+calls=1000 0 
+0 13000
+0 11000
+cfn=core::ptr::drop_glue::<futures_util::future::either::Either<corten::answer::Made<<probe::socket_or_text as corten::handler::Handler<(corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()>>::call_with_headers<corten::handler::StandardHeaders>::{closure#0}, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>>>
+calls=1000 0 
+0 17000
+0 4000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+0 97000
+
+fn=<corten::signal::Signal as core::any::Any>::type_id
+0 4000
+
+fn=<futures_util::future::either::Either<corten::answer::Made<<probe::socket_or_text as corten::handler::Handler<(corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()>>::call_with_headers<corten::handler::StandardHeaders>::{closure#0}, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>> as core::future::future::Future>::poll
+0 22000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 14000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27000
+0 14000
+cfn=corten::response::typed_with::<false>
+calls=1000 0 
+0 602656
+0 6000
+cfn=<http::header::map::HeaderMap>::contains_key::<http::header::name::HeaderName>
+calls=1000 0 
+0 113000
+0 27000
+cfn=core::ptr::drop_glue::<http::request::Parts>
+calls=1000 0 
+0 532287
+0 97000
+
+fn=core::ptr::drop_glue::<corten::security::NonceSlot>
+0 4000
+
+fn=corten::response::typed_with::<false>
+0 27000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27008
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 46648
+0 6000
+cfn=core::ptr::drop_glue::<http::header::map::HeaderMap>
+calls=1000 0 
+0 49000
+0 261000
+cfn=<http::header::map::HeaderMap>::try_insert2::<http::header::name::HeaderName>
+calls=1000 0 
+0 147000
+0 29000
+
+fn=<corten::body::Whole<false> as http_body::Body>::size_hint
+0 6000
+
+fn=corten::compress::vary
+0 21000
+cfn=<http::header::map::HeaderMap>::try_entry2::<http::header::name::HeaderName>
+calls=1000 0 
+0 128000
+0 30000
+cfn=<http::header::map::VacantEntry<http::header::value::HeaderValue>>::try_insert
+calls=1000 0 
+0 89000
+0 8000
+
+fn=<http::header::map::HeaderMap>::clear
+0 8000
+cfn=core::ptr::drop_glue::<[http::header::map::Bucket<http::header::value::HeaderValue>]>
+calls=1000 0 
+0 149000
+0 39000
+
+fn=<alloc::sync::Arc<corten::app::Heard>>::drop_slow
+0 7000
+cfn=tokio::runtime::task::waker::drop_waker
+calls=1000 0 
+0 8000
+0 9000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+
+fn=<alloc::raw_vec::RawVec<alloc::sync::Arc<tokio::runtime::io::scheduled_io::ScheduledIo>>>::grow_one
+0 14000
+cfn=<alloc::raw_vec::RawVecInner>::finish_grow
+calls=1000 0 
+0 64000
+0 9000
+
+fn=tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+0 40
+cfn=<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle> as tokio::runtime::task::Schedule>::schedule
+calls=10 0 
+0 490
+
+fn=<http::header::map::HeaderMap>::contains_key::<http::header::name::HeaderName>
+0 15000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=1000 0 
+0 24000
+0 74000
+
+fn=<std::sys::pal::unix::time::Timespec>::now
+0 24378
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+cfn=clock_gettime@@GLIBC_2.17
+calls=4063 38 
+0 40630
+0 40630
+
+fn=probe::main::{closure#0}
+0 35000
+cfn=corten::app::serve_on::<tokio::net::tcp::listener::TcpListener, ()>::{closure#0}
+calls=1000 0 
+0 4415514
+0 16000
+
+fn=core::ptr::drop_glue::<[http::header::map::Bucket<http::header::value::HeaderValue>]>
+0 58000
+cfn=bytes::bytes::static_drop
+calls=1000 0 
+0 1000
+0 45000
+cfn=bytes::bytes::static_drop
+calls=1000 0 
+0 1000
+cfn=bytes::bytes::static_drop
+calls=7000 0 
+0 7000
+cfn=bytes::bytes::shared_drop
+calls=1000 0 
+0 9000
+0 97000
+cfn=bytes::bytes_mut::shared_v_drop
+calls=2000 0 
+0 10000
+0 26000
+
+fn=core::ptr::drop_glue::<alloc::vec::Vec<http::header::map::ExtraValue<http::header::value::HeaderValue>>>
+0 72000
+
+fn=corten::shutdown_signal::{closure#0}
+0 89000
+cfn=<tokio::sync::notify::NotifiedProject>::poll_notified
+calls=1000 0 
+0 93000
+0 40000
+cfn=<tokio::signal::RxFuture>::poll_recv
+calls=1000 0 
+0 207000
+0 30000
+cfn=<tokio::signal::RxFuture>::poll_recv
+calls=1000 0 
+0 207000
+0 21000
+
+fn=tokio::signal::make_future::{closure#0}
+0 132000
+cfn=<tokio::sync::notify::NotifiedProject>::poll_notified
+calls=2000 0 
+0 186000
+0 46000
+
+fn=<tokio::sync::watch::Receiver<core::option::Option<corten::app::Closing>>>::wait_for::<<core::option::Option<corten::app::Closing>>::is_some>::{closure#0}
+0 217670
+cfn=<tokio::sync::notify::NotifiedProject>::poll_notified
+calls=1010 0 
+0 135340
+0 13000
+cfn=<tokio::sync::notify::NotifiedProject>::poll_notified
+calls=1000 0 
+0 93000
+0 52260
+
+fn=<tokio::runtime::scheduler::current_thread::Context>::park
+0 78617
+cfn=<tokio::runtime::scheduler::current_thread::Context>::park_internal
+calls=1021 0 
+0 957287
+0 13273
+
+fn=<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle> as tokio::runtime::task::Schedule>::schedule
+0 49490
+
+fn=<http::header::map::HeaderMap>::try_append2::<http::header::name::HeaderName>
+0 33000
+cfn=<http::header::map::HeaderMap>::try_reserve_one
+calls=3000 0 
+0 81000
+0 18000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=3000 0 
+0 72000
+0 310000
+
+fn=<matchit::params::Params>::for_each_key_mut::<<matchit::tree::Node<usize>>::at::{closure#0}>
+0 8000
+
+fn=<corten::app::At<corten::app::Plain<()>, false> as corten::router::Stages>::run
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 6000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 42685
+0 7000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 232000
+0 7000
+
+fn=<corten::watch::Answer<corten::client::WithPeer<corten::router::RouterFuture>> as core::future::future::Future>::poll
+0 38000
+cfn=<corten::app::At<corten::app::Plain<()>, false> as corten::router::Stages>::run::{closure#0}
+calls=1000 0 
+0 7335043
+0 112000
+
+fn=corten::compress::negotiate
+0 13000
+cfn=<http::header::map::HeaderMap>::get_all::<http::header::name::HeaderName>
+calls=1000 0 
+0 141000
+0 42000
+
+fn=corten::security::among
+0 139000
+
+fn=corten::middleware::handle
+0 57000
+cfn=<corten::signal::Signal as http::extensions::AnyClone>::as_any
+calls=1000 0 
+0 3000
+0 4000
+cfn=<corten::signal::Signal as core::any::Any>::type_id
+calls=1000 0 
+0 4000
+0 30000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 4000
+cfn=<corten::router::Handled<corten::answer::Endpoint<probe::socket_or_text, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, (corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()> as corten::router::Endpoint>::call_with_accept
+calls=1000 0 
+0 226020
+0 20000
+
+fn=<corten::security::Applied>::give
+0 41000
+cfn=corten::security::html
+calls=1000 0 
+0 102000
+0 17000
+cfn=<http::header::map::HeaderMap>::try_reserve
+calls=1000 0 
+0 30000
+0 19000
+cfn=bytes::bytes::shared_clone
+calls=1000 0 
+0 10000
+0 30000
+cfn=bytes::bytes::static_clone
+calls=5000 0 
+0 35000
+0 30000
+cfn=<http::header::map::HeaderMap>::try_reserve_one
+calls=6000 0 
+0 162000
+0 516000
+cfn=bytes::bytes::static_clone
+calls=1000 0 
+0 7000
+0 424000
+
+fn=core::ptr::drop_glue::<<corten::app::Layer<corten::app::Plain<()>>>::secure<false>::{closure#0}>
+0 19000
+
+fn=<corten::h1::Conn<corten::watch::Watched<probe::stalled_offer::StalledOffer<tokio::net::tcp::stream::TcpStream>>>>::poll_piece
+0 12000
+cfn=<corten::body::Whole<false> as http_body::Body>::poll_frame
+calls=1000 0 
+0 29000
+0 47000
+
+fn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::put
+0 33000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 17000
+0 21000
+cfn=bytes::bytes::static_drop
+calls=1000 0 
+0 1000
+
+fn=core::ptr::drop_glue::<corten::watch::Answered>
+0 22000
+cfn=core::ptr::drop_glue::<corten::body::Whole<false>>
+calls=1000 0 
+0 7000
+0 4000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+0 10000
+
+fn=<tokio::net::tcp::stream::TcpStream>::poll_write_priv
+0 18000
+cfn=<tokio::runtime::io::registration::Registration>::poll_ready
+calls=1000 0 
+0 61000
+0 17000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./socket/../sysdeps/unix/sysv/linux/send.c
+cfn=send
+calls=1000 24 
+0 59000
+0 20000
+
+fn=core::ptr::drop_glue::<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}>
+0 13000
+
+fn=tokio::runtime::task::waker::clone_waker
+0 14140
+
+fn=<alloc::raw_vec::RawVecInner>::finish_grow
+0 27056
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=realloc
+calls=2 0 
+0 10267
+0 6012
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27012
+0 38020
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27000
+0 11000
+
+fn=<http::header::map::HeaderMap>::try_insert2::<http::header::name::HeaderName>
+0 28000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=1000 0 
+0 24000
+0 95000
+
+fn=<http::header::map::HeaderMap>::try_entry2::<http::header::name::HeaderName>
+0 12000
+cfn=<http::header::map::HeaderMap>::try_reserve_one
+calls=1000 0 
+0 27000
+0 6000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=1000 0 
+0 24000
+0 59000
+
+fn=<tokio::sync::notify::NotifiedProject>::poll_notified
+0 133410
+cfn=alloc::task::raw_waker::clone_waker::<corten::app::Heard>
+calls=10 0 
+0 50
+cfn=tokio::util::wake::clone_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+calls=1000 0 
+0 5000
+0 368880
+
+fn=<tokio::signal::RxFuture>::poll_recv
+0 24000
+cfn=tokio::signal::make_future::{closure#0}
+calls=2000 0 
+0 364000
+0 26000
+
+fn=<futures_util::future::maybe_done::MaybeDone<futures_util::future::join_all::JoinAll<corten::app::serve_listener<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}>> as core::future::future::Future>::poll
+0 36000
+cfn=corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}
+calls=1000 0 
+0 3514514
+0 16000
+
+fn=core::ptr::drop_glue::<(<tokio::sync::watch::Receiver<core::option::Option<corten::app::Closing>>>::wait_for<<core::option::Option<corten::app::Closing>>::is_some>::{closure#0}, <tokio::net::tcp::listener::TcpListener as corten::listener::Listener>::accept::{closure#0})>
+0 20000
+cfn=<tokio::sync::notify::NotifiedProject>::drop_notified
+calls=1000 0 
+0 87000
+0 5000
+cfn=tokio::util::wake::drop_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+calls=1000 0 
+0 7000
+0 7000
+
+fn=<alloc::raw_vec::RawVec<corten::signal::Signal>>::grow_one
+0 30
+cfn=<alloc::raw_vec::RawVecInner>::finish_grow
+calls=2 0 
+0 10355
+0 18
+
+fn=<alloc::raw_vec::RawVec<(usize, usize, usize, usize)>>::grow_one
+0 15000
+cfn=<alloc::raw_vec::RawVecInner>::finish_grow
+calls=1000 0 
+0 72012
+0 9000
+
+fn=corten::h1::head::build
+0 43000
+cfn=bytes::bytes_mut::shared_v_clone
+calls=1000 0 
+0 10000
+0 18000
+cfn=<http::uri::path::PathAndQuery>::from_shared
+calls=1000 0 
+0 147000
+0 60000
+cfn=<http::header::map::HeaderMap>::try_reserve
+calls=1000 0 
+0 177032
+0 135000
+cfn=bytes::bytes_mut::shared_v_clone
+calls=2000 0 
+0 20000
+0 209000
+cfn=corten::h1::head::has_token
+calls=1000 0 
+0 259000
+0 40000
+cfn=<http::header::map::HeaderMap>::try_append2::<http::header::name::HeaderName>
+calls=2000 0 
+0 350000
+0 66000
+cfn=core::ptr::drop_glue::<http::header::map::HeaderMap>
+calls=1000 0 
+0 49000
+0 17000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 27000
+
+fn=bytes::bytes_mut::shared_v_clone
+0 50000
+
+fn=<corten::cache::Credentials>::for_error_page
+0 15000
+cfn=<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+calls=1000 0 
+0 134000
+0 24000
+
+fn=core::ptr::drop_glue::<corten::page::Asked>
+0 17000
+
+fn=corten::signal::follow
+0 16000
+cfn=<corten::body::Whole<false> as corten::body::Piece>::stream_state
+calls=1000 0 
+0 2000
+0 26000
+cfn=<tokio::sync::notify::NotifyGuard>::notify_waiters
+calls=1000 0 
+0 33000
+0 24000
+cfn=<alloc::sync::Arc<corten::signal::Inner>>::drop_slow
+calls=1000 0 
+0 79000
+0 8000
+
+fn=corten::security::html
+0 102000
+
+fn=tokio::runtime::task::waker::drop_waker
+0 16080
+
+fn=core::ptr::drop_glue::<corten::h1::Quiet>
+0 9000
+
+fn=<tokio::runtime::task::core::Core<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::set_stage
+0 76000
+cfn=core::ptr::drop_glue::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>>
+calls=1000 0 
+0 24000
+0 15000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=3000 256 
+0 444000
+0 36000
+
+fn=<alloc::sync::Arc<tokio::runtime::io::scheduled_io::ScheduledIo>>::drop_slow
+0 7000
+cfn=<tokio::runtime::io::scheduled_io::ScheduledIo>::wake
+calls=1000 0 
+0 67000
+0 15000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 76278
+
+fn=alloc::task::raw_waker::clone_waker::<corten::app::Heard>
+0 50
+
+fn=<tokio::runtime::scheduler::current_thread::Context>::run_task
+0 31310
+cfn=tokio::runtime::task::raw::poll::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+calls=1010 0 
+0 18011184
+0 23230
+
+fn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::parse::<corten::app::Connection<corten::router::Router>, true>
+0 36000
+cfn=corten::h1::head::scan
+calls=1000 0 
+0 1066012
+0 20000
+cfn=<corten::h1::Inbox>::take
+calls=1000 0 
+0 120004
+0 26000
+cfn=corten::h1::head::build
+calls=1000 0 
+0 1656032
+0 8000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 19000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 12000
+cfn=<corten::app::Connection<corten::router::Router> as tower_service::Service<http::request::Request<corten::body::Body>>>::call
+calls=1000 0 
+0 1195444
+0 32000
+cfn=bytes::bytes_mut::shared_v_drop
+calls=1000 0 
+0 5000
+0 17000
+
+fn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::poll_out
+0 93230
+cfn=<tokio::net::tcp::stream::TcpStream>::poll_write_priv
+calls=1000 0 
+0 175000
+0 87130
+
+fn=<bytes::bytes_mut::BytesMut>::reserve_inner
+0 36000
+
+fn=<tokio::net::tcp::stream::TcpStream>::poll_read_priv
+0 34170
+cfn=<tokio::runtime::io::registration::Registration>::poll_ready
+calls=2010 0 
+0 190610
+0 14130
+cfn=<tokio::runtime::io::registration::Registration>::poll_ready
+calls=10 0 
+0 1290
+0 16190
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./socket/../sysdeps/unix/sysv/linux/recv.c
+cfn=recv
+calls=1010 24 
+0 59630
+0 2030
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./csu/./csu/errno-loc.c
+cfn=__errno_location
+calls=10 26 
+0 30
+0 80
+cfn=std::sys::io::error::unix::decode_error_kind
+calls=10 0 
+0 80
+0 59360
+
+fn=core::str::converts::from_utf8
+0 98222
+
+fn=corten::app::serve_on_caller::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router, corten::app::run_with<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), probe::Pass, corten::shutdown_signal::{closure#0}>::{closure#0}::{closure#0}>::{closure#0}
+0 34000
+cfn=corten::app::run_with::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), probe::Pass, corten::shutdown_signal::{closure#0}>::{closure#0}::{closure#0}
+calls=1000 0 
+0 715000
+0 7000
+cfn=<futures_util::future::maybe_done::MaybeDone<futures_util::future::join_all::JoinAll<corten::app::serve_listener<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}>> as core::future::future::Future>::poll
+calls=1000 0 
+0 3566514
+0 13000
+
+fn=corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}
+0 83000
+cfn=<tokio::sync::watch::Receiver<core::option::Option<corten::app::Closing>>>::wait_for::<<core::option::Option<corten::app::Closing>>::is_some>::{closure#0}
+calls=2000 0 
+0 508000
+0 18000
+cfn=<tokio::net::tcp::listener::TcpListener as corten::listener::Listener>::accept::{closure#0}
+calls=2000 0 
+0 1048996
+0 28000
+cfn=core::ptr::drop_glue::<(<tokio::sync::watch::Receiver<core::option::Option<corten::app::Closing>>>::wait_for<<core::option::Option<corten::app::Closing>>::is_some>::{closure#0}, <tokio::net::tcp::listener::TcpListener as corten::listener::Listener>::accept::{closure#0})>
+calls=1000 0 
+0 126000
+0 61000
+
+fn=<tokio::net::tcp::listener::TcpListener as corten::listener::Listener>::accept::{closure#0}
+0 51000
+cfn=<tokio::net::tcp::listener::TcpListener>::poll_accept
+calls=1000 0 
+0 381992
+0 3000
+cfn=<tokio::net::tcp::listener::TcpListener>::poll_accept
+calls=1000 0 
+0 531004
+0 32000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./socket/../sysdeps/unix/sysv/linux/setsockopt.c
+cfn=setsockopt
+calls=1000 94 
+0 6000
+0 44000
+
+fn=<tokio::net::tcp::listener::TcpListener>::poll_accept
+0 30000
+cfn=<tokio::runtime::io::registration::Registration>::poll_ready
+calls=2000 0 
+0 122000
+0 11000
+cfn=<tokio::runtime::io::registration::Registration>::poll_ready
+calls=1000 0 
+0 127000
+0 21000
+cfn=<mio::net::tcp::listener::TcpListener>::accept
+calls=2000 0 
+0 195992
+0 16000
+cfn=std::sys::io::error::unix::decode_error_kind
+calls=1000 0 
+0 8000
+0 37000
+cfn=<tokio::io::poll_evented::PollEvented<mio::net::tcp::stream::TcpStream>>::new_with_interest
+calls=1000 0 
+0 306004
+0 39000
+
+fn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+0 73656
+
+fn=tokio::util::wake::wake_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+0 8000
+cfn=<tokio::runtime::scheduler::current_thread::Handle as tokio::util::wake::Wake>::wake_by_ref
+calls=1000 0 
+0 23000
+0 6000
+
+fn=<tokio::runtime::signal::Driver>::process
+0 19399
+
+fn=<corten::watch::Clock>::watch
+0 23000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 61873
+0 47004
+cfn=<alloc::raw_vec::RawVec<corten::signal::Signal>>::grow_one
+calls=2 0 
+0 10403
+0 24000
+
+fn=httparse::simd::avx2::match_uri_vectored
+0 30000
+
+fn=<corten::h1::Inbox>::take
+0 14000
+cfn=<bytes::bytes_mut::BytesMut>::split_to
+calls=1000 0 
+0 88004
+0 18000
+
+fn=<corten::router::Router>::answer
+0 18000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 69000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memcmp-avx2-movbe.S
+cfn=__memcmp_avx2_movbe
+calls=1000 80 
+0 9000
+0 37000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memcmp-avx2-movbe.S
+cfn=__memcmp_avx2_movbe
+calls=1000 80 
+0 18000
+0 112000
+cfn=<matchit::params::ParamsIter as core::iter::traits::iterator::Iterator>::next
+calls=1000 0 
+0 20000
+0 25000
+cfn=bytes::bytes_mut::shared_v_clone
+calls=1000 0 
+0 10000
+0 62000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27008
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27012
+0 19000
+cfn=<hashbrown::map::HashMap<core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>, core::hash::BuildHasherDefault<http::extensions::IdHasher>>>::insert
+calls=1000 0 
+0 229739
+0 15000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 4000
+cfn=<corten::app::At<corten::app::Plain<()>, false> as corten::router::Stages>::run
+calls=1000 0 
+0 335685
+0 17000
+cfn=<matchit::params::Params>::for_each_key_mut::<<matchit::tree::Node<usize>>::at::{closure#0}>
+calls=1000 0 
+0 8000
+0 3000
+
+fn=<corten::security::Policy>::asked
+0 61000
+cfn=corten::security::among
+calls=1000 0 
+0 139000
+0 12000
+
+fn=corten::page::page_or_error::<corten::page::within_deadline<corten::app::Plain<()>, false>::{closure#0}, corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}::{closure#1}>::{closure#0}
+0 68000
+cfn=<corten::page::Asked>::new
+calls=1000 0 
+0 59000
+0 21000
+cfn=corten::page::run::<corten::page::within_deadline<corten::app::Plain<()>, false>::{closure#0}, corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}::{closure#1}>::{closure#0}
+calls=1000 0 
+0 2292963
+0 69000
+cfn=core::ptr::drop_glue::<corten::page::Asked>
+calls=1000 0 
+0 17000
+0 28000
+
+fn=core::ptr::drop_glue::<corten::signal::Signal>
+0 4000
+
+fn=core::ptr::drop_glue::<core::pin::PinMacroHelper<corten::deadline::Timer>>
+0 13000
+
+fn=core::ptr::drop_glue::<corten::page::RequestPage>
+0 12000
+cfn=core::ptr::drop_glue::<http::uri::Uri>
+calls=1000 0 
+0 25000
+0 11000
+cfn=<alloc::sync::Arc<std::sync::once_lock::OnceLock<corten::security::Nonce>>>::drop_slow
+calls=1000 0 
+0 50000
+
+fn=corten::compress::finish
+0 20000
+cfn=<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+calls=1000 0 
+0 108000
+0 21000
+cfn=<corten::body::Whole<false> as http_body::Body>::size_hint
+calls=1000 0 
+0 6000
+0 11000
+cfn=corten::compress::compressible
+calls=1000 0 
+0 10000
+0 23000
+cfn=corten::compress::vary
+calls=1000 0 
+0 276000
+0 26000
+
+fn=<corten::body::Whole<false> as corten::body::Piece>::framing
+0 8000
+
+fn=corten::h1::head::tick
+0 6000
+cfn=<std::sys::pal::unix::time::Timespec>::now
+calls=1000 0 
+0 26000
+0 12003
+cfn=<corten::h1::head::Dated>::at
+calls=2 0 
+0 1310
+0 6020
+
+fn=<core::io::write::default_write_fmt::Adapter<&mut [u8]> as core::fmt::Write>::write_str
+0 38
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=2 256 
+0 20
+0 28
+
+fn=core::ptr::drop_glue::<corten::body::Whole<false>>
+0 6000
+cfn=bytes::bytes::static_drop
+calls=1000 0 
+0 1000
+
+fn=core::ptr::drop_glue::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>>
+0 24000
+
+fn=<corten::watch::Watched<tokio::net::tcp::stream::TcpStream> as tokio::io::async_read::AsyncRead>::poll_read
+0 32160
+cfn=<tokio::net::tcp::stream::TcpStream>::poll_read_priv
+calls=2010 0 
+0 377600
+0 7230
+cfn=tokio::runtime::task::waker::clone_waker
+calls=10 0 
+0 70
+0 16260
+
+fn=corten::h1::head::scan
+0 26000
+cfn=<httparse::Request>::parse_with_config_and_uninit_headers
+calls=1000 0 
+0 777000
+0 146000
+cfn=<alloc::raw_vec::RawVec<(usize, usize, usize, usize)>>::grow_one
+calls=1000 0 
+0 96012
+0 21000
+
+fn=(below main)
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./csu/../csu/libc-start.c
+cfn=__libc_start_main@@GLIBC_2.34
+calls=0 242 
+0 23857351
+
+fn=std::rt::lang_start_internal
+cfn=std::rt::lang_start::<core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>::{closure#0}
+calls=0 0 
+0 23857351
+
+fn=<alloc::sync::Arc<corten::signal::Inner>>::drop_slow
+0 6000
+cfn=core::ptr::drop_glue::<std::sync::poison::mutex::Mutex<alloc::vec::Vec<alloc::sync::Arc<dyn core::any::Any + core::marker::Send + core::marker::Sync>>>>
+calls=1000 0 
+0 22000
+0 14000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+
+fn=core::ptr::drop_glue::<std::sync::poison::mutex::Mutex<alloc::vec::Vec<alloc::sync::Arc<dyn core::any::Any + core::marker::Send + core::marker::Sync>>>>
+0 22000
+
+fn=core::ptr::drop_glue::<http::header::map::HeaderMap>
+0 10000
+cfn=core::ptr::drop_glue::<[http::header::map::Bucket<http::header::value::HeaderValue>]>
+calls=1000 0 
+0 13000
+0 8000
+cfn=core::ptr::drop_glue::<alloc::vec::Vec<http::header::map::ExtraValue<http::header::value::HeaderValue>>>
+calls=1000 0 
+0 18000
+0 22000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=2000 0 
+0 74000
+0 12000
+cfn=core::ptr::drop_glue::<[http::header::map::Bucket<http::header::value::HeaderValue>]>
+calls=3000 0 
+0 79000
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=2000 0 
+0 74000
+0 18000
+cfn=core::ptr::drop_glue::<alloc::vec::Vec<http::header::map::ExtraValue<http::header::value::HeaderValue>>>
+calls=3000 0 
+0 54000
+
+fn=std::sys::io::error::unix::decode_error_kind
+0 8088
+
+fn=httparse::simd::runtime::match_uri_vectored
+0 12000
+cfn=httparse::simd::avx2::match_uri_vectored
+calls=1000 0 
+0 30000
+
+fn=<http::uri::Uri as core::clone::Clone>::clone
+0 19000
+cfn=bytes::bytes::static_clone
+calls=1000 0 
+0 7000
+0 10000
+cfn=bytes::bytes_mut::shared_v_clone
+calls=1000 0 
+0 10000
+0 22000
+
+fn=<corten::router::Handled<corten::answer::Endpoint<probe::socket_or_text, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, (corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()> as corten::router::Endpoint>::call
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 32000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 6000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27020
+0 7000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 76000
+0 9000
+
+fn=core::ptr::drop_glue::<hashbrown::raw::RawTable<(core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>)>>
+0 76000
+cfn=core::ptr::drop_glue::<corten::signal::Signal>
+calls=1000 0 
+0 4000
+cfn=core::ptr::drop_glue::<corten::security::NonceSlot>
+calls=1000 0 
+0 4000
+cfn=core::ptr::drop_glue::<corten::router::MatchedPath>
+calls=1000 0 
+0 18000
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=3000 0 
+0 111000
+0 21000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37287
+
+fn=<corten::body::Whole<false> as http_body::Body>::poll_frame
+0 29000
+
+fn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::poll_deliver
+0 15000
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::poll_out
+calls=1000 0 
+0 283000
+0 13000
+
+fn=core::ptr::drop_glue::<corten::app::Connection<corten::router::Router>>
+0 22000
+
+fn=<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle> as tokio::runtime::task::Schedule>::release
+0 69000
+
+fn=core::ptr::drop_glue::<tokio::runtime::task::core::Cell<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>
+0 26000
+
+fn=tokio::runtime::task::waker::wake_by_val
+0 220
+cfn=tokio::runtime::task::raw::schedule::<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+calls=10 0 
+0 530
+0 100
+
+fn=corten::h1::serve_with_readiness::<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}
+0 60230
+cfn=<tokio::io::util::read_buf::ReadBuf<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, bytes::bytes_mut::BytesMut> as core::future::future::Future>::poll
+calls=1000 0 
+0 226000
+0 14000
+cfn=<corten::watch::Answer<corten::client::WithPeer<corten::router::RouterFuture>> as core::future::future::Future>::poll
+calls=1000 0 
+0 7485043
+0 6000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 75000
+cfn=<corten::h1::Conn<corten::watch::Watched<probe::stalled_offer::StalledOffer<tokio::net::tcp::stream::TcpStream>>>>::poll_piece
+calls=1000 0 
+0 88000
+0 15000
+cfn=<corten::body::Whole<false> as http_body::Body>::is_end_stream
+calls=1000 0 
+0 3000
+0 31000
+cfn=core::ptr::drop_glue::<corten::watch::Answer<corten::client::WithPeer<corten::router::RouterFuture>>>
+calls=1000 0 
+0 108184
+0 5000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 38000
+cfn=<corten::body::Whole<false> as corten::body::Piece>::framing
+calls=1000 0 
+0 8000
+0 8000
+cfn=core::ptr::drop_glue::<corten::watch::Answered>
+calls=1000 0 
+0 80000
+0 44000
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::poll_deliver
+calls=1000 0 
+0 311000
+0 12000
+cfn=corten::h1::head::tick
+calls=1000 0 
+0 51333
+0 26000
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::close::{closure#0}
+calls=1000 0 
+0 197952
+0 39000
+cfn=corten::h1::head::write
+calls=1000 0 
+0 1820000
+0 62000
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::put
+calls=1000 0 
+0 72000
+0 17000
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::parse::<corten::app::Connection<corten::router::Router>, true>
+calls=2000 0 
+0 4270492
+0 78030
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::poll_out
+calls=1010 0 
+0 36360
+0 59370
+cfn=<bytes::bytes_mut::BytesMut>::reserve_inner
+calls=1000 0 
+0 36000
+0 7000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 44091
+0 26000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 12000
+0 24000
+cfn=<tokio::io::util::read_buf::ReadBuf<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, bytes::bytes_mut::BytesMut> as core::future::future::Future>::poll
+calls=1000 0 
+0 288790
+0 50
+cfn=<tokio::io::util::read_buf::ReadBuf<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, bytes::bytes_mut::BytesMut> as core::future::future::Future>::poll
+calls=10 0 
+0 2870
+0 31100
+cfn=<corten::h1::Inbox>::settle
+calls=10 0 
+0 30
+0 2130
+cfn=core::ptr::drop_glue::<corten::app::Connection<corten::router::Router>>
+calls=1000 0 
+0 22000
+0 3000
+cfn=core::ptr::drop_glue::<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>
+calls=1000 0 
+0 700985
+0 29100
+
+fn=core::fmt::write
+0 92
+cfn=<httpdate::date::HttpDate as core::fmt::Display>::fmt
+calls=2 0 
+0 548
+0 30
+
+fn=<http::header::map::VacantEntry<http::header::value::HeaderValue>>::try_insert
+0 89000
+
+fn=tokio::util::wake::drop_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+0 7000
+
+fn=<matchit::params::ParamsIter as core::iter::traits::iterator::Iterator>::next
+0 20000
+
+fn=<corten::page::Mode>::for_request
+0 17000
+cfn=<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+calls=1000 0 
+0 184000
+0 21000
+cfn=<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+calls=1000 0 
+0 134000
+0 14000
+cfn=<&str as core::str::pattern::Pattern>::is_contained_in
+calls=1000 0 
+0 27000
+0 13000
+
+fn=<http::extensions::Extensions>::insert::<corten::security::NonceSlot>
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27020
+0 11000
+cfn=<hashbrown::map::HashMap<core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>, core::hash::BuildHasherDefault<http::extensions::IdHasher>>>::insert
+calls=1000 0 
+0 81000
+0 9000
+
+fn=<corten::router::Handled<corten::answer::Endpoint<probe::socket_or_text, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, (corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()> as corten::router::Endpoint>::call_with_accept
+0 1000
+cfn=<corten::router::Handled<corten::answer::Endpoint<probe::socket_or_text, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, (corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()> as corten::router::Endpoint>::call
+calls=1000 0 
+0 225020
+
+fn=core::ptr::drop_glue::<corten::router::MatchedPath>
+0 13000
+cfn=bytes::bytes_mut::shared_v_drop
+calls=1000 0 
+0 5000
+
+fn=core::ptr::drop_glue::<<corten::app::At<corten::app::Plain<()>, false> as corten::router::Stages>::run::{closure#0}>
+0 17000
+
+fn=corten::h1::head::write
+0 36000
+cfn=<http::header::map::HeaderMap>::get_all::<http::header::name::HeaderName>
+calls=1000 0 
+0 89000
+0 27000
+cfn=<http::header::map::HeaderMap>::try_append2::<http::header::name::HeaderName>
+calls=1000 0 
+0 164000
+0 317000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 10000
+0 76000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=8000 256 
+0 95000
+0 120000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=8000 256 
+0 146000
+0 333000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 14000
+0 28000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 17000
+0 4000
+cfn=<http::header::map::HeaderMap>::clear
+calls=1000 0 
+0 196000
+0 56000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 15000
+0 77000
+
+fn=<corten::body::Whole<false> as http_body::Body>::is_end_stream
+0 3000
+
+fn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::close::{closure#0}
+0 22000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./socket/../sysdeps/unix/sysv/linux/recv.c
+cfn=recv
+calls=1000 24 
+0 62988
+0 10006
+cfn=<corten::h1::Conn<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>>::poll_out
+calls=1000 0 
+0 36000
+0 4997
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./csu/./csu/errno-loc.c
+cfn=__errno_location
+calls=997 26 
+0 2991
+0 24982
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./socket/../sysdeps/unix/syscall-template.S
+cfn=shutdown
+calls=1000 120 
+0 5000
+0 28988
+
+fn=core::ptr::drop_glue::<tokio::net::tcp::stream::TcpStream>
+0 20000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./misc/../sysdeps/unix/syscall-template.S
+cfn=epoll_ctl
+calls=1000 120 
+0 6000
+0 25000
+cfn=<alloc::raw_vec::RawVec<alloc::sync::Arc<tokio::runtime::io::scheduled_io::ScheduledIo>>>::grow_one
+calls=1000 0 
+0 87000
+0 21000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./io/../sysdeps/unix/sysv/linux/close.c
+cfn=close
+calls=1000 26 
+0 61000
+0 9000
+cfn=core::ptr::drop_glue::<tokio::runtime::io::registration::Registration>
+calls=1000 0 
+0 68000
+
+fn=alloc::task::raw_waker::drop_waker::<corten::app::Heard>
+0 7070
+
+fn=<tokio::runtime::task::harness::Harness<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::complete
+0 22000
+cfn=<tokio::runtime::task::core::Core<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::set_stage
+calls=1000 0 
+0 189000
+0 5000
+cfn=<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle> as tokio::runtime::task::Schedule>::release
+calls=1000 0 
+0 69000
+0 13000
+cfn=core::ptr::drop_glue::<tokio::runtime::task::core::Cell<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>
+calls=1000 0 
+0 26000
+0 2000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+0 6000
+
+fn=<corten::app::OwnConnection>::spawn::<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}
+0 35000
+
+fn=std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>, core::result::Result<(), alloc::boxed::Box<dyn core::error::Error>>>
+cfn=probe::main
+calls=0 0 
+0 23857351
+
+fn=probe::main
+0 26105
+cfn=probe::main::{closure#0}
+calls=1000 0 
+0 4466514
+0 36322
+cfn=<tokio::runtime::scheduler::current_thread::Core>::next_task
+calls=2031 0 
+0 60458
+0 8102
+cfn=<tokio::runtime::scheduler::current_thread::Context>::run_task
+calls=1010 0 
+0 18065724
+0 9156
+cfn=<std::sys::pal::unix::time::Timespec>::now
+calls=1021 0 
+0 26546
+0 8168
+cfn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+calls=1021 0 
+0 36756
+0 23483
+cfn=<std::sys::pal::unix::time::Timespec>::now
+calls=1021 0 
+0 26546
+0 13273
+cfn=<tokio::runtime::scheduler::current_thread::Context>::park
+calls=1021 0 
+0 1049177
+0 1021
+
+fn=<tokio::io::poll_evented::PollEvented<mio::net::tcp::stream::TcpStream>>::new_with_interest
+0 43000
+cfn=<tokio::runtime::io::registration_set::RegistrationSet>::allocate
+calls=1000 0 
+0 220004
+0 23000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./misc/../sysdeps/unix/syscall-template.S
+cfn=epoll_ctl
+calls=1000 120 
+0 6000
+0 14000
+
+fn=<http::header::map::HeaderMap>::try_reserve
+0 61000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27012
+0 36000
+cfn=__rustc::__rust_alloc
+calls=1000 0 
+0 36020
+0 9000
+cfn=core::ptr::drop_glue::<[http::header::map::Bucket<http::header::value::HeaderValue>]>
+calls=1000 0 
+0 13000
+0 25000
+
+fn=bytes::bytes::static_clone
+0 49000
+
+fn=<http::header::map::HeaderMap>::try_reserve_one
+0 270000
+
+fn=bytes::bytes::shared_drop
+0 9000
+
+fn=corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}
+0 30000
+cfn=corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}
+calls=1000 0 
+0 825992
+0 5000
+cfn=corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}
+calls=1000 0 
+0 1047004
+0 18000
+cfn=core::ptr::drop_glue::<corten::app::serve_listener<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}>
+calls=1000 0 
+0 17000
+0 25000
+cfn=<corten::watch::Clock>::watch
+calls=1000 0 
+0 166280
+0 69000
+cfn=tokio::task::spawn::spawn::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>>
+calls=1000 0 
+0 1291238
+0 20000
+
+fn=<tokio::runtime::scheduler::current_thread::Core>::next_task
+0 47081
+cfn=<tokio::runtime::scheduler::inject::Inject<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::pop
+calls=65 0 
+0 325
+0 7046
+cfn=<tokio::runtime::scheduler::inject::Inject<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::pop
+calls=988 0 
+0 4940
+0 1066
+
+fn=<tokio::runtime::io::driver::Driver>::turn
+0 74252
+cfn=<alloc::sync::Arc<tokio::runtime::io::scheduled_io::ScheduledIo>>::drop_slow
+calls=1000 0 
+0 165278
+0 8000
+cfn=core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<alloc::sync::Arc<tokio::runtime::io::scheduled_io::ScheduledIo>>>
+calls=1000 0 
+0 56000
+0 30357
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./misc/../sysdeps/unix/sysv/linux/epoll_wait.c
+cfn=epoll_wait
+calls=1021 28 
+0 61267
+0 6123
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./csu/./csu/errno-loc.c
+cfn=__errno_location
+calls=1 26 
+0 3
+0 9
+cfn=std::sys::io::error::unix::decode_error_kind
+calls=1 0 
+0 8
+0 48905
+cfn=<tokio::runtime::io::scheduled_io::ScheduledIo>::wake
+calls=1020 0 
+0 121340
+0 9250
+
+fn=<tokio::runtime::io::scheduled_io::ScheduledIo>::wake
+0 123220
+cfn=tokio::runtime::task::waker::wake_by_val
+calls=10 0 
+0 850
+cfn=tokio::util::wake::wake_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+calls=1000 0 
+0 37000
+0 27270
+
+fn=<tokio::sync::notify::NotifiedProject>::drop_notified
+0 87870
+
+fn=<tokio::runtime::task::list::OwnedTasks<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::bind_inner
+0 83000
+
+fn=httparse::simd::avx2::match_header_value_vectored
+0 90000
+
+fn=<http::uri::path::PathAndQuery>::from_shared
+0 147000
+
+fn=<hashbrown::raw::RawTable<(core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>)>>::reserve_rehash::<hashbrown::map::make_hasher<core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>, core::hash::BuildHasherDefault<http::extensions::IdHasher>>::{closure#0}>
+0 53000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 40739
+0 17000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S
+cfn=__memset_avx2_unaligned_erms
+calls=1000 199 
+0 10000
+0 22000
+
+fn=<http::extensions::Extensions>::insert::<corten::signal::Signal>
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27020
+0 8000
+cfn=<hashbrown::map::HashMap<core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>, core::hash::BuildHasherDefault<http::extensions::IdHasher>>>::insert
+calls=1000 0 
+0 81000
+0 9000
+
+fn=core::ptr::drop_glue::<http::request::Parts>
+0 8000
+cfn=core::ptr::drop_glue::<http::uri::Uri>
+calls=1000 0 
+0 25000
+0 2000
+cfn=core::ptr::drop_glue::<http::header::map::HeaderMap>
+calls=1000 0 
+0 167000
+0 5000
+cfn=core::ptr::drop_glue::<hashbrown::raw::RawTable<(core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>)>>
+calls=1000 0 
+0 283287
+0 5000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+
+fn=core::ptr::drop_glue::<futures_util::future::either::Either<corten::answer::Made<<probe::socket_or_text as corten::handler::Handler<(corten::handler::private::ViaParts, core::option::Option<corten::upgrade::Upgrade>), ()>>::call_with_headers<corten::handler::StandardHeaders>::{closure#0}, core::result::Result<corten::upgrade::SwitchOr<&str>, corten::Error>>, core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = http::response::Response<corten::body::Body>> + core::marker::Send>>>>
+0 17000
+
+fn=<corten::body::Whole<false> as corten::body::Piece>::stream_state
+0 2000
+
+fn=core::ptr::drop_glue::<corten::watch::Answer<corten::client::WithPeer<corten::router::RouterFuture>>>
+0 16000
+cfn=core::ptr::drop_glue::<<corten::app::At<corten::app::Plain<()>, false> as corten::router::Stages>::run::{closure#0}>
+calls=1000 0 
+0 17000
+0 4000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 62184
+0 9000
+
+fn=<httpdate::date::HttpDate as core::convert::From<std::time::SystemTime>>::from
+0 24
+cfn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+calls=2 0 
+0 72
+0 324
+
+fn=core::ptr::drop_glue::<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>>
+0 7000
+cfn=core::ptr::drop_glue::<tokio::net::tcp::stream::TcpStream>
+calls=1000 0 
+0 297000
+0 7000
+cfn=<alloc::sync::Arc<corten::watch::Watch>>::drop_slow
+calls=1000 0 
+0 22100
+0 9000
+
+fn=core::ptr::drop_glue::<tokio::runtime::io::registration::Registration>
+0 5000
+cfn=<tokio::runtime::io::registration::Registration as core::ops::drop::Drop>::drop
+calls=1000 0 
+0 53000
+0 10000
+
+fn=<tokio::runtime::io::registration::Registration as core::ops::drop::Drop>::drop
+0 24000
+cfn=tokio::runtime::task::waker::drop_waker
+calls=1000 0 
+0 8000
+0 21000
+
+fn=core::ptr::drop_glue::<corten::app::until_stopped<corten::h1::serve_with_readiness<corten::watch::Watched<probe::stalled_offer::StalledOffer<tokio::net::tcp::stream::TcpStream>>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}>::{closure#0}>
+0 9000
+
+fn=core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<alloc::sync::Arc<tokio::runtime::io::scheduled_io::ScheduledIo>>>
+0 19000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=1000 0 
+0 37000
+
+fn=<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+0 60000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=4000 0 
+0 141000
+0 322000
+cfn=bytes::bytes::static_drop
+calls=1000 0 
+0 1000
+0 51000
+cfn=http::header::map::hash_elem_using::<http::header::name::HeaderName>
+calls=1000 0 
+0 24000
+0 43000
+
+fn=tokio::runtime::task::raw::poll::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>
+0 97630
+cfn=<corten::app::OwnConnection>::spawn::<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}
+calls=1000 0 
+0 35000
+0 13070
+cfn=core::ptr::drop_glue::<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}>
+calls=1000 0 
+0 13000
+0 139020
+cfn=tokio::runtime::task::waker::clone_waker
+calls=1000 0 
+0 7000
+0 4000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27004
+0 31000
+cfn=corten::h1::serve_with_readiness::<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}
+calls=1000 0 
+0 16470381
+0 40
+cfn=corten::h1::serve_with_readiness::<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}
+calls=10 0 
+0 163759
+0 23170
+cfn=<tokio::sync::notify::NotifiedProject>::drop_notified
+calls=10 0 
+0 870
+0 50
+cfn=alloc::task::raw_waker::drop_waker::<corten::app::Heard>
+calls=10 0 
+0 70
+0 180
+cfn=<tokio::sync::watch::Receiver<core::option::Option<corten::app::Closing>>>::wait_for::<<core::option::Option<corten::app::Closing>>::is_some>::{closure#0}
+calls=10 0 
+0 3270
+0 3030
+cfn=alloc::task::raw_waker::drop_waker::<corten::app::Heard>
+calls=1000 0 
+0 7000
+0 5000
+cfn=<alloc::sync::Arc<corten::app::Heard>>::drop_slow
+calls=1000 0 
+0 61000
+0 19000
+cfn=core::ptr::drop_glue::<corten::app::until_stopped<corten::h1::serve_with_readiness<corten::watch::Watched<probe::stalled_offer::StalledOffer<tokio::net::tcp::stream::TcpStream>>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}>::{closure#0}>
+calls=1000 0 
+0 9000
+0 22030
+cfn=core::ptr::drop_glue::<core::pin::PinMacroHelper<corten::h1::serve_with_readiness<corten::watch::Watched<tokio::net::tcp::stream::TcpStream>, corten::app::Connection<corten::router::Router>, corten::app::Connection<corten::router::Router>>::{closure#0}>>
+calls=1000 0 
+0 19000
+0 40180
+cfn=<tokio::runtime::task::core::Core<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::set_stage
+calls=1000 0 
+0 217000
+0 12350
+cfn=<tokio::runtime::task::core::Core<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::set_stage
+calls=1000 0 
+0 189000
+0 2000
+cfn=<tokio::runtime::task::harness::Harness<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>, alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::complete
+calls=1000 0 
+0 369000
+0 8080
+
+fn=<httparse::Request>::parse_with_config_and_uninit_headers
+0 65000
+cfn=httparse::simd::runtime::match_uri_vectored
+calls=1000 0 
+0 42000
+0 18000
+cfn=core::str::converts::from_utf8
+calls=1000 0 
+0 98000
+0 8000
+cfn=httparse::parse_version
+calls=1000 0 
+0 19000
+0 41000
+cfn=httparse::parse_headers_iter_uninit
+calls=1000 0 
+0 470000
+0 16000
+
+fn=<tokio::sync::notify::NotifyGuard>::notify_waiters
+0 33000
+
+fn=<tokio::runtime::scheduler::inject::Inject<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::pop
+0 5265
+
+fn=<tokio::runtime::time::Driver>::park_internal
+0 77596
+cfn=<tokio::runtime::io::driver::Driver>::turn
+calls=1021 0 
+0 580792
+0 2042
+cfn=<tokio::runtime::signal::Driver>::process
+calls=1021 0 
+0 19399
+0 4084
+cfn=<std::sys::pal::unix::time::Timespec>::now
+calls=1021 0 
+0 26546
+0 8168
+cfn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+calls=1021 0 
+0 36756
+0 25525
+cfn=<tokio::runtime::time::handle::Handle>::process_at_time
+calls=1021 0 
+0 119203
+
+fn=<mio::net::tcp::listener::TcpListener>::accept
+0 18000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./socket/../sysdeps/unix/sysv/linux/accept4.c
+cfn=accept4
+calls=2000 29 
+0 122000
+0 15000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./csu/./csu/errno-loc.c
+cfn=__errno_location
+calls=1000 26 
+0 3000
+0 37992
+
+fn=core::ptr::drop_glue::<corten::app::serve_listener<tokio::net::tcp::listener::TcpListener, corten::app::plain<tokio::net::tcp::stream::TcpStream>, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}>
+0 17000
+
+fn=tokio::task::spawn::spawn::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<<corten::app::OwnConnection>::spawn<corten::app::plain<tokio::net::tcp::stream::TcpStream>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<core::result::Result<(tokio::net::tcp::stream::TcpStream, ()), !>>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}, tokio::net::tcp::stream::TcpStream, (), corten::router::Router>::{closure#0}>>
+0 27000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 148000
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 148000
+0 11000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 148000
+0 16000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 148000
+0 12000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 148000
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=posix_memalign
+calls=1000 0 
+0 137238
+0 10000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 160000
+0 4000
+cfn=<tokio::runtime::task::list::OwnedTasks<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle>>>::bind_inner
+calls=1000 0 
+0 83000
+0 11000
+cfn=<alloc::sync::Arc<tokio::runtime::scheduler::current_thread::Handle> as tokio::runtime::task::Schedule>::schedule
+calls=1000 0 
+0 49000
+0 11000
+
+fn=<corten::app::Connection<corten::router::Router> as tower_service::Service<http::request::Request<corten::body::Body>>>::call
+0 38000
+cfn=<corten::router::Router>::answer
+calls=1000 0 
+0 1133444
+0 24000
+
+fn=<hashbrown::map::HashMap<core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>, core::hash::BuildHasherDefault<http::extensions::IdHasher>>>::insert
+0 86000
+cfn=<hashbrown::raw::RawTable<(core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>)>>::reserve_rehash::<hashbrown::map::make_hasher<core::any::TypeId, alloc::boxed::Box<dyn http::extensions::AnyClone + core::marker::Send + core::marker::Sync>, core::hash::BuildHasherDefault<http::extensions::IdHasher>>::{closure#0}>
+calls=1000 0 
+0 142739
+0 163000
+
+fn=<corten::app::At<corten::app::Plain<()>, false> as corten::router::Stages>::run::{closure#0}
+0 21000
+cfn=corten::compress::negotiate
+calls=1000 0 
+0 196000
+0 47000
+cfn=<corten::security::Policy>::asked
+calls=1000 0 
+0 212000
+0 34000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27020
+0 13000
+cfn=<corten::page::RequestPage>::read
+calls=1000 0 
+0 557000
+0 7000
+cfn=<http::header::map::HeaderMap>::get_all::<http::header::name::HeaderName>
+calls=1000 0 
+0 141000
+0 40000
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=malloc
+calls=1000 0 
+0 27020
+0 7000
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1000 256 
+0 29000
+0 21000
+cfn=<http::extensions::Extensions>::insert::<corten::security::NonceSlot>
+calls=1000 0 
+0 140020
+0 9000
+cfn=<http::extensions::Extensions>::insert::<corten::signal::Signal>
+calls=1000 0 
+0 137020
+0 44000
+cfn=<corten::cache::Credentials>::for_error_page
+calls=1000 0 
+0 173000
+0 27000
+cfn=<http::header::map::HeaderMap>::get_all::<http::header::name::HeaderName>
+calls=1000 0 
+0 119000
+0 107000
+cfn=corten::page::page_or_error::<corten::page::within_deadline<corten::app::Plain<()>, false>::{closure#0}, corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}::{closure#1}>::{closure#0}
+calls=1000 0 
+0 2554963
+0 20000
+cfn=core::ptr::drop_glue::<corten::page::page_or_error<corten::page::within_deadline<corten::app::Plain<()>, false>::{closure#0}, corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}::{closure#1}>::{closure#0}>
+calls=1000 0 
+0 15000
+0 43000
+cfn=core::ptr::drop_glue::<corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}>
+calls=1000 0 
+0 15000
+0 38000
+cfn=corten::signal::follow
+calls=1000 0 
+0 188000
+0 4000
+cfn=<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+calls=1000 0 
+0 82000
+0 23000
+cfn=<corten::security::Applied>::give
+calls=1000 0 
+0 1423000
+0 73000
+cfn=core::ptr::drop_glue::<corten::page::RequestPage>
+calls=1000 0 
+0 98000
+0 44000
+cfn=core::ptr::drop_glue::<<corten::app::Layer<corten::app::Plain<()>>>::secure<false>::{closure#0}>
+calls=1000 0 
+0 19000
+0 26000
+cfn=corten::compress::finish
+calls=1000 0 
+0 501000
+0 33000
+
+fn=<corten::page::RequestPage>::read
+0 19000
+cfn=<corten::page::Mode>::for_request
+calls=1000 0 
+0 410000
+0 10000
+cfn=<http::uri::Uri as core::clone::Clone>::clone
+calls=1000 0 
+0 68000
+0 50000
+
+fn=<&str as core::str::pattern::Pattern>::is_contained_in
+0 27000
+
+fn=<corten::page::Asked>::new
+0 59000
+
+fn=core::ptr::drop_glue::<http::uri::Uri>
+0 22000
+cfn=bytes::bytes::static_drop
+calls=2000 0 
+0 2000
+0 16000
+cfn=bytes::bytes_mut::shared_v_drop
+calls=2000 0 
+0 10000
+
+fn=core::ptr::drop_glue::<corten::page::errors_rendered<corten::app::Plain<()>, false>::{closure#0}>
+0 15000
+
+fn=<corten::h1::head::Dated>::at
+0 36
+cfn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+calls=2 0 
+0 72
+0 44
+cfn=<httpdate::date::HttpDate as core::convert::From<std::time::SystemTime>>::from
+calls=2 0 
+0 420
+0 26
+cfn=core::fmt::write
+calls=2 0 
+0 670
+0 42
+
+fn=<httpdate::date::HttpDate as core::fmt::Display>::fmt
+0 220
+cfn=core::str::converts::from_utf8
+calls=2 0 
+0 222
+0 14
+cfn=<core::io::write::default_write_fmt::Adapter<&mut [u8]> as core::fmt::Write>::write_str
+calls=2 0 
+0 86
+0 6
+
+fn=<alloc::sync::Arc<corten::watch::Watch>>::drop_slow
+0 8020
+cfn=tokio::runtime::task::waker::drop_waker
+calls=10 0 
+0 80
+0 14000
+
+fn=<corten::h1::Inbox>::settle
+0 30
+
+ob=/usr/lib/x86_64-linux-gnu/libc.so.6
+fl=./csu/../sysdeps/nptl/libc_start_call_main.h
+fn=(below main)
+cob=/kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b
+cfi=???
+cfn=main
+calls=0 0 
+58 23857351
+
+fl=./nptl/./nptl/cancellation.c
+fn=__syscall_cancel
+74 7031
+75 14062
+cfn=__internal_syscall_cancel
+calls=7031 30 
+75 288274
+79 28124
+80 10046
+78 6024
+79 2008
+80 4016
+
+fn=__internal_syscall_cancel
+30 14062
+37 14062
+38 42186
+49 70310
+cfi=./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+cfn=__syscall_cancel_arch
+calls=7031 37 
+49 98434
+54 7031
+60 28124
+64 14062
+60 3
+
+fl=./socket/../sysdeps/unix/sysv/linux/setsockopt.c
+fn=setsockopt
+94 1000
+29 4000
+103 1000
+
+fl=./misc/../sysdeps/unix/syscall-template.S
+fn=epoll_ctl
+120 10000
+122 2000
+
+fl=./io/../sysdeps/unix/sysv/linux/close.c
+fn=close
+26 1000
+27 8000
+cfi=./nptl/./nptl/cancellation.c
+cfn=__syscall_cancel
+calls=1000 74 
+27 50000
+28 2000
+
+fl=./csu/./csu/errno-loc.c
+fn=__errno_location
+26 4016
+27 2008
+
+fl=./nptl/./nptl/pthread_mutex_trylock.c
+fn=pthread_mutex_trylock@@GLIBC_2.34
+27 882
+29 147
+33 1176
+71 441
+77 441
+454 882
+78 441
+83 147
+48 147
+82 147
+85 147
+
+fl=./socket/../sysdeps/unix/syscall-template.S
+fn=shutdown
+120 4000
+122 1000
+
+fl=./socket/../sysdeps/unix/sysv/linux/accept4.c
+fn=accept4
+29 2000
+31 12000
+cfi=./nptl/./nptl/cancellation.c
+cfn=__syscall_cancel
+calls=2000 74 
+31 104000
+35 4000
+
+fl=./socket/../sysdeps/unix/sysv/linux/recv.c
+fn=recv
+24 2010
+28 12060
+cfi=./nptl/./nptl/cancellation.c
+cfn=__syscall_cancel
+calls=2010 74 
+28 104528
+32 4020
+
+fl=./nptl/./nptl/pthread_mutex_unlock.c
+fn=pthread_mutex_unlock@@GLIBC_2.2.5
+368 294
+cfn=__pthread_mutex_unlock_usercnt
+calls=147 51 
+368 3675
+
+fn=__pthread_mutex_unlock_usercnt
+51 441
+52 294
+48 147
+57 294
+62 147
+63 294
+39 147
+40 588
+72 147
+104 294
+43 588
+65 294
+
+fl=./string/../sysdeps/x86_64/multiarch/memcmp-avx2-movbe.S
+fn=__memcmp_avx2_movbe
+80 2000
+81 2000
+401 2000
+402 2000
+407 1000
+408 1000
+409 1000
+410 1000
+411 1000
+414 1000
+415 1000
+416 1000
+417 1000
+420 1000
+421 1000
+422 1000
+423 2000
+454 1000
+455 1000
+456 1000
+457 1000
+459 1000
+
+fl=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+fn=clock_gettime@@GLIBC_2.17
+38 8128
+40 8128
+68 8128
+69 8128
+44 8128
+
+fl=./csu/../csu/libc-start.c
+fn=__libc_start_main@@GLIBC_2.34
+cfi=./csu/../sysdeps/nptl/libc_start_call_main.h
+cfn=(below main)
+calls=0 29 
+360 23857351
+
+fl=./string/../sysdeps/x86_64/multiarch/memset-vec-unaligned-erms.S
+fn=__memset_avx2_unaligned_erms
+199 2012
+204 1006
+205 1006
+206 2
+207 2
+208 2
+210 2
+211 2
+212 4
+341 1004
+350 1004
+351 1004
+356 4
+357 4
+382 1000
+383 1000
+384 1000
+393 4
+394 4
+399 4
+
+fl=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+fn=__memcpy_avx_unaligned_erms
+256 49070
+262 49070
+263 49070
+265 28014
+266 28014
+267 28014
+270 10
+271 10
+272 10
+275 20
+305 21056
+306 21056
+308 13031
+309 13031
+311 9021
+315 9021
+316 5021
+317 5021
+318 4000
+319 4000
+320 3000
+321 3000
+323 3000
+325 3000
+323 1000
+325 2021
+331 4000
+332 4000
+333 4000
+334 4000
+335 4000
+342 8025
+343 8025
+344 8025
+345 8025
+347 8025
+364 4010
+365 4010
+366 4010
+367 4010
+368 4010
+386 28004
+387 28004
+392 28004
+393 28004
+395 16001
+396 16001
+397 16001
+399 16001
+400 16001
+401 16001
+402 16001
+403 16001
+404 16001
+405 16001
+406 16001
+407 16001
+408 16001
+409 16001
+410 16001
+411 16001
+412 16001
+413 32002
+417 12003
+418 12003
+422 12003
+424 12003
+428 12003
+429 12003
+440 12003
+443 12003
+445 12003
+447 12003
+451 12003
+452 12003
+461 12002
+462 12002
+464 12002
+466 12002
+467 12002
+468 12002
+471 12002
+473 12002
+475 12002
+477 24004
+483 12002
+484 12002
+485 12002
+486 12002
+487 12002
+488 12002
+489 12002
+490 12002
+491 12002
+492 12002
+493 12002
+494 12002
+483 91021
+484 91021
+485 91021
+486 91021
+487 91021
+488 91021
+489 91021
+490 91021
+491 91021
+492 91021
+493 91021
+494 91021
+496 12002
+497 12002
+498 12002
+499 12002
+501 12002
+505 24004
+518 1
+519 1
+521 1
+522 1
+523 1
+525 1
+527 1
+529 2
+535 1
+536 1
+537 1
+538 1
+539 1
+540 1
+541 1
+542 1
+543 1
+544 1
+545 1
+546 1
+535 30
+536 30
+537 30
+538 30
+539 30
+540 30
+541 30
+542 30
+543 30
+544 30
+545 30
+546 30
+548 1
+549 1
+550 1
+551 1
+553 1
+554 2
+
+fl=./misc/../sysdeps/unix/sysv/linux/epoll_wait.c
+fn=epoll_wait
+28 1021
+30 7147
+cfi=./nptl/./nptl/cancellation.c
+cfn=__syscall_cancel
+calls=1021 74 
+30 51057
+34 2042
+
+fl=./socket/../sysdeps/unix/sysv/linux/send.c
+fn=send
+24 1000
+28 6000
+cfi=./nptl/./nptl/cancellation.c
+cfn=__syscall_cancel
+calls=1000 74 
+28 50000
+32 2000
+
+fl=./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+fn=__syscall_cancel_arch
+37 7031
+38 7031
+39 7031
+43 7031
+44 7031
+45 7031
+46 7031
+47 7031
+48 7031
+49 7031
+50 7031
+51 7031
+52 7031
+56 7031
+
+totals: 23857351

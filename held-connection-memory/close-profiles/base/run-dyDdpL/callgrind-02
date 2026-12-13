@@ -1,0 +1,22 @@
+# callgrind format
+version: 1
+creator: callgrind-3.24.0
+pid: 28
+cmd:  /kit/probes/bin/8ccb5e0ff66cfb8823fc3da1509f4c254cfc731b 8080 switch
+part: 3
+thread: 2
+
+
+desc: I1 cache: 
+desc: D1 cache: 
+desc: LL cache: 
+
+desc: Timerange: Basic block 5536484 - 5543050
+desc: Trigger: Program termination
+
+positions: line
+events: Ir
+summary: 0
+
+
+totals: 0

@@ -1,0 +1,8 @@
+corten fmt: bench/fullstack/apps/axum-maud/src/catalog_page.rs:6: left as written (unexpected "article")
+corten fmt: bench/fullstack/apps/axum-maud/src/marketplace_page.rs:44: left as written (unexpected "(")
+corten fmt: bench/fullstack/apps/axum-maud/src/pages.rs:13: left as written (unexpected "(")
+corten fmt: bench/fullstack/apps/axum-maud/src/pages.rs:39: left as written (unexpected "h1")
+corten fmt: bench/fullstack/apps/axum-maud/src/pages.rs:75: left as written (unexpected "article")
+corten fmt: bench/fullstack/apps/axum-maud/src/pages.rs:201: left as written (unexpected "p")
+corten fmt: bench/fullstack/apps/axum-maud/src/pages.rs:207: left as written (unexpected "@")
+corten fmt: bench/fullstack/apps/axum-maud/src/pages.rs:225: left as written (unexpected "h1")

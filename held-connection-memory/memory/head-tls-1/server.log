@@ -1,0 +1,3 @@
+sizes: ServerConnection 1168 TlsStream<TcpStream> 1216 TcpStream 32
+2026-12-13T03:14:21.558640Z  INFO corten: shutting down
+2026-12-13T03:14:21.559986Z  INFO corten: shutting down

@@ -1,0 +1,9 @@
+head ecd6e95b83144d528c34becbbbde920491a14882 clean=yes rustc 1.100.1 (20ddd0171 2026-11-25)
+fmt exit 0
+cortenfmt exit 0
+clippy exit 0
+nodefault exit 0
+nodefault-json exit 0
+nodefault-agent exit 0
+test exit 0
+CHECKSDONE

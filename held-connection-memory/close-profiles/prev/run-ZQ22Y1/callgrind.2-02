@@ -1,0 +1,933 @@
+# callgrind format
+version: 1
+creator: callgrind-3.24.0
+pid: 46
+cmd:  /kit/probes/bin/8216da707178571eee3fbdba21399af5a8edfd93 8080 switch
+part: 2
+thread: 2
+
+
+desc: I1 cache: 
+desc: D1 cache: 
+desc: LL cache: 
+
+desc: Timerange: Basic block 1599786 - 5553518
+desc: Trigger: dump
+
+positions: line
+events: Ir
+summary: 131988
+
+
+ob=/usr/lib/x86_64-linux-gnu/libc.so.6
+fl=./time/../sysdeps/unix/sysv/linux/clock_nanosleep.c
+fn=clock_nanosleep@@GLIBC_2.17
+34 4
+33 2
+36 4
+48 2
+36 2
+48 10
+cfi=./nptl/./nptl/cancellation.c
+cfn=__internal_syscall_cancel
+calls=2 30 
+48 82
+72 2
+71 2
+72 2
+
+fl=./nptl/./nptl/pthread_mutex_trylock.c
+fn=pthread_mutex_trylock@@GLIBC_2.34
+27 102
+29 17
+33 136
+71 51
+77 51
+454 102
+78 51
+83 17
+48 17
+82 17
+85 17
+
+fl=./nptl/./nptl/pthread_mutex_unlock.c
+fn=pthread_mutex_unlock@@GLIBC_2.2.5
+368 34
+cfn=__pthread_mutex_unlock_usercnt
+calls=17 51 
+368 425
+
+fn=__pthread_mutex_unlock_usercnt
+51 51
+52 34
+48 17
+57 34
+62 17
+63 34
+39 17
+40 68
+72 17
+104 34
+43 68
+65 34
+
+fl=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+fn=clock_gettime@@GLIBC_2.17
+38 6
+40 6
+68 6
+69 6
+44 6
+
+fl=./nptl/./nptl/pthread_create.c
+fn=start_thread
+cob=/kit/probes/bin/8216da707178571eee3fbdba21399af5a8edfd93
+cfi=???
+cfn=<std::sys::thread::unix::Thread>::new::thread_start
+calls=0 0 
+448 131988
+
+fl=./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+fn=__syscall_cancel_arch
+37 2
+38 2
+39 2
+43 2
+44 2
+45 2
+46 2
+47 2
+48 2
+49 2
+50 2
+51 2
+52 2
+56 2
+
+fl=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+fn=__memcpy_avx_unaligned_erms
+256 11
+262 11
+263 11
+265 11
+266 11
+267 11
+386 11
+387 11
+392 11
+393 11
+417 11
+418 11
+422 11
+424 11
+428 11
+429 11
+440 11
+443 11
+445 11
+447 11
+451 11
+452 11
+461 11
+462 11
+464 11
+466 11
+467 11
+468 11
+471 11
+473 11
+475 11
+477 22
+483 11
+484 11
+485 11
+486 11
+487 11
+488 11
+489 11
+490 11
+491 11
+492 11
+493 11
+494 11
+483 59
+484 59
+485 59
+486 59
+487 59
+488 59
+489 59
+490 59
+491 59
+492 59
+493 59
+494 59
+496 11
+497 11
+498 11
+499 11
+501 11
+505 22
+
+fl=./nptl/./nptl/cancellation.c
+fn=__internal_syscall_cancel
+30 4
+37 4
+38 12
+49 20
+cfi=./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+cfn=__syscall_cancel_arch
+calls=2 37 
+49 28
+54 2
+60 8
+64 4
+
+fl=./misc/../sysdeps/unix/sysv/linux/x86_64/clone.S
+fn=clone
+cfi=./nptl/./nptl/pthread_create.c
+cfn=start_thread
+calls=0 339 
+100 131988
+
+fl=./misc/../sysdeps/unix/syscall-template.S
+fn=madvise
+117 4
+122 1
+
+ob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+fl=???
+fn=0x000000000007f620
+0 12
+cfn=0x0000000000093c20
+calls=1 0 
+0 4
+0 4
+cfn=0x0000000000093c50
+calls=1 0 
+0 4
+0 13
+cfn=0x0000000000093ba0
+calls=1 0 
+0 3
+0 38
+cfn=0x0000000000093b70
+calls=1 0 
+0 3
+0 3
+cfn=0x0000000000093c50
+calls=1 0 
+0 4
+0 1
+
+fn=0x0000000000036e40
+0 9
+
+fn=0x00000000000a96b0
+0 18
+
+fn=0x0000000000086630
+0 24
+
+fn=0x0000000000093c90
+0 4
+
+fn=0x0000000000088c80
+0 50
+cfn=0x0000000000088a60
+calls=1 0 
+0 59
+0 18
+cfn=0x0000000000083df0
+calls=1 0 
+0 22
+0 20
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=1 27 
+0 34
+0 1
+0 16
+cfn=0x0000000000084270
+calls=1 0 
+0 77
+0 6
+cfn=0x0000000000086680
+calls=1 0 
+0 157
+0 13
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=1 368 
+0 27
+0 1
+0 7
+cfn=0x0000000000087920
+calls=1 0 
+0 202
+0 2
+
+fn=0x0000000000083df0
+0 12
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./misc/../sysdeps/unix/syscall-template.S
+cfn=madvise
+calls=1 117 
+0 5
+0 1
+0 4
+
+fn=0x0000000000036f40
+0 113
+cfn=0x0000000000082090
+calls=3 0 
+0 106
+0 27
+cfn=0x0000000000082090
+calls=1 0 
+0 21
+0 38
+
+fn=0x0000000000089690
+0 18
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=1 27 
+0 34
+0 1
+0 25
+cfn=0x0000000000087920
+calls=1 0 
+0 841
+0 7
+cfn=0x0000000000087920
+calls=1 0 
+0 205
+0 17
+cfn=0x0000000000084270
+calls=1 0 
+0 77
+0 6
+cfn=0x0000000000086680
+calls=1 0 
+0 155
+0 13
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=1 368 
+0 27
+0 1
+0 4
+
+fn=0x0000000000083e20
+0 10
+cfn=0x000000000008ae60
+calls=2 0 
+0 40
+0 6
+
+fn=0x0000000000034380
+0 18
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=1 27 
+0 34
+0 1
+0 20
+cfn=0x0000000000095c50
+calls=1 0 
+0 4642
+0 6
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=1 368 
+0 27
+0 1
+0 13
+
+fn=0x0000000000095580
+0 18
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=1 368 
+0 27
+0 1
+0 2
+cfn=0x000000000003d190
+calls=1 0 
+0 3
+0 16
+cfn=0x0000000000088290
+calls=1 0 
+0 2535
+0 18
+cfn=0x000000000003d190
+calls=1 0 
+0 3
+0 25
+cfn=0x0000000000088c80
+calls=1 0 
+0 712
+0 20
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=1 27 
+0 34
+0 1
+0 31
+
+fn=0x0000000000088a60
+0 39
+cfn=0x0000000000083db0
+calls=1 0 
+0 18
+0 2
+
+fn=0x00000000000a8790
+0 182
+
+fn=0x0000000000084670
+0 658
+cfn=0x0000000000084270
+calls=2 0 
+0 135
+0 28
+
+fn=0x0000000000081cb0
+0 28
+
+fn=0x0000000000085820
+0 30
+
+fn=0x00000000000868a0
+0 56
+cfn=0x00000000000a8790
+calls=4 0 
+0 100
+0 164
+cfn=0x0000000000082ab0
+calls=4 0 
+0 434
+0 8
+cfn=0x0000000000081cb0
+calls=4 0 
+0 16
+0 141
+cfn=0x0000000000081cc0
+calls=1 0 
+0 22
+0 14
+
+fn=0x00000000000ae5b0
+0 110
+cfn=0x00000000000ae3f0
+calls=2 0 
+0 32
+0 54
+cfn=0x00000000000a9930
+calls=2 0 
+0 6
+0 20
+cfn=0x0000000000096a10
+calls=2 0 
+0 6
+0 12
+cfn=0x00000000000ac320
+calls=2 0 
+0 185
+0 2
+
+fn=0x0000000000094380
+0 14
+cfn=0x0000000000085820
+calls=1 0 
+0 30
+0 28
+cfn=0x0000000000085270
+calls=1 0 
+0 97
+0 14
+cfn=0x000000000003d190
+calls=1 0 
+0 3
+0 10
+cfn=0x0000000000089690
+calls=1 0 
+0 1431
+0 7
+
+fn=0x00000000000875d0
+0 66
+cfn=0x0000000000085e00
+calls=2 0 
+0 346
+0 60
+cfn=0x0000000000085ed0
+calls=2 0 
+0 80
+0 8
+cfn=0x0000000000083620
+calls=2 0 
+0 270
+0 32
+cfn=0x0000000000083e20
+calls=2 0 
+0 56
+0 4
+
+fn=0x0000000000093a70
+0 3
+
+fn=0x0000000000093cb0
+0 5
+
+fn=0x0000000000082090
+0 208
+
+fn=0x0000000000093ba0
+0 3
+
+fn=free
+0 984
+cfn=0x00000000000ae5b0
+calls=2 0 
+0 427
+0 132
+cfn=0x00000000000aac90
+calls=10 0 
+0 70023
+0 37008
+
+fn=0x0000000000085e00
+0 50
+cfn=0x0000000000083eb0
+calls=2 0 
+0 126
+0 22
+cfn=0x0000000000083eb0
+calls=2 0 
+0 126
+0 22
+
+fn=0x000000000007f8a0
+0 15
+cfn=0x0000000000093a70
+calls=1 0 
+0 3
+0 5
+cfn=0x0000000000093c30
+calls=1 0 
+0 9
+0 19
+cfn=0x0000000000093c20
+calls=1 0 
+0 4
+0 4
+cfn=0x0000000000093c70
+calls=1 0 
+0 4
+0 3
+cfn=0x0000000000093cb0
+calls=1 0 
+0 5
+0 4
+cfn=0x0000000000093c20
+calls=1 0 
+0 4
+0 3
+cfn=0x0000000000093c90
+calls=1 0 
+0 4
+0 3
+cfn=0x0000000000093c50
+calls=1 0 
+0 4
+0 2
+cfn=0x000000000007f620
+calls=1 0 
+0 89
+0 9
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=1 256 
+0 160
+0 1
+0 734
+
+fn=0x0000000000095ef0
+0 7
+
+fn=0x0000000000093d30
+0 11
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+cfn=clock_gettime@@GLIBC_2.17
+calls=1 38 
+0 10
+0 1
+0 9
+
+fn=0x0000000000093b70
+0 3
+
+fn=0x0000000000096a10
+0 6
+
+fn=0x0000000000082ab0
+0 434
+
+fn=0x00000000000ac320
+0 46
+cfn=0x00000000000a99e0
+calls=2 0 
+0 76
+0 63
+
+fn=0x0000000000085270
+0 97
+
+fn=0x0000000000034e60
+0 17
+
+fn=0x0000000000083620
+0 26
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=2 27 
+0 68
+0 2
+0 15
+cfn=0x0000000000080750
+calls=1 0 
+0 39
+0 3
+cfn=0x0000000000080750
+calls=1 0 
+0 39
+0 22
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=2 368 
+0 54
+0 2
+
+fn=0x0000000000093c50
+0 12
+
+fn=0x00000000000a9930
+0 6
+
+fn=0x000000000003d190
+0 9
+
+fn=0x0000000000087920
+0 110
+cfn=0x0000000000084980
+calls=5 0 
+0 497
+0 18
+cfn=0x00000000000868a0
+calls=1 0 
+0 147
+0 6
+cfn=0x00000000000875d0
+calls=1 0 
+0 462
+0 32
+cfn=0x0000000000084980
+calls=4 0 
+0 387
+0 16
+cfn=0x00000000000868a0
+calls=1 0 
+0 310
+0 6
+cfn=0x00000000000875d0
+calls=1 0 
+0 460
+0 71
+
+fn=0x0000000000086680
+0 51
+cfn=0x00000000000a8790
+calls=3 0 
+0 82
+0 108
+cfn=0x0000000000081cb0
+calls=3 0 
+0 12
+0 39
+cfn=0x0000000000082090
+calls=2 0 
+0 42
+0 4
+cfn=0x0000000000082090
+calls=1 0 
+0 39
+0 125
+
+fn=0x00000000000a8f50
+0 24320
+
+fn=0x0000000000080750
+0 78
+
+fn=0x0000000000093c30
+0 9
+
+fn=0x0000000000088290
+0 18
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=1 27 
+0 34
+0 1
+0 22
+cfn=0x0000000000086630
+calls=2 0 
+0 6
+0 6
+cfn=0x0000000000086630
+calls=2 0 
+0 6
+0 12
+cfn=0x00000000000868a0
+calls=2 0 
+0 498
+0 18
+cfn=0x0000000000084270
+calls=2 0 
+0 135
+0 14
+cfn=0x0000000000087920
+calls=2 0 
+0 1274
+0 12
+cfn=0x0000000000084270
+calls=2 0 
+0 154
+0 11
+cfn=0x0000000000084270
+calls=1 0 
+0 77
+0 3
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=1 368 
+0 27
+0 1
+0 15
+cfn=0x0000000000086680
+calls=1 0 
+0 190
+0 1
+
+fn=0x0000000000083eb0
+0 252
+
+fn=0x0000000000084270
+0 655
+
+fn=0x00000000000355c0
+0 23
+cfn=0x0000000000034380
+calls=1 0 
+0 4762
+0 12
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 3
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 5
+cfn=0x0000000000095ef0
+calls=1 0 
+0 7
+0 3
+
+fn=0x0000000000095c50
+0 23
+cfn=0x0000000000093d30
+calls=1 0 
+0 31
+0 2
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 3
+cfn=0x0000000000086630
+calls=1 0 
+0 3
+0 5
+cfn=0x000000000007f8a0
+calls=1 0 
+0 1088
+0 34
+cfn=0x0000000000095580
+calls=1 0 
+0 3446
+0 4
+
+fn=0x0000000000084980
+0 45
+cfn=0x0000000000084670
+calls=9 0 
+0 821
+0 18
+
+fn=0x00000000000a99e0
+0 456
+
+fn=0x0000000000081cc0
+0 22
+
+fn=0x0000000000035700
+0 12
+cfn=0x0000000000094380
+calls=1 0 
+0 1634
+0 12
+cfn=0x0000000000034e60
+calls=1 0 
+0 17
+0 1
+
+fn=0x0000000000085ed0
+0 80
+
+fn=0x0000000000093c70
+0 4
+
+fn=0x0000000000093c20
+0 12
+
+fn=0x00000000000ae3f0
+0 32
+
+fn=0x00000000000aac90
+0 190
+cfn=0x00000000000a99e0
+calls=10 0 
+0 380
+0 470
+cfn=0x00000000000a8f50
+calls=10 0 
+0 24320
+0 510
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_trylock.c
+cfn=pthread_mutex_trylock@@GLIBC_2.34
+calls=10 27 
+0 340
+0 10
+0 21834
+cfn=0x0000000000036f40
+calls=4 0 
+0 305
+0 13088
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./nptl/./nptl/pthread_mutex_unlock.c
+cfn=pthread_mutex_unlock@@GLIBC_2.2.5
+calls=10 368 
+0 270
+0 10
+0 190
+cfn=0x0000000000035700
+calls=1 0 
+0 1676
+0 192
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./string/../sysdeps/x86_64/multiarch/memmove-vec-unaligned-erms.S
+cfn=__memcpy_avx_unaligned_erms
+calls=10 256 
+0 1120
+0 10
+0 213
+cfn=0x00000000000a96b0
+calls=1 0 
+0 18
+0 5
+cfn=0x00000000000355c0
+calls=1 0 
+0 4821
+0 10
+cfn=0x0000000000036e40
+calls=1 0 
+0 9
+0 32
+
+fn=0x000000000008ae60
+0 40
+
+fn=0x0000000000083db0
+0 18
+
+ob=/kit/probes/bin/8216da707178571eee3fbdba21399af5a8edfd93
+fl=???
+fn=<std::thread::lifecycle::spawn_unchecked<<corten::watch::Clock>::start::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+cfn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>
+calls=0 0 
+0 131988
+
+fn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>
+0 32
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_nanosleep.c
+cfn=clock_nanosleep@@GLIBC_2.17
+calls=2 34 
+0 112
+0 40
+cfn=<std::sys::pal::unix::time::Timespec>::now
+calls=2 0 
+0 52
+0 20
+cfn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+calls=2 0 
+0 72
+0 92
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=2 0 
+0 74
+0 21996
+cob=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+cfi=???
+cfn=free
+calls=998 0 
+0 108500
+0 998
+
+fn=<std::sys::thread::unix::Thread>::new::thread_start
+cfn=<std::thread::lifecycle::spawn_unchecked<<corten::watch::Clock>::start::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+calls=0 0 
+0 131988
+
+fn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+0 72
+
+fn=<std::sys::pal::unix::time::Timespec>::now
+0 12
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+cfn=clock_gettime@@GLIBC_2.17
+calls=2 38 
+0 20
+0 20
+
+totals: 131988

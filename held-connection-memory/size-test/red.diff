@@ -1,0 +1,31 @@
+diff --git a/crates/corten/src/app.rs b/crates/corten/src/app.rs
+index fde321f7c7..7748d78157 100644
+--- a/crates/corten/src/app.rs
++++ b/crates/corten/src/app.rs
+@@ -795,9 +795,10 @@ impl Server {
+     {
+         self.serve_wrapped_impl(
+             listeners,
+-            // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+-            // for that step twice in each connection's task.
+-            move |io| futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|io| (io, ()))),
++            move |io| {
++                let step = wrap(io);
++                async move { step.await.map(|io| (io, ())) }
++            },
+             service,
+             stop,
+         )
+@@ -827,10 +828,9 @@ impl Server {
+     {
+         self.serve_wrapped_impl(
+             listeners,
+-            // A combinator, not an `async` block: a block awaiting the step it captured keeps room
+-            // for that step twice in each connection's task.
+             move |io| {
+-                futures_util::FutureExt::map(wrap(io), |stepped| stepped.map(|(io, info)| (io, crate::ConnectionInfo(info))))
++                let step = wrap(io);
++                async move { step.await.map(|(io, info)| (io, crate::ConnectionInfo(info))) }
+             },
+             service,
+             stop,

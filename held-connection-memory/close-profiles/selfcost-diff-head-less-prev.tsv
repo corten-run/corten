@@ -1,0 +1,4 @@
+head less prev, instructions a connection (threshold 100 instructions a dump)	function
+-99.036	all functions over the threshold
+-95.983	__memcpy_avx_unaligned_erms
+-4.000	tokio::runtime::task::raw::poll::<corten::deadline::Keeps<…>, alloc::sync::Arc<…>>

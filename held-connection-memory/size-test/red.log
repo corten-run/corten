@@ -1,0 +1,49 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling corten-run v0.3.0 (<checkout-red>/crates/corten)
+warning: struct `Saw` is never constructed
+   --> crates/corten/src/tests/mod.rs:496:8
+    |
+496 | struct Saw;
+    |        ^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: struct `Keyed` is never constructed
+   --> crates/corten/src/tests/caller.rs:514:8
+    |
+514 | struct Keyed;
+    |        ^^^^^
+
+warning: struct `ApiKeyed` is never constructed
+   --> crates/corten/src/tests/caller.rs:529:8
+    |
+529 | struct ApiKeyed;
+    |        ^^^^^^^^
+
+warning: struct `ApiRefuses` is never constructed
+   --> crates/corten/src/tests/caller.rs:571:8
+    |
+571 | struct ApiRefuses;
+    |        ^^^^^^^^^^
+
+warning: `corten-run` (lib test) generated 4 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 22s
+     Running unittests src/lib.rs (<target>/debug/build/corten-run/d15235fa2a8ac70d/out/corten-d15235fa2a8ac70d)
+
+running 1 test
+connection task: serve_wrapped 1544 bytes over TCP, 2992 over a stream 1184 bytes wider; serve_wrapped_with 1552 and 3088
+
+thread 'tests::h1::a_wrapped_connection_task_has_room_for_its_stream_once' (3726684) panicked at crates/corten/src/tests/h1.rs:4678:9:
+serve_wrapped: 1544 bytes over TCP, 2992 over the wider stream
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test tests::h1::a_wrapped_connection_task_has_room_for_its_stream_once ... FAILED
+
+failures:
+
+failures:
+    tests::h1::a_wrapped_connection_task_has_room_for_its_stream_once
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1592 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p corten-run --lib`

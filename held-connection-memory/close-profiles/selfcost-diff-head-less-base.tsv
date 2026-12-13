@@ -1,0 +1,10 @@
+head less base, instructions a connection (threshold 100 instructions a dump)	function
++25.064	all functions over the threshold
+-35.000	<corten::app::OwnConnection>::spawn::<corten::app::plain<…>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}
++35.000	<corten::app::OwnConnection>::spawn::<corten::app::plain<…>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}
++34.993	tokio::runtime::task::raw::poll::<corten::deadline::Keeps<…>, alloc::sync::Arc<…>>
++13.000	core::ptr::drop_glue::<core::pin::PinMacroHelper<…>>
+-13.000	core::ptr::drop_glue::<<…>::spawn<…>::{closure#0}>
+-11.983	__memcpy_avx_unaligned_erms
++11.000	core::ptr::drop_glue::<corten::app::until_done<…>::{closure#0}>
+-9.000	corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<…>, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}

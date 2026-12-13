@@ -1,0 +1,304 @@
+instructions a connection	function
+2432.842	__memcpy_avx_unaligned_erms
+1077.000	<corten::security::Applied>::give
+1074.000	corten::h1::head::write
+826.674	free
+711.707	corten::h1::serve_with_readiness::<corten::watch::Watched<…>, corten::app::Connection<…>, corten::app::Connection<…>>::{closure#0}
+681.000	<corten::app::At<…> as corten::router::Stages>::run::{closure#0}
+615.000	corten::h1::head::build
+551.221	malloc
+501.901	<tokio::sync::notify::NotifiedProject>::poll_notified
+489.281	<tokio::runtime::io::registration::Registration>::poll_ready
+476.000	<http::header::map::HeaderMap>::get::<http::header::name::HeaderName>
+454.365	tokio::runtime::task::raw::poll::<corten::deadline::Keeps<…>, alloc::sync::Arc<…>>
+405.000	http::header::map::hash_elem_using::<http::header::name::HeaderName>
+394.000	<http::header::map::HeaderMap>::get_all::<http::header::name::HeaderName>
+391.000	<corten::router::Router>::answer
+380.000	httparse::parse_headers_iter_uninit
+361.000	<http::header::map::HeaderMap>::try_append2::<http::header::name::HeaderName>
+333.000	corten::response::typed_with::<false>
+282.351	<tokio::sync::watch::Receiver<…>>::wait_for::<<…>::is_some>::{closure#0}
+281.000	corten::page::run::<corten::page::within_deadline<…>::{closure#0}, corten::page::errors_rendered<…>::{closure#0}::{closure#1}>::{closure#0}
+270.000	<http::header::map::HeaderMap>::try_reserve_one
+249.000	<hashbrown::map::HashMap<…>>::insert
+226.000	core::ptr::drop_glue::<[http::header::map::Bucket<…>]>
+208.000	corten::h1::head::has_token
+206.000	<futures_util::future::either::Either<…> as core::future::future::Future>::poll
+193.000	corten::h1::head::scan
+190.000	corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<…>, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}
+189.637	__internal_syscall_cancel
+186.000	corten::page::page_or_error::<corten::page::within_deadline<…>::{closure#0}, corten::page::errors_rendered<…>::{closure#0}::{closure#1}>::{closure#0}
+180.252	<corten::h1::Conn<…>>::poll_out
+180.008	posix_memalign
+180.000	corten::shutdown_signal::{closure#0}
+178.000	tokio::signal::make_future::{closure#0}
+176.252	<tokio::runtime::io::driver::Driver>::turn
+170.000	<corten::h1::Conn<…>>::parse::<corten::app::Connection<…>, true>
+158.000	corten::app::serve_listener::<tokio::net::tcp::listener::TcpListener, corten::app::plain<…>, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}
+154.000	<tokio::net::tcp::listener::TcpListener>::poll_accept
+150.000	<corten::watch::Answer<…> as core::future::future::Future>::poll
+149.980	<tokio::runtime::io::scheduled_io::ScheduledIo>::wake
+148.000	<httparse::Request>::parse_with_config_and_uninit_headers
+147.000	<http::uri::path::PathAndQuery>::from_shared
+139.000	corten::security::among
+131.000	<http::header::map::HeaderMap>::try_reserve
+130.000	<tokio::net::tcp::listener::TcpListener as corten::listener::Listener>::accept::{closure#0}
+127.000	<tokio::runtime::task::core::Core<…>>::set_stage
+125.672	<tokio::net::tcp::stream::TcpStream>::poll_read_priv
+125.092	probe::main
+123.000	<http::header::map::HeaderMap>::try_insert2::<http::header::name::HeaderName>
+122.000	tokio::task::spawn::spawn::<corten::deadline::Keeps<…>>
+118.556	<tokio::runtime::time::handle::Handle>::process_at_time
+116.610	<tokio::runtime::time::Driver>::park_internal
+115.000	corten::middleware::handle
+109.000	core::ptr::drop_glue::<hashbrown::raw::RawTable<…>>
+102.000	corten::security::html
+101.000	corten::compress::finish
+98.329	__syscall_cancel_arch
+98.278	core::str::converts::from_utf8
+94.008	0x0000000000038460
+94.004	<corten::watch::Clock>::watch
+93.014	<alloc::sync::Arc<…>>::drop_slow
+92.000	<hashbrown::raw::RawTable<…>>::reserve_rehash::<hashbrown::map::make_hasher<…>::{closure#0}>
+91.260	<tokio::runtime::scheduler::current_thread::Context>::park
+90.964	<corten::h1::Conn<…>>::close::{closure#0}
+90.000	httparse::simd::avx2::match_header_value_vectored
+89.000	<http::header::map::HeaderMap>::contains_key::<http::header::name::HeaderName>
+89.000	<http::header::map::VacantEntry<…>>::try_insert
+87.603	<tokio::sync::notify::NotifiedProject>::drop_notified
+84.238	<tokio::io::util::read_buf::ReadBuf<…> as core::future::future::Future>::poll
+83.000	<tokio::runtime::task::list::OwnedTasks<…>>::bind_inner
+82.088	<alloc::raw_vec::RawVecInner>::finish_grow
+80.000	<tokio::io::poll_evented::PollEvented<…>>::new_with_interest
+80.000	core::ptr::drop_glue::<http::header::map::HeaderMap>
+80.000	corten::app::serve_on::<tokio::net::tcp::listener::TcpListener, ()>::{closure#0}
+79.000	<corten::page::RequestPage>::read
+78.000	core::ptr::drop_glue::<corten::h1::Conn<…>>
+77.000	<http::header::map::HeaderMap>::try_entry2::<http::header::name::HeaderName>
+75.000	core::ptr::drop_glue::<tokio::net::tcp::stream::TcpStream>
+74.000	corten::signal::follow
+73.278	<std::sys::pal::unix::time::Timespec>::sub_timespec
+73.000	<corten::security::Policy>::asked
+72.000	core::ptr::drop_glue::<alloc::vec::Vec<…>>
+71.205	__syscall_cancel
+70.990	<mio::net::tcp::listener::TcpListener>::accept
+69.000	<alloc::sync::Arc<…> as tokio::runtime::task::Schedule>::release
+67.556	0x00000000000aac90
+65.000	<corten::page::Mode>::for_request
+64.712	<std::sys::pal::unix::time::Timespec>::now
+64.000	<corten::router::Handled<…> as corten::router::Endpoint>::call
+62.000	<corten::app::Connection<…> as tower_service::Service<…>>::call
+61.000	<bytes::bytes_mut::BytesMut>::split_to
+59.000	<corten::h1::Conn<…>>::poll_piece
+59.000	<corten::page::Asked>::new
+59.000	corten::compress::vary
+56.784	<tokio::runtime::scheduler::current_thread::Context>::park_internal
+55.455	<corten::watch::Watched<…> as tokio::io::async_read::AsyncRead>::poll_read
+55.000	<tokio::net::tcp::stream::TcpStream>::poll_write_priv
+55.000	corten::compress::negotiate
+54.947	<tokio::runtime::scheduler::current_thread::Core>::next_task
+54.378	<tokio::runtime::scheduler::current_thread::Context>::run_task
+54.000	<corten::h1::Conn<…>>::put
+54.000	<tokio::runtime::io::registration_set::RegistrationSet>::allocate
+54.000	corten::app::serve_on_caller::<tokio::net::tcp::listener::TcpListener, corten::app::plain<…>, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router, corten::app::run_with<…>::{closure#0}::{closure#0}>::{closure#0}
+52.000	<futures_util::future::maybe_done::MaybeDone<…> as core::future::future::Future>::poll
+51.000	<http::uri::Uri as core::clone::Clone>::clone
+51.000	<str>::trim_matches::<<…>::is_whitespace>
+51.000	probe::main::{closure#0}
+50.000	<tokio::signal::RxFuture>::poll_recv
+50.000	bytes::bytes_mut::shared_v_clone
+49.343	<alloc::sync::Arc<…> as tokio::runtime::task::Schedule>::schedule
+49.000	bytes::bytes::static_clone
+48.000	<tokio::runtime::task::harness::Harness<…>>::complete
+47.048	<alloc::raw_vec::RawVec<…>>::grow_one
+47.000	<http::header::map::HeaderMap>::clear
+45.000	<tokio::runtime::io::registration::Registration as core::ops::drop::Drop>::drop
+45.000	core::ptr::drop_glue::<core::pin::PinMacroHelper<…>>
+40.465	clock_gettime@@GLIBC_2.17
+39.000	<corten::cache::Credentials>::for_error_page
+38.000	core::ptr::drop_glue::<http::uri::Uri>
+37.225	0x00000000000a8f50
+36.000	<bytes::bytes_mut::BytesMut>::reserve_inner
+36.000	core::ptr::drop_glue::<corten::watch::Answered>
+35.000	<corten::app::OwnConnection>::spawn::<corten::app::plain<…>, tokio::net::tcp::stream::TcpStream, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), corten::router::Router>::{closure#0}::{closure#0}
+33.000	<tokio::sync::notify::NotifyGuard>::notify_waiters
+32.625	0x00000000000ae5b0
+32.000	<corten::app::At<…> as corten::router::Stages>::run
+32.000	<corten::h1::Inbox>::take
+32.000	<http::extensions::Extensions>::insert::<corten::security::NonceSlot>
+32.000	core::ptr::drop_glue::<(<…>::wait_for<…>::{closure#0}, <…>::accept::{closure#0})>
+30.000	bytes::bytes_mut::shared_v_drop
+30.000	httparse::simd::avx2::match_uri_vectored
+29.000	<corten::body::Whole<…> as http_body::Body>::poll_frame
+29.000	<http::extensions::Extensions>::insert::<corten::signal::Signal>
+29.000	core::ptr::drop_glue::<corten::watch::Answer<…>>
+28.000	<corten::h1::Conn<…>>::poll_deliver
+28.000	corten::app::run_with::<tokio::net::tcp::listener::TcpListener, corten::app::plain<…>, core::future::ready::Ready<…>, tokio::net::tcp::stream::TcpStream, !, (), probe::Pass, corten::shutdown_signal::{closure#0}>::{closure#0}::{closure#0}
+27.000	__memcmp_avx2_movbe
+27.000	<&str as core::str::pattern::Pattern>::is_contained_in
+26.000	core::ptr::drop_glue::<tokio::runtime::task::core::Cell<…>>
+24.029	corten::h1::head::tick
+24.000	core::ptr::drop_glue::<corten::deadline::Keeps<…>>
+23.261	std::sys::backtrace::__rust_begin_short_backtrace::<<…>::start::{closure#1}, ()>
+23.000	<tokio::runtime::scheduler::current_thread::Handle as tokio::util::wake::Wake>::wake_by_ref
+23.000	core::ptr::drop_glue::<corten::page::RequestPage>
+23.000	core::ptr::drop_glue::<corten::watch::Watched<…>>
+22.000	core::ptr::drop_glue::<corten::app::Connection<…>>
+22.000	core::ptr::drop_glue::<std::sync::poison::mutex::Mutex<…>>
+20.000	<matchit::params::ParamsIter as core::iter::traits::iterator::Iterator>::next
+20.000	core::ptr::drop_glue::<http::request::Parts>
+19.266	<tokio::runtime::signal::Driver>::process
+19.000	core::ptr::drop_glue::<<…>::secure<…>::{closure#0}>
+19.000	core::ptr::drop_glue::<alloc::vec::into_iter::IntoIter<…>>
+19.000	httparse::parse_version
+18.063	recv
+18.000	accept4
+17.000	core::ptr::drop_glue::<<…>::run::{closure#0}>
+17.000	core::ptr::drop_glue::<corten::app::serve_listener<…>::{closure#0}::{closure#0}>
+17.000	core::ptr::drop_glue::<corten::page::Asked>
+17.000	core::ptr::drop_glue::<futures_util::future::either::Either<…>>
+16.056	tokio::runtime::task::waker::drop_waker
+15.000	core::ptr::drop_glue::<corten::page::errors_rendered<…>::{closure#0}>
+15.000	core::ptr::drop_glue::<corten::page::page_or_error<…>::{closure#0}>
+15.000	core::ptr::drop_glue::<tokio::runtime::io::registration::Registration>
+14.896	0x00000000000a99e0
+14.098	tokio::runtime::task::waker::clone_waker
+14.000	bytes::bytes::static_drop
+14.000	tokio::util::wake::wake_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+13.000	core::ptr::drop_glue::<corten::router::MatchedPath>
+12.000	epoll_ctl
+12.000	httparse::simd::runtime::match_uri_vectored
+11.246	0x0000000000033340
+11.000	close
+11.000	core::ptr::drop_glue::<corten::app::until_done<…>::{closure#0}>
+10.140	epoll_wait
+10.065	__memset_avx2_unaligned_erms
+10.000	bytes::bytes::shared_clone
+10.000	corten::compress::compressible
+10.000	tokio::util::wake::clone_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+9.065	0x00000000000ac310
+9.009	0x00000000000ac320
+9.000	send
+9.000	__rustc::__rust_alloc
+9.000	bytes::bytes::shared_drop
+9.000	core::ptr::drop_glue::<corten::app::until_stopped<…>::{closure#0}>
+9.000	core::ptr::drop_glue::<corten::h1::Quiet>
+8.064	std::sys::io::error::unix::decode_error_kind
+8.000	<corten::body::Whole<…> as corten::body::Piece>::framing
+8.000	<matchit::params::Params>::for_each_key_mut::<<…>::at::{closure#0}>
+7.049	alloc::task::raw_waker::drop_waker::<corten::app::Heard>
+7.000	tokio::util::wake::drop_arc_raw::<tokio::runtime::scheduler::current_thread::Handle>
+6.012	__errno_location
+6.000	setsockopt
+6.000	<corten::body::Whole<…> as http_body::Body>::size_hint
+6.000	core::ptr::drop_glue::<corten::body::Whole<…>>
+5.935	0x0000000000086680
+5.729	pthread_mutex_trylock@@GLIBC_2.34
+5.521	0x0000000000084270
+5.228	<tokio::runtime::scheduler::inject::Inject<…>>::pop
+5.000	shutdown
+4.848	0x00000000000ae3f0
+4.213	__pthread_mutex_unlock_usercnt
+4.000	<corten::signal::Signal as core::any::Any>::type_id
+4.000	core::ptr::drop_glue::<corten::security::NonceSlot>
+4.000	core::ptr::drop_glue::<corten::signal::Signal>
+3.602	0x0000000000082090
+3.513	0x0000000000084670
+3.358	0x0000000000094380
+3.057	0x0000000000089690
+3.000	<corten::body::Whole<…> as http_body::Body>::is_end_stream
+3.000	<corten::signal::Signal as http::extensions::AnyClone>::as_any
+2.142	0x00000000000360c0
+2.112	0x00000000000868a0
+2.086	0x00000000000a8790
+2.079	0x0000000000083eb0
+2.067	0x0000000000085270
+2.000	<corten::body::Whole<…> as corten::body::Piece>::stream_state
+1.857	0x0000000000085820
+1.653	0x0000000000086a90
+1.633	0x000000000007f8a0
+1.577	0x0000000000082ab0
+1.299	0x0000000000087920
+1.150	0x0000000000035700
+1.147	0x00000000000875d0
+1.000	<corten::router::Handled<…> as corten::router::Endpoint>::call_with_accept
+0.986	0x0000000000080750
+0.827	0x0000000000036e40
+0.782	0x0000000000034e60
+0.686	0x0000000000036f40
+0.662	0x0000000000089b30
+0.634	0x0000000000085e00
+0.609	0x00000000000afc00
+0.540	0x0000000000085ed0
+0.531	0x0000000000081cc0
+0.461	0x0000000000083620
+0.456	0x0000000000096a10
+0.456	0x00000000000a9930
+0.453	0x0000000000096990
+0.453	0x00000000000a9910
+0.435	<httpdate::date::HttpDate as core::convert::From<…>>::from
+0.408	0x00000000000a9950
+0.384	0x00000000000386d0
+0.376	realloc
+0.353	0x00000000000940b0
+0.337	pthread_mutex_unlock@@GLIBC_2.2.5
+0.336	0x0000000000034f20
+0.315	0x0000000000084980
+0.312	0x00000000000811c0
+0.300	0x0000000000087b20
+0.300	0x0000000000081cb0
+0.300	<httpdate::date::HttpDate as core::fmt::Display>::fmt
+0.270	0x000000000008ae60
+0.252	0x0000000000085c80
+0.236	0x00000000000952e0
+0.224	tokio::runtime::task::waker::wake_by_val
+0.224	0x0000000000088290
+0.222	0x00000000000374c0
+0.210	0x0000000000022250
+0.200	0x0000000000088c80
+0.185	<corten::h1::head::Dated>::at
+0.177	0x000000000003d190
+0.176	0x0000000000095200
+0.164	0x0000000000095580
+0.158	0x0000000000082430
+0.152	core::fmt::write
+0.152	0x0000000000080360
+0.148	0x0000000000084aa0
+0.136	0x000000000007f620
+0.125	0x0000000000095c50
+0.120	0x0000000000083560
+0.118	0x0000000000034380
+0.116	0x0000000000089fb0
+0.111	0x0000000000085dc0
+0.108	0x0000000000083e20
+0.102	0x000000000003d750
+0.092	0x00000000000355c0
+0.083	<core::io::write::default_write_fmt::Adapter<…> as core::fmt::Write>::write_str
+0.077	0x0000000000089a90
+0.066	0x0000000000084210
+0.061	0x0000000000088a60
+0.048	0x000000000008c0c0
+0.048	0x000000000008c230
+0.045	0x0000000000086630
+0.042	0x0000000000093d30
+0.038	0x00000000000337d0
+0.037	clock_nanosleep@@GLIBC_2.17
+0.036	0x00000000000a96b0
+0.035	alloc::task::raw_waker::clone_waker::<corten::app::Heard>
+0.033	0x00000000000a8820
+0.028	tokio::runtime::task::raw::schedule::<alloc::sync::Arc<…>>
+0.027	0x0000000000083db0
+0.025	0x0000000000083df0
+0.024	0x0000000000093c20
+0.024	0x0000000000093c50
+0.021	<corten::h1::Inbox>::settle
+0.018	0x0000000000093c30
+0.014	0x0000000000095ef0
+0.010	0x0000000000093cb0
+0.009	0x0000000000083e10
+0.008	0x0000000000093c70
+0.008	0x0000000000093c90
+0.007	madvise
+0.006	0x0000000000093a70
+0.006	0x0000000000093b70
+0.006	0x0000000000093ba0

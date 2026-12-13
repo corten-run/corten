@@ -1,0 +1,134 @@
+# callgrind format
+version: 1
+creator: callgrind-3.24.0
+pid: 46
+cmd:  /kit/probes/bin/8216da707178571eee3fbdba21399af5a8edfd93 8080 switch
+part: 3
+thread: 2
+
+
+desc: I1 cache: 
+desc: D1 cache: 
+desc: LL cache: 
+
+desc: Timerange: Basic block 5553518 - 5560125
+desc: Trigger: Program termination
+
+positions: line
+events: Ir
+summary: 204
+
+
+ob=/kit/probes/bin/8216da707178571eee3fbdba21399af5a8edfd93
+fl=???
+fn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>
+0 16
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_nanosleep.c
+cfn=clock_nanosleep@@GLIBC_2.17
+calls=1 34 
+0 56
+0 20
+cfn=<std::sys::pal::unix::time::Timespec>::now
+calls=1 0 
+0 26
+0 10
+cfn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+calls=1 0 
+0 36
+0 40
+
+fn=<std::sys::thread::unix::Thread>::new::thread_start
+cfn=<std::thread::lifecycle::spawn_unchecked<<corten::watch::Clock>::start::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+calls=0 0 
+0 204
+
+fn=<std::sys::pal::unix::time::Timespec>::sub_timespec
+0 36
+
+fn=<std::sys::pal::unix::time::Timespec>::now
+0 6
+cob=/usr/lib/x86_64-linux-gnu/libc.so.6
+cfi=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+cfn=clock_gettime@@GLIBC_2.17
+calls=1 38 
+0 10
+0 10
+
+fn=<std::thread::lifecycle::spawn_unchecked<<corten::watch::Clock>::start::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+cfn=std::sys::backtrace::__rust_begin_short_backtrace::<<corten::watch::Clock>::start::{closure#1}, ()>
+calls=0 0 
+0 204
+
+ob=/usr/lib/x86_64-linux-gnu/libc.so.6
+fl=./time/../sysdeps/unix/sysv/linux/clock_gettime.c
+fn=clock_gettime@@GLIBC_2.17
+38 2
+40 2
+68 2
+69 2
+44 2
+
+fl=./nptl/./nptl/pthread_create.c
+fn=start_thread
+cob=/kit/probes/bin/8216da707178571eee3fbdba21399af5a8edfd93
+cfi=???
+cfn=<std::sys::thread::unix::Thread>::new::thread_start
+calls=0 0 
+448 204
+
+fl=./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+fn=__syscall_cancel_arch
+37 1
+38 1
+39 1
+43 1
+44 1
+45 1
+46 1
+47 1
+48 1
+49 1
+50 1
+51 1
+52 1
+56 1
+
+fl=./nptl/./nptl/cancellation.c
+fn=__internal_syscall_cancel
+30 2
+37 2
+38 6
+49 10
+cfi=./nptl/../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S
+cfn=__syscall_cancel_arch
+calls=1 37 
+49 14
+54 1
+60 4
+64 2
+
+fl=./misc/../sysdeps/unix/sysv/linux/x86_64/clone.S
+fn=clone
+cfi=./nptl/./nptl/pthread_create.c
+cfn=start_thread
+calls=0 339 
+100 204
+
+fl=./time/../sysdeps/unix/sysv/linux/clock_nanosleep.c
+fn=clock_nanosleep@@GLIBC_2.17
+34 2
+33 1
+36 2
+48 1
+36 1
+48 5
+cfi=./nptl/./nptl/cancellation.c
+cfn=__internal_syscall_cancel
+calls=1 30 
+48 41
+72 1
+71 1
+72 1
+
+totals: 204

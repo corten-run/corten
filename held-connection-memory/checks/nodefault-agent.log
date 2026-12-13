@@ -1,0 +1,11 @@
+   Compiling serde_core v1.0.230
+   Compiling serde v1.0.230
+    Checking futures-core v0.3.34
+    Checking tokio v1.54.1
+    Checking futures-util v0.3.34
+    Checking serde_json v1.0.157
+    Checking serde_path_to_error v0.1.20
+    Checking corten-protocol v0.3.0 (<checkout-head>/crates/corten-protocol)
+    Checking corten-feed v0.3.0 (<checkout-head>/crates/corten-feed)
+    Checking corten-run v0.3.0 (<checkout-head>/crates/corten)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.71s
