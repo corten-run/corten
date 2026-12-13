@@ -8226,7 +8226,7 @@ rules something out.
     native number hints at full double precision or consistently accept longer grid spellings.
 
     Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
-    Chromium, Firefox and WebKit. They cover fractional drafts, crossing zero,
+    Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
     negative and rounded caps, the last step on a fine grid, adjacent points
     that read as one float, integers near the safe-integer limit, and the
     browser's own number input without script;

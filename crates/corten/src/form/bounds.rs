@@ -1063,7 +1063,9 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<
     // to the preceding reading, not back one step among many aliases.
     if high == limit && last > from {
         let Some(edge) = read::<T>(last, exponent) else { return };
-        if !bounds.holds(edge) {
+        let rounded = Decimal::of(edge).and_then(|d| d.floor_at(exponent));
+        // Only overflow can send the handler through its approximate-index path.
+        if rounded.is_none_or(|n| n > limit) && !bounds.holds(edge) {
             let Some(lower) = Decimal::of(edge.previous()).and_then(|d| d.floor_at(exponent)) else { return };
             let high = lower.clamp(from, last - 1);
             last = high - (high - from) % stride;

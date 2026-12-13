@@ -123,9 +123,10 @@ function reference([min, max, step, last, scripted = true]) {
   });
 }
 
-async function sample(page, draft, key) {
+async function sample(page, draft, key, caret = "") {
   const input = page.locator("input[type=number]");
   await input.fill(draft);
+  if (caret) await input.press(caret);
   const trace = await input.evaluateHandle(i => {
     const events = [];
     const log = e => events.push(e.type);
@@ -189,11 +190,23 @@ export async function nativeGridSweep(browser) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
       const hints = [fixed(min), route === "integer-grid" ? last : fixed(max), step, last];
+      if (min === "-0.01") {
+        for (const [key, draft] of [["ArrowUp", "-0.002"], ["PageUp", min]]) {
+          await bare.goto(url);
+          const actual = await sample(bare, draft, key);
+          await bare.evaluate(reference, [...hints, false]);
+          const native = await sample(bare, draft, key);
+          check("Negative cap " + max + " " + key + " without script",
+            JSON.stringify(actual) === JSON.stringify(native), JSON.stringify({actual, native}));
+        }
+      }
+      const starts = [min, max, ...drafts, ""].map(s => [s, ""]);
+      starts.push([min, "ArrowRight"], [last, "ArrowLeft"]);
       await Promise.all([oracle.goto(url), widget.goto(url)]);
       await oracle.evaluate(reference, hints);
       for (const key of ["Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown"]) {
-        for (const draft of [min, max, ...drafts, ""]) {
-          const [main, actual] = await Promise.all([oracle, widget].map(page => sample(page, draft, key)));
+        for (const [draft, caret] of starts) {
+          const [main, actual] = await Promise.all([oracle, widget].map(page => sample(page, draft, key, caret)));
           const target = expected(grid, draft, key);
           const [sent, events, valid] = actual;
           const moved = target !== draft;
@@ -206,7 +219,7 @@ export async function nativeGridSweep(browser) {
           pairs++;
           const ok = (moved ? equal(sent, target) && valid && post.status() === 200 : sent === draft) &&
             events === (moved ? "input,change" : "") && (!matches || (equal(sent, main[0]) && main[1] === events && main[2] === valid));
-          check(grid.slice(0, 4).join("/") + " " + key + " from " + JSON.stringify(draft.slice(0, 40)),
+          check(grid.slice(0, 4).join("/") + " " + key + " from " + JSON.stringify(draft.slice(0, 40)) + " " + caret,
             ok, ok ? "" : JSON.stringify({main, actual, target, status: post.status()}).slice(0, 400));
         }
       }
