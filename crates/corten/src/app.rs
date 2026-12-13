@@ -4168,8 +4168,8 @@ impl PlannedWrite {
         if read.flags & PlannedRead::BOUNDS != 0 {
             crate::client::answering(read.scope.deadline);
         }
-        // The write plan declines a coding offer, so its refusal is identity, as the stages'
-        // 403 is below the compression threshold.
+        // The write plan takes only a write that offers no coding, and without a coding offer the
+        // stages answer identity at any size, so its refusal is identity too.
         (read.failure)(crate::security::cross_site_refusal(), None)
     }
 
