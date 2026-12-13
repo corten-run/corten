@@ -14,6 +14,8 @@ test("the remote command selects 240 distinct cases and only a complete pass qua
   assert.equal(apps.length, 10);
   assert.equal(new Set(cases).size, 24);
   const cells = matrix(apps, cases);
+  assert.ok(Object.values(cells).flat().every(row => row.outcome === "not-run" && !row.qualificationPassed));
+  assert.equal(passed(cells), false);
   for (const app of apps) cells[app] = cells[app].map(row => result(row.case));
   assert.equal(passed(cells), true);
   cells.corten[0] = result(cases[0], "Missing item: expected HTTP 404");
@@ -33,8 +35,10 @@ test("the expected missing document and rejected POST do not mask same-origin fa
     const request = { url: () => base + "/missing", method: () => "GET", resourceType: () => "script", isNavigationRequest: () => false };
     const response = (status, changes) => ({ status: () => status, request: () => ({ ...request, ...changes }), url: request.url });
     page.emit("response", response(404, { isNavigationRequest: () => true }));
-    monitor.invalidForm(true);
-    page.emit("response", response(422, { method: () => "POST" }));
+    const post = { ...request, method: () => "POST", url: () => base + "/alert" };
+    monitor.beginForm(post.url(), true);
+    page.emit("request", post);
+    page.emit("response", { status: () => 422, request: () => post });
     page.emit("requestfailed", { url: () => "https://elsewhere.test/" });
     monitor.check();
     page.emit(event, event === "pageerror" ? Error("private") : event === "response" ? response(404) : request);
@@ -42,20 +46,31 @@ test("the expected missing document and rejected POST do not mask same-origin fa
   }
 });
 
-test("Chromium follows plain links and forms, checking localized changes and the missing item", async t => {
-  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
-  t.after(() => browser.close());
+test("a rejected alert does not excuse another unsuccessful POST", () => {
+  for (const path of ["/other", "/alert"]) {
+    const page = new EventEmitter(), monitor = watchPage(page, base, "/missing");
+    monitor.beginForm(base + "/alert", true);
+    for (const url of [base + "/alert", base + path]) {
+      const post = { method: () => "POST", url: () => url, isNavigationRequest: () => false, resourceType: () => "fetch" };
+      page.emit("request", post);
+      page.emit("response", { status: () => 400, request: () => post });
+    }
+    assert.throws(monitor.check, /POST/);
+  }
+});
+
+async function fixture(browser, { transform = html => html, js = false } = {}) {
   const catalog = records(), locale = "de-DE", text = labels[locale], posts = [];
   const serve = async route => {
     const request = route.request(), url = new URL(request.url()), record = catalog[url.pathname.split("/").pop()];
-    const html = (body, status = 200) => route.fulfill({ status, contentType: "text/html; charset=utf-8", body });
+    const html = (body, status = 200) => route.fulfill({ status, contentType: "text/html; charset=utf-8", body: transform(body) });
     if (url.pathname === "/") return html("<h1>Popular items</h1>");
     if (!record) return html("<h1>Not found</h1>", 404);
     const query = Object.fromEntries(url.searchParams);
-    if (request.method() === "POST") {
-      const data = new URLSearchParams(request.postData());
+    if (request.method() === "POST" || query.email) {
+      const data = request.method() === "POST" ? new URLSearchParams(request.postData()) : url.searchParams;
       const email = data.get("email"), price = data.get("target_price");
-      posts.push([email, price]);
+      if (request.method() === "POST") posts.push([email, price]);
       query.message = email === "invalid-email" ? text.invalid_email : price === "0" ? text.invalid_price
         : text.alert_set.replace("{email}", email).replace("{price}", "1,25 $").replace("{title}", record.title);
     }
@@ -63,15 +78,36 @@ test("Chromium follows plain links and forms, checking localized changes and the
       .replace(/<base [^>]+>/, "").replace("<body>", '<body><header><a href="/">Home</a></header>');
     return html(body);
   };
-  const key = "fixture-de-DE-mobile-no-js";
+  const key = "fixture-de-DE-mobile-" + (js ? "js" : "no-js");
   await runJourney({ async newContext(options) {
-    assert.equal(options.javaScriptEnabled, false);
+    assert.equal(options.javaScriptEnabled, js);
     assert.deepEqual(options.viewport, { width: 390, height: 844 });
     const context = await browser.newContext(options);
     await context.route(base + "/**", serve);
     return context;
-  } }, base, { key, locale, device: "mobile", js: false }, catalog);
+  } }, base, { key, locale, device: "mobile", js }, catalog);
+  return posts;
+}
+
+test("Chromium follows plain links and forms, checking localized changes and the missing item", async t => {
+  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
+  t.after(() => browser.close());
+  const email = "browser-fixture-de-DE-mobile-no-js@example.test";
+  assert.deepEqual(await fixture(browser), [[email, "1,25"], ["invalid-email", "1,25"], [email, "0"]]);
   assert.equal(browser.contexts().length, 0);
-  const email = `browser-${key}@example.test`;
-  assert.deepEqual(posts, [[email, "1,25"], ["invalid-email", "1,25"], [email, "0"]]);
+});
+
+test("Chromium rejects misleading visible results", async t => {
+  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
+  t.after(() => browser.close());
+  await Promise.all([
+    assert.rejects(fixture(browser, { transform: html => html.replace("<main>", '<main style="opacity:0">') }), /Open first item/),
+    assert.rejects(fixture(browser, { transform: html => html.replace('class="marketplace__message"',
+      'class="marketplace__message" style="height:0;overflow:hidden"') }), /Save alert/),
+    assert.rejects(fixture(browser, { transform: html => html.replace('name="target_price"></label><button',
+      'name="target_price"></label><button formmethod="get"') }), /Save alert: .*POST/),
+    assert.rejects(fixture(browser, { js: true, transform: html => html.replace("<h1>Not found</h1>",
+      `<body><script>setTimeout(() => document.body.innerHTML = '<h1>Not found</h1><article class="marketplace">Stale</article>', 500)</script>`) }), /Missing item/),
+    assert.rejects(fixture(browser, { transform: html => html.replace("<h1>Popular items</h1>", '<main><a href="/wrong">Card Market</a></main>') }), /Follow Home/),
+  ]);
 });

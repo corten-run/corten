@@ -24,6 +24,7 @@ message. Page errors and unexpected same-origin request failures fail the case.
 `summary.json` records the build commit, Chromium's version and each case's outcome. Only a complete
 pass exits zero. For a diagnostic subset append, for example,
 `--apps corten,astro --cases fixture-en-US-desktop-js,api-fr-FR-mobile-no-js`.
-Unselected cells are marked unsupported and a subset cannot qualify. This is a
+Unselected cells are unsupported. Selected cells stay `not-run` until their journey runs.
+A subset cannot qualify. This is a
 functional check, not a performance ranking. Run `npm run check:groups:evidence:browser`
 for a local Chromium smoke without Docker.

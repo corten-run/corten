@@ -72,7 +72,7 @@ export function result(key, reason) {
 
 export function matrix(selected, cases) {
   return Object.fromEntries(apps.map(app => [app, profiles.map(({ key }) =>
-    selected.includes(app) && cases.includes(key) ? result(key, "Run interrupted before this case")
+    selected.includes(app) && cases.includes(key) ? { case: key, outcome: "not-run", qualificationPassed: false }
       : { case: key, outcome: "unsupported", qualificationPassed: false, reason: "Not selected" })]));
 }
 
@@ -91,7 +91,8 @@ export async function run(args, task) {
   writeFixture(join(folder, "marketplace.json"), JSON.stringify(records));
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
   const name = "browser-" + randomUUID();
-  const labels = ["--label", "agent.owner=codex", "--label", "agent.task=" + (task ?? name)];
+  const runLabel = `run.corten.browser=${name}`;
+  const labels = ["--label", runLabel, "--label", "agent.owner=codex", "--label", "agent.task=" + (task ?? name)];
   const cells = matrix(selected, cases);
   const summary = { commit, complete: false, qualificationPassed: false, browser: { version: null }, cells };
   function save() {
@@ -101,33 +102,33 @@ export async function run(args, task) {
   }
   let network, browser, interrupted = false;
   const interrupt = () => { interrupted = true; };
-  const containers = new Set(), images = [];
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
   async function create(port, memory, ...args) {
     const id = await docker("create", "--pull=never", ...labels, "--network", network,
       "--cpus", "1", "--memory", memory, "-p", port, "-v", `${folder}:/fixtures:ro`, ...args);
     if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Missing Docker container ID");
-    containers.add(id);
     try {
       await docker("start", id);
       return id;
     } catch (error) {
-      await remove(id);
+      await docker("rm", "-f", "-v", id);
       throw error;
     }
   }
-  async function remove(id) {
-    await docker("rm", "-f", "-v", id);
-    containers.delete(id);
+  // A create may have succeeded even when Docker never returned its ID.
+  async function sweep(list, remove) {
+    const ids = await docker(...list, "--no-trunc", "--filter", "label=" + runLabel);
+    if (ids) await docker(...remove, ...ids.split(/\s+/));
   }
   save();
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", interrupt);
+  for (const signal of signals) process.on(signal, interrupt);
   try {
     network = await docker("network", "create", ...labels, name);
     const source = await create("127.0.0.1::8080", "256m", "--name", name, "-v", `${import.meta.dirname}:/runner:ro`,
       upstream, "node", "/runner/upstream.mjs", "/fixtures/marketplace.json");
     await ready(source, "/marketplace/records/item_1");
     browser = await chromium.launch({ executablePath: chromium.executablePath(), headless: true,
+      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
       args: ["--enable-automation", "--disable-back-forward-cache"] });
     summary.browser.version = browser.version();
     for (const app of selected) {
@@ -136,18 +137,17 @@ export async function run(args, task) {
       console.log("Building", app);
       try {
         build(app, commit, tag, labels);
-        images.push(tag);
       } catch {
         console.error(app, "image build failed");
         for (const [i, profile] of profiles.entries()) if (cases.includes(profile.key))
-          cells[app][i] = result(profile.key, "Image build failed");
+          cells[app][i].reason = "Image build failed";
         save();
         continue;
       }
       for (const [i, profile] of profiles.entries()) {
         if (interrupted) break;
         if (!cases.includes(profile.key)) continue;
-        let id;
+        let id, started = false;
         try {
           // SvelteKit's CSRF origin is fixed in its production build.
           const port = app === "sveltekit" ? "127.0.0.1:8080:8080" : "127.0.0.1::8080";
@@ -156,30 +156,34 @@ export async function run(args, task) {
             "-e", "MARKETPLACE_FIXTURE_PATH=/fixtures/marketplace.json", "-e", `API_BASE=http://${name}:8080`,
             "-e", "PORT=8080", "-e", `HOSTS=${host},localhost,127.0.0.1`, tag);
           const base = await ready(id, `/marketplace/${profile.locale}/item_1`);
+          started = true;
           await runJourney(browser, base, profile, records);
           cells[app][i] = result(profile.key);
         } catch (error) {
-          cells[app][i] = result(profile.key, error.message.split("\n")[0].slice(0, 200) || "Journey failed");
+          const reason = error.message.split("\n")[0].slice(0, 200) || "Journey failed";
+          if (started) cells[app][i] = result(profile.key, reason);
+          else cells[app][i].reason = reason;
         } finally {
           save();
-          if (id) await remove(id);
+          if (id) await docker("rm", "-f", "-v", id);
         }
         const row = cells[app][i];
         console.log(app, row.case, row.reason ?? row.outcome);
       }
     }
-    summary.complete = !interrupted && selected.length === apps.length && cases.length === profiles.length;
+    summary.complete = !interrupted && Object.values(cells).flat().every(row => ["captured", "failed"].includes(row.outcome));
   } catch (error) {
     summary.error = error.message;
   } finally {
-    const cleanup = [() => browser?.close(), ...[...containers].map(id => () => remove(id)),
-      ...images.map(tag => () => docker("image", "rm", tag))];
-    if (network) cleanup.push(() => docker("network", "rm", network));
-    for (const close of cleanup) {
+    for (const close of [
+      () => browser?.close(),
+      () => sweep(["ps", "-aq"], ["rm", "-f", "-v"]),
+      () => sweep(["network", "ls", "-q"], ["network", "rm"]),
+      () => sweep(["image", "ls", "-q"], ["image", "rm"]),
+    ]) {
       try { await close(); } catch (error) { summary.error ??= error.message; }
     }
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
+    for (const signal of signals) process.off(signal, interrupt);
     if (interrupted) summary.complete = false;
     summary.qualificationPassed = summary.complete && !summary.error && passed(cells);
     save();

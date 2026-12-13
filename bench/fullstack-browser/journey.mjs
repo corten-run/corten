@@ -3,25 +3,51 @@ import { comparePage, snapshotPage } from "../marketplace/check.mjs";
 import { labels } from "../marketplace/records.mjs";
 
 export function watchPage(page, base, missing) {
-  let failure, invalid = false;
+  let failure, submission;
   const local = request => new URL(request.url()).origin === base;
   page.on("pageerror", error => { failure ??= `Page error: ${error.name}`; });
   page.on("requestfailed", request => {
     if (local(request)) failure ??= `Failed ${request.method()} ${request.resourceType()} request`;
   });
+  page.on("request", request => {
+    if (!submission || request.method() !== "POST" || request.url() !== submission.url || !local(request)) return;
+    if (submission.request) failure ??= "Duplicate alert POST";
+    else submission.request = request;
+  });
   page.on("response", response => {
     const request = response.request(), status = response.status();
     if (!local(request)) return;
     if (request.isNavigationRequest() && response.url() === base + missing && status === 404) return;
-    if (invalid && request.method() === "POST" && [400, 422].includes(status)) return;
+    if (submission?.invalid && request === submission.request && [400, 422].includes(status)) return;
     if (status >= 400 || (request.isNavigationRequest() && status < 300 && status !== 200))
       failure ??= `HTTP ${status} on ${request.method()} ${request.resourceType()}`;
   });
   return {
     get failure() { return failure; },
-    invalidForm(value) { invalid = value; },
+    beginForm(url, invalid) { submission = { url, invalid }; },
+    endForm(requireNavigation) {
+      const { request } = submission;
+      if (requireNavigation && (!request?.isNavigationRequest() || request.frame() !== page.mainFrame()))
+        failure ??= "Expected a same-origin POST navigation";
+      submission = undefined;
+      this.check();
+    },
     check() { if (failure) throw Error(failure); },
   };
+}
+
+// Playwright considers an element with opacity zero visible.
+async function requireVisible(locator) {
+  const visible = await locator.evaluateAll(elements => elements.length > 0 && elements.every(element => {
+    const { width, height } = element.getBoundingClientRect();
+    if (!width || !height) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  }));
+  if (!visible) throw Error("Result not visible");
 }
 
 async function journey(page, base, profile, records) {
@@ -39,6 +65,8 @@ async function journey(page, base, profile, records) {
     // A client router can commit its URL before replacing the visible listings.
     await expect(async () => {
       comparePage(await page.evaluate(snapshotPage), records[id], locale, options);
+      await requireVisible(page.locator("article.marketplace, article.marketplace :is(h1, h2, th, td, .marketplace__summary span)"));
+      if (options.message) await requireVisible(page.locator(".marketplace__message"));
     }).toPass({ timeout: 15000 });
     monitor.check();
   }
@@ -86,17 +114,19 @@ async function journey(page, base, profile, records) {
       await form.locator('[name="target_price"]').fill(target);
       // Exercise server validation even when HTML email validation would stop submission.
       if (address !== email) await form.evaluate(element => { element.noValidate = true; });
-      monitor.invalidForm(message !== success);
+      monitor.beginForm(await form.evaluate(element => element.action), message !== success);
       await form.locator('[type="submit"]').click();
       await item("item_2", { message });
-      monitor.invalidForm(false);
+      monitor.endForm(!profile.js);
     }
 
     step = "Missing item";
     await visit("item_missing", 404);
-    await expect(page.locator("article.marketplace")).toHaveCount(0);
     const missing = /^(?:(?:page |item |record )?not found|404(?::? not found)?|this page could not be found\.)$/i;
-    await page.getByText(missing).filter({ visible: true }).first().waitFor();
+    const error = page.getByText(missing).filter({ visible: true }).first();
+    await error.waitFor();
+    await requireVisible(error);
+    await expect(page.locator("article.marketplace")).toHaveCount(0);
     monitor.check();
 
     step = "Return to first item";
@@ -106,7 +136,11 @@ async function journey(page, base, profile, records) {
     step = "Follow Home";
     await page.locator('header a[href="/"], header a[href^="/?"]').first().click();
     await page.waitForURL(url => url.origin === base && url.pathname === "/");
-    await page.locator("h1, main a").filter({ hasText: /^(Popular items|Card Market)$/ }).first().waitFor();
+    const home = page.locator("h1").filter({ hasText: /^Popular items$/ })
+      .or(page.locator('main a[href="/marketplace/en-US/item_1"]').filter({ hasText: /^Card Market$/ }))
+      .filter({ visible: true }).first();
+    await home.waitFor();
+    await requireVisible(home);
     await expect(page.locator("article.marketplace")).toHaveCount(0);
     await page.waitForLoadState("networkidle");
     monitor.check();
