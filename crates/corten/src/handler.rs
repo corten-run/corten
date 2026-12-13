@@ -92,6 +92,14 @@ pub trait FromRequestParts<S>: Sized {
 
     /// Reads the value from the request's head.
     fn from_request_parts(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send;
+
+    /// Called only for a reader that sets `URL_ONLY`, by a planned write. Corten's own give it an
+    /// instance of its own, so a handler's ordinary path, which a write the plan declines takes,
+    /// is compiled as it is without the plan. Any other reader is the ordinary one.
+    #[doc(hidden)]
+    fn __from_planned_url(parts: &mut Parts, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        Self::from_request_parts(parts, state)
+    }
 }
 
 /// A value read from a request's head that a handler may go without, as `Option<T>`: `None`
@@ -562,7 +570,7 @@ macro_rules! handlers {
                 let (mut parts, body) = req.into_parts();
                 async move {
                     $(
-                        let $ty = match $ty::from_request_parts(&mut parts, &state).await {
+                        let $ty = match $ty::__from_planned_url(&mut parts, &state).await {
                             Ok(value) => value,
                             Err(rejection) => return crate::cache::unshared(rejection.into_response()),
                         };

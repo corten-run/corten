@@ -80,6 +80,14 @@ pub(crate) fn fast<T: FromJson>(s: &str) -> Option<T> {
     Some(value)
 }
 
+/// [`fast`], as the planned write's own instance (`crate::json::parse_planned`).
+pub(crate) fn fast_planned<T: FromJson>(s: &str) -> Option<T> {
+    let mut r = Reader::new(s);
+    let value = T::__read(&mut r).ok()?;
+    r.end().ok()?;
+    Some(value)
+}
+
 /// The reader gave up; serde_json reads the text instead. Not a public API.
 #[doc(hidden)]
 #[derive(Debug)]

@@ -1477,8 +1477,17 @@ impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     ) -> Result<Self, BodyRejection> {
         json_body(headers.get(header::CONTENT_TYPE))?;
         let bytes = crate::extract::whole(body, limit).await?;
-        parse_body(&bytes)
+        parse_planned(&bytes)
     }
+}
+
+/// [`parse_body`] as the planned write's own instance, so the ordinary reader, which a write the
+/// plan declines takes, is compiled as it is without the plan.
+fn parse_planned<T: FromJson>(bytes: &[u8]) -> Result<Json<T>, BodyRejection> {
+    if let Some(value) = std::str::from_utf8(bytes).ok().and_then(read::fast_planned) {
+        return Ok(Json(value));
+    }
+    from_bytes(bytes).map(Json)
 }
 
 /// `Json`'s 415 for a body that does not say it is JSON.
