@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -348,6 +348,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("unsendable-head") => App::new(unsendable::router()),
         #[cfg(any(feature = "own-http1", feature = "native-http1"))]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
+        Some("idle-feed") => App::new(feed_routes::router()),
         Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
     };
@@ -579,6 +580,46 @@ async fn wait_then_reply(ended: corten::ConnectionInfo<std::sync::Arc<tokio::syn
     // Also stay pending for a poll if the transport already saw EOF before this handler starts.
     tokio::task::yield_now().await;
     "waited"
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct FeedRow;
+
+impl corten::feed::Row for FeedRow {
+    fn id(&self) -> &str {
+        "probe"
+    }
+}
+
+#[corten::routes]
+mod feed_routes {
+    #[route("/feed", get = crate::idle_feed, rows = crate::FeedRow)]
+    pub struct Live;
+}
+
+struct Subscription;
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        feed_released();
+    }
+}
+
+// Count the guard's release even on the last socket, where no next request checks it.
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline(never)]
+fn feed_released() {
+    HELD.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+async fn idle_feed() -> corten::feed::FeedResponse<FeedRow> {
+    use corten::feed::{Cursor, Feed, Since};
+    static FEED: std::sync::LazyLock<Feed<FeedRow>> =
+        std::sync::LazyLock::new(|| Feed::follow("probe", 0, []));
+    assert_eq!(FEED.subscribers(), 0);
+    assert!(!HELD.swap(true, std::sync::atomic::Ordering::Relaxed));
+    FEED.live_with(Since(Some(Cursor::new("probe", 0))), Subscription)
 }
 
 #[corten::routes]
