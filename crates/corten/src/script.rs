@@ -413,6 +413,7 @@
 //!
 //! ```compile_fail,E0308
 //! use corten::prelude::*;
+//! # pub struct Options;
 //! corten::script::script!(mod shared = "script/shared.js");
 //! #[component(js)]
 //! fn CartLine() -> impl Render {
@@ -3459,6 +3460,11 @@ pub mod __private {
     #[inline(always)]
     pub fn binding<B: Bind>(_: &B) -> roots::Fact<B::Demand> {
         PhantomData
+    }
+
+    pub fn delegated_binding<B: Bind>(value: B) -> B {
+        roots::delegated(binding(&value));
+        value
     }
 
     /// A form on the page has an `on:corten:progress` handler, so the page loads the upload module.

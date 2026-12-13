@@ -2792,14 +2792,7 @@ impl Gen {
             // Preserve Rust's temporary lifetime extension for a lone tag:
             // its Handler prop borrows the call until the component renders.
             let value = if *handler && *takes_scope && self.facts.is_none() {
-                q(
-                    "&{
-                        let __binding = __A0;
-                        ::corten::view::__private::delegated(::corten::script::__private::binding(&__binding));
-                        __binding
-                    }",
-                    &[value],
-                )
+                q("&::corten::script::__private::delegated_binding(__A0)", &[value])
             } else if *handler && self.facts.is_some() {
                 self.binding(q("&(__A0)", &[value]))
             } else if *handler {
