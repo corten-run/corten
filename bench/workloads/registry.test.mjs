@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import test from "node:test";
 import { contractSha256, definition, groupNames, groups, retainedFamilies, selectedApps, standaloneDiagnostics, validateInventory } from "./registry.mjs";
 import { coverage } from "./evidence.mjs";
-import { resultSchema, timedProfilesFor, v5Schema } from "../marketplace/run-contract.mjs";
-import { groupApps, scheduledGroup } from "../marketplace/groups.mjs";
+import { resultSchema, timedProfiles } from "../marketplace/run-contract.mjs";
+import { locales } from "../marketplace/contract.mjs";
 
 test("approved membership is independent of current qualification and includes every adapter", () => {
   assert.equal(validateInventory(), true);
@@ -42,10 +42,10 @@ test("hardening keeps both deployments and cannot reuse the old pressure workloa
 
 test("locale/source/target work is explicit, numeric JSON is not repeated under locales", () => {
   const group = "localized-marketplace", d = definition(group);
-  const nativeCases = (schema) => timedProfilesFor(schema).map((p) => ({ ...p, payload: "marketplace-v2", key: `marketplace-v2-${p.key}` }));
   assert.equal(d.nativeResultSchema, resultSchema);
-  assert.deepEqual(d.cases, nativeCases(resultSchema));
-  assert.deepEqual(d.parityCases, nativeCases(v5Schema));
+  assert.deepEqual(d.cases, timedProfiles.map((p) => ({ ...p, payload: "marketplace-v2", key: `marketplace-v2-${p.key}` })));
+  assert.deepEqual(d.parityCases, d.cases.flatMap((p) => p.target === "json" ? [p] :
+    locales.map((locale) => ({ ...p, key: p.key.replace("rotating", locale), locale }))));
   const measured = { app: "corten", case: "marketplace-v2-api-rotating-page", implementation: "implemented", parity: "passed",
     measurement: "complete", reason: "synthetic test", artifact: "raw.json" };
   const ledger = coverage(group, [measured]);
@@ -131,10 +131,4 @@ test("every auxiliary family remains backed by its original entry point", () => 
   assert.equal(paired.id, "paired-save-to-reload");
   assert.deepEqual(paired.apps, ["corten", "nextjs"]);
   assert.ok(existsSync(new URL(`../../${paired.entry}`, import.meta.url)));
-});
-
-test("historical Marketplace selection remains distinct from the current registry group", () => {
-  assert.deepEqual(groupApps("production"), ["corten", "nextjs", "aspnet", "fastapi", "express", "topcoat", "leptos"]);
-  assert.equal(scheduledGroup("r21"), "production");
-  assert.deepEqual(groupApps("localized-marketplace"), selectedApps("localized-marketplace"));
 });
