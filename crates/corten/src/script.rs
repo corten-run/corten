@@ -3289,6 +3289,96 @@ pub(crate) fn collect<T>(render: impl FnOnce() -> T) -> (T, Vec<&'static str>) {
 #[doc(hidden)]
 pub mod __private {
     use super::*;
+    use crate::view::{Document, Html, Part, Patch, Render};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct Instance(u64);
+
+    struct Frame {
+        instance: Instance,
+        name: &'static str,
+        marked: bool,
+    }
+
+    thread_local! {
+        static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
+        static NEXT: Cell<u64> = const { Cell::new(0) };
+        static CREATOR: Cell<Option<Instance>> = const { Cell::new(None) };
+    }
+
+    pub fn creator() -> Option<Instance> {
+        CREATOR.get()
+    }
+
+    struct Restore(Option<Instance>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CREATOR.set(self.0);
+        }
+    }
+
+    // A factory evaluated inside a slot builds views for the caller, even while
+    // the receiver's scoped element is the nearest physical ancestor.
+    pub fn children<F: FnOnce(&mut String)>(caller: Option<Instance>, draw: F) -> Html<impl FnOnce(&mut String)> {
+        Html::child(move |out: &mut String| {
+            let _restore = Restore(CREATOR.replace(caller));
+            draw(out);
+        })
+    }
+
+    pub struct Rendering {
+        _restore: Restore,
+        fixed: bool,
+    }
+
+    impl Drop for Rendering {
+        fn drop(&mut self) {
+            FRAMES.with_borrow_mut(|frames| frames.pop());
+        }
+    }
+
+    impl Rendering {
+        pub fn enter(name: &'static str, fixed: bool) -> Self {
+            let instance = Instance(NEXT.get());
+            NEXT.set(instance.0 + 1);
+            FRAMES.with_borrow_mut(|frames| frames.push(Frame { instance, name, marked: fixed }));
+            Self { _restore: Restore(CREATOR.replace(Some(instance))), fixed }
+        }
+
+        pub fn render(self, view: &impl Render, out: &mut String) {
+            let start = out.len();
+            view.render(out);
+            self.finish(out, start, view.__opening(), None);
+        }
+
+        pub fn patch(self, view: &impl Patch, out: &mut String) {
+            self.render(view, out);
+        }
+
+        pub fn document(self, view: &impl Document, out: &mut String, part: Part) {
+            let start = out.len();
+            view.render_part(out, part);
+            self.finish(out, start, view.__opening(), Some(part));
+        }
+
+        fn finish(self, out: &mut String, start: usize, opening: usize, part: Option<Part>) {
+            if self.fixed || opening == 0 {
+                return;
+            }
+            let name = FRAMES.with_borrow(|frames| frames.last().filter(|frame| frame.marked).map(|frame| frame.name));
+            let Some(name) = name else { return };
+            if let Some(part) = part {
+                let key = &crate::view::SHELL;
+                key.set(key.get() ^ crate::view::__private::shell_id(name, 0, 0));
+                if part != Part::Full {
+                    return;
+                }
+            }
+            let marker = format!(" data-scope=\"{name}\"");
+            out.insert_str(start + opening, &marker);
+            crate::page::inserted_scope(start + opening, marker.len());
+        }
+    }
 
     /// A form on the page has an `on:corten:progress` handler, so the page loads the upload module.
     #[inline]
@@ -3727,11 +3817,11 @@ pub mod __private {
     pub struct SignalKw;
     /// `scope`: the root element of the component that made the handler.
     #[derive(Clone, Copy)]
-    pub struct ScopeKw(Option<&'static str>);
+    pub struct ScopeKw(Option<Instance>);
 
     impl ScopeKw {
         #[inline]
-        pub const fn new(owner: Option<&'static str>) -> Self {
+        pub const fn new(owner: Option<Instance>) -> Self {
             Self(owner)
         }
     }
@@ -3810,13 +3900,23 @@ pub mod __private {
     impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
-            let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
-            if let Some(home) = home {
-                if ctx.current != Some(home) {
+            FRAMES.with_borrow_mut(|frames| {
+                let pos = if ctx.declared_home {
+                    frames.iter().rposition(|f| Some(f.name) == ctx.home)
+                } else {
+                    self.0.and_then(|id| frames.iter().rposition(|f| f.instance == id))
+                };
+                let name = if let Some(i) = pos {
+                    frames[i].marked = true;
+                    frames[i + 1..].iter().any(|f| f.marked).then_some(frames[i].name)
+                } else {
+                    ctx.home.filter(|home| Some(*home) != ctx.current)
+                };
+                if let Some(name) = name {
                     out.push('/');
-                    out.push_str(home);
+                    out.push_str(name);
                 }
-            }
+            });
         }
     }
     impl<E, P: EventParam<E>> Arg<P> for EventKw<E> {

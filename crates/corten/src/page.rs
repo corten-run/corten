@@ -4696,6 +4696,19 @@ thread_local! {
     static HEAD_AT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
+pub(crate) fn inserted_scope(at: usize, len: usize) {
+    HEAD_AT.set(HEAD_AT.get().map(|i| if i >= at { i + len } else { i }));
+    crate::layout::SLOTS.with_borrow_mut(|places| {
+        if let Some(places) = places {
+            for slot in &mut places.slots {
+                if slot.at >= at {
+                    slot.at += len;
+                }
+            }
+        }
+    });
+}
+
 /// Where Corten writes its tags in a document's `<head>`: the import map, the runtime, the
 /// page's script modules, the app's configured tags (manifest, theme color) and the key that
 /// tells the runtime whether the page around `<main>` is current. A document holds it once, after

@@ -125,8 +125,8 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 }, {
                     const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
                     SHELL
-                }, __A0)",
-                &[draw],
+                }, __A0).__opening_at(__A1)",
+                &[draw, opening_at(&nodes)],
             )
         }
         // One component: the component itself, its props evaluated where the markup is, so a
@@ -201,11 +201,27 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 "::corten::view::Html::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
-                }, __A0)",
-                &[draw],
+                }, __A0).__opening_at(__A1)",
+                &[draw, opening_at(&nodes)],
             )
         }
         Err((span, message)) => compile_error(span, &message),
+    }
+}
+
+fn opening_at(nodes: &[Node]) -> TokenStream {
+    let mut roots = nodes.iter().filter(|n| !matches!(n, Node::Let(_)));
+    let mut first = roots.next();
+    let mut at = 1;
+    if let Some(Node::Markup(text)) = first {
+        if text == "<!DOCTYPE html>" {
+            at += text.len();
+            first = roots.next();
+        }
+    }
+    match (first, roots.next()) {
+        (Some(Node::Element { name, .. }), None) => q(&(at + name.len()).to_string(), &[]),
+        _ => q("0", &[]),
     }
 }
 
@@ -222,7 +238,7 @@ fn uses_scope(nodes: &[Node]) -> bool {
                 || uses_scope(children)
         }
         Node::Component { props, children, .. } => {
-            props.iter().any(|p| p.takes_scope) || children.as_deref().is_some_and(uses_scope)
+            props.iter().any(|p| p.takes_scope) || children.is_some()
         }
         Node::Block { bodies, .. } => bodies.iter().any(|body| uses_scope(body)),
         _ => false,
@@ -231,7 +247,7 @@ fn uses_scope(nodes: &[Node]) -> bool {
 
 fn scope_capture(nodes: &[Node]) -> TokenStream {
     if uses_scope(nodes) {
-        q("let __A0 = ::corten::script::__private::current_scope();", &[scope_var()])
+        q("let __A0 = ::corten::script::__private::creator();", &[scope_var()])
     } else {
         TokenStream::new()
     }
@@ -262,7 +278,7 @@ fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenS
         q(
             &format!(
                 "{{
-                let __corten_draw = |{params}, __A1: ::core::option::Option<&'static str>| __A0;
+                let __corten_draw = |{params}, __A1: ::core::option::Option<::corten::script::__private::Instance>| __A0;
                 __A2
                 move |{params}| __corten_draw({args}, __A1)
             }}"
@@ -2712,10 +2728,10 @@ impl Gen {
         }
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
-            let draw = if !moving && uses_scope(children) {
+            let draw = if !moving {
                 q(
                     "{
-                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::core::option::Option<&'static str>| __A0;
+                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::core::option::Option<::corten::script::__private::Instance>| __A0;
                         let __corten_child_owner = __A1;
                         move |__OUT: &mut ::std::string::String| __corten_draw(__OUT, __corten_child_owner)
                     }",
@@ -2725,7 +2741,7 @@ impl Gen {
                 let capture = if moving { "move " } else { "" };
                 q(&format!("{capture}|__OUT: &mut ::std::string::String| __A0"), &[body])
             };
-            fields.extend(q("children: ::corten::view::Html::child(__A0),", &[draw]));
+            fields.extend(q("children: ::corten::script::__private::children(__A1, __A0),", &[draw, scope_var()]));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
         let mut out = path.clone();

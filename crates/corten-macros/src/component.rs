@@ -326,11 +326,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     };
     let (body, has_refs, exported_refs) = refs(&body, &scope_name, &name, &vis, script.is_some())?;
     // A script that keeps state (`keep`) keeps it on the component's root, one per instance.
-    // In a part (`js = Owner`), the `scope` its owner's handlers take is the owner's root, so they
-    // do not make the part a root; any other handler's `scope` does, as in any component.
-    let takes_scope = handlers_take_scope(&body.stream(), js_owner.as_ref().map(|_| false));
-    let scoped = has_refs || takes_scope || script.as_ref().is_some_and(|s| s.keeps);
-    let owner_scope = js_owner.is_some() && handlers_take_scope(&body.stream(), Some(true));
+    let scoped = has_refs || script.as_ref().is_some_and(|s| s.keeps);
     if returns_classes && (script.is_some() || js_owner.is_some() || view.is_some() || scoped) {
         return err(
             name.span(),
@@ -403,11 +399,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             q("#[doc(hidden)] pub(crate)", &[]),
             module_name.clone(),
             q("::core::option::Option::None", &[]),
-            // A scoped component's handlers are its own wherever they render, children a child
-            // renders included, and a part's.
-            scoped.then_some(scope_name.as_str()),
-            // Whether it has a root, which a part's handler taking `scope` needs.
-            q(if scoped { "pub const SCOPED: bool = true;" } else { "pub const SCOPED: bool = false;" }, &[]),
+            Some(scope_name.as_str()),
+            TokenStream::new(),
         ));
         scope.extend(q("#[allow(unused_imports)] use __A0 as js;", &[TokenTree::Ident(module_name).into()]));
     }
@@ -422,12 +415,6 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             "#[allow(unused_imports)] use __A0 as _; #[allow(unused_imports)] use __A1 as js;",
             &[owner_path, module.clone()],
         ));
-        if owner_scope {
-            let message = format!(
-                "a handler of {owner}'s here takes scope, {owner}'s root, but {owner} has none: give {owner} a ref, a handler that takes scope, or a script that keeps state, so its markup has a root"
-            );
-            scope.extend(q("const _: () = ::core::assert!(__A0::SCOPED, __A1);", &[module, literal(&message)]));
-        }
     }
     // A part (`css = Owner`, `js = Owner`) renders as its owner, which the app lists.
     let owner = if has_constant {
@@ -523,15 +510,17 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // stylesheet's classes in scope, under its root when it has one.
     let doc_scope = scope.clone();
     let doc_used = used.clone();
-    let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
-    let draw = if scoped {
-        q(
-            &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
-            &[TokenTree::Group(body).into(), literal(&scope_name)],
-        )
-    } else {
-        q(&format!("{render_fn}(&__A0, __corten_component_out);"), &[TokenTree::Group(body).into()])
+    let render_fn = if returns_patch { "patch" } else { "render" };
+    let drawing = |body: Group, method: &str| {
+        let render = format!("::corten::script::__private::Rendering::enter(__A1, {scoped}).{method};");
+        let code = if scoped {
+            format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {{ {render} }});")
+        } else {
+            render
+        };
+        q(&code, &[TokenTree::Group(body).into(), literal(&scope_name)])
     };
+    let draw = drawing(body, &format!("{render_fn}(&__A0, __corten_component_out)"));
     // The stylesheet's classes are in scope only around the markup: a class named like the
     // component (`.card` in `Card`'s stylesheet) is what `{Card}` means there, while the
     // component's own `Component` constant stays reachable outside, for `rendered`.
@@ -552,17 +541,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         }
     }
     if returns_doc {
-        let draw = "::corten::view::Document::render_part(&__A0, __corten_component_out, __corten_part)";
-        let draw = if scoped {
-            q(
-                &format!(
-                    "::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {draw});"
-                ),
-                &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
-            )
-        } else {
-            q(&format!("{draw};"), &[TokenTree::Group(doc_body).into()])
-        };
+        let draw = drawing(doc_body, "document(&__A0, __corten_component_out, __corten_part)");
         let mut part = doc_scope;
         part.extend(draw);
         let render_part = q(
@@ -780,32 +759,6 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
         return err(n.span(), format!("{name}: a ref is a snake_case variable, its name in the page"));
     }
     Ok(name)
-}
-
-/// True when a handler in the markup (`on:click={js::close(scope)}`) takes the keyword `scope`.
-/// A variable, field or call that happens to be named `scope` elsewhere does not count. `js`:
-/// only the calls through `js::` (`Some(true)`), only the others (`Some(false)`), or any.
-fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
-    let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(on) if on.to_string() == "on" && is_punct(tokens.get(i + 1), ':') => {
-            // A preceding separator can belong to a macro passing the handler to html!.
-            let end = crate::html::attr_name_end(&tokens, i);
-            matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
-                && is_punct(tokens.get(end), '=')
-                && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
-                    if crate::html::passes_keyword(value.stream(), "scope")
-                        && js.is_none_or(|js| js == through_js(&value.stream())))
-        }
-        TokenTree::Group(g) => handlers_take_scope(&g.stream(), js),
-        _ => false,
-    })
-}
-
-/// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.
-fn through_js(value: &TokenStream) -> bool {
-    let tokens: Vec<TokenTree> = value.clone().into_iter().take(3).collect();
-    is_ident(tokens.first(), "js") && is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':')
 }
 
 /// Tells the body's final `html! { .. }` to mark its root element with the component's scope.

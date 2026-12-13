@@ -858,6 +858,12 @@ pub use corten_macros::component;
 pub trait Render {
     fn render(&self, out: &mut String);
 
+    /// Byte after the name of the single opening tag. Zero means there isn't one.
+    #[doc(hidden)]
+    fn __opening(&self) -> usize {
+        0
+    }
+
     /// Renders into a new string.
     fn to_html(&self) -> String {
         let mut out = String::new();
@@ -872,6 +878,7 @@ pub trait Render {
 /// borrows from the view around it; build the view again to render it again.
 pub struct Html<F> {
     render: Cell<Option<F>>,
+    opening: usize,
     /// The size this `html!` call last rendered to on its own, so the next string it renders into
     /// is allocated once at the right size.
     size: &'static AtomicUsize,
@@ -882,17 +889,27 @@ static NO_SIZE: AtomicUsize = AtomicUsize::new(0);
 impl<F> Html<F> {
     /// Used by `html!`, which gives every call site its own `size`.
     pub fn new(size: &'static AtomicUsize, render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size }
+        Html { render: Cell::new(Some(render)), size, opening: 0 }
+    }
+
+    #[doc(hidden)]
+    pub fn __opening_at(mut self, at: usize) -> Self {
+        self.opening = at;
+        self
     }
 
     /// Markup that only ever renders into its parent's string (a component's children).
     pub fn child(render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size: &NO_SIZE }
+        Self::new(&NO_SIZE, render)
     }
 }
 
 // The closure returns the view's shape (see `Patch`): `()` for children, which are never a patch.
 impl<F: FnOnce(&mut String) -> S, S> Render for Html<F> {
+    fn __opening(&self) -> usize {
+        self.opening
+    }
+
     #[inline]
     fn render(&self, out: &mut String) {
         match self.render.take() {
@@ -1102,6 +1119,7 @@ impl<T: Document + ?Sized> Document for &T {
 /// A document view from `html!` (see [`Document`]).
 pub struct DocHtml<F> {
     render: Cell<Option<F>>,
+    opening: usize,
     size: &'static AtomicUsize,
     shell: u64,
 }
@@ -1110,7 +1128,13 @@ impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
     /// Used by `html!`, which gives every call site its own `size`, and `shell`, a hash of where
     /// the call site is: which layout rendered the page.
     pub fn new(size: &'static AtomicUsize, shell: u64, render: F) -> Self {
-        DocHtml { render: Cell::new(Some(render)), size, shell }
+        DocHtml { render: Cell::new(Some(render)), size, shell, opening: 0 }
+    }
+
+    #[doc(hidden)]
+    pub fn __opening_at(mut self, at: usize) -> Self {
+        self.opening = at;
+        self
     }
 }
 
@@ -1122,6 +1146,10 @@ thread_local! {
 }
 
 impl<F: FnOnce(&mut String, Part)> Render for DocHtml<F> {
+    fn __opening(&self) -> usize {
+        self.opening
+    }
+
     #[inline]
     fn render(&self, out: &mut String) {
         self.render_part(out, Part::Full)
