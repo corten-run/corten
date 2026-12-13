@@ -201,28 +201,26 @@ export function verifyCold(raw, expected, options, context) {
   assert.equal(c.first200MsFromContainerStart, elapsed);
   assert.equal(c.measuredBeforeReadinessOrWarmup, true);
   for (const key of ["attempts", "bytes"]) assert.ok(Number.isSafeInteger(c[key]) && c[key] > 0, `invalid cold ${key}`);
-  {
-    // Each worker's receipt at both boundaries: the same processes and epoch, no reset between.
-    const { before, after } = raw.upstreamControl ?? {};
-    assert.ok(before && after, "cold upstream worker receipts missing");
-    for (const [control, reads] of [[before, raw.upstreamReads?.before], [after, raw.upstreamReads?.after]]) {
-      verifyWorkerReset(control);
-      assert.ok(control.status === 200 && isDeepStrictEqual(control.requests, reads), "cold upstream worker reads or status differ");
-    }
-    joinWorkers({ control: before }, { control: after });
-    // Every read the probe started finished with 200 on its worker. A read still pending at the
-    // first boundary, from an earlier phase in the same epoch, may finish (with 200, the epoch's
-    // status) or abort meanwhile; nothing else may finish.
-    const total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
-    for (const [i, w] of after.workers.entries()) {
-      const b = before.workers[i], pending = total(b.requests) - total(b.completed) - b.aborted;
-      const started = total(w.requests) - total(b.requests), ended = total(w.completed) + w.aborted - total(b.completed) - b.aborted;
-      const codes = new Set([...Object.keys(b.completed), ...Object.keys(w.completed)].filter((code) => code !== "200"));
-      const other = [...codes].every((code) => w.completed[code] === b.completed[code]);
-      const ok = (w.completed[200] ?? 0) - (b.completed[200] ?? 0);
-      assert.ok(w.status === 200 && pending >= 0 && other && w.aborted >= b.aborted && ok >= started
-        && ended <= started + pending, "cold upstream worker did not finish its reads with 200");
-    }
+  // Each worker's receipt at both boundaries: the same processes and epoch, no reset between.
+  const { before, after } = raw.upstreamControl ?? {};
+  assert.ok(before && after, "cold upstream worker receipts missing");
+  for (const [control, reads] of [[before, raw.upstreamReads?.before], [after, raw.upstreamReads?.after]]) {
+    verifyWorkerReset(control);
+    assert.ok(control.status === 200 && isDeepStrictEqual(control.requests, reads), "cold upstream worker reads or status differ");
+  }
+  joinWorkers({ control: before }, { control: after });
+  // Every read the probe started finished with 200 on its worker. A read still pending at the
+  // first boundary, from an earlier phase in the same epoch, may finish (with 200, the epoch's
+  // status) or abort meanwhile; nothing else may finish.
+  const total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+  for (const [i, w] of after.workers.entries()) {
+    const b = before.workers[i], pending = total(b.requests) - total(b.completed) - b.aborted;
+    const started = total(w.requests) - total(b.requests), ended = total(w.completed) + w.aborted - total(b.completed) - b.aborted;
+    const codes = new Set([...Object.keys(b.completed), ...Object.keys(w.completed)].filter((code) => code !== "200"));
+    const other = [...codes].every((code) => w.completed[code] === b.completed[code]);
+    const ok = (w.completed[200] ?? 0) - (b.completed[200] ?? 0);
+    assert.ok(w.status === 200 && pending >= 0 && other && w.aborted >= b.aborted && ok >= started
+      && ended <= started + pending, "cold upstream worker did not finish its reads with 200");
   }
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (expected.source === "fixture") assert.equal(reads, 0, "fixture cold probe must perform zero upstream reads");
