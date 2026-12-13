@@ -72,9 +72,7 @@ pub fn from_slice<T: FromJson>(bytes: &[u8]) -> serde_json::Result<T> {
     }
 }
 
-/// The reader alone: `None` where it gives up. Inlined into each caller: a planned write's body
-/// reader is its second, and a call of its own cost the ordinary reader's every request.
-#[inline(always)]
+/// The reader alone: `None` where it gives up.
 pub(crate) fn fast<T: FromJson>(s: &str) -> Option<T> {
     let mut r = Reader::new(s);
     let value = T::__read(&mut r).ok()?;
