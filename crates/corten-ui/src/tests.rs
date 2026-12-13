@@ -127,6 +127,31 @@ fn the_combo_box_value_is_a_native_select_and_the_input_waits_for_the_script() {
 }
 
 #[test]
+fn an_inline_panel_keeps_the_building_components_scope_across_the_tab_group() {
+    corten::script::script!(mod shared = "combo_box.js");
+    #[component]
+    fn Dashboard() -> impl Render {
+        html! {
+            <article>
+                <TabGroup
+                    id={TId}
+                    label="Parts"
+                    selected={0}
+                    tabs={&[Tab {
+                        label: &"One" as &dyn Render,
+                        panel: &html! { <button on:click={shared::toggle(scope)}></button> },
+                        link: None,
+                    }]}
+                />
+            </article>
+        }
+    }
+    let html = Dashboard {}.to_html();
+    assert!(html.starts_with(r#"<article data-scope="ui-dashboard"><div data-scope="ui-tab-group""#), "{html}");
+    assert!(html.contains("shared.toggle($c/ui-dashboard)"), "{html}");
+}
+
+#[test]
 fn tabs_without_links_are_buttons_and_hide_the_other_panels() {
     let tabs = [
         Tab { label: "One", panel: &"first", link: None },

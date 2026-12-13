@@ -408,6 +408,38 @@
 //! Caller {}.to_html();
 //! ```
 //!
+//! An erased view cannot pass its root requirement to the component. Keep the
+//! concrete view (or return `impl Render`), or erase a component with its own root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! #[component]
+//! fn Card() -> impl Render {
+//!     let child: Box<dyn Render> = Box::new(html! { <button on:click={shared::remove(scope)}></button> });
+//!     html! { <article>{child}</article> }
+//! }
+//! Card {}.to_html();
+//! ```
+//!
+//! Do not cast away a handler's requirement before the markup checks it. Pass
+//! the call directly to an `on:` prop:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! #[component(js)]
+//! fn CartLine() -> impl Render { html! { <li></li> } }
+//! #[derive(Id)]
+//! struct RemoveId;
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Patch {
+//!     html! { <button id={RemoveId} on:click={&js::remove(scope) as Handler<'_>}></button> }
+//! }
+//! fn independent(req: Req) {
+//!     let _ = req.rendered(RemoveButton {});
+//! }
+//! ```
+//!
 //! A function pointer cannot erase which root a call needs. Give the owner and the
 //! part a ref each to make both homes unconditional, or use separate markup branches:
 //!

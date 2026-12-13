@@ -481,6 +481,54 @@ mod handler_roots {
         markup! { <article>{hidden}</article> }
     }
 
+    #[test]
+    fn borrowed_and_collected_opaque_children_keep_their_root() {
+        #[component]
+        fn Borrowed() -> impl Render {
+            let button = super::opaque_markup(key_button!());
+            html! { <article>{&button}</article> }
+        }
+        #[component]
+        fn Slice() -> impl Render {
+            let buttons = [super::opaque_markup(key_button!())];
+            html! { <article>{&buttons[..]}</article> }
+        }
+        #[component]
+        fn Iterated() -> impl Render {
+            let buttons = [super::opaque_markup(key_button!())];
+            html! { <article>for button in &buttons { {button} }</article> }
+        }
+        for (name, view) in [("borrowed", Borrowed {}.to_html()), ("slice", Slice {}.to_html()), ("iterated", Iterated {}.to_html())] {
+            assert_eq!(view, format!(r#"<article data-scope="{name}"><button data-on='document.keydown:shared.run($c)'></button></article>"#));
+        }
+    }
+
+    #[test]
+    fn a_layout_that_gains_a_root_cannot_reuse_the_unmarked_shell() {
+        use crate::view::{Part, SHELL};
+        #[component]
+        fn Layout<V: Render, F: Fn() -> V>(make: F) -> impl Document {
+            html! {
+                <html>
+                    <head><title>"Page"</title><Corten /></head>
+                    <body><main>{make()}</main></body>
+                </html>
+            }
+        }
+        let plain = Layout { make: || "plain" }.to_html();
+        let plain_key = SHELL.get();
+        let scoped = || Layout { make: || key_button!() };
+        let full = scoped().to_html();
+        let full_key = SHELL.get();
+        let mut swap = String::new();
+        scoped().render_part(&mut swap, Part::Swap);
+        assert!(plain.starts_with("<html>"));
+        assert!(full.starts_with(r#"<html data-scope="layout">"#));
+        assert!(swap.contains("shared.run($c)"));
+        assert_eq!(SHELL.get(), full_key);
+        assert_ne!(plain_key, full_key);
+    }
+
     #[component]
     fn Unused() -> impl Render {
         let _ = stringify!(on:click={js::run(scope)});
