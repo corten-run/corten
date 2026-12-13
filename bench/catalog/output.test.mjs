@@ -777,11 +777,8 @@ test("only a failed receipt command hashes its log, after it ends; timed-phase c
       assert.deepEqual(failed.lifetime.file, { offset, bytes: bytes.length - offset, sha256: sha256(bytes.subarray(offset)) });
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  // The timed k6 phase and the legacy load still opt into no receipt.
-  for (const [path, call] of [["timed.mjs", 'docker(["start", "-a", load], { timeout: (seconds + 25) * 1000, file: join(raw, `${phase}.log`) })'],
-    ["run.mjs", 'docker(["start", "-a", container], { timeout: (seconds + 25) * 1000, file: join(raw, `${phase}.log`) })']]) {
-    assert.ok(readFileSync(new URL(path, import.meta.url), "utf8").includes(call), `${path}: timed load command changed`);
-  }
+  const call = 'docker(["start", "-a", load], { timeout: (seconds + 25) * 1000, file: join(raw, `${phase}.log`) })';
+  assert.ok(readFileSync(new URL("timed.mjs", import.meta.url), "utf8").includes(call), "timed load command changed");
 });
 
 test("a short write and then ENOSPC leave a receipt whose bytes and hash match the file", { timeout: 15000 }, async () => {

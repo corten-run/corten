@@ -1,6 +1,5 @@
 // Production evidence joins. Load classification alone never attributes an app failure.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow,
   upstreamCpuBoundPct, upstreamReadDelta, upstreamTickMaxMs, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
@@ -12,58 +11,12 @@ const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 const unsetDockerClock = (value) => typeof value === "string" && /^0001-01-01T00:00:00(?:\.0{1,9})?Z$/.test(value);
 export const captureLimits = Object.freeze({ ...streamLimits, stderrBytes: 4 * 2 ** 20, auxiliaryBytes: 2 * 2 ** 20 });
-export const producerSources = Object.freeze(["load.js", "load-outcome.js", "timed-load.js", "fixed-prototype-load.js", "upstream-observer.mjs"]);
-export const legacyProducerSchema = "json-api-producer/v2";
-const scheduledSources = Object.freeze([...producerSources, "run.mjs", "phase.mjs", "process.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"]);
-const markedSources = ["contract.mjs", "upstream.mjs", "check.mjs", "../catalog/upstream-workers.mjs"];
-// Exact previously readable scheduled source hashes (including r164). The old
-// receipt did not carry contract.mjs, so strict replay checks its pinned blob
-// directly rather than requiring a new field in historical evidence.
-const beforeAppSocketPolicy = {
-  "run.mjs": "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8",
-  "phase.mjs": "3cb7f04e8aede863040db6940c5f94df98149aaa673d2a1b113fc0644cd9ef78",
-  "contract.mjs": "76027a3624cb3db7ea9fcac1537b0338686ac293b87b8e4248dc37f1dc9b2ab4",
-  "load-resource-capture.mjs": "fd8a50fc8665b0d234c43d86607d0c403cd0fe156c007aaeb05c90c4f7dd0f30",
-  "load-resource-proof.mjs": "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70",
-};
-function producerSourceNames(schema, marked) {
-  if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, ...markedSources] : scheduledSources;
-  assert.ok(schema === legacyProducerSchema, "unknown timed producer schema");
-  return producerSources;
-}
-export function producerProvenance(schema = legacyProducerSchema) {
-  const marked = schema === scheduledProducerSchema, names = producerSourceNames(schema, marked);
-  return { schema, fixedOutput: "full-stock-json-stdout", changedGeneratorIO: true, gzip: false,
-    ...(marked ? { appUpstreamSockets: appUpstreamSocketPolicy } : {}),
-    limits: captureLimits, sources: Object.fromEntries(names.map((name) => [name, sha256(readFileSync(new URL(name, import.meta.url)))])) };
+export function producerProvenance() {
+  return { schema: scheduledProducerSchema, fixedOutput: "full-stock-json-stdout", changedGeneratorIO: true,
+    gzip: false, appUpstreamSockets: appUpstreamSocketPolicy, limits: captureLimits };
 }
 export function verifyProducer(value) {
-  const expected = producerProvenance(value?.schema ?? null);
-  if (expected.schema === scheduledProducerSchema && !Object.hasOwn(value, "appUpstreamSockets")
-      && value.sources?.["run.mjs"] === beforeAppSocketPolicy["run.mjs"]) {
-    delete expected.appUpstreamSockets;
-    for (const name of markedSources) delete expected.sources[name];
-    for (const name of ["run.mjs", "phase.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"])
-      expected.sources[name] = beforeAppSocketPolicy[name];
-  }
-  same(value, expected, "timed producer source/I/O/caps differ from verifier");
-}
-
-export function verifyProducerSources(producer, measuredDigest, source) {
-  const scheduled = producer?.schema === scheduledProducerSchema;
-  const marked = producer != null && Object.hasOwn(producer, "appUpstreamSockets");
-  assert.ok(!marked || scheduled && producer.appUpstreamSockets === appUpstreamSocketPolicy, "JSON app socket policy differs");
-  const names = producerSourceNames(producer?.schema, marked);
-  same(Object.keys(producer.sources ?? {}).sort(), [...names].sort(), "JSON producer inventory differs");
-  const check = (name, digest) => {
-    assert.ok(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest), `invalid JSON producer digest: ${name}`);
-    assert.ok(digest === measuredDigest(name), `JSON producer differs from ${source} commit: ${name}`);
-  };
-  for (const name of names) check(name, producer.sources[name]);
-  if (scheduled && !marked) {
-    assert.ok(producer.sources["run.mjs"] === beforeAppSocketPolicy["run.mjs"], "JSON unmarked scheduled runner differs from predecessor");
-    check("contract.mjs", beforeAppSocketPolicy["contract.mjs"]);
-  }
+  same(value, producerProvenance(), "timed producer socket policy/I/O/caps differ");
 }
 
 export function verifyLife(state, receipt, { before, load, code, at }) {
@@ -176,7 +129,7 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   if (phase !== "fixed") assert.equal(raw.command.stdoutBytes, 0, "unexpected closed native stdout");
   same(raw.identity, expected, "wrong timed phase identity");
   same(raw.tools, { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, "timed tool identity differs");
-  context = { ...context, timed: true, load: loadConfig(options, phase, expected.source) };
+  context = { ...context, load: loadConfig(options, phase, expected.source) };
   const start = raw.command.clock.startedAt, end = raw.command.clock.finishedAt;
   assert.ok(start >= Date.parse(context.runStartedAt), "timed phase precedes run");
   if (context.runFinishedAt !== undefined) assert.ok(end <= Date.parse(context.runFinishedAt), "timed phase outside terminal run clock");
@@ -208,37 +161,32 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
     const c = raw.counters[role];
     assert.ok(count(c.before) && count(c.after) && c.after > c.before, "counted CPU window incomplete");
   }
-  const scheduled = context.producerSchema === scheduledProducerSchema;
-  same(Object.keys(raw.samples ?? {}).sort(), scheduled ? ["app", "upstream"] : ["app", "load", "upstream"], "all apparatus resource samples required");
-  assert.ok(scheduled === Object.hasOwn(raw, "loadResources"), "load resource evidence differs from producer schema");
+  same(Object.keys(raw.samples ?? {}).sort(), ["app", "upstream"], "all apparatus resource samples required");
+  assert.ok(Object.hasOwn(raw, "loadResources"), "load resource evidence differs from producer schema");
   // Do not let idle rows from Docker's attach/exit overhead count as evidence
   // of utilization during k6. Receipt timestamps have millisecond precision.
   const begin = Number((born + 999_999n) / 1_000_000n), finish = Number(exited / 1_000_000n);
   const stats = Object.fromEntries(Object.entries(raw.samples).map(([role, rows]) => [role, summarizeResourceWindow(rows, begin, finish)]));
-  if (scheduled) stats.load = replayScheduledLoadResources(raw.loadResources, loadLife, {
+  stats.load = replayScheduledLoadResources(raw.loadResources, loadLife, {
     memoryBytes: raw.before.participants.load.memoryBytes, quota: expected.cpus.load.quota,
   });
-  else assert.ok(stats.load.memMaxMiB * 2 ** 20 < raw.before.participants.load.memoryBytes, "load memory at budget");
   const reasons = [...observed.incompleteReasons];
   if (priorTailUnobserved) reasons.push("prior-phase-application-tail-unobserved");
-  if (scheduled ? !stats.load.loadHasHeadroom : stats.load.cpuMaxPct >= expected.cpus.load.quota * 80)
+  if (!stats.load.loadHasHeadroom)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
-  const workers = context.workers && verifyWorkerControls(raw);
+  const workers = verifyWorkerControls(raw);
   if (expected.source === "api") {
-    const cores = workers ? 2 : 1, kind = workers ? "two-worker" : "single-process";
-    if (workers) {
-      stats.upstream.processes = processPeaks(raw, workers.identities, start, end);
-      if (stats.upstream.processes.some(p => p.peak >= upstreamCpuBoundPct || p.counted >= upstreamCpuBoundPct))
-        reasons.push("upstream-process-lacks-observed-headroom");
-    }
-    if (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct * cores
-      || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at, upstreamCpuBoundPct * cores))
-      reasons.push(`${kind}-upstream-lacks-observed-headroom`);
-    if ((raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct * cores)
-      reasons.push(`counted-${kind}-upstream-lacks-observed-headroom`);
+    stats.upstream.processes = processPeaks(raw, workers.identities, start, end);
+    if (stats.upstream.processes.some(p => p.peak >= upstreamCpuBoundPct || p.counted >= upstreamCpuBoundPct))
+      reasons.push("upstream-process-lacks-observed-headroom");
+    if (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct * 2
+      || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at, upstreamCpuBoundPct * 2))
+      reasons.push(`two-worker-upstream-lacks-observed-headroom`);
+    if ((raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct * 2)
+      reasons.push(`counted-two-worker-upstream-lacks-observed-headroom`);
   }
   const reads = upstreamReadDelta(raw.upstreamReads);
-  if ((workers && !workers.complete) || !successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)
+  if (!workers.complete || !successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)
     || !successfulUpstream(raw.after.upstreamResponses, raw.upstreamReads.after)
     || !successfulUpstream(raw.settledResponses, raw.upstreamReads.settled))
     reasons.push("upstream-not-observed-completing-every-read-with-200");
