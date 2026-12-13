@@ -296,9 +296,10 @@ or evidence for any browser-offer cell; its coverage denominator includes the fu
    profile/windows and limits. Generate current server tables in docs/performance.md from the
    reporter: the timed page mix and neutral JSON for each source, sat64 and sat256 throughput/latency, fixed CPU/memory,
    counted efficiency, cold starts and pass ranges. Keep old build/bytes/instructions/browser
-   sections explicitly historical. Replace root README's server headlines with measured v2
-   numbers, no overall fastest claim. Rewrite the existing benchmark docs changelog entry,
-   not a new duplicate. Keep features as separate evidence-linked capabilities.
+   sections explicitly historical. The root README repeats no Marketplace server headlines:
+   update the v2 baseline round it names beside its link to docs/performance.md (On the server),
+   with no overall fastest claim. Rewrite the existing benchmark docs changelog entry, not a new
+   duplicate. Keep features as separate evidence-linked capabilities.
 6. Re-read every number against saved evidence and check sorting/labels/ranges/limits. Search
    obsolete old-round headlines outside history. Run reporter/tests, npm run check,
    npm run check:marketplace and git diff --check. Docs commit may change only README.md,
