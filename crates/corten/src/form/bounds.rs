@@ -1044,11 +1044,8 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, max: T, out: &m
     // The next point above a cap can read as that very float. Only test it
     // when the shortest cap is no finer than the grid and a grid unit
     // could fit in its rounding interval.
-    if last != high
-        && cap.exponent >= exponent
-        && high.unsigned_abs() >= 10_u128.pow(T::DIGITS - 1)
-        && let Some(next) = last.checked_add(stride).filter(|&n| n <= limit)
-    {
+    let may_round = last != high && cap.exponent >= exponent && high.unsigned_abs() >= 10_u128.pow(T::DIGITS - 1);
+    if let Some(next) = last.checked_add(stride).filter(|&n| may_round && n <= limit) {
         use std::fmt::Write;
         let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
         write!(text, "{next}e{exponent}").unwrap();
