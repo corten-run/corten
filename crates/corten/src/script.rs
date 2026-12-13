@@ -2680,7 +2680,9 @@ pub fn refs<T: __private::Refs>() -> T {
 /// take one as a prop with the type [`Handler`].
 pub trait Bind {
     #[doc(hidden)]
-    type Demand: crate::view::__private::Roots where Self: Sized;
+    type Demand: crate::view::__private::Roots
+    where
+        Self: Sized;
 
     #[doc(hidden)]
     fn write_bind(&self, out: &mut String);
@@ -2697,8 +2699,12 @@ pub type Handler<'a> = &'a dyn Bind;
 
 impl<T: Bind> Bind for &T {
     type Demand = T::Demand;
-    fn write_bind(&self, out: &mut String) { (**self).write_bind(out) }
-    fn present(&self) -> bool { (**self).present() }
+    fn write_bind(&self, out: &mut String) {
+        (**self).write_bind(out)
+    }
+    fn present(&self) -> bool {
+        (**self).present()
+    }
 }
 
 impl Bind for Handler<'_> {

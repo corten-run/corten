@@ -470,7 +470,9 @@ mod handler_roots {
     use crate::html as markup;
 
     macro_rules! key_button {
-        () => { markup! { <button on:document:keydown={shared::run(scope)}></button> } };
+        () => {
+            markup! { <button on:document:keydown={shared::run(scope)}></button> }
+        };
     }
 
     #[component]
@@ -489,7 +491,10 @@ mod handler_roots {
     #[test]
     fn only_views_the_markup_can_render_contribute() {
         assert_eq!(Hidden { show: false }.to_html(), r#"<article data-scope="hidden"></article>"#);
-        assert_eq!(Hidden { show: true }.to_html(), r#"<article data-scope="hidden"><button data-on='document.keydown:shared.run($c)'></button></article>"#);
+        assert_eq!(
+            Hidden { show: true }.to_html(),
+            r#"<article data-scope="hidden"><button data-on='document.keydown:shared.run($c)'></button></article>"#
+        );
         assert_eq!(Unused {}.to_html(), "<span></span><i></i>");
     }
 
@@ -530,25 +535,37 @@ mod handler_roots {
         for (borrow, handler) in [(true, "tally.bump($c/tally)/tally"), (false, "shared.run($c)")] {
             assert_eq!(
                 ChosenPart { borrow }.to_html(),
-                format!(r#"<section data-scope="chosen-part" data-ref="root"><button data-on='sl-change:{handler}'></button><span></span></section>"#)
+                format!(
+                    r#"<section data-scope="chosen-part" data-ref="root"><button data-on='sl-change:{handler}'></button><span></span></section>"#
+                )
             );
         }
-        assert_eq!(BorrowedSiblings {}.to_html(), "<button data-on='sl-change:tally.bump($c/tally)/tally'></button><span></span>");
+        assert_eq!(
+            BorrowedSiblings {}.to_html(),
+            "<button data-on='sl-change:tally.bump($c/tally)/tally'></button><span></span>"
+        );
     }
 
     #[test]
     fn a_macro_can_consume_an_apparent_component_and_return_just_the_markup() {
         macro_rules! render_body {
-            (#[component] fn Child() -> impl Render $body:block) => { $body };
+            (#[component] fn Child() -> impl Render $body:block) => {
+                $body
+            };
         }
         #[component]
         fn Card() -> impl Render {
             #[cfg(any())]
-            fn Never() -> ! { unreachable!() }
+            fn Never() -> ! {
+                unreachable!()
+            }
             fn button() -> impl Render {
-                render_body!(#[component] fn Child() -> impl Render {
-                    markup! { <button on:x-y={shared::run(scope)}></button> }
-                })
+                render_body!(
+                    #[component]
+                    fn Child() -> impl Render {
+                        markup! { <button on:x-y={shared::run(scope)}></button> }
+                    }
+                )
             }
             markup! { <article>{button()}</article> }
         }

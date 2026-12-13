@@ -260,28 +260,30 @@ impl Module {
                 fns.extend(deprecated.clone());
                 rooted.extend(deprecated);
             }
-            let handler = |marker: TokenStream| q(
-                "#[doc = __A0] #[allow(non_snake_case, clippy::too_many_arguments)] #[must_use]
+            let handler = |marker: TokenStream| {
+                q(
+                    "#[doc = __A0] #[allow(non_snake_case, clippy::too_many_arguments)] #[must_use]
                 pub fn __A1<__A2>(__A3) -> ::corten::script::__private::Call<__A4,
                     <<__A4 as ::corten::script::__private::Args>::Scope as ::corten::view::__private::Arguments>::Home<__A12>> {
                     ::corten::script::__private::Call::new(__A5, __A6, __A9, __A11, __A10, __A7, __A8)
                 }",
-                &[
-                    literal(&doc),
-                    TokenTree::Ident(rust_ident(&h.name, 0)).into(),
-                    generics.clone(),
-                    params.clone(),
-                    outs.clone(),
-                    literal(&self.name),
-                    literal(&h.name),
-                    owner.clone(),
-                    args.clone(),
-                    home.clone(),
-                    q(if self.keeps { "true" } else { "false" }, &[]),
-                    declared_home.clone(),
-                    marker,
-                ],
-            );
+                    &[
+                        literal(&doc),
+                        TokenTree::Ident(rust_ident(&h.name, 0)).into(),
+                        generics.clone(),
+                        params.clone(),
+                        outs.clone(),
+                        literal(&self.name),
+                        literal(&h.name),
+                        owner.clone(),
+                        args.clone(),
+                        home.clone(),
+                        q(if self.keeps { "true" } else { "false" }, &[]),
+                        declared_home.clone(),
+                        marker,
+                    ],
+                )
+            };
             fns.extend(handler(proof.clone()));
             if own {
                 rooted.extend(handler(q("__InRootedPart", &[])));

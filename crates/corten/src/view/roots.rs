@@ -1,6 +1,6 @@
 //! The second half of a view's shape. All the values in this module are type witnesses;
 //! none carries an argument, borrows a captured variable or inspects a rendered string.
-use super::{Part, Render, __private::PatchShape};
+use super::{__private::PatchShape, Part, Render};
 use std::marker::PhantomData;
 
 pub type Fact<T> = PhantomData<fn() -> T>;
@@ -67,17 +67,24 @@ impl<L: Arguments, R: Arguments> Arguments for (L, R) {
     type Home<H: Roots> = (L::Home<H>, R::Home<H>);
 }
 
-
 pub fn note<T: Roots>(_: &Fact<T>, _: T) {}
 
 pub struct Type<T: ?Sized>(PhantomData<fn(&T)>);
-pub fn ty<T: ?Sized>(_: &T) -> Type<T> { Type(PhantomData) }
+pub fn ty<T: ?Sized>(_: &T) -> Type<T> {
+    Type(PhantomData)
+}
 
-pub trait Known { type Proof: Roots; }
+pub trait Known {
+    type Proof: Roots;
+}
 
 impl<T: Known> Type<T> {
-    pub fn __demand(self) -> Fact<T::Proof> { PhantomData }
-    pub fn __lent(self) -> Fact<T::Proof> { PhantomData }
+    pub fn __demand(self) -> Fact<T::Proof> {
+        PhantomData
+    }
+    pub fn __lent(self) -> Fact<T::Proof> {
+        PhantomData
+    }
 }
 
 impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: Roots> Known for super::Html<F> {
@@ -88,13 +95,25 @@ impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: Roots> Known fo
     type Proof = S;
 }
 
-impl<T: Known + ?Sized> Known for &T { type Proof = T::Proof; }
-impl<T: Known + ?Sized> Known for Box<T> { type Proof = T::Proof; }
-impl<T: Known + ?Sized> Known for std::rc::Rc<T> { type Proof = T::Proof; }
-impl<T: Known + ?Sized> Known for std::sync::Arc<T> { type Proof = T::Proof; }
+impl<T: Known + ?Sized> Known for &T {
+    type Proof = T::Proof;
+}
+impl<T: Known + ?Sized> Known for Box<T> {
+    type Proof = T::Proof;
+}
+impl<T: Known + ?Sized> Known for std::rc::Rc<T> {
+    type Proof = T::Proof;
+}
+impl<T: Known + ?Sized> Known for std::sync::Arc<T> {
+    type Proof = T::Proof;
+}
 // A collection can have zero or many children, never a guaranteed opening tag.
-impl<T: Known> Known for Option<T> { type Proof = (T::Proof, ()); }
-impl<T: Known> Known for Vec<T> { type Proof = (T::Proof, ()); }
+impl<T: Known> Known for Option<T> {
+    type Proof = (T::Proof, ());
+}
+impl<T: Known> Known for Vec<T> {
+    type Proof = (T::Proof, ());
+}
 macro_rules! text {
     ($($t:ty),*) => { $(impl Known for $t { type Proof = (); })* }
 }
@@ -105,16 +124,27 @@ pub trait ChildDemand {
     fn __lent(self);
 }
 impl<T: Render> ChildDemand for Type<T> {
-    fn __demand(self) -> impl Roots { T::__roots() }
+    fn __demand(self) -> impl Roots {
+        T::__roots()
+    }
     fn __lent(self) {
         const { check_lent(T::__roots) }
     }
 }
 const fn check_lent<R: Roots>(_: fn() -> R) {
-    assert!(!R::LOCAL && R::OWNER.is_none(), "this lent view hides a scope requirement: build it before the surrounding html! or give its script owner a ref");
+    assert!(
+        !R::LOCAL && R::OWNER.is_none(),
+        "this lent view hides a scope requirement: build it before the surrounding html! or give its script owner a ref"
+    );
 }
-pub trait TextDemand { fn __demand(&self); fn __lent(&self); }
-impl<T: ?Sized> TextDemand for Type<T> { fn __demand(&self) {} fn __lent(&self) {} }
+pub trait TextDemand {
+    fn __demand(&self);
+    fn __lent(&self);
+}
+impl<T: ?Sized> TextDemand for Type<T> {
+    fn __demand(&self) {}
+    fn __lent(&self) {}
+}
 
 pub struct Shape<P, D, const ONE: bool>(pub P, pub D);
 impl<P: PatchShape, D, const ONE: bool> PatchShape for Shape<P, D, ONE> {
@@ -129,7 +159,9 @@ impl<P, D: Roots, const ONE: bool> Roots for Shape<P, D, ONE> {
 // A lone component tag returns the component itself. Props and children have
 // no enclosing element on which their caller could satisfy a requirement.
 pub fn delegated<R: Roots>(_: R) {
-    const { assert!(!R::LOCAL && R::OWNER.is_none(), "a handler passed through a lone component tag needs its caller's root: wrap the tag in an element or give the script owner a ref"); }
+    const {
+        assert!(!R::LOCAL && R::OWNER.is_none(), "a handler passed through a lone component tag needs its caller's root: wrap the tag in an element or give the script owner a ref");
+    }
 }
 
 // Check at monomorphization of an independent render, not when a concrete
@@ -170,19 +202,23 @@ const fn required<C: Component, R: Roots>() -> bool {
         if C::SCRIPT && same(owner, C::NAME) {
             needed = true;
         } else {
-            assert!(C::BORROWS, "this part needs its script owner's root: render it inside the owner or give the owner a ref with refs()");
+            assert!(
+                C::BORROWS,
+                "this part needs its script owner's root: render it inside the owner or give the owner a ref with refs()"
+            );
         }
     }
-    assert!(!needed || R::ONE, "a component with refs, keep or a handler taking scope needs one root element: wrap its markup in one element");
+    assert!(
+        !needed || R::ONE,
+        "a component with refs, keep or a handler taking scope needs one root element: wrap its markup in one element"
+    );
     needed
 }
 
 // Decide before constructing the view: a child may capture the current scope, and the
 // opening tag is written before any handler is evaluated.
 #[inline]
-pub fn draw<'a, C: Component, R: Roots>(
-    component: &'a C, out: &mut String, part: Part, write: Writer<'a, C, R>,
-) {
+pub fn draw<'a, C: Component, R: Roots>(component: &'a C, out: &mut String, part: Part, write: Writer<'a, C, R>) {
     if const { required::<C, R>() } {
         crate::script::__private::scoped_into(C::NAME, out, |out| {
             write(component, out, Some(C::NAME), part);

@@ -335,7 +335,6 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         );
     }
 
-
     let css = args.css;
     let css_owner = match &css {
         Some(CssArg::Of { path, owner, .. }) => Some((path.clone(), owner.clone())),
@@ -404,10 +403,13 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             if scoped {
                 q("pub type __Owner = (); pub type __InRootedPart = ::corten::view::__private::Local;", &[])
             } else {
-                q("pub struct __Owner; pub type __InRootedPart = __Owner;
+                q(
+                    "pub struct __Owner; pub type __InRootedPart = __Owner;
                    impl ::corten::view::__private::Roots for __Owner {
                        const OWNER: ::core::option::Option<&'static str> = ::core::option::Option::Some(__A0);
-                   }", &[literal(&scope_name)])
+                   }",
+                    &[literal(&scope_name)],
+                )
             },
         ));
         scope.extend(q("#[allow(unused_imports)] use __A0 as js;", &[TokenTree::Ident(module_name).into()]));
@@ -429,7 +431,6 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             "#[allow(unused_imports)] use __A0 as _; #[allow(unused_imports)] use __A1 as js;",
             &[owner_path, module.clone()],
         ));
-
     }
     // A part (`css = Owner`, `js = Owner`) renders as its owner, which the app lists.
     let owner = if has_constant {
@@ -600,9 +601,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         out.extend([TokenTree::Group(Group::new(Delimiter::Brace, render_part))]);
     }
     let requirements = if js_owner.is_some() {
-        q("fn __roots() -> impl ::corten::view::__private::Roots {
+        q(
+            "fn __roots() -> impl ::corten::view::__private::Roots {
             ::corten::view::__private::PartOf::<Self>(::core::marker::PhantomData)
-        }", &[])
+        }",
+            &[],
+        )
     } else {
         TokenStream::new()
     };
@@ -804,7 +808,6 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
     }
     Ok(name)
 }
-
 
 fn lifetime() -> [TokenTree; 2] {
     [TokenTree::Punct(Punct::new('\'', Spacing::Joint)), TokenTree::Ident(Ident::new("__corten", Span::call_site()))]

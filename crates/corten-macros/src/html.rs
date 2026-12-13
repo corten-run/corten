@@ -233,7 +233,8 @@ fn scope_capture(nodes: &[Node]) -> TokenStream {
 fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
     let capture = scope_capture(nodes);
     let doc = part == Some("::corten::view::Part");
-    let mut params = format!("__OUT: &mut ::std::string::String{}", part.map_or_else(String::new, |ty| format!(", __PART: {ty}")));
+    let mut params =
+        format!("__OUT: &mut ::std::string::String{}", part.map_or_else(String::new, |ty| format!(", __PART: {ty}")));
     if part.is_none() || doc {
         params.push_str(", __ROOT: ::core::option::Option<&'static str>");
     }
@@ -255,7 +256,13 @@ fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenS
     if inside && !capture.is_empty() {
         // A lent view still borrows the app's values, but owns the scope snapshot. Passing the
         // snapshot into the borrowing closure keeps it from borrowing a temporary local.
-        let args = if doc { "__OUT, __PART, __ROOT" } else if part.is_some() { "__OUT, __PART" } else { "__OUT, __ROOT" };
+        let args = if doc {
+            "__OUT, __PART, __ROOT"
+        } else if part.is_some() {
+            "__OUT, __PART"
+        } else {
+            "__OUT, __ROOT"
+        };
         q(
             &format!(
                 "{{
@@ -2604,29 +2611,41 @@ impl Gen {
 
     fn binding(&self, expr: TokenStream) -> TokenStream {
         match self.fact() {
-            Some(var) => q("match __A0 {
+            Some(var) => q(
+                "match __A0 {
                 __binding => {
                     ::corten::view::__private::note(&__A1, ::corten::script::__private::binding(__binding));
                     __binding
                 }
-            }", &[expr, var]),
-            None => q("match __A0 {
+            }",
+                &[expr, var],
+            ),
+            None => q(
+                "match __A0 {
                 __binding => {
                     ::corten::view::__private::delegated(::corten::script::__private::binding(__binding));
                     __binding
                 }
-            }", &[expr]),
+            }",
+                &[expr],
+            ),
         }
     }
 
     fn shaped(mut self, patch: TokenStream, one: bool) -> TokenStream {
         let mut facts = q("()", &[]);
         for var in self.facts.take().unwrap().borrow().iter() {
-            self.checks.extend(q("let __A0: ::corten::view::__private::Fact<_> = ::core::marker::PhantomData;", std::slice::from_ref(var)));
+            self.checks.extend(q(
+                "let __A0: ::corten::view::__private::Fact<_> = ::core::marker::PhantomData;",
+                std::slice::from_ref(var),
+            ));
             facts = q("(__A0, __A1)", &[var.clone(), facts]);
         }
         let mut body = self.finish();
-        body.extend(q("::corten::view::__private::Shape::<_, _, __A2>(__A0, __A1)", &[patch, facts, q(if one { "true" } else { "false" }, &[])]));
+        body.extend(q(
+            "::corten::view::__private::Shape::<_, _, __A2>(__A0, __A1)",
+            &[patch, facts, q(if one { "true" } else { "false" }, &[])],
+        ));
         body
     }
 
@@ -2636,11 +2655,14 @@ impl Gen {
             // Keep the original single literal write on the unmarked path.
             let write = if let Some(at) = self.mark.take() {
                 let (left, right) = text.split_at(at);
-                q("if let ::core::option::Option::Some(__scope) = __ROOT {
+                q(
+                    "if let ::core::option::Option::Some(__scope) = __ROOT {
                     __OUT.push_str(__A0);
                     __OUT.push_str(__scope);
                     __OUT.push_str(__A1);
-                } else { __OUT.push_str(__A2); }", &[literal(&format!("{left} data-scope=\"")), literal(&format!("\"{right}")), literal(&text)])
+                } else { __OUT.push_str(__A2); }",
+                    &[literal(&format!("{left} data-scope=\"")), literal(&format!("\"{right}")), literal(&text)],
+                )
             } else {
                 q("__OUT.push_str(__A0);", &[literal(&text)])
             };
@@ -2881,7 +2903,8 @@ impl Gen {
 
     /// `nodes` written in a block of their own, in a context not known when `unknown_context`.
     fn body_in(&self, nodes: &[Node], raw: bool, unknown_context: bool) -> TokenTree {
-        let mut gen = Gen { facts: self.facts.clone(), svg: self.svg, aria_svg: self.aria_svg, unknown_context, ..Gen::default() };
+        let mut gen =
+            Gen { facts: self.facts.clone(), svg: self.svg, aria_svg: self.aria_svg, unknown_context, ..Gen::default() };
         gen.nodes(nodes, raw);
         TokenTree::Group(Group::new(Delimiter::Brace, gen.finish()))
     }
@@ -3149,7 +3172,10 @@ impl Gen {
             Node::Markup(markup) => self.text.push_str(markup),
             Node::Expr(expr) => {
                 let record = self.expression(expr, "__value");
-                self.code(q("match &(__A0) { __value => { __A1 (&::corten::view::__private::Wrap(__value)).__render(__OUT); } }", &[expr.clone(), record]))
+                self.code(q(
+                    "match &(__A0) { __value => { __A1 (&::corten::view::__private::Wrap(__value)).__render(__OUT); } }",
+                    &[expr.clone(), record],
+                ))
             }
             Node::Let(tokens) => self.code(tokens.clone()),
             Node::Element { name, attrs, children } => {

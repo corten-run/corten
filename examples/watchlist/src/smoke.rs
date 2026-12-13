@@ -835,7 +835,9 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
 }
 
 macro_rules! key_button {
-    () => { html! { <button type="button" on:document:keydown={shared_ref_scope::run(scope)}>"Document key"</button> } };
+    () => {
+        html! { <button type="button" on:document:keydown={shared_ref_scope::run(scope)}>"Document key"</button> }
+    };
 }
 
 #[component]

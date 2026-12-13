@@ -860,7 +860,11 @@ pub trait Render {
     fn render(&self, out: &mut String);
 
     #[doc(hidden)]
-    fn __roots() -> impl __private::Roots where Self: Sized {}
+    fn __roots() -> impl __private::Roots
+    where
+        Self: Sized,
+    {
+    }
 
     #[doc(hidden)]
     fn __render_into(&self, out: &mut String, _root: Option<&'static str>) {
@@ -891,7 +895,9 @@ static NO_SIZE: AtomicUsize = AtomicUsize::new(0);
 impl<F> Html<F> {
     /// Used by `html!`, which gives every call site its own `size`.
     pub fn new<S>(size: &'static AtomicUsize, render: F) -> Html<impl FnOnce(&mut String, Option<&'static str>) -> S>
-    where F: FnOnce(&mut String) -> S {
+    where
+        F: FnOnce(&mut String) -> S,
+    {
         Html::marked(size, move |out: &mut String, _| render(out))
     }
 
@@ -902,14 +908,18 @@ impl<F> Html<F> {
 
     /// Markup that only ever renders into its parent's string (a component's children).
     pub fn child(render: F) -> Html<impl FnOnce(&mut String, Option<&'static str>)>
-    where F: FnOnce(&mut String) {
+    where
+        F: FnOnce(&mut String),
+    {
         Self::new(&NO_SIZE, render)
     }
 }
 
 // The closure returns the view's shape (see `Patch`): `()` for children, which are never a patch.
 impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: __private::Roots> Render for Html<F> {
-    fn __roots() -> impl __private::Roots { __private::Fact::<S>::default() }
+    fn __roots() -> impl __private::Roots {
+        __private::Fact::<S>::default()
+    }
 
     #[inline]
     fn render(&self, out: &mut String) {
@@ -1155,7 +1165,9 @@ thread_local! {
 }
 
 impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: __private::Roots> Render for DocHtml<F> {
-    fn __roots() -> impl __private::Roots { __private::Fact::<S>::default() }
+    fn __roots() -> impl __private::Roots {
+        __private::Fact::<S>::default()
+    }
 
     #[inline]
     fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
@@ -1186,7 +1198,9 @@ impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: __private::Root
     fn __render_part_into(&self, out: &mut String, part: Part, root: Option<&'static str>) {
         SHELL.set(self.shell);
         match self.render.take() {
-            Some(render) => { render(out, part, root); }
+            Some(render) => {
+                render(out, part, root);
+            }
             None => panic!("a view from html! renders once; call the function that builds it again"),
         }
     }
@@ -2127,9 +2141,13 @@ impl<T: Render + ?Sized> Render for Arc<T> {
 
 /// Nothing for `None`.
 impl<T: Render> Render for Option<T> {
-    fn __roots() -> impl __private::Roots { (T::__roots(), ()) }
+    fn __roots() -> impl __private::Roots {
+        (T::__roots(), ())
+    }
     fn __render_into(&self, out: &mut String, _: Option<&'static str>) {
-        if let Some(value) = self { value.__render_into(out, None) }
+        if let Some(value) = self {
+            value.__render_into(out, None)
+        }
     }
 
     fn render(&self, out: &mut String) {
@@ -2154,9 +2172,13 @@ impl<T: Render> Render for [T] {
 }
 
 impl<T: Render> Render for Vec<T> {
-    fn __roots() -> impl __private::Roots { (T::__roots(), ()) }
+    fn __roots() -> impl __private::Roots {
+        (T::__roots(), ())
+    }
     fn __render_into(&self, out: &mut String, _: Option<&'static str>) {
-        for item in self { item.__render_into(out, None); }
+        for item in self {
+            item.__render_into(out, None);
+        }
     }
     fn render(&self, out: &mut String) {
         self.as_slice().render(out)
