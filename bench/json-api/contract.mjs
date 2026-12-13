@@ -257,6 +257,9 @@ export function summarizeResourceWindow(rows, start, end) {
 }
 
 export const upstreamCpuBoundPct = 80;
+export const upstreamTickMaxMs = 750;
+// Two retained ticks even at the cadence limit, plus Catalog's merge threshold and margin.
+export const upstreamObservationTailMs = 2 * upstreamTickMaxMs + 250 + 50;
 
 export function workerSnapshot(control) {
   const { workers, coordinator, requests, status, epoch, configuration } = control;

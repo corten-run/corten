@@ -136,9 +136,7 @@ export async function run(args) {
         io: {
           write, reads: () => upstreamSnapshot(profile.payload),
           async workers(observation, finishedAt) {
-            // Catalog merges tails shorter than 250 ms. Leave two 500 ms ticks
-            // plus that tail after exit; replay checks both ticks survived.
-            if (finishedAt) await new Promise(resolve => setTimeout(resolve, Math.max(0, finishedAt + 1310 - Date.now())));
+            if (finishedAt) await new Promise(resolve => setTimeout(resolve, Math.max(0, finishedAt + c.upstreamObservationTailMs - Date.now())));
             const url = `${upstreams[profile.payload].url}/__${c.payloads[profile.payload].path}/observe`;
             const response = await fetch(url, { method: "POST", body: JSON.stringify({ observation, seconds: config.seconds }),
               redirect: "manual", signal: AbortSignal.timeout(5000) });

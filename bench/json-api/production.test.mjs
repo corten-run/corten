@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { inspectJson, recheckSavedPhases, renderJson } from './report.mjs';
-import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema } from './contract.mjs';
+import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema, upstreamObservationTailMs } from './contract.mjs';
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -58,6 +58,18 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   const derive = raw => deriveProductionPhase(raw, run.identity, 'sat64', f.summary.options, f.summary.tools, context);
   api.samples.upstream[0].cpu = 120;
   assert.equal(derive(api).observationComplete, true, 'two workers can use more than one core');
+  const delayed = structuredClone(api);
+  const ticks = delayed.processes[1].samples;
+  const stop = delayed.command.clock.finishedAt + upstreamObservationTailMs;
+  delayed.after.at = stop + 10;
+  delayed.settledAt = stop + 20;
+  for (const [i, afterExit] of [620, 1150, upstreamObservationTailMs].entries()) {
+    const row = ticks.at(i - 3), at = delayed.command.clock.finishedAt + afterExit;
+    for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + (at - row.wallMs) * 1e6);
+    row.wallMs = at;
+  }
+  assert.ok(stop - ticks.at(-2).wallMs >= 250, 'Catalog must retain the second delayed tick');
+  assert.equal(derive(delayed).observationComplete, true);
   for (const change of [
     r => { r.samples.upstream[0].cpu = 160; },
     r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow,
-  upstreamCpuBoundPct, upstreamReadDelta, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
+  upstreamCpuBoundPct, upstreamReadDelta, upstreamTickMaxMs, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
@@ -156,7 +156,7 @@ function processPeaks(raw, identities, start, end) {
         // A missing 500 ms tick must not average a busy interval with its neighbour.
         // Only the post-load terminal interval may include a merged short tail.
         const terminal = row === samples.at(-1);
-        assert.ok(ms >= (terminal ? 200 : 450) && ms <= (terminal ? 950 : 750) && wall >= 0 && Math.abs(ms - wall) < 100
+        assert.ok(ms >= (terminal ? 200 : 450) && ms <= (terminal ? 950 : upstreamTickMaxMs) && wall >= 0 && Math.abs(ms - wall) < 100
           && begin >= BigInt(prior.endNs) && row.cpuUsec >= prior.cpuUsec, "upstream CPU counter reversed or gap");
         // Shortest possible interval between the two bracketed CPU reads.
         const shortestMs = Number(begin - BigInt(prior.endNs)) / 1e6;
