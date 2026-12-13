@@ -2796,14 +2796,9 @@ pub mod __private {
 
     /// Keep the scope guard in the caller. Inlining a whole child loop into it
     /// made the request-cost table reload constants and spill pointers on every row.
-    #[inline]
-    pub fn child(render: impl FnOnce(&mut String)) -> super::Html<impl FnOnce(&mut String)> {
-        #[inline(never)]
-        fn draw(render: impl FnOnce(&mut String), out: &mut String) {
-            render(out);
-        }
-
-        super::Html::child(move |out: &mut String| draw(render, out))
+    #[inline(never)]
+    pub fn draw_child(render: impl FnOnce(&mut String), out: &mut String) {
+        render(out);
     }
 
     /// A single component's props are already built. Run its body with the same

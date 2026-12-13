@@ -140,9 +140,10 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 "{
                     #[allow(unused_imports)]
                     use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
+                    __A1
                     ::corten::view::__private::Built { props: __A0, owner: ::corten::script::__private::markup_scope() }
                 }",
-                &[with_scope(built)],
+                &[built, bind_scope()],
             )
         }
         // `let`s, then one component: a view that owns what the `let`s make (a title it formats,
@@ -210,8 +211,8 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
-fn with_scope(body: TokenStream) -> TokenStream {
-    q("{ let __A1 = ::corten::script::__private::ScopeKw::capture(); __A0 }", &[body, scope_var(Span::call_site())])
+fn bind_scope() -> TokenStream {
+    q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
 }
 
 fn scope_var(at: Span) -> TokenStream {
@@ -230,10 +231,11 @@ fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenS
             "{{
             #[allow(unused_imports)]
             use ::corten::view::__private::{{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _{traits}}};
+            __A1
             __A0
         }}"
         ),
-        &[with_scope(body)],
+        &[body, bind_scope()],
     );
     let capture = if inside { "" } else { "move " };
     q(&format!("{capture}|{params}| __A0"), &[body])
@@ -2674,8 +2676,16 @@ impl Gen {
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
-            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| __A0"), &[with_scope(body)]);
-            fields.extend(q("children: ::corten::view::__private::child(__A0),", &[draw]));
+            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| {{ __A1 __A0 }}"), &[body, bind_scope()]);
+            // Keep the closure type visible: an opaque wrapper can outlive the
+            // locals a child borrows from the enclosing markup.
+            fields.extend(q(
+                "children: ::corten::view::Html::child({
+                    let __corten_draw = __A0;
+                    move |__OUT: &mut ::std::string::String| ::corten::view::__private::draw_child(__corten_draw, __OUT)
+                }),",
+                &[draw],
+            ));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
         let mut out = path.clone();
