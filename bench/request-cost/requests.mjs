@@ -263,7 +263,8 @@ const off = {
   "json-write-origin": { ...jsonWritten, request: jsonWrite((port) => [`Origin: http://localhost:${port}`]) },
   // Another site's write, which the same-origin check refuses (403): the stages answer it.
   "json-write-cross-site": {
-    configuration: "json-read", status: 403, body: /Cross-site request refused/,
+    configuration: "json-read", status: 403, type: "application/problem+json",
+    body: '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}',
     request: jsonWrite(() => ["Origin: https://elsewhere.test"]),
   },
   // A cookie makes the write the stages' to answer.
