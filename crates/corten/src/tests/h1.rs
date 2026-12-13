@@ -692,7 +692,8 @@ async fn planned_json_write_pipeline_matches_the_layered_service() {
     .concat();
     let (writes, plans, refusals) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
     let got = native.closed(&request).await;
-    let taken = || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
+    let taken =
+        || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
     assert_eq!(taken(), (3, 4, 1));
     let expected = eager.closed(&request).await;
     assert_eq!(taken(), (3, 4, 1), "the layer took the stages");
