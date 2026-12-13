@@ -167,10 +167,12 @@ fn each_listed(header: &[u8], mut f: impl FnMut(u16, Coding)) {
     }
 }
 
-/// Read the type once. A text answer's own line needs neither an ASCII scan nor a search for its parameters.
+/// Corten's own text and JSON types need neither an ASCII scan nor a search for parameters.
 fn response_type(value: &HeaderValue) -> &str {
     if value.as_bytes() == crate::response::TEXT.as_bytes() {
         "text/plain"
+    } else if value.as_bytes() == crate::api::JSON.as_bytes() {
+        crate::api::JSON
     } else {
         value.to_str().map_or("", crate::api::media_type)
     }
@@ -1375,8 +1377,10 @@ mod tests {
     /// changes no answer.
     #[test]
     fn the_lines_compared_whole_say_what_a_search_of_them_finds() {
-        let text = HeaderValue::from_static(crate::response::TEXT);
-        assert_eq!(response_type(&text), crate::api::media_type(text.to_str().unwrap()));
+        for kind in [crate::response::TEXT, crate::api::JSON, "application/json; charset=utf-8", "application/jsonx"] {
+            let value = HeaderValue::from_static(kind);
+            assert_eq!(response_type(&value), crate::api::media_type(kind));
+        }
         let default = crate::cache::PRIVATE;
         assert!(!default.to_str().unwrap().contains("no-transform"));
         assert!(!crate::cache::no_transform(std::iter::once(&default)));
