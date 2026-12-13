@@ -5407,7 +5407,13 @@ fn framing_the_request_parser_refuses_frames_no_body() {
         ("chunked before a no-break space", post, "transfer-encoding: chunked\u{a0}\r\n", "5\r\nhel", false),
         ("chunked behind a coding with a no-break space", post, "transfer-encoding: gzip\u{a0}, chunked\r\n", "5\r\nhel", false),
         ("chunks on HTTP/1.0", "POST /seen HTTP/1.0", "transfer-encoding: chunked\r\n", "5\r\nhel", false),
-        ("chunked on the last of two lines", post, "transfer-encoding: gzip\r\ntransfer-encoding: chunked\r\n", "5\r\nhel", false),
+        (
+            "chunked on the last of two lines",
+            post,
+            "transfer-encoding: gzip\r\ntransfer-encoding: chunked\r\n",
+            "5\r\nhel",
+            false,
+        ),
         (
             "chunked on the first of two lines",
             post,
@@ -7342,7 +7348,11 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
         (after(get, &both.replace("content-length", "x-content-length")), own(&after(app, refusal)), None),
         // The extra coding must be in the refused HTTP/1.1 head, with no length and a final chunked.
         (crlf.replace("chunked", "gzip, chunked"), own(long), Some((EXTRA_CODING, 0, Asked::Other, Some(1)))),
-        (crlf.replace("chunked", "gzip\r\nTransfer-Encoding: Chunked"), own(long), Some((EXTRA_CODING, 0, Asked::Other, Some(1)))),
+        (
+            crlf.replace("chunked", "gzip\r\nTransfer-Encoding: Chunked"),
+            own(long),
+            Some((EXTRA_CODING, 0, Asked::Other, Some(1))),
+        ),
         (crlf.clone(), own(long), None),
         (crlf.replace("chunked", "chunked, gzip"), own(long), None),
         (crlf.replace("chunked", "gzip, chunked"), own(refusal), None),

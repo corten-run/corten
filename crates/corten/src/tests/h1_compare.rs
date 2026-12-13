@@ -682,13 +682,13 @@ async fn two_edits_that_each_change_framing_or_refusal() {
     // hyper passes the dechunked bytes unchanged and dispatches the request behind them.
     // Own must dispatch neither, even with the entire pipeline already buffered.
     let fields = [("host", "localhost"), (TAG, "a5"), ("transfer-encoding", "gzip, chunked")];
-    let read = ReadFive(fingerprint("POST", "/seen", &fields, b"hello"));
+    let coded = ReadFive(fingerprint("POST", "/seen", &fields, b"hello"));
     compare_listed(
         &servers,
         "gzip before chunked",
         &post("a5", "transfer-encoding: gzip, chunked\r\n", chunked),
         EXTRA_CODING,
-        (&[("prior", Json), ("a5", read), ("behind", Text)], false),
+        (&[("prior", Json), ("a5", coded), ("behind", Text)], false),
         &[("prior", Json), ("", UnsupportedCoding)],
     )
     .await;
