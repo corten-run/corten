@@ -442,11 +442,12 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                     <a href={links::json_upstream_cost()}>
                         "#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%"
                     </a>
-                    ". The 2026-12-13 run could not verify its HTTP-upstream timing, because its single Node upstream saturates for the fastest apps ("
+                    ". The 2026-12-13 run at " <code>"12de6b2574ff"</code>
+                    " did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ("
                     <a href={links::json_upstream_unverified()}>
                         "#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex"
                     </a>
-                    "), so these figures stay at the earlier commit. " {JSON_MEMORY}
+                    "). " {JSON_MEMORY}
                 </p>
                 <p class={Lede}>
                     for (_, said) in TRAILING {

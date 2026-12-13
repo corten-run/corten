@@ -16,7 +16,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 24] = [
+const HELD: [(&str, &str, &str, &str); 31] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -65,6 +65,43 @@ const HELD: [(&str, &str, &str, &str); 24] = [
         "a C compiler for the starter's response compression (",
         GETTING_STARTED,
         "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
+    ),
+    (AFTER, "and Node.js and TypeScript 6.0 or later for ", README, "**Node.js and TypeScript 6.0 or later** for `corten check`"),
+    (
+        CERT,
+        " did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit (",
+        README,
+        "The 2026-12-13 run at `12de6b2574ff` did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ([#3253",
+    ),
+    (
+        AFTER,
+        "\"axum or another Rust server with a template engine\", \"A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
+        README,
+        "| axum or another Rust server with a template engine | A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and",
+    ),
+    (
+        AFTER,
+        "\"htmx\", \"HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles.\"",
+        README,
+        "| htmx | HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles. |",
+    ),
+    (
+        AFTER,
+        "\"Leptos or another WASM framework\", \"Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived.\"",
+        README,
+        "| Leptos or another WASM framework | Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived. |",
+    ),
+    (
+        AFTER,
+        "\"Next.js, SvelteKit or Nuxt\", \"No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them.\"",
+        README,
+        "| Next.js, SvelteKit or Nuxt | No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them. |",
+    ),
+    (
+        AFTER,
+        "\"Rails, Phoenix or Laravel\", \"Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own.\"",
+        README,
+        "| Rails, Phoenix or Laravel | Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own. |",
     ),
     (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
     (
