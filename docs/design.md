@@ -14378,7 +14378,7 @@ rules something out.
     libzstd, 13.9 s without zstd, and two each on 2 CPUs, 40.5 and 44.6 s against 35.8 and
     32.4 s; `mzstd` added 15 s, compiling for 19.8 s on the critical path; codec only, one coder a
     thread, card-market's 500 item pages: zstd 1 2,207.6 bytes and 229,174 instructions a page,
-    Brotli 1 2,378.4 and 705,313, Corten's own gzip 1 (Choice 82) 2,224.9 and 333,211, `mzstd`
+    Brotli 1 2,378.4 and 705,313, Corten's own gzip 1 ([Choice 82](#choice-request-gzip-first)) 2,224.9 and 333,211, `mzstd`
     the same bytes as zstd and 301,367; a stream event of a 40-row redraw, 10,000 events, zstd 1
     33,952 instructions and gzip 3 187,697; the Request Cost kit's `page-browser`, three windows
     of 1,000 requests, medians: 786 bytes in zstd and 209,130 instructions a request at
