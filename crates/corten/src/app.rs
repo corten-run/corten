@@ -4430,8 +4430,8 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direc
                 crate::security::Wire::of(&s.lines, &mut policies).map(crate::security::Deferral::Api)
             }
             Some(_) => None,
-            // A page scope's documents, not Corten's own routes.
-            None if !s.own => {
+            // A page scope's documents, not Corten's own routes, outside `corten dev`.
+            None if !s.own && !layer.shared.dev => {
                 crate::security::Wire::document(&layer.policy, &s.csp, &mut policies).map(crate::security::Deferral::Document)
             }
             None => None,

@@ -1360,6 +1360,11 @@ impl DeferredPolicy {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(lines: &[u8]) -> Self {
+        DeferredPolicy(lines.into())
+    }
 }
 
 // Kept apart from the body so the writer can detect a later stage losing the policy.
