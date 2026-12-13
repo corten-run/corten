@@ -694,6 +694,19 @@ writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
 }
 
 /** @param {string} file */
+async function waitForPid(file, limit = performance.now() + 5000) {
+  // The helper creates the file before writing its PID.
+  while (performance.now() < limit) {
+    if (existsSync(file)) {
+      const pid = readFileSync(file, "utf8").trim();
+      if (/^[1-9]\d*$/.test(pid)) return pid;
+    }
+    await sleep(10);
+  }
+  assert.fail("the byte helper did not publish a valid PID before the deadline");
+}
+
+/** @param {string} file */
 function assertHelperStopped(file) {
   const pid = readFileSync(file, "utf8");
   assert.match(pid, /^[1-9]\d*$/);
@@ -982,9 +995,7 @@ for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
     let stdout = "";
     run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
     try {
-      const limit = performance.now() + 5000;
-      while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
-      const probe = readFileSync(stand.helperPid, "utf8");
+      const probe = await waitForPid(stand.helperPid);
       const driver = parentPid(probe);
       const owner = parentPid(driver);
       assert.equal(parentPid(owner), String(run.pid));
@@ -1008,13 +1019,12 @@ test("the byte deadline also bounds a stopped Python supervisor and reaps the wi
   const children = (/** @type {number|string} */ pid) => readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim();
   try {
     const started = performance.now();
-    while (!existsSync(stand.helperPid) && performance.now() - started < 5000) await sleep(10);
-    assert.ok(existsSync(stand.helperPid));
+    const probe = await waitForPid(stand.helperPid, started + 5000);
     const supervisor = children(run.pid);
     assert.match(supervisor, /^[1-9]\d*$/);
     const driver = children(supervisor);
     assert.match(driver, /^[1-9]\d*$/);
-    assert.equal(children(driver), readFileSync(stand.helperPid, "utf8"));
+    assert.equal(children(driver), probe);
     writeFileSync(join(stand.directory, "cue"), "");
     const stopped = () => /^State:\s+T /m.test(readFileSync(`/proc/${supervisor}/status`, "utf8"));
     while (!stopped() && performance.now() - started < 10_000) await sleep(10);
@@ -1041,9 +1051,7 @@ exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
   });
   const ended = once(run, "close");
   try {
-    const limit = performance.now() + 5000;
-    while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
-    assert.ok(existsSync(stand.helperPid));
+    await waitForPid(stand.helperPid);
     const start = performance.now();
     assert.ok(run.kill("SIGTERM"));
     assert.deepEqual(await ended, [143, null]);
@@ -1067,9 +1075,7 @@ test("interrupting the byte report kills the active group without starting anoth
   let stdout = "";
   run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
   try {
-    const limit = performance.now() + 5000;
-    while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
-    assert.ok(existsSync(stand.helperPid), "the first byte window did not start");
+    await waitForPid(stand.helperPid);
     assert.ok(run.kill("SIGTERM"));
     assert.deepEqual(await ended, [143, null]);
     assert.doesNotMatch(stdout, /\| `(?:get|post)` \|/);
