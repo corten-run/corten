@@ -588,6 +588,7 @@ fn float_bounds<T: Float, const WIDGET: bool>(
 // A native input can drop fractional digits after the 18th. For a negative
 // cap this rounds *up*. Tighten max only if that shorter spelling is a step:
 // it can't read as the cap (whose Display spelling was already shortest).
+#[cold]
 fn negative_native_max([min, max, step]: [Option<Decimal>; 3]) -> Option<Buf> {
     let (from, cap, gap) = (min?, max?, step?);
     let exponent = from.exponent.min(gap.exponent).min(0);
