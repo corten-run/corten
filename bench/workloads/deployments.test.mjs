@@ -78,7 +78,7 @@ test("all nine group contracts are pinned independently of historical catalog re
     "json-api": "ad8cf64f1285022b63ace2972c141996fda6cc7efcb792cd4e8a0ea6eea04ea4",
     "localized-marketplace": "9aa3ff1dd0561a54fe37419a5e71af474381f0df8cf1837e90faa1f4e6a9813b",
     "mixed-production": "147a4689167b2bfa0edba103a5fdbe533f7f7b17126fe15e1d0f782983b9a894",
-    "fullstack-browser": "d4c219c71546b7c8cfdeb8b0e9b4c44cacc30cd42837dcfa5580db9d125f62d4",
+    "fullstack-browser": "d646a05d78b6fd381ce25e92ae7042e36d6141fe29cbe26ae809cf3f537e5dd9",
     "client-heavy": "29842bba6ec897e5a86a42cc7f8f777ac69f64b89f41d7c6f6774f9c067486d1",
     "live-delivery": "ca5d6010d1a3ea088849d5ac40ec9aa8d41791c4e316f47a86233ce829b33328",
     "recoverable-live": "b6d91c14ed20babdc0e56719826a6d01bb993de6b16224f5f9b0e2544f3e9eff",

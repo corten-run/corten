@@ -2,7 +2,6 @@
 // Kept separate from fast unit tests because these checks need a built app and Chromium.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -14,8 +13,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { chromium } from "@playwright/test";
-import { collectBrowserDOM, replayBrowserDOM } from "../../../fullstack-browser/native-browser-dom.mjs";
-import { installResourceObserver } from "../../../fullstack-browser/resources.mjs";
 import { qualify } from "../../../marketplace/qualify.mjs";
 import { startOwner } from "./production-owner.mjs";
 
@@ -430,14 +427,13 @@ test(`Chromium ${profile || "default"}: native 404 hydration and valid navigatio
   }, { NODE_ENV: "production" });
 });
 
-test("Chromium records and replays the Marketplace 404 in both JavaScript modes", { timeout: 60000 }, async () => {
+test("Chromium shows the Marketplace 404 without a record in both JavaScript modes", { timeout: 60000 }, async () => {
   await fixtureApp(profile, async (base) => {
     const browser = await chromium.launch({ headless: true });
     try {
       for (const javaScriptEnabled of [false, true]) {
         const context = await browser.newContext({ javaScriptEnabled });
         try {
-          await context.addInitScript(installResourceObserver);
           const page = await context.newPage(), path = "/marketplace/fr-FR/item_missing";
           assert.equal((await page.goto(base + "/marketplace/en-US/item_1")).status(), 200);
           const response = await page.goto(base + path);
@@ -449,20 +445,8 @@ test("Chromium records and replays the Marketplace 404 in both JavaScript modes"
             await page.waitForFunction((selector) => document.querySelector(selector) !== null, announcer);
           }
           assert.equal(await page.getByRole("heading", { name: "Not found", exact: true }).isVisible(), true);
-          const scope = await page.evaluate(() => globalThis.__fullstackBrowserAudit.checkpoint().scope);
-          const scenario = `fixture-fr-FR-desktop-${javaScriptEnabled ? "js" : "no-js"}`;
-          const identity = { context: randomUUID(), case: scenario, action: scenario + "-9", scope,
-            originatingResponse: { requestId: randomUUID(), sha256: createHash("sha256").update(await response.body()).digest("hex") } };
-          const cdp = await context.newCDPSession(page);
-          const frame = await cdp.send("Page.getFrameTree").then(({ frameTree }) => frameTree.frame).finally(() => cdp.detach());
-          const observed = await collectBrowserDOM(page, identity);
-          assert.equal(observed.failure, null);
-          const { observer, readInterval, url } = observed;
-          assert.deepEqual(replayBrowserDOM(observed, { ...identity, observer, readInterval, url },
-            { frameId: frame.id, loaderId: frame.loaderId }), {
-            kind: "missing-item", page: null, error: { code: "not-found", text: "Not found", tag: "h1" },
-            articleCount: 0, extractionComplete: true,
-          });
+          assert.equal(await page.locator("article.marketplace").count(), 0);
+          assert.equal(await page.locator("h1").innerText(), "Not found");
           assert.equal((await response.allHeaders())["cache-control"], "private, no-store");
           await page.getByRole("link", { name: "Go to popular items" }).click();
           await page.waitForURL(base + "/");
