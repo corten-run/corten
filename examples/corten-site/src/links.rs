@@ -1,6 +1,8 @@
 //! Addresses outside the app. Each is a `Uri`, not text, so no view writes one as a string.
 use corten::http::Uri;
 
+use crate::cert::Workload;
+
 pub fn repository() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten")
 }
@@ -46,20 +48,20 @@ pub fn results() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/bench/results/README.md")
 }
 
-/// A workload group's published report, by the group's directory under `bench/results/`; the
-/// index for a directory it does not know (a test holds every group of the certificate to one).
-pub fn report(group: &str) -> Uri {
-    Uri::from_static(match group {
-        "catalog-page" => "https://github.com/corten-run/corten/blob/main/bench/results/catalog-page/report.md",
-        "localized-marketplace" => "https://github.com/corten-run/corten/blob/main/bench/results/localized-marketplace/report.md",
-        "hardening" => "https://github.com/corten-run/corten/blob/main/bench/results/hardening/report.md",
-        "json-api" => "https://github.com/corten-run/corten/blob/main/bench/results/json-api/report.md",
-        "mixed-production" => "https://github.com/corten-run/corten/blob/main/bench/results/mixed-production/report.md",
-        "fullstack-browser" => "https://github.com/corten-run/corten/blob/main/bench/results/fullstack-browser/report.md",
-        "client-heavy" => "https://github.com/corten-run/corten/blob/main/bench/results/client-heavy/report.md",
-        "live-delivery" => "https://github.com/corten-run/corten/blob/main/bench/results/live-delivery/report.md",
-        "recoverable-live" => "https://github.com/corten-run/corten/blob/main/bench/results/recoverable-live/report.md",
-        _ => "https://github.com/corten-run/corten/blob/main/bench/results/README.md",
+/// A workload group's published report (a test holds each to the group's directory).
+pub fn report(workload: Workload) -> Uri {
+    Uri::from_static(match workload {
+        Workload::CatalogPage => "https://github.com/corten-run/corten/blob/main/bench/results/catalog-page/report.md",
+        Workload::LocalizedMarketplace => {
+            "https://github.com/corten-run/corten/blob/main/bench/results/localized-marketplace/report.md"
+        }
+        Workload::Hardening => "https://github.com/corten-run/corten/blob/main/bench/results/hardening/report.md",
+        Workload::JsonApi => "https://github.com/corten-run/corten/blob/main/bench/results/json-api/report.md",
+        Workload::MixedProduction => "https://github.com/corten-run/corten/blob/main/bench/results/mixed-production/report.md",
+        Workload::FullstackBrowser => "https://github.com/corten-run/corten/blob/main/bench/results/fullstack-browser/report.md",
+        Workload::ClientHeavy => "https://github.com/corten-run/corten/blob/main/bench/results/client-heavy/report.md",
+        Workload::LiveDelivery => "https://github.com/corten-run/corten/blob/main/bench/results/live-delivery/report.md",
+        Workload::RecoverableLive => "https://github.com/corten-run/corten/blob/main/bench/results/recoverable-live/report.md",
     })
 }
 

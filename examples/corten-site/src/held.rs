@@ -71,7 +71,7 @@ const HELD: [(&str, &str, &str, &str); 31] = [
         CERT,
         " did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit (",
         README,
-        "The 2026-12-13 run at `12de6b2574ff` did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ([#3253",
+        "did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ([#3253",
     ),
     (
         AFTER,

@@ -269,14 +269,17 @@ impl<'a> Sheet<'a> {
             release: cert::RELEASE.map(|(version, _)| version),
             workload_groups: cert::GROUPS
                 .iter()
-                .map(|group| WorkloadGroup {
-                    name: group.name,
-                    measures: group.measures,
-                    date: group.date,
-                    host: group.host,
-                    commit: group.commit,
-                    report: links::report(group.dir).to_string(),
-                    corten: group.corten,
+                .map(|group| {
+                    let run = group.run();
+                    WorkloadGroup {
+                        name: group.name,
+                        measures: run.measures,
+                        date: run.date,
+                        host: run.host,
+                        commit: run.commit,
+                        report: links::report(group.workload).to_string(),
+                        corten: group.corten,
+                    }
                 })
                 .collect(),
             measurements: cert::MEASURED.iter().map(|&(what, result)| Measurement { what, result }).collect(),
@@ -466,7 +469,7 @@ mod tests {
             assert!(data.contains(what) && data.contains(result), "the JSON lacks {what}");
         }
         for group in &cert::GROUPS {
-            assert!(data.contains(&format!(r#""commit":"{}""#, group.commit)), "the JSON lacks {}", group.name);
+            assert!(data.contains(&format!(r#""commit":"{}""#, group.run().commit)), "the JSON lacks {}", group.name);
             assert!(data.contains(&group.corten.replace('"', "\\\"")), "the JSON lacks {}'s result", group.name);
         }
         let (version, date) = cert::RELEASE.expect("a release");
@@ -489,7 +492,10 @@ mod tests {
         assert!(page.text().contains("eea6adb (corten-run 0.1.0, round r16)"), "the certificate lacks the measured version");
         // It names the newest release, and the runs the groups' results are from.
         assert!(page.text().contains(&format!("corten-run {version}, {date}")), "the certificate lacks the release");
-        assert!(page.text().contains("12de6b2574ff (main, 2026-12-13, 8 groups)"), "the certificate lacks the groups' run");
+        for (commit, date, groups) in cert::runs() {
+            let run = format!("{commit} (main, {date}, {groups} group{})", if groups == 1 { "" } else { "s" });
+            assert!(!commit.is_empty() && page.text().contains(&run), "the certificate lacks the run {run}");
+        }
     }
 
     /// The JSON's readings are the pulse's, and it says whose count each of the machine's is: a

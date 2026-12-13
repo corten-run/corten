@@ -37,6 +37,12 @@ Regenerate any checked-in report without the download:
 Review the result against the source summary before committing. Publish no logs, traces,
 raw archives, credentials, host identifiers, or captured pages.
 
+The site's certificate (`examples/corten-site`) reads each group's commit, date and description
+from this index and its host from the report, and its tests hold every number it gives of a group
+to the report. After a republish, run `cargo test -p corten-site`; where it fails, update that
+group's result or where Corten trails in it (`GROUPS` and `TRAILING` in
+`examples/corten-site/src/cert.rs`).
+
 <!-- Group index -->
 
 | Group | What it measures | Measured commit | Date (UTC) | Result |

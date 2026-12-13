@@ -56,7 +56,7 @@ const LIMITS: [&str; 4] = [
 const AGAINST: [(&str, &str); 5] = [
     (
         "axum or another Rust server with a template engine",
-        "A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and production defaults. In the Catalog Page group's latest run, Corten served 41,451 requests a second from memory at 64 users against axum with Maud's 36,059; in the earlier round r16, axum with Maud rendered more item pages a second: 27,327 against Corten's 20,705.",
+        "A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and production defaults. In the Catalog Page group's latest run, Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP; in the earlier round r16, axum with Maud rendered more item pages a second: 27,327 against Corten's 20,705.",
     ),
     (
         "htmx",

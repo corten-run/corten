@@ -17,9 +17,9 @@ pub struct CertificateId;
 /// The changelog, whose newest release heading names the current release.
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-/// The newest release `CHANGELOG.md` records, and the day it was published: its first heading
-/// written `## 0.3.2 (2026-12-09)`. Read from the file, so the sheet names a new release as soon
-/// as its notes are recorded on `main`.
+/// The newest release `CHANGELOG.md` records, and the date its notes give it: its first heading
+/// written `## 0.3.2 (2026-12-09)`. Read from the file, so the site names a new release at its
+/// next deploy after the notes are recorded on `main`.
 pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::new(|| {
     CHANGELOG.lines().find_map(|line| {
         let (version, date) = line.strip_prefix("## ")?.split_once(" (")?;
@@ -30,134 +30,219 @@ pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::n
     })
 });
 
-/// One workload group's latest published run, as `bench/results/README.md` lists it: the group,
-/// its directory there, what it measures, the size of the host, the day the run started (UTC),
-/// the commit it measured, and Corten's result. Each number is its report's, measured, none
-/// estimated (the tests below hold them to it), and the result is the README's for the group.
+/// A workload group of `bench/results/`, each with its published report.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Workload {
+    CatalogPage,
+    LocalizedMarketplace,
+    Hardening,
+    JsonApi,
+    MixedProduction,
+    FullstackBrowser,
+    ClientHeavy,
+    LiveDelivery,
+    RecoverableLive,
+}
+
+impl Workload {
+    /// Its directory under `bench/results/`, as the results index names it.
+    pub fn dir(self) -> &'static str {
+        match self {
+            Workload::CatalogPage => "catalog-page",
+            Workload::LocalizedMarketplace => "localized-marketplace",
+            Workload::Hardening => "hardening",
+            Workload::JsonApi => "json-api",
+            Workload::MixedProduction => "mixed-production",
+            Workload::FullstackBrowser => "fullstack-browser",
+            Workload::ClientHeavy => "client-heavy",
+            Workload::LiveDelivery => "live-delivery",
+            Workload::RecoverableLive => "recoverable-live",
+        }
+    }
+
+    /// Its published report.
+    pub fn report(self) -> &'static str {
+        match self {
+            Workload::CatalogPage => include_str!("../../../bench/results/catalog-page/report.md"),
+            Workload::LocalizedMarketplace => include_str!("../../../bench/results/localized-marketplace/report.md"),
+            Workload::Hardening => include_str!("../../../bench/results/hardening/report.md"),
+            Workload::JsonApi => include_str!("../../../bench/results/json-api/report.md"),
+            Workload::MixedProduction => include_str!("../../../bench/results/mixed-production/report.md"),
+            Workload::FullstackBrowser => include_str!("../../../bench/results/fullstack-browser/report.md"),
+            Workload::ClientHeavy => include_str!("../../../bench/results/client-heavy/report.md"),
+            Workload::LiveDelivery => include_str!("../../../bench/results/live-delivery/report.md"),
+            Workload::RecoverableLive => include_str!("../../../bench/results/recoverable-live/report.md"),
+        }
+    }
+}
+
+/// One workload group: its name and Corten's result in its latest run, the README's words for
+/// it. Each number in the result is its report's, measured, none estimated, and the tests below
+/// hold them to it; where and when the run was is read from the results (`Group::run`).
 pub struct Group {
+    pub workload: Workload,
     pub name: &'static str,
-    pub dir: &'static str,
-    pub measures: &'static str,
-    pub host: &'static str,
-    pub date: &'static str,
-    pub commit: &'static str,
     pub corten: &'static str,
 }
 
 /// Every group of the results index, in its order.
 pub const GROUPS: [Group; 9] = [
     Group {
+        workload: Workload::CatalogPage,
         name: "Catalog Page",
-        dir: "catalog-page",
-        measures: "Lean HTML rendering from memory and an HTTP upstream",
-        host: "c-32",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "At 64 users, 41,451 successful requests a second from memory and 12,601 over HTTP, ahead of axum + Maud's 36,059 and 11,608. FastAPI's failures leave the baseline incomplete.",
     },
     Group {
+        workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
-        dir: "localized-marketplace",
-        measures: "Localized HTML and neutral JSON under production load",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "At 64 users, the highest median requests a second in all four cases, with Topcoat second in each: HTML from memory 25,132 against 6,445, HTML over HTTP 6,957 against 3,942, JSON from memory 30,197 against 23,246, JSON over HTTP 12,070 against 6,459. The report marks other adapters' failed 256-user profiles.",
     },
     Group {
+        workload: Workload::Hardening,
         name: "Hardening",
-        dir: "hardening",
-        measures: "Bounded HTTP resilience, directly and through a deployed edge",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.",
     },
     Group {
+        workload: Workload::JsonApi,
         name: "JSON API",
-        dir: "json-api",
-        measures: "JSON API throughput, request latency, and server cost",
-        host: "c-32",
-        date: "2026-12-11",
-        commit: "ac299f4fc886",
         corten: "At 64 users, ahead from memory (catalog-v1 51,459 requests a second against ntex's 48,832; marketplace-v2 41,091 against ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 against ASP.NET's 7,854; marketplace-v2 3,557 against 5,062). FastAPI's results were incomplete and are excluded.",
     },
     Group {
+        workload: Workload::MixedProduction,
         name: "Mixed Production",
-        dir: "mixed-production",
-        measures: "Mixed production journeys and steady operation rates",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons.",
     },
     Group {
+        workload: Workload::FullstackBrowser,
         name: "Fullstack Browser",
-        dir: "fullstack-browser",
-        measures: "Native Marketplace journeys across browser profiles",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed.",
     },
     Group {
+        workload: Workload::ClientHeavy,
         name: "Client Heavy",
-        dir: "client-heavy",
-        measures: "Mounting and updating interactive browser screens",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "The lowest diagnostic medians for mount-ready (41.0 ms against React's 42.1 ms) and for creating 1000 rows (57.8 ms against Solid's 60.2 ms). Three samples per adapter, not a ranking.",
     },
     Group {
+        workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        dir: "live-delivery",
-        measures: "Delivery and slow-reader behavior with bounded browser fan-out",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "At four clients, the lowest container CPU time (53.9 ms against Leptos's 55.1 ms); p95 27.5 ms against Leptos's 22.7 ms. One run per fan-out level, so small gaps are not conclusive.",
     },
     Group {
+        workload: Workload::RecoverableLive,
         name: "Recoverable Live",
-        dir: "recoverable-live",
-        measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out",
-        host: "c-8",
-        date: "2026-12-13",
-        commit: "12de6b2574ff",
         corten: "6/6 journeys; recovered from a disconnect in 30.2 ms (other adapters 9.9 to 77.5 ms). One run per fan-out level.",
     },
 ];
 
+/// The results index, which lists each group's latest run.
+const RESULTS: &str = include_str!("../../../bench/results/README.md");
+
+/// Where and when a group's latest run was: what the group measures, the commit it measured and
+/// the day it started (UTC), as the results index lists them, and the size of its host, as its
+/// report gives it. Empty where the index or the report does not say (a test fails there).
+#[derive(Clone, Copy, Default)]
+pub struct Run {
+    pub measures: &'static str,
+    pub commit: &'static str,
+    pub date: &'static str,
+    pub host: &'static str,
+}
+
+/// Each group's run, read from the results once, in the order of `GROUPS`.
+static RUNS: LazyLock<[Run; 9]> = LazyLock::new(|| GROUPS.each_ref().map(|group| read_run(group.workload)));
+
+/// A row of a Markdown table, its cells trimmed.
+fn row_cells(line: &str) -> Vec<&str> {
+    line.trim().trim_matches('|').split('|').map(str::trim).collect()
+}
+
+fn read_run(workload: Workload) -> Run {
+    let row = RESULTS
+        .lines()
+        .skip_while(|line| !line.starts_with("<!-- Group index -->"))
+        .take_while(|line| !line.starts_with("<!-- End group index -->"))
+        .map(row_cells)
+        .find(|cells| cells.len() >= 4 && cells[0] == workload.dir());
+    let host = workload.report().lines().find_map(|line| line.strip_prefix("Host: `")?.split_once('`').map(|(host, _)| host));
+    let Some(row) = row else { return Run { host: host.unwrap_or(""), ..Run::default() } };
+    Run { measures: row[1], commit: row[2].trim_matches('`'), date: row[3], host: host.unwrap_or("") }
+}
+
+impl Group {
+    /// Where and when this group's latest run was.
+    pub fn run(&self) -> Run {
+        let at = GROUPS.iter().position(|group| group.workload == self.workload).unwrap_or(0);
+        RUNS[at]
+    }
+}
+
 /// The runs the groups' results come from, as the sheet's header lists them: each commit, the
 /// day it ran and how many groups it measured, in the order the groups first name them.
-fn runs() -> Vec<(&'static str, &'static str, usize)> {
+pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
     let mut runs: Vec<(&str, &str, usize)> = Vec::new();
     for group in &GROUPS {
-        match runs.iter_mut().find(|run| run.0 == group.commit && run.1 == group.date) {
-            Some(run) => run.2 += 1,
-            None => runs.push((group.commit, group.date, 1)),
+        let run = group.run();
+        match runs.iter_mut().find(|counted| counted.0 == run.commit && counted.1 == run.date) {
+            Some(counted) => counted.2 += 1,
+            None => runs.push((run.commit, run.date, 1)),
         }
     }
     runs
 }
 
-/// Where Corten trails in the groups' latest runs, beyond the JSON API's HTTP upstream, which the
-/// certificate says with the issues behind it: the group's directory, and what its report shows.
-const TRAILING: [(&str, &str); 3] = [
+/// A later run than the JSON API's own whose HTTP-upstream timing was not verified, so the JSON
+/// API's figures stay at its earlier run: the latest of the other groups' runs, where it is later.
+fn json_rerun() -> Option<(&'static str, &'static str)> {
+    let json = GROUPS.iter().find(|group| group.workload == Workload::JsonApi)?.run();
+    runs().into_iter().filter(|run| run.1 > json.date).max_by_key(|run| run.1).map(|(commit, date, _)| (commit, date))
+}
+
+/// Where Corten trails in a group's latest run, beyond the JSON API's, which the certificate says
+/// with the issues behind it: the group, what the certificate says, and every column of the
+/// report's tables in which another app did better than Corten. A test works the columns out
+/// from the report, so a run that moves an app ahead of Corten fails it until it is said here.
+pub const TRAILING: [(Workload, &str, Behind); 3] = [
     (
-        "recoverable-live",
-        "In Recoverable Live, Leptos, Phoenix and ASP.NET recovered from a disconnect sooner than Corten's 30.2 ms (9.9, 18.1 and 25.7 ms), and ASP.NET and Leptos had a lower p95 at each fan-out level.",
+        Workload::RecoverableLive,
+        "In Recoverable Live, Leptos, Phoenix and ASP.NET recovered from a disconnect sooner than Corten's 30.2 ms (9.9, 18.1 and 25.7 ms). ASP.NET and Leptos had a lower p95 at each fan-out level, and so did Phoenix and Topcoat at one client (24.0 and 30.7 ms against Corten's 33.0), and Leptos's container was sampled holding less memory (8.2 MiB against 9.9).",
+        &[
+            ("", "p95 ms (1 client)", &["phoenix", "aspnet", "leptos", "topcoat"]),
+            ("", "p95 ms (2 clients)", &["aspnet", "leptos"]),
+            ("", "p95 ms (4 clients)", &["aspnet", "leptos"]),
+            ("", "Current MiB", &["leptos"]),
+            ("", "Disconnect recovery ms", &["phoenix", "aspnet", "leptos"]),
+        ],
     ),
     (
-        "live-delivery",
-        "In Live Delivery at four clients, Leptos's p95 was 22.7 ms and Gin's 26.6 against Corten's 27.5, and Gin's container was sampled holding less memory (7.4 MiB against 9.2).",
+        Workload::LiveDelivery,
+        "In Live Delivery, ASP.NET, Express and Gin had a lower p95 at two clients (25.9, 26.6 and 28.6 ms against Corten's 28.8), and Leptos and Gin at four (22.7 and 26.6 ms against 27.5), and Gin's container was sampled holding less memory (7.4 MiB against 9.2).",
+        &[
+            ("", "p95 ms (2 clients)", &["aspnet", "express", "gin"]),
+            ("", "p95 ms (4 clients)", &["gin", "leptos"]),
+            ("", "Current MiB", &["gin"]),
+        ],
     ),
     (
-        "localized-marketplace",
-        "In Localized Marketplace, Leptos's p95 for JSON from memory at 64 users was lower (4.61 ms against 5.54), at fewer requests a second.",
+        Workload::LocalizedMarketplace,
+        "In Localized Marketplace, Leptos's p95 and p99 for JSON from memory at 64 users were lower (4.61 and 8.78 ms against 5.54 and 8.85), at fewer requests a second. After a cold start, Topcoat, Leptos, Gin and Drogon answered a localized page over HTTP sooner (13.73 to 15.09 ms against 16.69), and Drogon JSON over HTTP (12.28 ms against 12.94); Topcoat's container gave its first JSON from memory sooner after it started (165 ms against 166), and Topcoat's and Gin's over HTTP (150 and 147 ms against 152).",
+        &[
+            (
+                "Rotating pages (en-US/fr-FR/de-DE) / HTTP source / Cold start",
+                "Successful request ms",
+                &["topcoat", "leptos", "gin", "drogon"],
+            ),
+            ("Locale-neutral JSON / Memory source / Cold start", "First 200 from container start ms", &["topcoat"]),
+            ("Locale-neutral JSON / Memory source / 64-user closed loop", "p95 ms", &["leptos"]),
+            ("Locale-neutral JSON / Memory source / 64-user closed loop", "p99 ms", &["leptos"]),
+            ("Locale-neutral JSON / HTTP source / Cold start", "First 200 from container start ms", &["topcoat", "gin"]),
+            ("Locale-neutral JSON / HTTP source / Cold start", "Successful request ms", &["drogon"]),
+        ],
     ),
 ];
+
+/// The columns of a report's tables in which another app did better than Corten: the table's
+/// `###` heading (empty for a table under none), the column, and those apps in the table's order.
+pub type Behind = &'static [(&'static str, &'static str, &'static [&'static str])];
 
 /// What the JSON API's run shows over its HTTP upstream: how many apps served more requests a
 /// second than Corten in each payload, the most of them, and Corten's.
@@ -372,11 +457,6 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                                     }
                                 </span>
                             }
-                        </dd>
-                    </div>
-                    <div>
-                        <dt>"Earlier rounds"</dt>
-                        <dd>
                             for (commit, version, round) in MEASURED_AT {
                                 <span class={Tested}>{commit} " (corten-run " {version} ", " {round} ")"</span>
                             }
@@ -401,7 +481,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                 </dl>
             </header>
             <section class={Part}>
-                <h3 class={Heading}>"Nine workload groups, each against other frameworks"</h3>
+                <h3 class={Heading}>"The workload groups, each against other frameworks"</h3>
                 <p class={Lede}>
                     "Each group runs Corten's app and other frameworks' apps for the same workload on one host. A report compares the apps of its own run: it is an observation at that commit and host size, not a ranking of frameworks or a comparison between runs, and a failed or incomplete result is not a zero."
                 </p>
@@ -415,11 +495,12 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                         </thead>
                         <tbody>
                             for group in &GROUPS {
+                                let run = group.run();
                                 <tr>
                                     <th scope="row">
-                                        <a href={links::report(group.dir)}>{group.name}</a>
-                                        <span class={Measured}>{group.measures}</span>
-                                        <span class={Ran}>{group.date} ", " {group.host}</span>
+                                        <a href={links::report(group.workload)}>{group.name}</a>
+                                        <span class={Measured}>{run.measures}</span>
+                                        <span class={Ran}>{run.date} ", " {run.host}</span>
                                     </th>
                                     <td>{group.corten}</td>
                                 </tr>
@@ -428,7 +509,7 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                     </table>
                 </div>
                 <p class={Conditions}>
-                    "Conditions. Every figure is measured, none estimated, at the commit the header names, on one DigitalOcean droplet of the size given for each group. Each report gives its host, its passes and what its figures do and do not show, and the "
+                    "Conditions. Every figure is measured, none estimated, at the commit the header names, on one DigitalOcean droplet of the size given for each group. The groups measured main at those commits, which is ahead of the release named above. Each report gives its host, its passes and what its figures do and do not show, and the "
                     <a href={links::results()}>"results index"</a>
                     " lists every group's run. The method is in "
                     <a href={links::performance()}>"docs/performance.md"</a>
@@ -442,15 +523,19 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
                     <a href={links::json_upstream_cost()}>
                         "#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%"
                     </a>
-                    ". The 2026-12-13 run at " <code>"12de6b2574ff"</code>
-                    " did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ("
-                    <a href={links::json_upstream_unverified()}>
-                        "#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex"
-                    </a>
-                    "). " {JSON_MEMORY}
+                    ". "
+                    if let Some((commit, date)) = json_rerun() {
+                        "The " {date} " run at " <code>{commit}</code>
+                        " did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ("
+                        <a href={links::json_upstream_unverified()}>
+                            "#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex"
+                        </a>
+                        "). "
+                    }
+                    {JSON_MEMORY}
                 </p>
                 <p class={Lede}>
-                    for (_, said) in TRAILING {
+                    for (_, said, _) in TRAILING {
                         {said} " "
                     }
                     "The live groups ran once at each fan-out level, so their small gaps are not conclusive. Every column of every report is one link away, the ones where Corten trails included."
@@ -641,51 +726,42 @@ mod tests {
         include_str!("cert.rs").split_once("#[cfg(test)]").expect("the tests come last").0
     }
 
-    const RESULTS: &str = include_str!("../../../bench/results/README.md");
-
-    /// A group's published report, by its directory.
-    fn report(dir: &str) -> &'static str {
-        match dir {
-            "catalog-page" => include_str!("../../../bench/results/catalog-page/report.md"),
-            "localized-marketplace" => include_str!("../../../bench/results/localized-marketplace/report.md"),
-            "hardening" => include_str!("../../../bench/results/hardening/report.md"),
-            "json-api" => include_str!("../../../bench/results/json-api/report.md"),
-            "mixed-production" => include_str!("../../../bench/results/mixed-production/report.md"),
-            "fullstack-browser" => include_str!("../../../bench/results/fullstack-browser/report.md"),
-            "client-heavy" => include_str!("../../../bench/results/client-heavy/report.md"),
-            "live-delivery" => include_str!("../../../bench/results/live-delivery/report.md"),
-            "recoverable-live" => include_str!("../../../bench/results/recoverable-live/report.md"),
-            _ => panic!("no report is read for {dir}"),
-        }
-    }
-
-    /// The certificate lists every group of the results index, in its order, with the index's
-    /// commit, day and description, and each group's report says the same commit, day and host.
-    #[test]
-    fn the_groups_are_the_results_index() {
-        let index: Vec<Vec<String>> = RESULTS
+    /// The groups of the results index, by directory, in its order.
+    fn index() -> Vec<String> {
+        RESULTS
             .lines()
             .skip_while(|line| !line.starts_with("<!-- Group index -->"))
             .take_while(|line| !line.starts_with("<!-- End group index -->"))
             .filter(|line| line.starts_with("| ") && !line.starts_with("| Group |"))
-            .map(cells)
-            .collect();
-        assert_eq!(index.len(), GROUPS.len(), "a group was added to or left out of the results index");
-        for (group, row) in GROUPS.iter().zip(&index) {
-            assert_eq!(
-                (row[0].as_str(), row[1].as_str(), row[2].as_str(), row[3].as_str()),
-                (group.dir, group.measures, format!("`{}`", group.commit).as_str(), group.date),
-                "{}",
+            .map(|line| cells(line)[0].clone())
+            .collect()
+    }
+
+    /// The certificate lists every group of the results index, in its order, and what it reads of
+    /// each run is there: the index's commit and day, and the report's, with the report's host.
+    #[test]
+    fn the_groups_are_the_results_index() {
+        let dirs: Vec<&str> = GROUPS.iter().map(|group| group.workload.dir()).collect();
+        assert_eq!(index(), dirs, "a group was added to or left out of the results index, or moved in it");
+        for group in &GROUPS {
+            let run = group.run();
+            let report = group.workload.report();
+            assert!(
+                [run.measures, run.commit, run.date, run.host].iter().all(|read| !read.is_empty()),
+                "{}: the index or the report no longer says where and when it ran",
                 group.name
             );
-            let report = report(group.dir);
-            assert!(report.contains(&format!("Measured commit: `{}", group.commit)), "{}: commit", group.name);
-            assert!(report.contains(&format!("Host: `{}`", group.host)), "{}: host", group.name);
-            assert!(report.contains(&format!("Started (UTC): {}T", group.date)), "{}: date", group.name);
-            assert!(links::report(group.dir).to_string().ends_with(&format!("/bench/results/{}/report.md", group.dir)));
+            assert!(report.contains(&format!("Measured commit: `{}", run.commit)), "{}: commit", group.name);
+            assert!(report.contains(&format!("Host: `{}`", run.host)), "{}: host", group.name);
+            assert!(report.contains(&format!("Started (UTC): {}T", run.date)), "{}: date", group.name);
+            let link = links::report(group.workload).to_string();
+            assert!(link.ends_with(&format!("/bench/results/{}/report.md", group.workload.dir())), "{link}");
         }
         // The header's runs are the groups': a commit and day each, and every group counted.
         assert_eq!(runs().iter().map(|run| run.2).sum::<usize>(), GROUPS.len());
+        // The run the JSON API's figures are kept from is a later one of the other groups'.
+        let (commit, date) = json_rerun().expect("a later run than the JSON API's");
+        assert!(runs().iter().any(|run| (run.0, run.1) == (commit, date)));
     }
 
     /// The numbers written in `text`, as written: `41,451`, `9.9`, the `95` of `p95`.
@@ -727,23 +803,16 @@ mod tests {
     fn every_number_said_of_a_group_is_in_its_report() {
         let said = GROUPS
             .iter()
-            .map(|group| (group.dir, group.corten))
-            .chain(TRAILING)
-            .chain([("json-api", JSON_UPSTREAM), ("json-api", JSON_MEMORY)]);
-        for (dir, text) in said {
+            .map(|group| (group.workload, group.corten))
+            .chain(TRAILING.iter().map(|&(workload, said, _)| (workload, said)))
+            .chain([(Workload::JsonApi, JSON_UPSTREAM), (Workload::JsonApi, JSON_MEMORY)]);
+        for (workload, text) in said {
             for number in numbers(text) {
-                assert!(reported(report(dir), &number), "{dir}'s report has no {number}: {text}");
+                assert!(reported(workload.report(), &number), "{}'s report has no {number}: {text}", workload.dir());
             }
         }
         assert_eq!(numbers("p95 27.5 ms, 41,451 a second, 12/12 cells, catalog-v1."), ["95", "27.5", "41,451", "12", "12", "1"]);
         assert!(reported("| 41,451 [39,693, 42,933] | 3996.6855 |", "3,997") && !reported("| 41,451 |", "41,452"));
-        // What the far side says against axum is the Catalog Page's two rows.
-        let catalog = &GROUPS[0];
-        assert_eq!(catalog.dir, "catalog-page");
-        let against =
-            format!("Corten served {} requests a second from memory at 64 users against axum with Maud's {}", "41,451", "36,059");
-        assert!(catalog.corten.contains("41,451") && catalog.corten.contains("36,059"));
-        assert!(flat(include_str!("after.rs")).contains(&against), "after.rs does not say {against}");
     }
 
     /// A text with each run of white space made one space.
@@ -756,51 +825,319 @@ mod tests {
         report.lines().filter(|line| line.starts_with('|')).map(cells).filter(move |row| row[0] == app)
     }
 
-    /// A cell's first number: `3996.68 [3944.53, 4050.54]` is 3996.68.
+    /// A cell's first number: `3996.68 [3944.53, 4050.54]` is 3996.68, and a cell with none, as
+    /// `passed (2/2)` or `240/240`, is not a number.
     fn first(cell: &str) -> f64 {
         cell.split_whitespace().next().and_then(|n| n.replace(',', "").parse().ok()).unwrap_or(f64::NAN)
     }
 
-    /// Who is ahead of Corten where the certificate says Corten trails, worked out from the reports.
-    #[test]
-    fn where_corten_trails_now_is_the_reports() {
-        // JSON API over its HTTP upstream: the apps of verified rows with more requests a second.
-        let json = report("json-api");
-        let apps = ["aspnet", "express", "spring", "axum-maud", "drogon", "gin", "aspnet-aot", "ntex", "fastapi"];
-        let over_upstream = |payload: &str| {
-            let rate = |app: &str| {
-                rows_of(json, app)
-                    .find(|row| row[1] == format!("{payload} / api") && !row[4].contains("unverified"))
-                    .map(|row| first(&row[4]))
-            };
-            let ours = rate("corten").expect("Corten's row");
-            let mut ahead: Vec<(f64, &str)> =
-                apps.iter().filter_map(|&app| Some((rate(app)?, app))).filter(|&(other, _)| other > ours).collect();
-            ahead.sort_by(|a, b| b.0.total_cmp(&a.0));
-            (ours.round(), ahead.len(), ahead[0].1, ahead[0].0.round())
-        };
-        assert_eq!(over_upstream("catalog-v1"), (3997.0, 5, "aspnet", 7854.0));
-        assert_eq!(over_upstream("marketplace-v2"), (3557.0, 3, "aspnet", 5062.0));
-        assert!(JSON_UPSTREAM.contains("five apps") && JSON_UPSTREAM.contains("three served"));
+    /// A report's tables: the `###` heading each is under (empty where it is under none), its
+    /// column heads and its rows.
+    fn tables(report: &str) -> Vec<(String, Vec<String>, Vec<Vec<String>>)> {
+        let lines: Vec<&str> = report.lines().collect();
+        let (mut found, mut heading, mut at) = (Vec::new(), String::new(), 0);
+        while at < lines.len() {
+            if let Some(title) = lines[at].strip_prefix("### ") {
+                heading = title.to_string();
+            } else if lines[at].starts_with('|') && lines.get(at + 1).is_some_and(|next| next.starts_with("|---")) {
+                let heads = cells(lines[at]);
+                at += 2;
+                let mut rows = Vec::new();
+                while at < lines.len() && lines[at].starts_with('|') {
+                    rows.push(cells(lines[at]));
+                    at += 1;
+                }
+                found.push((heading.clone(), heads, rows));
+                continue;
+            }
+            at += 1;
+        }
+        found
+    }
 
-        // A column of a live group's table, and the apps lower than Corten in it.
-        fn lower(report: &str, column: &str) -> Vec<String> {
-            let heads = cells(report.lines().find(|line| line.starts_with("| Adapter |")).expect("the table"));
-            let at = heads.iter().position(|head| head == column).unwrap_or_else(|| panic!("no column {column}"));
-            let rows: Vec<Vec<String>> =
-                report.lines().filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter")).map(cells).collect();
-            let ours = first(&rows.iter().find(|row| row[0] == "corten").expect("Corten's row")[at]);
-            rows.iter().filter(|row| first(&row[at]) < ours).map(|row| row[0].clone()).collect()
+    /// Every column of a report's tables with a row an app in which another app did better than
+    /// Corten: the table's heading, the column, and those apps in the table's order. More is better
+    /// in a rate; less in a time, a memory or a CPU cost. A closed loop's CPU % is how busy the app
+    /// was, not a cost, and a failed profile is no result, so neither is compared.
+    fn behind_corten(report: &str) -> Vec<(String, String, Vec<String>)> {
+        let mut behind = Vec::new();
+        for (heading, heads, rows) in tables(report) {
+            if !["Adapter", "Framework"].contains(&heads[0].as_str()) {
+                continue;
+            }
+            let Some(ours) = rows.iter().find(|row| row[0] == "corten") else { continue };
+            for (column, head) in heads.iter().enumerate().skip(1) {
+                let more = head.contains("req/s") || head.contains("Requests/CPU-second");
+                let mine = first(&ours[column]);
+                if head == "CPU %" || mine.is_nan() {
+                    continue;
+                }
+                let better: Vec<String> = rows
+                    .iter()
+                    .filter(|row| row[0] != "corten" && !row[0].starts_with("Fail:"))
+                    .filter(|row| {
+                        let theirs = first(&row[column]);
+                        if more { theirs > mine } else { theirs < mine }
+                    })
+                    .map(|row| row[0].clone())
+                    .collect();
+                if !better.is_empty() {
+                    behind.push((heading.clone(), head.clone(), better));
+                }
+            }
         }
-        let recoverable = report("recoverable-live");
-        assert_eq!(lower(recoverable, "Disconnect recovery ms"), ["phoenix", "aspnet", "leptos"]);
-        for clients in ["1 client", "2 clients", "4 clients"] {
-            let ahead = lower(recoverable, &format!("p95 ms ({clients})"));
-            assert!(ahead.contains(&"aspnet".into()) && ahead.contains(&"leptos".into()), "{clients}: {ahead:?}");
+        behind
+    }
+
+    /// An app of a report as the certificate names it.
+    fn named(app: &str) -> &'static str {
+        match app {
+            "aspnet" => "ASP.NET",
+            "axum-maud" => "axum + Maud",
+            "drogon" => "Drogon",
+            "express" => "Express",
+            "gin" => "Gin",
+            "leptos" => "Leptos",
+            "ntex" => "ntex",
+            "phoenix" => "Phoenix",
+            "react" => "React",
+            "solid" => "Solid",
+            "topcoat" => "Topcoat",
+            _ => panic!("say how the certificate names {app}"),
         }
-        let delivery = report("live-delivery");
-        assert_eq!(lower(delivery, "p95 ms (4 clients)"), ["gin", "leptos"]);
-        assert_eq!(lower(delivery, "Current MiB"), ["gin"]);
+    }
+
+    /// Wherever another app did better than Corten in the live groups and Localized
+    /// Marketplace, the certificate says so and names it: a run that moves an app ahead fails
+    /// here until `TRAILING` has it, and the groups said to have no such column have none.
+    #[test]
+    fn every_column_where_corten_trails_is_named() {
+        for (workload, said, behind) in TRAILING {
+            let found = behind_corten(workload.report());
+            let declared: Vec<(String, String, Vec<String>)> = behind
+                .iter()
+                .map(|(heading, column, apps)| {
+                    (heading.to_string(), column.to_string(), apps.iter().map(|app| app.to_string()).collect())
+                })
+                .collect();
+            assert_eq!(found, declared, "{}", workload.dir());
+            for (_, column, apps) in behind {
+                for app in *apps {
+                    assert!(said.contains(named(app)), "{}: {column}: {app} is not named", workload.dir());
+                }
+            }
+        }
+        // Both live groups, and Corten trails in no column of Client Heavy's.
+        for live in [Workload::LiveDelivery, Workload::RecoverableLive] {
+            assert!(TRAILING.iter().any(|trailing| trailing.0 == live), "{}", live.dir());
+        }
+        assert!(behind_corten(Workload::ClientHeavy.report()).is_empty());
+        // The parsing, on a table of each kind.
+        let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-2] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 8 | 3.0 | 70 |";
+        let found = behind_corten(table);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].1.as_str(), found[0].2.as_slice()), ("req/s", ["gin".to_string()].as_slice()));
+        assert_eq!((found[1].0.as_str(), found[1].1.as_str()), ("A / 64-user closed loop", "p95 ms"));
+    }
+
+    /// A table's apps by one column, best first, and its rows: the table under `heading` with
+    /// that column.
+    fn ranked(report: &str, heading: &str, column: &str, more: bool) -> Vec<(String, f64)> {
+        let (_, heads, rows) = tables(report)
+            .into_iter()
+            .find(|(under, heads, _)| under == heading && heads.iter().any(|head| head == column))
+            .unwrap_or_else(|| panic!("no table {heading} with {column}"));
+        let at = heads.iter().position(|head| head == column).expect("the column");
+        let mut ranked: Vec<(String, f64)> =
+            rows.iter().map(|row| (row[0].clone(), first(&row[at]))).filter(|(_, value)| !value.is_nan()).collect();
+        ranked.sort_by(|a, b| if more { b.1.total_cmp(&a.1) } else { a.1.total_cmp(&b.1) });
+        ranked
+    }
+
+    /// The first two of a ranking, as the certificate writes them: Corten's and the next app's,
+    /// each rounded to `decimals`.
+    fn top_two(ranked: &[(String, f64)], decimals: usize) -> (String, String, String) {
+        let write = |value: f64| {
+            if decimals == 0 { grouped(value.round() as u32) } else { format!("{value:.decimals$}") }
+        };
+        assert_eq!(ranked[0].0, "corten", "Corten is not first: {ranked:?}");
+        (ranked[1].0.clone(), write(ranked[0].1), write(ranked[1].1))
+    }
+
+    /// The fractions written in `text`: `12/12`, `228/240`.
+    fn fractions(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_ascii_digit() && c != '/')
+            .filter(|word| word.split('/').count() == 2 && word.split('/').all(|n| !n.is_empty()))
+            .collect()
+    }
+
+    /// What the certificate says in Corten's favour is worked out from the reports: who is first
+    /// and second, by how much, and the counts in Corten's own row.
+    #[test]
+    fn what_is_said_for_corten_is_the_reports() {
+        let said = |workload: Workload| GROUPS.iter().find(|group| group.workload == workload).expect("the group").corten;
+        // Catalog Page: first from memory and over HTTP, axum + Maud second in both.
+        let catalog = Workload::CatalogPage.report();
+        let mut against = Vec::new();
+        for column in ["Memory page successful req/s", "HTTP page successful req/s"] {
+            let (next, ours, theirs) = top_two(&ranked(catalog, "", column, true), 0);
+            assert_eq!(next, "axum-maud", "{column}");
+            against.push((ours, theirs));
+        }
+        let catalog_said = format!(
+            "{} successful requests a second from memory and {} over HTTP, ahead of axum + Maud's {} and {}",
+            against[0].0, against[1].0, against[0].1, against[1].1
+        );
+        assert!(said(Workload::CatalogPage).contains(&catalog_said), "{catalog_said}");
+        assert_eq!(rows_of(catalog, "fastapi").next().expect("FastAPI's row")[3], "Fail");
+        let far_side = "Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP";
+        assert!(flat(include_str!("after.rs")).contains(far_side), "after.rs does not say {far_side}");
+
+        // Localized Marketplace: first at 64 users in all four cases, Topcoat second in each.
+        let localized = Workload::LocalizedMarketplace.report();
+        let cases = [
+            ("HTML from memory", "Rotating pages (en-US/fr-FR/de-DE) / Memory source / 64-user closed loop"),
+            ("HTML over HTTP", "Rotating pages (en-US/fr-FR/de-DE) / HTTP source / 64-user closed loop"),
+            ("JSON from memory", "Locale-neutral JSON / Memory source / 64-user closed loop"),
+            ("JSON over HTTP", "Locale-neutral JSON / HTTP source / 64-user closed loop"),
+        ];
+        for (case, heading) in cases {
+            let (next, ours, theirs) = top_two(&ranked(localized, heading, "req/s", true), 0);
+            assert_eq!(next, "topcoat", "{case}");
+            let written = format!("{case} {ours} against {theirs}");
+            assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
+        }
+        assert!(localized.lines().any(|line| line.starts_with("| Fail: ")), "no failed 256-user profile");
+
+        // JSON API: first from memory in both payloads, ntex second.
+        let json = Workload::JsonApi.report();
+        for payload in ["catalog-v1", "marketplace-v2"] {
+            let mut rates: Vec<(String, f64)> = json
+                .lines()
+                .filter(|line| line.starts_with("| "))
+                .map(cells)
+                .filter(|row| row.len() > 4 && row[1] == format!("{payload} / fixture"))
+                .map(|row| (row[0].clone(), first(&row[4])))
+                .collect();
+            rates.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let (next, ours, theirs) = top_two(&rates, 0);
+            assert_eq!(next, "ntex", "{payload}");
+            // The first payload says its unit, the second leaves it understood.
+            let unit = if payload == "catalog-v1" { " requests a second" } else { "" };
+            let written = format!("{payload} {ours}{unit} against ntex's {theirs}");
+            assert!(said(Workload::JsonApi).contains(&written), "{written}");
+        }
+        assert!(json.contains("Excluded: fastapi (incomplete)."));
+
+        // Client Heavy: the lowest medians, React's and Solid's next.
+        let client = Workload::ClientHeavy.report();
+        for (column, other, name) in [("Mount-ready (ms)", "react", "React"), ("Create 1000 rows (ms)", "solid", "Solid")] {
+            let (next, ours, theirs) = top_two(&ranked(client, "", column, false), 1);
+            assert_eq!(next, other, "{column}");
+            let written = format!("({ours} ms against {name}'s {theirs} ms)");
+            assert!(said(Workload::ClientHeavy).contains(&written), "{written}");
+        }
+
+        // Live Delivery: the lowest CPU time, Leptos's next.
+        let (next, ours, theirs) = top_two(&ranked(Workload::LiveDelivery.report(), "", "CPU ms", false), 1);
+        assert_eq!(next, "leptos");
+        assert!(said(Workload::LiveDelivery).contains(&format!("({ours} ms against Leptos's {theirs} ms)")));
+
+        // Recoverable Live: Corten's recovery, and the other apps' from the soonest to the latest.
+        let recovery = ranked(Workload::RecoverableLive.report(), "", "Disconnect recovery ms", false);
+        let ours = recovery.iter().find(|(app, _)| app == "corten").expect("Corten's row").1;
+        let others: Vec<f64> = recovery.iter().filter(|(app, _)| app != "corten").map(|row| row.1).collect();
+        let (soonest, latest) = (others[0], others[others.len() - 1]);
+        let written = format!("recovered from a disconnect in {ours:.1} ms (other adapters {soonest:.1} to {latest:.1} ms)");
+        assert!(said(Workload::RecoverableLive).contains(&written), "{written}");
+
+        // Hardening: qualified, the matrix whole, and Spring the one with gaps.
+        let hardening = Workload::Hardening.report();
+        let corten = rows_of(hardening, "corten").next().expect("Corten's row");
+        assert_eq!((corten[1].as_str(), corten[2].as_str()), ("12/12", "qualified"));
+        let gaps: Vec<String> = hardening
+            .lines()
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter"))
+            .map(cells)
+            .filter(|row| row[2] != "qualified")
+            .map(|row| row[0].clone())
+            .collect();
+        assert_eq!(gaps, ["spring"]);
+        assert!(hardening.contains("108/108 cells observed."));
+
+        // Mixed Production: every adapter passed every check, and the gate.
+        let mixed = Workload::MixedProduction.report();
+        let checks: Vec<String> = mixed
+            .lines()
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter"))
+            .map(|line| cells(line)[1].clone())
+            .collect();
+        assert_eq!((checks.len(), checks.iter().all(|check| check == "Pass: 53/53")), (9, true), "{checks:?}");
+        assert!(said(Workload::MixedProduction).contains("all nine adapters passed"));
+        assert!(mixed.contains("The run passed the functional gate."));
+
+        // Fullstack Browser: Corten's every case, and Leptos the one that failed any.
+        let fullstack = Workload::FullstackBrowser.report();
+        let failed: Vec<(String, String)> = fullstack
+            .lines()
+            .filter(|line| line.starts_with("| ") && !line.starts_with("| Adapter"))
+            .map(cells)
+            .filter(|row| row[4] != "0")
+            .map(|row| (row[0].clone(), row[4].clone()))
+            .collect();
+        assert_eq!(failed, [("leptos".to_string(), "12".to_string())]);
+        assert!(fullstack.contains("228/240 captured") && fullstack.contains("The run did not qualify."));
+
+        // Every count the certificate gives is the report's, and its first is in Corten's own row.
+        for group in &GROUPS {
+            let report = group.workload.report();
+            let counts = fractions(group.corten);
+            for count in &counts {
+                assert!(report.contains(count), "{}: {count}", group.name);
+            }
+            if let Some(count) = counts.first() {
+                let mine = rows_of(report, "corten").any(|row| row.iter().any(|cell| cell.contains(count)));
+                assert!(mine, "{}: {count} is not in Corten's row", group.name);
+            }
+        }
+        assert_eq!(fractions("Qualified, 12/12 cells; 228/240 on 2026-12-13."), ["12/12", "228/240"]);
+    }
+
+    /// Who did better than Corten in the JSON API's run, where the certificate says so, worked
+    /// out from its verified rows: over the HTTP upstream, the apps with more requests a second
+    /// and the most of them; from memory, a lower p95; over the upstream, less memory at the peak.
+    #[test]
+    fn where_the_json_api_trails_is_its_report() {
+        let json = Workload::JsonApi.report();
+        let verified = |case: &str| -> Vec<Vec<String>> {
+            json.lines()
+                .filter(|line| line.starts_with("| "))
+                .map(cells)
+                .filter(|row| row.len() > 7 && row[1] == case && !row[4].contains("unverified"))
+                .collect()
+        };
+        let over_upstream = |payload: &str| {
+            let rows = verified(&format!("{payload} / api"));
+            let ours = first(&rows.iter().find(|row| row[0] == "corten").expect("Corten's row")[4]);
+            let mut ahead: Vec<(f64, String)> =
+                rows.iter().map(|row| (first(&row[4]), row[0].clone())).filter(|&(other, _)| other > ours).collect();
+            ahead.sort_by(|a, b| b.0.total_cmp(&a.0));
+            (ours.round(), ahead.len(), ahead[0].1.clone(), ahead[0].0.round())
+        };
+        assert_eq!(over_upstream("catalog-v1"), (3997.0, 5, "aspnet".to_string(), 7854.0));
+        assert_eq!(over_upstream("marketplace-v2"), (3557.0, 3, "aspnet".to_string(), 5062.0));
+        assert!(JSON_UPSTREAM.contains("five apps") && JSON_UPSTREAM.contains("three served"));
+        // The apps lower than Corten in one column of one case's verified rows.
+        let lower = |case: &str, column: usize| -> Vec<String> {
+            let rows = verified(case);
+            let ours = first(&rows.iter().find(|row| row[0] == "corten").expect("Corten's row")[column]);
+            rows.iter().filter(|row| first(&row[column]) < ours).map(|row| row[0].clone()).collect()
+        };
+        let (peak, p95) = (6, 7);
+        assert_eq!(lower("catalog-v1 / fixture", p95), ["ntex"]);
+        assert!(lower("marketplace-v2 / fixture", p95).is_empty());
+        assert_eq!(lower("catalog-v1 / api", peak), ["gin"]);
+        assert_eq!(lower("marketplace-v2 / api", peak), ["drogon", "gin"]);
     }
 
     /// The sheet names the newest release the changelog records.

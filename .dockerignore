@@ -1,4 +1,7 @@
 target
 **/node_modules
 bench
+# The site's certificate reads the published results' index and reports.
+!bench/results/README.md
+!bench/results/*/report.md
 tmp
