@@ -2645,7 +2645,10 @@ rules something out.
     limit instead of reading it from a request signal, which no reader on the plan can observe;
     the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
     JSON failures are the stages'. A body the handler never reads is left to the connection as
-    after the stages.
+    after the stages. An admitted write is written with the plan's compiled fields, as a planned
+    read is; a write the plan declines takes the ordinary stages, which may still defer the
+    scope's fixed API policy lines under the separate gate below
+    (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
 
     Counted by Request Cost's `json-write` rows (callgrind medians a request): an admitted write
     went from 16,766 to 12,519 instructions and 15 to 10 allocations with no `Origin`, and from

@@ -1862,6 +1862,56 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
     }
 }
 
+/// A bound write the plan admits is written with the plan's compiled fields; one it declines
+/// takes the ordinary stages, which still defer the scope's fixed API policy on the native
+/// router where their gate allows (Choice 28), with the public router's head and body.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let policy = || crate::security::Policy::new().host("localhost");
+    let native = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).build_router(true);
+    let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).router();
+    // Fields, whether the write plan admits it, and whether the stages it declines to defer the
+    // scope's fixed API policy (Choice 28): a write the plan declines is the stages' and keeps
+    // their deferral; a coding offer is outside that gate as it is for any answer.
+    type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+    let cases: &[Case] = &[
+        (&[], true, false),
+        (&[("cookie", "session=1")], true, false),
+        (&[("authorization", "Bearer t")], true, false),
+        (&[("x-api-key", "probe")], false, true),
+        (&[("cookie", "session=1"), ("x-api-key", "probe")], false, true),
+        (&[("accept-encoding", "gzip")], false, false),
+    ];
+    for (fields, planned, deferred) in cases {
+        let label = format!("{fields:?}");
+        let request = || {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/write/7")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in *fields {
+                req = req.header(*name, *value);
+            }
+            req.body(Body::from("20")).unwrap()
+        };
+        let got = native.clone().oneshot(request()).await.unwrap();
+        let expected = public.clone().oneshot(request()).await.unwrap();
+        assert_eq!(got.status(), StatusCode::OK, "{label}");
+        assert_eq!(got.body().read_fields().is_some(), *planned, "{label}");
+        assert!(expected.body().policy().is_none() && expected.body().read_fields().is_none(), "{label}");
+        if !planned {
+            assert_eq!(got.body().policy().is_some(), *deferred, "{label}");
+            assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{label}");
+        }
+        let (got, expected) =
+            (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+        assert_eq!(got, expected, "{label}");
+    }
+}
+
 /// The plan admits a write's credentials, so a cross-site write that carries them (a page on
 /// another site posting with the visitor's session cookie, or a token) is the CSRF case the
 /// same-origin check exists for: it is refused with the stages' 403 before any of the app's code,
