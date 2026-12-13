@@ -578,7 +578,10 @@ mod deferred_scope {
         let page = request(|req| {
             let direct = Outside { prebuilt: pair() };
             let rendered = Through { req, prebuilt: pair() };
-            html! { {direct} {rendered} <First req={req} /> }.to_html()
+            html! {
+                {direct} {rendered}
+                <First req={req} />
+            }.to_html()
         })
         .await;
         let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
