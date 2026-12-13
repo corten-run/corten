@@ -240,10 +240,14 @@ fn forwarded_scope(at: Span) -> TokenStream {
     TokenTree::Ident(Ident::new(FORWARDED, Span::mixed_site().located_at(at))).into()
 }
 
-// Whether `at` lies inside the source of `view`'s invocation.
+// Whether the author wrote `scope` at `at`, inside the source of `view`'s
+// invocation. A variable that happens to have the private name was not.
 fn written_in(view: Span, at: Span) -> bool {
     let place = |span: Span| (span.line(), span.column());
-    place(view.start()) <= place(at.start()) && place(at.end()) <= place(view.end()) && view.file() == at.file()
+    at.source_text().as_deref() == Some("scope")
+        && place(view.start()) <= place(at.start())
+        && place(at.end()) <= place(view.end())
+        && view.file() == at.file()
 }
 
 // A `scope` written in this view is this view's again, as a keyword in its
