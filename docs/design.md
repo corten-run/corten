@@ -7803,6 +7803,19 @@ rules something out.
     point wraps that service to clone and insert an extension. All three use the same listener
     loop, connection permit, watch and drain; the step still runs after accept, inside the
     header timeout and connection limit.
+    The connection's task makes the step in a scope of its own and lends the connection served
+    on the IO it gives to one future, `until_done`, awaited once, so the task has room for the
+    larger of the two, not for both: what a task keeps across several awaits has room of its own
+    beside every await's, and what it keeps across one shares its room with the others'. A step
+    holds its stream while it runs (a TLS handshake holds a whole TLS connection). A task that
+    captured the step, or awaited the connection at several points, kept room for the step's
+    state beside the connection's for as long as the connection lived, and `serve_wrapped`'s
+    and `serve_wrapped_with`'s adapters, `async` blocks that awaited the step they captured, kept
+    room for it twice; they map the step's output with a combinator now. `until_done` is an
+    `async` block rather than an `async fn`, which kept second copies of its arguments in room of
+    their own, and keeps the drain's deadline in a scope that ends before a cut connection is
+    counted, so a plain connection's task is smaller than it was. What a held TLS 1.3 connection
+    over tokio-rustls takes is measured below.
     No TLS library or new dependency belongs to Corten.
 
     Changing `serve_wrapped`'s return shape would break existing apps for a feature they do not
@@ -7843,7 +7856,9 @@ rules something out.
     certificates across repeated requests and `Identify`, a forged header cannot replace one,
     reads make answers private, a plain connection has none, the metadata step obeys
     connection and header limits and shutdown, and a documented API's handler takes the value,
-    required or optional, with its operation in the document unchanged); value (correctness
+    required or optional, with its operation in the document unchanged); measured (a held
+    connection's memory with the step in a scope of its own, two runs a build, in Last
+    checked under 2026-12-12); value (correctness
     before speed, one way to do each thing and a small default surface, README Values).
 
     Revisit when: a change to the connection task, whichever way it is declared, raises a plain
@@ -7919,6 +7934,35 @@ rules something out.
     from totals at exit, as this harness reads one, when the clock's thread ends before the
     process). Revisit when was
     restated that day as each change's own budget, by the maintainer's decision.
+    2026-12-12, the connection task with the step in a scope of its own and the connection
+    awaited once, `ecd6e95b83` against the merge base `8ccb5e0ff6`, rustc 1.100.1 on x86-64
+    Linux, every reading in
+    [`evidence/held-connection-memory`](https://github.com/corten-run/corten/tree/evidence/held-connection-memory/held-connection-memory):
+    the plain connection task the kit's probe spawns (`-Zprint-type-sizes`, the release profile's
+    optimization) took 1,248 bytes before and 1,168 after. With `until_done` an `async fn`
+    (`8216da7071`) it took 1,288: `until_done` was 416 bytes, as it kept second copies of four of
+    its arguments (32 bytes) and the drain's deadline (`closing`, `until`, `by`, 88 bytes) in room
+    of their own, where the `async` block takes 296, and a connection opened for one request paid
+    about 124 instructions more in the `close` case, 84 in copying the task, 39 in polling the
+    extra layer and 11 in dropping it, less 9 in `serve_listener` and under 1 across the rest
+    (by function, two windows a build).
+    The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
+    `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
+    bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
+    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. An app serving
+    HttpArena's routes over plain HTTP and over TLS 1.3 through `serve_wrapped` (tokio-rustls
+    0.26.6, rustls 0.23 with ring, jemalloc 5.3.0 preloaded), held by keep-alive connections
+    that each send one `GET` every four seconds, read its cgroup's `memory.current` at 1,024 and
+    100,000 connections, two runs a build alternating: TLS 23,298 and 23,285 bytes a connection
+    before, 17,530 and 17,509 after, and plain 9,895 and 9,901 before, 9,638 and 9,630 after.
+    The kit (Callgrind 3.24.0, two sessions of three windows a build, each session's medians)
+    read the rows this Choice names 11 to 13 instructions a request higher one request at a time
+    in both sessions (`get` 14,791 to 14,803 and 14,791 to 14,802, `unstaged` 10,293 to 10,305,
+    `pipeline` 8,951 to 8,963, `text` 14,807 to 14,820, between 0.07% and 0.14%) and 1 or 2
+    higher at 16, inside the budget, a connection opened for one request 9 to 44 higher
+    (`close`, `switch` and `reset-own`, 0.174% at most), and a wrapped one about 370 lower
+    (`stalled-offer-own`). No allocation more in any of those rows, and allocator live bytes
+    over 5,000 idle connections the same values on both builds in all four idle readings.
 
 61. <a id="choice-access-logs"></a>**Access logging is an opt-in `App` switch, off in every app the template's included,
     and an event through the existing tracing subscriber after the response is finished.**
