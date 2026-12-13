@@ -703,9 +703,11 @@ mod deferred_scope {
         fn Outside() -> impl Render {
             html! {
                 <article>
-                    <Receiver on:go={move || (shared::run(scope), html! {
-                        <aside><button on:click={shared::run(scope)}></button>{button()}</aside>
-                    })} />
+                    <Receiver
+                        on:go={move || (shared::run(scope), html! {
+                            <aside><button on:click={shared::run(scope)}></button>{button()}</aside>
+                        })}
+                    />
                 </article>
             }
         }
@@ -721,9 +723,11 @@ mod deferred_scope {
             let scope = "Mode";
             html! {
                 <article>
-                    <Receiver on:go={move || (shared::run(scope), markup! {
-                        <button on:click={shared::run(scope)}>{scope}</button>
-                    })} />
+                    <Receiver
+                        on:go={move || (shared::run(scope), markup! {
+                            <button on:click={shared::run(scope)}>{scope}</button>
+                        })}
+                    />
                 </article>
             }
         }

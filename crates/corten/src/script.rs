@@ -159,7 +159,7 @@
 //! ```
 //!
 //! Even in markup built by a callback, `scope` is an `HTMLElement`, not the button
-//! that `enable` requires. Use `target` for the button.
+//! that `enable` requires.
 //!
 //! ```compile_fail,E0277
 //! use corten::prelude::*;
