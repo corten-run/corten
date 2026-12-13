@@ -6,7 +6,10 @@ import { quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { instructions } from "./allocations.mjs";
 
 const interim = Buffer.from(CONTINUE);
-export const DISCARD_SEQUENCE = "parked-upload-task/v1";
+export const DISCARD_SEQUENCE = "parked-upload-task/v2";
+const TASK_POLL = "tokio::runtime::task::raw::poll::";
+// The quiet bound's timer and the connection's last write, as `quietCalls` names them.
+const ATTRIBUTED = /^(?:corten::h1::timer|(?:<corten::h1::Conn<.+>>|corten::h1::Conn(?:<.+>)?)::write_last)(?:'\d+)?$/;
 
 /** @param {any} sample @param {number} connections */
 export function witnessedTask(sample, connections) {
@@ -15,12 +18,74 @@ export function witnessedTask(sample, connections) {
     sample.instructions >= sample.polls && sample.instructions < sample.serving;
 }
 
+/** Every caller and callee edge in a callgrind profile, merged by function name, with each
+ * function's own cost. A malformed edge refuses the profile.
+ * @param {string[]} lines */
+function callGraph(lines) {
+  /** @type {Map<string, Map<string, { calls: number, cost: number }>>} */
+  const out = new Map();
+  /** @type {Map<string, Set<string>>} */
+  const callers = new Map();
+  /** @type {Map<string, number>} */
+  const into = new Map();
+  /** @type {Map<string, number>} */
+  const own = new Map();
+  /** @type {string | undefined} */
+  let caller;
+  for (let at = 0; at < lines.length; at++) {
+    const line = /** @type {string} */ (lines[at]);
+    if (line.startsWith("fn=")) {
+      caller = line.slice(3);
+      if (!out.has(caller)) out.set(caller, new Map());
+    } else if (line.startsWith("cfn=")) {
+      const callee = line.slice(4);
+      const calls = /^calls=(\d+) \d+ *$/.exec(lines[at + 1] ?? "")?.[1];
+      const cost = /^\d+ (\d+)$/.exec(lines[at + 2] ?? "")?.[1];
+      if (caller === undefined || calls === undefined || cost === undefined) throw new Error("upload discard: a malformed call edge");
+      const edges = /** @type {Map<string, { calls: number, cost: number }>} */ (out.get(caller));
+      const edge = edges.get(callee) ?? { calls: 0, cost: 0 };
+      edges.set(callee, { calls: edge.calls + Number(calls), cost: edge.cost + Number(cost) });
+      callers.set(callee, (callers.get(callee) ?? new Set()).add(caller));
+      into.set(callee, (into.get(callee) ?? 0) + Number(cost));
+      at += 2;
+    } else if (caller !== undefined) {
+      const cost = /^(?:[+-]?\d+|\*) (\d+)$/.exec(line)?.[1];
+      if (cost !== undefined) own.set(caller, (own.get(caller) ?? 0) + Number(cost));
+    }
+  }
+  return { out, callers, into, own };
+}
+
+/** The functions every call of which this profile places inside `root`'s calls: `root`, then
+ * each function whose callers are all in the set already (a call to itself aside). A function
+ * also called from elsewhere, or only through a cycle, is not in it.
+ * @param {ReturnType<typeof callGraph>} graph @param {string} root */
+function within(graph, root) {
+  const inside = new Set([root]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const name of inside) {
+      for (const callee of graph.out.get(name)?.keys() ?? []) {
+        if (inside.has(callee)) continue;
+        const from = /** @type {Set<string>} */ (graph.callers.get(callee));
+        if ([...from].every(caller => caller === callee || inside.has(caller))) {
+          inside.add(callee);
+          grew = true;
+        }
+      }
+    }
+  }
+  return inside;
+}
+
 // The task's inclusive cost includes its timer and the final 503, not the scheduler
-// parking between polls. Require one unambiguous edge, not a sum of matching frames.
+// parking between polls. Require one unambiguous edge, not a sum of matching frames, and
+// every timer arm and last write to be made inside that task's polls, by functions whose
+// inclusive cost adds up to what they call and do: work moved out of the task refuses.
 /** @param {string} profile @param {number} connections */
 export function discardTask(profile, connections) {
   const lines = profile.split(/\r?\n/);
-  const edges = lines.filter(line => line.startsWith("cfn=tokio::runtime::task::raw::poll::"));
+  const edges = lines.filter(line => line.startsWith(`cfn=${TASK_POLL}`));
   const [edge] = edges;
   if (!lines.includes("events: Ir") || !lines.includes("thread: 1") || edges.length !== 1 ||
       !edge?.includes("corten::app::OwnConnection>::serve<")) {
@@ -29,6 +94,20 @@ export function discardTask(profile, connections) {
   const at = lines.indexOf(edge);
   const polls = Number(/^calls=(\d+) \d+ *$/.exec(lines[at + 1] ?? "")?.[1]);
   const cost = Number(/^\d+ (\d+)$/.exec(lines[at + 2] ?? "")?.[1]);
+  const graph = callGraph(lines);
+  const task = edge.slice(4);
+  const inside = within(graph, task);
+  for (const [caller, callees] of graph.out) {
+    for (const callee of callees.keys()) {
+      if (ATTRIBUTED.test(callee) && !inside.has(caller)) {
+        throw new Error("upload discard: a timer arm or last write outside the connection task's polls, or shared with other work");
+      }
+    }
+  }
+  for (const name of inside) {
+    const spent = (graph.own.get(name) ?? 0) + [...(graph.out.get(name)?.values() ?? [])].reduce((sum, { cost }) => sum + cost, 0);
+    if (graph.into.get(name) !== spent) throw new Error("upload discard: the connection task's inclusive costs do not add up");
+  }
   const sample = { polls, instructions: cost, serving: instructions(profile), ...quietCalls(profile) };
   if (!witnessedTask(sample, connections)) {
     throw new Error(`upload discard: ${polls} task polls, ${sample.armed} timers and ${sample.fired} final writes for ${connections} connections, or invalid inclusive cost`);
@@ -59,10 +138,11 @@ export async function expectContinue(stream) {
  * reads up to the cap. Peer EOF must not have been what armed the quiet bound.
  * @param {Iterable<string> | AsyncIterable<string>} lines
  * @param {ReturnType<typeof discardPlan> & { connections: number }} plan
- * @param {boolean} [staged] The instruction window holds the head until would-block. */
+ * @param {boolean} [staged] The instruction window holds the head until would-block, and each
+ * reply must go in one send that is attempted once: a split or retried send is other work. */
 export async function checkDiscardReads(lines, { head, first, tail, connections }, staged = false) {
   const firstEnd = head + first, end = firstEnd + tail;
-  /** @type {Map<number, { number: number, received: number, written: number, waited: boolean }>} */
+  /** @type {Map<number, { number: number, received: number, written: number, waited: boolean, sends: number }>} */
   const open = new Map();
   let accepted = 0;
   const fail = (/** @type {string} */ why, /** @type {number} */ number) => new Error(`upload discard trace ${why} on connection ${number}`);
@@ -73,7 +153,7 @@ export async function checkDiscardReads(lines, { head, first, tail, connections 
     if (event === "accept") {
       if (++accepted > connections) throw fail("has an extra accept", accepted);
       if (open.has(fd)) throw fail("reused an open socket", accepted);
-      open.set(fd, { number: accepted, received: 0, written: 0, waited: false });
+      open.set(fd, { number: accepted, received: 0, written: 0, waited: false, sends: 0 });
       continue;
     }
     const socket = open.get(fd);
@@ -82,7 +162,12 @@ export async function checkDiscardReads(lines, { head, first, tail, connections 
     if (event === "writeAttempt") {
       const at = written < interim.length ? head : end;
       if (received !== at) throw fail(written < interim.length ? "attempted the interim reply before the head" : "attempted the final reply before the cap", number);
+      // The first send is the interim reply's, the second the final reply's.
+      if (staged && ++socket.sends !== (written < interim.length ? 1 : 2)) {
+        throw fail(written < interim.length ? "sent the interim reply in more than one attempt" : "sent the final reply in more than one attempt", number);
+      }
     } else if (event === "write") {
+      if (staged && written < interim.length && size !== interim.length) throw fail("sent the interim reply in more than one attempt", number);
       socket.written += size;
       if (received === head && socket.written > interim.length) throw fail("wrote more than the interim reply before reading the body", number);
     } else if (event === "receive" || event === "receiveError") {

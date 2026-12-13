@@ -644,13 +644,20 @@ with Linux `ss`. Replay checks the interim write, the isolated application byte,
 discard in reads of at most 4 KiB before the first final write attempt on every accepted socket.
 No peer EOF may precede the final reply. There is no switch-off counterpart with this discard policy.
 
-For `abandoned-upload-cap-own` instructions only (`parked-upload-task/v1`), the driver holds
+For `abandoned-upload-cap-own` instructions only (`parked-upload-task/v2`), the driver holds
 the head until the accepted socket's first read returns would-block. The trace must show
 that wait, the whole head, the isolated byte and six 4 KiB reads with no other read before
-the reply. The real 4 ms send timeout still expires. In both dumps, require six polls per
-connection in aggregate, one timer arm and one final write per connection in aggregate.
-These totals are not a per-socket attribution. Missing or ambiguous profile evidence refuses
-the count. The wire and watch-free checks still apply.
+the reply. Each socket must send the `100 Continue` in one attempt that writes all of it, and
+the 503 in one more attempt: a split, short or retried send of either reply is different work
+and refuses the window. The real 4 ms send timeout still expires. In both dumps, require six
+polls per connection in aggregate, one timer arm and one final write per connection in
+aggregate. These totals are not a per-socket attribution. Every call that arms the timer or
+writes the last reply must be made by a function the profile places only inside the
+connection task's polls: the poll itself, or a function called only by such functions. A
+caller that anything outside the poll also calls is ambiguous. Each of those functions' inclusive
+cost must equal its own cost and what it calls, so a cost on that path is in the figure.
+Missing, ambiguous or unattributed profile evidence refuses the count. The wire and
+watch-free checks still apply.
 
 Count the inclusive instructions on the serving thread's one Tokio `task::raw::poll` edge
 for Corten's own connection. This includes reading, dispatch, discard, timer setup, handling

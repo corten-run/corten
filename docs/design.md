@@ -11457,8 +11457,9 @@ rules something out.
     across placements, which that Choice estimates at about 4.1 to 8.4 hours of turns for one
     workload on a setup with no eligible A/A. A count is the other way about.
     [`bench/request-cost`](../bench/request-cost/README.md) counts the serving thread's
-    instructions for a kept connection and all probe threads' instructions for a turnover case.
-    On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
+    instructions for a kept connection and all probe threads' instructions for a turnover case,
+    except for `abandoned-upload-cap-own`, which counts only its connection task's polls on the
+    serving thread (below). On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
     at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
     probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
     counts were up to 4 apart. Those kept-connection counts repeated to a few instructions,
@@ -11556,7 +11557,9 @@ rules something out.
     charging the request for a variable number of reactor turns. Hold the head through the
     first would-block read so the task starts the same way. This gives up seeing work
     outside that task in this instruction row, not the wire, cleanup or all-thread allocation
-    checks. Moving work across the boundary is not evidence of a saving. Both builds use
+    checks. Moving work across the boundary is not evidence of a saving: the count refuses a
+    profile whose timer arm or last write is not made inside those polls, and a window where
+    a socket splits or retries either reply's send. Both builds use
     the new scope and the same +0.5% rule, not a larger allowance for a noisy case.
 
     The budget is not well over
