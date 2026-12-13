@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
+import { checkDiscardReads, discardPlan, discardTask, DISCARD_SEQUENCE, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
 import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
@@ -538,11 +538,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const resetTrace = { warmBefore: 0, warmAfter: 0, before: 0, after: 0 };
   let reads;
   const uploadPlan = discardUpload ? discardPlan(port) : undefined;
+  const task = uploadPlan && !allocations;
   /** @type {ReturnType<typeof followBodyResets> | undefined} */
   let bodySteps;
   try {
     bodySteps = bodyReset ? followBodyResets(trace, { ...resetPlan(port), connections: WARM + COUNTED }) : undefined;
-    const task = uploadPlan && !allocations;
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
       ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), task ? "upload" : headReset ? "reset" : watchClose) : undefined;
     let heads = 0;
@@ -610,7 +610,14 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       }
       finReply = { case: name, port, ...wire, bound };
     }
-    else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
+    else if (uploadPlan) {
+      const wire = await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }, task);
+      discardReads = { case: name, port, ...wire, ...(task && {
+        sequence: DISCARD_SEQUENCE,
+        warm: discardTask(read("callgrind.1-01"), WARM),
+        counted: discardTask(read("callgrind.2-01"), COUNTED),
+      }) };
+    }
     else if (closingDrain) drainReads = { case: name, port, ...await checkClosingDrains(lines, { ...closingDrainPlan(port), connections: WARM + COUNTED }) };
     else if (stalledOffer) {
       const writes = await checkOfferWrites(lines, { requestBytes: bytes.length, connections: WARM + COUNTED });
