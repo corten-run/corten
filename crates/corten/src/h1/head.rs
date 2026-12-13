@@ -350,8 +350,7 @@ pub(crate) fn build(
     let mut closes = false;
     let mut may_switch = method == Method::CONNECT;
     let mut length: Option<u64> = None;
-    let mut transfer = None;
-    let mut expects = false;
+    let (mut is_te, mut expects) = (false, false);
     for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end])?;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
@@ -367,19 +366,12 @@ pub(crate) fn build(
                 if length.is_some() {
                     return Err(both());
                 }
-                // httparse strips the surrounding SP/HTAB. Defer the verdict: a later
-                // length still conflicts, and only the last line decides the final coding.
-                transfer = Some(if transfer.is_none() && value.as_bytes().eq_ignore_ascii_case(b"chunked") {
-                    Ok(Framing::Chunked)
-                } else if ends_chunked(&value) {
-                    Err(Refusal::NotImplemented)
-                } else {
-                    Err(Refusal::Bad)
-                });
+                // A later length still conflicts. Read the coding once, after all lines.
+                is_te = true;
             }
             header::CONTENT_LENGTH => {
                 // Behind a `Transfer-Encoding`, whatever it says.
-                if transfer.is_some() {
+                if is_te {
                     return Err(both());
                 }
                 let said = digits(value.as_bytes()).ok_or(Refusal::Bad)?;
@@ -410,13 +402,9 @@ pub(crate) fn build(
         }
         headers.append(name, value);
     }
-    #[cfg(test)]
-    if transfer == Some(Err(Refusal::NotImplemented)) {
-        UNSUPPORTED_CODINGS.set(UNSUPPORTED_CODINGS.get() + 1);
-    }
-    let framing = match (transfer, length) {
-        (Some(coding), _) => coding?,
-        (_, Some(length)) if length > 0 => Framing::Length(length),
+    let framing = match length {
+        _ if is_te => transfer_framing(&headers)?,
+        Some(length) if length > 0 => Framing::Length(length),
         _ => Framing::None,
     };
     // A client that expects to be told, with no body to send, is told nothing.
@@ -474,11 +462,23 @@ fn both() -> Refusal {
     Refusal::Bad
 }
 
-/// Whether a `Transfer-Encoding` line's last coding is `chunked`, as hyper reads it
-/// (`headers::is_chunked_`): the text behind the line's last comma, without the spaces around
-/// it, in any case. A value that is not visible ASCII is not.
-fn ends_chunked(value: &HeaderValue) -> bool {
-    value.to_str().is_ok_and(|list| list.rsplit(',').next().is_some_and(|last| last.trim().eq_ignore_ascii_case("chunked")))
+/// Keep the coding list out of the loop over every request's headers. Only its last
+/// item decides the framing error; only a single bare chunked can be decoded.
+#[inline(never)]
+fn transfer_framing(headers: &HeaderMap) -> Result<Framing, Refusal> {
+    let mut lines = headers.get_all(header::TRANSFER_ENCODING).iter();
+    let last = lines.next_back().ok_or(Refusal::Bad)?;
+    // httparse already stripped the surrounding spaces and tabs.
+    if last.as_bytes().eq_ignore_ascii_case(b"chunked") && lines.next().is_none() {
+        return Ok(Framing::Chunked);
+    }
+    let list = last.to_str().map_err(|_| Refusal::Bad)?;
+    if !list.rsplit(',').next().is_some_and(|item| item.trim().eq_ignore_ascii_case("chunked")) {
+        return Err(Refusal::Bad);
+    }
+    #[cfg(test)]
+    UNSUPPORTED_CODINGS.set(UNSUPPORTED_CODINGS.get() + 1);
+    Err(Refusal::NotImplemented)
 }
 
 /// Whether `value`, a comma-separated list, has `token` (in any case).
