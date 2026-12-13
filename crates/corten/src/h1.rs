@@ -909,6 +909,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
+        // A call that unwinds leaves the note set. It then declines only the plans this thread
+        // reaches before one of its connections next calls a service with a read head, the next
+        // read alone on a thread no other connection shares, and the stages give each the bytes
+        // the plan would have. So no guard clears it as the call unwinds.
         DECLINES.set(false);
         Ok(Some((asked, answering)))
     }

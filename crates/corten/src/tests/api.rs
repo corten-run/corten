@@ -33,7 +33,21 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    for (name, value) in [("authorization", "Bearer abc"), ("cookie", "a=b")] {
+    // Every name the connection notes as it reads a head; a request given to the router itself
+    // has no note, so the plan's scan declines each.
+    let date = "Wed, 11 Dec 2024 00:00:00 GMT";
+    for (name, value) in [
+        ("authorization", "Bearer abc"),
+        ("cookie", "a=b"),
+        ("proxy-authorization", "Basic YTpi"),
+        ("origin", "http://localhost"),
+        ("if-match", "*"),
+        ("if-none-match", "*"),
+        ("if-modified-since", date),
+        ("if-unmodified-since", date),
+        ("if-range", "\"x\""),
+        ("range", "bytes=0-0"),
+    ] {
         eager(&router.clone().oneshot(request("GET").header(name, value).body(Body::empty()).unwrap()).await.unwrap());
     }
     #[cfg(not(feature = "compress"))]

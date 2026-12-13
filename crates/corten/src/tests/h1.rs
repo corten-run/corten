@@ -393,6 +393,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let staged = [
         "Cookie: session=test\r\n",
         "Authorization: Bearer test\r\n",
+        "Proxy-Authorization: Basic dGVzdA==\r\n",
         "Origin: https://elsewhere.test\r\n",
         "If-Match: *\r\n",
         "If-None-Match: *\r\n",
@@ -458,7 +459,8 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
     );
     let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
-    // A declined read does not decline the next one on its connection (planned with compression).
+    // A declined read does not decline the next one on its connection: one with an offer alone
+    // (planned with compression), or `Host` alone (planned in both builds).
     let after_cookie = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
     let wide = [
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
@@ -470,6 +472,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
             after_cookie,
             usize::from(cfg!(feature = "compress")),
         ),
+        ("Cookie, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), next, 1),
     ];
     for (label, line, fields, body, planned) in
         cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
@@ -6992,6 +6995,22 @@ fn a_head_says_whether_it_names_a_field_a_planned_read_declines() {
     for name in usual_name_spellings().filter(|name| !declined.iter().any(|d| d.eq_ignore_ascii_case(name))).chain(others) {
         assert!(!noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")), "{name}");
     }
+}
+
+/// A head that names `Cookie` and is then refused leaves no note on its thread: the connection
+/// forgets it with the refusal, so it cannot decline a read the thread serves next.
+#[tokio::test]
+async fn a_refused_head_leaves_no_note_of_a_declined_field() {
+    let head = "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nContent-Length: x\r\n\r\n";
+    // The head notes `Cookie` before it reaches the length it refuses.
+    assert!(built(head).is_err());
+    assert!(crate::h1::DECLINES.replace(false));
+    // The server's tasks run on this thread, which holds the note they would leave.
+    let server = Served::start(App::new(routes()), true).await;
+    let answer = server.closed(head).await;
+    assert_eq!(statuses(&answer), [400], "{answer}");
+    assert!(!crate::h1::DECLINES.get());
+    server.stop().await;
 }
 
 #[tokio::test]

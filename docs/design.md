@@ -2637,7 +2637,7 @@ rules something out.
     `If-Unmodified-Since`, `If-Range` and `Range`, the names every plan declines. The arm that
     finds one sets a thread-local note, which the connection clears once its call of the service
     with that request returns, or when it refuses the head, and the planned stages read it first:
-    one test declines the read before any field is read, whatever coding it offers, as the plan
+    one test declines the read before the plan reads a field, whatever coding it offers, as the plan
     declined every such offer before it took compressed reads. A request no connection of
     Corten's read finds no note, and the scan below still refuses those names. The trade is a
     cost on every request the connection reads (`get` up 7 instructions, `unstaged` and
@@ -3574,8 +3574,9 @@ rules something out.
     much, which only lowers the measurement. Measure both profiles again before moving a
     measurement.
     Move the note of the names every plan declines out of the head when planned reads come to
-    be served by a connection that does not write it, when a plan comes to admit one of those
-    names, or when the note costs `get` more than about 30 instructions (7 at `7c6c923374`).
+    be served by a connection that does not write it, or behind app layers, whose router can run
+    after the connection has cleared the note; when a plan comes to admit one of those names; or
+    when the note costs `get` more than about 30 instructions (7 at `7c6c923374`).
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
