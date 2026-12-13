@@ -754,6 +754,13 @@ mod deferred_scope {
     }
 
     #[test]
+    fn an_ordinary_constant_named_scope_is_not_a_binding_pattern() {
+        #[allow(non_upper_case_globals)]
+        const scope: &str = "Mode";
+        assert_eq!(html! { <span>{scope}</span> }.to_html(), "<span>Mode</span>");
+    }
+
+    #[test]
     fn a_forwarded_handler_does_not_shadow_an_ordinary_scope_variable() {
         macro_rules! view {
             ($handler:expr) => {{

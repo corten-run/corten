@@ -212,11 +212,13 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
 fn bind_scope() -> TokenStream {
-    q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
+    q("#[allow(unused_variables)] let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
 }
 
+// Keep the keyword's spelling so a nested markup expansion can bind it again.
+// Only the binding and keyword references get this expansion's hygiene.
 fn scope_var(at: Span) -> TokenStream {
-    TokenTree::Ident(Ident::new("__corten_markup_scope", Span::mixed_site().located_at(at))).into()
+    TokenTree::Ident(Ident::new("scope", Span::mixed_site().located_at(at))).into()
 }
 
 fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
