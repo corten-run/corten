@@ -34,6 +34,9 @@ function offerRequests(port) {
     `GET /unstaged11?a=${i + 1} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`).join(""));
 }
 
+/** Two fields a traced service client adds (W3C Trace Context and a request id). */
+const FIELDS = ["X-Request-Id: 4bf92f3577b34da6", "Traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"];
+
 /** The header lines a browser sends with a navigation (Firefox 140's). */
 const BROWSER = [
   "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
@@ -60,7 +63,8 @@ const get = (path, more = [], version = "1.1") => (port) => Buffer.from([`GET ${
 
 // Captured on localhost from Firefox 159, with only the authority replaced. The identity
 // variant changes the encoding offer to model a proxy forwarding the read without compression.
-const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
+// `more` follows the captured lines.
+const firefoxRead = (accept, encoding, priority, more = []) => (port) => get("/read/7", [
   "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
   `Accept: ${accept}`,
   "Accept-Language: en-US",
@@ -71,7 +75,13 @@ const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
   "Sec-Fetch-Mode: cors",
   "Sec-Fetch-Site: same-origin",
   `Priority: ${priority}`,
+  ...more,
 ])(port);
+// Node 24.22.1 `fetch`'s fields; `more` follows them.
+const nodeRead = (more = []) => get("/read/7", [
+  "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
+  "Accept-Encoding: gzip, deflate", ...more,
+]);
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
@@ -169,7 +179,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -224,6 +234,9 @@ const off = {
   // `unstaged` to an app that names its hosts, with a name under `localhost`: the part before
   // `.localhost`, `seller-desk`, is read as a name, where `localhost` itself is matched alone.
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
+  // `unstaged` with two fields a traced service client adds, names the connection leaves to
+  // `http` to read and then classes for a planned read on every request.
+  "unstaged-fields": { configuration: "api", request: get("/unstaged11?a=1&b=2", FIELDS), body: "3" },
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
@@ -234,13 +247,18 @@ const off = {
   "json-read-nginx": { ...jsonRead, request: get("/read/7", [
     "X-Forwarded-For: 192.0.2.7", "User-Agent: curl/8.23.0", "Accept: */*",
   ]) },
-  "json-read-node": { ...jsonRead, request: get("/read/7", [
-    "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
-    "Accept-Encoding: gzip, deflate",
-  ]) },
+  "json-read-node": { ...jsonRead, request: nodeRead() },
+  // Node's head with its coding offer, then a bearer token, as an authenticated app's `fetch`
+  // sends it: a credential the plan declines, sent after every admitted name.
+  "json-read-node-auth": { ...jsonRead, request: nodeRead(["Authorization: Bearer probe"]) },
+  // The same head with an app's own key instead: a name outside the plan's list, sent last.
+  "json-read-node-apikey": { ...jsonRead, request: nodeRead(["X-Api-Key: probe"]) },
   "json-read-browser": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0") },
   "json-read-corten": { ...jsonRead, request: firefoxRead("application/json", browserEncoding, "u=4") },
   "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
+  // The browser head with its coding offer, then a credential the plan declines, sent after
+  // every admitted name: the read goes to the ordinary stages.
+  "json-read-browser-cookie": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0", ["Cookie: probe=1"]) },
   // curl's fields, then one outside the admitted list: the plan reads them all and declines last.
   "json-read-api-key": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"]) },
   // The wire test's wide head: fifteen admitted names after `Host`, more than a staged answer's
@@ -356,6 +374,11 @@ const historicalCases = {
     .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
     ...(parkedRefusals.has(name) && { parkedFin: /** @type {const} */ (true) }),
   }])),
+  "json-compressed-own": {
+    configuration: "planned-json", own: true, request: get("/json/50?m=1", ["Accept-Encoding: gzip, br"]),
+    type: "application/json", encoding: "br",
+    body: JSON.stringify(Array.from({ length: 50 }, (_, id) => ({ id, name: "A row of the JSON listing", marker: 1 }))),
+  },
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
   "reset-own": { .../** @type {Case} */ (off.get), own: true, turnover: "reset" },
@@ -477,7 +500,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
   const file = name.startsWith("static-");
-  kept ||= file || turnover === "reset" || setCookie !== undefined || location !== undefined;
+  const compressedJson = name === "json-compressed-own";
+  kept ||= file || compressedJson || turnover === "reset" || setCookie !== undefined || location !== undefined;
   if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   if ((file || replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
@@ -531,6 +555,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
+  if (compressedJson && !one("vary:", "accept-encoding", true)) return "wrong compressed JSON Vary";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
     if (types.length !== 1 || types[0] !== type) return `expected a single Content-Type of ${type}`;
@@ -551,10 +576,12 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   if (encoding === "zstd") {
     // Node's zlib has zstd from 22.15; the repository's .node-version is later.
     if (typeof zlib.zstdDecompressSync !== "function") throw new Error(`${name}: this Node's zlib has no zstd to read the answer with (22.15 or later has)`);
+  }
+  if (encoding !== undefined) {
     try {
-      bytes = zlib.zstdDecompressSync(bytes);
+      bytes = encoding === "zstd" ? zlib.zstdDecompressSync(bytes) : zlib.brotliDecompressSync(bytes);
     } catch (error) {
-      return `not a zstd body: ${/** @type {Error} */ (error).message}`;
+      return `not a ${encoding} body: ${/** @type {Error} */ (error).message}`;
     }
   }
   const sent = bytes.latin1Slice();

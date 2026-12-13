@@ -1446,10 +1446,11 @@ read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neit
 request or an upgrade uses the ordinary stages, as do requests with credentials, `Origin`,
 conditional fields, ranges, body framing or fields outside the
 [allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
-`X-Forwarded-Host` and `Forwarded`. The plan accepts `Accept-Encoding: identity` only;
-browser and Node `fetch` reads with their default compression offers still use the ordinary
-stages for encoding negotiation, even through a proxy that passes the offers on. Both paths
-give the same answer.
+`X-Forwarded-Host` and `Forwarded`. In a build with `compress` the plan also takes any
+`Accept-Encoding`, so browser and Node `fetch` reads with their default compression offers use
+it too: the offer is negotiated once for the request, and the planned answer is compressed with
+the coding, size threshold and `Vary` the ordinary stages would use. Without `compress` the plan
+accepts `Accept-Encoding: identity` only. Both paths give the same answer.
 
 Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
@@ -1628,12 +1629,12 @@ For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can 
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
 str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
 [above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
-headers without allocating a response header map. The handler still runs under its deadline, its
-failures use the API's error response, and the wire answer is unchanged. A GET and a POST may
-share a route, but use a separate handler if the POST reads a body. APIs with allowed origins,
-apps in dev mode, scopes with middleware, an outer app layer or access logging, and other
-requests or answer types keep the ordinary stages. The public `Router` always returns the
-headers in its response.
+headers, and any negotiated coding, without allocating a response header map. The handler still
+runs under its deadline, its failures use the API's error response, and the wire answer is
+unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
+body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
+access logging, and other requests or answer types keep the ordinary stages. The public `Router`
+always returns the headers in its response.
 
 ## Your own middleware
 
