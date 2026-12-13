@@ -3466,6 +3466,12 @@ pub mod __private {
     /// resolve against the nearest root in the output.
     #[inline]
     pub(crate) fn with_markup_scope<T>(owner: Owner, draw: impl FnOnce() -> T) -> T {
+        // A component often builds and renders its view in one expression. Inlining
+        // then proves this equality without even loading the thread-local. Distinct
+        // constants with the same name can safely take the guarded path.
+        if std::ptr::eq(owner, markup_scope()) {
+            return draw();
+        }
         struct Restore(Owner);
         impl Drop for Restore {
             #[inline]

@@ -520,6 +520,27 @@ fn children_build_markup_in_the_callers_scope() {
 mod deferred_scope {
     use super::*;
 
+    #[test]
+    fn nested_renders_restore_the_building_owner_on_unwind() {
+        use script::__private::{current_scope, markup_scope};
+
+        fn fail() -> String {
+            assert_eq!(current_scope(), Some("x"));
+            assert_eq!(*markup_scope(), None);
+            panic!("unowned child");
+        }
+
+        let child = html! { {fail()} };
+        scoped(X, || {
+            let parent = html! { {child} };
+            let error = std::panic::catch_unwind(move || parent.to_html()).unwrap_err();
+            assert_eq!(error.downcast_ref::<&str>(), Some(&"unowned child"));
+            assert_eq!(*markup_scope(), Some("x"));
+            assert_eq!(current_scope(), Some("x"));
+        });
+        assert_eq!(*markup_scope(), None);
+    }
+
     fn button() -> impl Render {
         html! { <button on:click={shared::run(scope)}></button> }
     }
