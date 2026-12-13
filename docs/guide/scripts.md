@@ -382,10 +382,11 @@ element. For handlers written directly in the component's markup, the name after
 one identifier or several joined by `-` or `:`. So `on:document:keydown`, `on:corten:error`,
 `on:corten:progress`, `on:document:corten:notice` and `on:sl-change` work like `on:click`.
 
-The check sees tokens before other macros expand. Handlers in a nested `#[component]`
-definition count toward the enclosing component too. Define the child outside the parent
-to avoid that. Even a quote like `stringify!(on:click={js::remove(scope)})` counts.
-Use a string literal for an example. See [#3220 A handler quoted inside another macro counts toward a component's root](https://github.com/corten-run/corten/issues/3220).
+What counts is the handler the view can render. A macro that expands to a button with
+`on:click={shared::remove(scope)}` needs a root, even with `html!` imported under another
+name, and even when an `if` leaves the button out on this request. An unused view,
+`stringify!(on:click={js::remove(scope)})` and a handler in a nested component's definition
+do not count. The child supplies its own root. An argument like `target` needs none.
 
 The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
@@ -651,15 +652,24 @@ field), and a part calls its owner's handlers with `#[component(js = Owner)]`
 (`js = super::terms::TermsPage` from another module of the crate that can see it, named by its
 path as `css = Owner` is): `js` there is the owner's module, so the page still loads one script,
 the owner's, and the part adds none. A part's refs are its own, as any component's. The `scope`
-an owner's handler takes is the owner's root, so the owner needs one (a ref, a handler taking
-`scope`, or a script that keeps state; a part whose owner has none does not compile), and a part
-whose handlers take `scope` or keep state renders inside its owner. An owner without a script
-does not compile (E0432, naming the owner's hidden handler module).
+an owner's handler takes is the owner's root. The part can be the only reason the owner
+needs a root: render the part inside the owner's element. A part that calls only its owner's
+handlers can return siblings. An owner without a script does not compile (E0432, naming
+the owner's hidden handler module).
 
-As with `on:click`, write the owner's handler directly as `js::name(..)`. The check looks
-for a leading `js::`, not the resolved function. Wrapping the call or callee in parentheses
-or the call in an extra pair of braces counts `scope` toward the part instead. A chain
-starting with `js::` counts toward the owner even if it returns a shared handler.
+`js::name(scope)`, `(js::name)(scope)` and an alias of that function all ask for the same owner.
+A shared script's handler asks for the part's own root instead. To choose between the two at
+run time, put the calls in separate markup branches. A single function pointer works when
+both roots are unconditional (for example, each has a ref); otherwise Rust rejects the
+different return types instead of guessing which element to pass.
+
+For a part you render **separately**, as with `req.rendered` or `patch_or`, give the owner
+a ref with `refs()`, or use the root it already has if its script imports `keep`. Keep the
+patch target under that owner. Once the answer is a string, the same handler cannot mean
+both the nearest root and a different owner across that root. Without a stable owner,
+pass the view itself to its owner before rendering, not the resulting HTML. Build the
+app or run its tests to check this rule: Rust checks the root when generating code, not
+in `cargo check` alone.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]

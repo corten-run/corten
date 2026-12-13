@@ -363,8 +363,53 @@
 //! Pair {}.to_html();
 //! ```
 //!
+//! A lone child component has no opening tag of its caller's to mark:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! use corten::script::Handler;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! #[component]
+//! fn Field<'a>(on_pick: Handler<'a>) -> impl Render {
+//!     html! { <button on:click={on_pick}></button> }
+//! }
+//! #[component]
+//! fn Form() -> impl Render {
+//!     html! { <Field on:pick={shared::remove(scope)} /> }
+//! }
+//! Form {}.to_html();
+//! ```
+//!
+//! An optional element is not a guaranteed root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! #[component]
+//! fn Maybe(show: bool) -> impl Render {
+//!     show.then(|| html! { <button on:click={shared::remove(scope)}></button> })
+//! }
+//! Maybe { show: false }.to_html();
+//! ```
+//!
+//! An opaque return type borrowing an argument to a call within the markup cannot
+//! pass a requirement out of the call. Build the view before the surrounding markup:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! fn button(label: &str) -> impl Render + '_ {
+//!     html! { <button on:click={shared::remove(scope)}>{label}</button> }
+//! }
+//! #[component]
+//! fn Caller() -> impl Render {
+//!     html! { <div>{button(&String::from("Remove"))}</div> }
+//! }
+//! Caller {}.to_html();
+//! ```
+//!
 //! A function pointer cannot erase which root a call needs. Give the owner and the
-//! part a ref each to make both homes unconditional, or select between two bindings:
+//! part a ref each to make both homes unconditional, or use separate markup branches:
 //!
 //! ```compile_fail,E0308
 //! use corten::prelude::*;
@@ -395,6 +440,31 @@
 //! #[component]
 //! fn Unrelated() -> impl Render { html! { <div><RemoveButton /></div> } }
 //! Unrelated {}.to_html();
+//! ```
+//!
+//! Two distinct owners cannot supply the same opening tag:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! # #[corten::script::event]
+//! # pub struct RowToggled { pub id: String, pub selected: bool }
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /><ClearButton /></li> }
+//! }
+//! #[component(js)]
+//! fn StockGrid() -> impl Render { html! { <div></div> } }
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button on:click={js::remove(scope)}></button> }
+//! }
+//! #[component(js = StockGrid)]
+//! fn ClearButton() -> impl Render {
+//!     html! { <button on:click={js::clear(scope)}></button> }
+//! }
+//! # fn main() {
+//! CartLine {}.to_html();
+//! # }
 //! ```
 //!
 //! The owner has a script, or `js = Owner` does not compile:

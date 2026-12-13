@@ -256,7 +256,9 @@ impl Module {
                 .collect();
             if !why.is_empty() {
                 let why = format!("{}: {}", self.file, why.join("; "));
-                fns.extend(q("#[deprecated(note = __A0)]", &[literal(&why)]));
+                let deprecated = q("#[deprecated(note = __A0)]", &[literal(&why)]);
+                fns.extend(deprecated.clone());
+                rooted.extend(deprecated);
             }
             let handler = |marker: TokenStream| q(
                 "#[doc = __A0] #[allow(non_snake_case, clippy::too_many_arguments)] #[must_use]

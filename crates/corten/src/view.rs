@@ -2065,6 +2065,16 @@ impl Render for char {
     }
 }
 
+// A pointer may erase the concrete view. Do not bypass independent rendering
+// when the caller did not prove and supply an opening tag.
+fn through_pointer<T: Render + ?Sized>(view: &T, out: &mut String, root: Option<&'static str>) {
+    if root.is_some() {
+        view.__render_into(out, root)
+    } else {
+        view.render(out)
+    }
+}
+
 impl<T: Render + ?Sized> Render for &T {
     #[inline]
     fn render(&self, out: &mut String) {
@@ -2072,7 +2082,7 @@ impl<T: Render + ?Sized> Render for &T {
     }
 
     fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
-        (**self).__render_into(out, root)
+        through_pointer(&**self, out, root)
     }
 
     /// The view's own, so a view passed by reference keeps its size.
@@ -2087,7 +2097,7 @@ impl<T: Render + ?Sized> Render for Box<T> {
     }
 
     fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
-        (**self).__render_into(out, root)
+        through_pointer(&**self, out, root)
     }
 
     fn to_html(&self) -> String {
@@ -2101,7 +2111,7 @@ impl<T: Render + ?Sized> Render for Rc<T> {
     }
 
     fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
-        (**self).__render_into(out, root)
+        through_pointer(&**self, out, root)
     }
 }
 
@@ -2111,7 +2121,7 @@ impl<T: Render + ?Sized> Render for Arc<T> {
     }
 
     fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
-        (**self).__render_into(out, root)
+        through_pointer(&**self, out, root)
     }
 }
 

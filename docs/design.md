@@ -13484,6 +13484,38 @@ rules something out.
     Last checked: 2026-12-10, the framing and referrer rules, the browser compatibility sources
     above, and the API answer before the change at `628589f586`.
 
+82. <a id="choice-component-roots"></a>**The handlers a view can render decide its component root.**
+    A script call carries its home in its Rust type. Only an argument that is the `scope`
+    keyword needs that home. An ordinary argument or `target` does not. A shared handler
+    asks for the component making the call; a component script asks for that script's owner.
+    The return type of the `html!` closure combines these requirements with the children's
+    and says whether the markup has one opening tag, alongside the existing patch check.
+    A component supplies its own root there. A part can pass a named requirement on to the
+    owner that renders it. A child component's own handlers do not mark the parent.
+
+    This must be known before writing the opening tag, even when a request skips the
+    handler. Otherwise a later update could find an unmarked retained root. Looking for
+    `js::` or `on:` before expansion cannot distinguish a quote from a real handler or
+    tell which function an alias names. Running the markup first to find out would have
+    to preserve its output or evaluate expressions twice. The type check does neither.
+
+    An independently rendered part cannot ask a future caller to supply a root. Its
+    owner must already have one through a ref or `keep`. Otherwise keep the view typed
+    until the owner renders it. The existing `data-scope` and `data-on` spellings stay:
+    `$c` and `$c/cart-line` can mean different elements. No new attribute, wire format or
+    browser search can decide between two unknown destinations of one string.
+
+    Stands on: reasoned (Rust resolves calls and checks closure return types after macro expansion.
+    The opening tag and the handler can therefore agree without a runtime walk. A named
+    scope identifies a component, not a particular instance. Patch placement is still the
+    app's responsibility).
+
+    Revisit when: a part can cross a serialization boundary with its actual destination
+    proved, or an app needs an unconditional owner that neither refs nor state can express.
+
+    Last checked: 2026-12-12, the handler-root tests and Watchlist's nested and separately
+    patched handler controls at `c5c2e37617`.
+
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

@@ -151,6 +151,14 @@ insertion modes such as table foster parenting (a `<div>` straight in a `<table>
 component renders inside a page and on its own as a patch, and the two cannot drift. A view owns
 what it captures and renders once, so it can be returned from a function.
 
+The view also says which [component root](scripts.md#components-and-their-roots)
+its handlers need. A child view returned as `impl Render` can supply the only handler, even
+inside an `Option`. A component needing a root must return one element, not siblings, an
+optional element or a child component's tag. Put an element around those children instead.
+If a call in the markup borrows an argument and returns an opaque view with a scope
+requirement, build that view in a `let` before the outer `html!`. That keeps the borrow
+alive while the component checks its root.
+
 Every prop is written where the component is used, an empty one too: `head=""` for a page that
 adds no head tags, `toast={None}` for no toast. A prop left out does not compile, so the markup
 always says what the component gets. Rust has no stable way to leave a struct field to a default

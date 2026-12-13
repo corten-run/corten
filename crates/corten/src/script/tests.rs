@@ -506,6 +506,26 @@ mod handler_roots {
     }
 
     #[test]
+    fn the_type_of_an_optional_call_decides_before_the_tag_and_the_call_runs_once() {
+        #[component]
+        fn Conditional<'a>(show: bool, calls: &'a std::cell::Cell<usize>) -> impl Render {
+            markup! {
+                <button on:sl-change={show.then(|| {
+                    calls.set(calls.get() + 1);
+                    shared::run(scope)
+                })}></button>
+            }
+        }
+        let calls = std::cell::Cell::new(0);
+        for show in [false, true] {
+            let html = Conditional { show, calls: &calls }.to_html();
+            assert!(html.starts_with(r#"<button data-scope="conditional""#));
+            assert_eq!(html.contains("sl-change:shared.run($c)"), show);
+            assert_eq!(calls.get(), usize::from(show));
+        }
+    }
+
+    #[test]
     fn two_stable_homes_can_share_a_function_pointer() {
         for (borrow, handler) in [(true, "tally.bump($c/tally)/tally"), (false, "shared.run($c)")] {
             assert_eq!(
