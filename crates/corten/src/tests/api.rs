@@ -45,10 +45,50 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
+    // The credentials, origin, conditions and range every plan declines. A request given to the
+    // router itself has no note from a connection, so the plan reads its names and declines each.
+    // Without compression a coding offer declines it too; with it, the plan answers the offer.
+    let date = "Wed, 11 Dec 2024 00:00:00 GMT";
+    #[cfg_attr(feature = "compress", allow(unused_mut))]
+    let mut declined = vec![
+        ("authorization", "Bearer abc"),
+        ("cookie", "a=b"),
+        ("proxy-authorization", "Basic YTpi"),
+        ("origin", "http://localhost"),
+        ("if-match", "*"),
+        ("if-none-match", "*"),
+        ("if-modified-since", date),
+        ("if-unmodified-since", date),
+        ("if-range", "\"x\""),
+        ("range", "bytes=0-0"),
+    ];
+    #[cfg(not(feature = "compress"))]
+    declined.push(("accept-encoding", "gzip"));
+    for (name, value) in declined {
         let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
         let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
+    }
+    // With compression the plan answers a coding offer, so a declined read that offers one needs
+    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // read without the offer and must not defer it with one.
+    #[cfg(feature = "compress")]
+    {
+        let req = |offer: Option<&'static str>| {
+            let mut req = request("GET").header("cookie", "a=b");
+            if let Some(offer) = offer {
+                req = req.header("accept-encoding", offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let plain = router.clone().oneshot(req(None)).await.unwrap();
+        assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
+        let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "the cookie declines the plan");
+        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
@@ -167,9 +207,11 @@ async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
     }
 }
 
+/// The stages negotiate a repeated offer once, across every line, and the plan answers with
+/// the coding the ordinary stages would have chosen.
 #[cfg(all(feature = "json", feature = "compress"))]
 #[tokio::test]
-async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
+async fn planned_json_answers_repeated_coding_offers_with_the_negotiated_coding() {
     let app = || {
         App::new(Routes::new())
             .dev(false)
@@ -189,10 +231,19 @@ async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
         };
         let got = native.clone().oneshot(req()).await.unwrap();
         let expected = staged.clone().oneshot(req()).await.unwrap();
-        assert!(got.body().read_fields().is_none(), "{first}, {second}");
-        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip");
         assert_eq!(got.status(), expected.status());
-        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        assert_eq!(expected.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        let mut fields = Vec::new();
+        for (name, value) in expected.headers() {
+            if name != header::CONTENT_LENGTH && name != header::CONTENT_ENCODING {
+                fields.extend_from_slice(name.as_str().as_bytes());
+                fields.extend_from_slice(b": ");
+                fields.extend_from_slice(value.as_bytes());
+                fields.extend_from_slice(b"\r\n");
+            }
+        }
+        assert_eq!(got.body().read_fields().expect("the plan admits the offer").bytes(), fields, "{first}, {second}");
         assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
     }
 }
