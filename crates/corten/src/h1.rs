@@ -3017,7 +3017,7 @@ mod tests {
         let mut conn = Conn::new(io, 64 * 1024, None, true);
         conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
-        let unwound = unwound.err().expect("the service's call unwound through the parse");
+        let unwound = unwound.expect_err("the service's call unwound through the parse");
         assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted for the call");
         assert_eq!(NAMES.get(), 0);
     }
