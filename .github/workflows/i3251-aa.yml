@@ -1,0 +1,46 @@
+name: Upload cap paired observations
+on:
+  push:
+    branches: [codex/i3251-upload-cap-windows]
+    paths: [.github/workflows/i3251-aa.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49141403824
+          name: request-cost-build-49141403824-1
+          path: ${{ runner.temp }}/probe
+      - run: |
+          lscpu | grep 'Model name'
+          sudo apt-get update
+          sudo apt-get install -y valgrind libjemalloc2 libzstd1
+          valgrind --version
+          node --version
+          binary="$RUNNER_TEMP/probe/bin/e86c987d3f1e5072339504c495e00516a94b87c9"
+          echo "3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe  $binary" | sha256sum -c -
+          test "$(cat "$binary.own-http1")" = native
+          chmod +x "$binary"
+          export REQUEST_COST_NATIVE=1
+          for pair in 1 2 3; do
+            for side in A B; do
+              echo "Pair $pair $side"
+              node bench/request-cost/count.mjs "$binary" --cpu "$(($(nproc)-1))" --cases abandoned-upload-cap-own --json
+            done
+          done
