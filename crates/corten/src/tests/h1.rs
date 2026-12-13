@@ -463,7 +463,13 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let wide = [
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
-        ("Cookie, then an offer alone", get, format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), after_cookie, usize::from(cfg!(feature = "compress"))),
+        (
+            "Cookie, then an offer alone",
+            get,
+            format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"),
+            after_cookie,
+            usize::from(cfg!(feature = "compress")),
+        ),
     ];
     for (label, line, fields, body, planned) in
         cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
@@ -6977,7 +6983,8 @@ fn a_head_says_whether_it_names_a_field_a_planned_read_declines() {
     };
     for name in declined {
         for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
-            let head = format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
+            let head =
+                format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
             assert!(noted(&head), "{spelling}");
         }
     }
