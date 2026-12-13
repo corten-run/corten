@@ -1738,7 +1738,7 @@ impl Applied {
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
     /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when
-    /// not. The cheapest refusals come first: a marked answer (a kept or public page), then JSON.
+    /// not. The caller refuses a marked answer first, as this does.
     #[inline(never)]
     pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
         if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {

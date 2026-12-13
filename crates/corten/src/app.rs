@@ -4785,9 +4785,12 @@ impl<S: Steps> Layer<S> {
         // A page's document, to a request for one, can leave its scope's document lines to the
         // native writer when no tag stage follows: a request that names no tag, so its answer is
         // not replaced by a `304`.
+        // An answer with a mark of any kind (a public or kept page's) is told apart here, without
+        // a call.
         let deferred = !ready
             && has.is_none()
             && mode == Mode::Document
+            && res.extensions().is_empty()
             && wire
                 .and_then(crate::security::Deferral::document)
                 .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
