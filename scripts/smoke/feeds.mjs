@@ -110,9 +110,9 @@ async function recoveryCases(page, errors, located, feeds) {
    * `forward`, and the `n`th snapshot `snapshot(n)`'s status (200: epoch `a`, seq 1, no rows, or
    * `body(n)`).
    * @param {string} name @param {(n: number) => string | { status: number }} stream
-   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnLive?: number, stopOnPatch?: number, throwOnReconnect?: boolean, randomDraws?: number[], watchSync?: boolean, relative?: boolean, origin?: boolean }} [options]
+   * @param {{ forward?: string, snapshot?: (n: number) => number, body?: (n: number) => string, stopOnSync?: boolean, stopOnLive?: number, stopOnPatch?: number, throwOnReconnect?: boolean, randomDraws?: number[], watchSync?: boolean, relative?: boolean, origin?: boolean }} [options]
    */
-  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin } = {}) => {
+  const feedTimes = async (name, stream, { forward, snapshot, body, stopOnSync, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin } = {}) => {
     const times = { snapshots: /** @type {number[]} */ ([]), streams: 0, streamsAt: /** @type {number[]} */ ([]), since: /** @type {(string | null)[]} */ ([]) };
     const label = `feed ${name}`;
     const root = origin ? new URL("/", page.url()).href : "";
@@ -152,7 +152,7 @@ async function recoveryCases(page, errors, located, feeds) {
     installingLive = true;
     await liveRoute.install();
     starting = true;
-    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin }) => {
+    await driverStep(`${label}: start subscription`, page.evaluate(async ({ name, stopOnSync, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin }) => {
       const w = /** @type {any} */ (window);
       w.__feeds ??= {};
       if (w.__feeds[name]?.stop.signal.aborted) return;
@@ -204,6 +204,7 @@ async function recoveryCases(page, errors, located, feeds) {
           },
           status: (/** @type {string} */ s) => {
             feed.states.push(s);
+            if (s === "syncing" && stopOnSync) stop.abort();
             // A routed response ends as soon as its body is sent. Stop at the last expected open
             // rather than letting that fixture EOF start a new, unrelated reconnect.
             if (s === "live" && ++live === stopOnLive) stop.abort();
@@ -212,7 +213,7 @@ async function recoveryCases(page, errors, located, feeds) {
         },
         { signal: stop.signal },
       );
-    }, { name, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin }));
+    }, { name, stopOnSync, stopOnLive, stopOnPatch, throwOnReconnect, randomDraws, watchSync, relative, origin }));
     return times;
   };
   /** Aborts the subscription and gives its status calls. @param {string} name */
@@ -251,9 +252,19 @@ async function recoveryCases(page, errors, located, feeds) {
   for (const end = Date.now() + 6000; refusedFeed.snapshots.length < 3 && Date.now() < end; ) await delay(50);
   const refusedAt = refusedFeed.snapshots.slice(0, 3);
   const refusedStates = await stopFeed("refused");
+  // Count through the same wait so a stray fetch has time to deliver its snapshot.
+  const aborted = await feedTimes("aborted", () => "", { stopOnSync: true });
   // The next snapshot was due 4 s after the third: wait past it with the routes still counting.
   await delay(5000);
   await unrouteFeed("refused");
+  const abortedStates = await stopFeed("aborted");
+  const delivered = await feedSnapshots("aborted");
+  await unrouteFeed("aborted");
+  check(
+    "aborting from syncing neither requests nor delivers a snapshot",
+    abortedStates === "syncing" && aborted.snapshots.length === 0 && delivered === 0 && aborted.streams === 0,
+    `${abortedStates}; ${aborted.snapshots.length} requested, ${delivered} delivered, ${aborted.streams} streams`,
+  );
   const gaps = refusedAt.slice(1).map((at, i) => at - refusedAt[i]);
   check(
     "a feed whose stream refuses its own snapshot's cursor backs off 1 s then 2 s, and stops when its signal aborts",
