@@ -2302,8 +2302,11 @@ these clients first.
 
 A change the catalog's item page or item JSON exercises is counted on one build of each side
 ([CONTRIBUTING.md](../../CONTRIBUTING.md#pull-requests), item 2) with `count-pairs.mjs`, which
-runs `count.mjs <round> 1 corten <target>` once an invocation, the side's image tagged
-`cb-corten` first by the image ID pinned when the run started, and runs beside the change's
+runs `count.mjs <round> 3 corten <target>` once an invocation, the side's image tagged
+`cb-corten` first by the image ID pinned when the run started: three counted loads in one
+container after one warm-up, each with its kernel instructions' load, the invocation read from
+the one with the least user plus kernel cycles a request
+([Why the least of three loads](#why-the-least-of-three-loads)). It runs beside the change's
 pairs an A/A of its own: the same two side names, `base` and `head`, with the base's image under
 both, in the same run. At the count's start and end, record the UTC time and the output of
 `sh bench/placement/run.sh --host-id` on the count's host. Keep both records with the results.
@@ -2318,7 +2321,8 @@ Pair 0 of each target is not recorded and pairs 1 to 100 are; pair 0 gives no sa
 invocation of it that is not valid fails its comparison as any other does. A pair is four invocations: the
 change's two and its A/A's two, the side named `base` and the A/A first in odd pairs, `head` and
 the change first in even ones. Each comparison's bound is the 59th smallest of its 100 changes in
-user plus kernel cycles a request, `head` over `base` less 1, and the A/A is read as recorded and
+user plus kernel cycles a request, each side's its invocation's least load, `head` over `base`
+less 1, and the A/A is read as recorded and
 with its labels swapped. The changes are ordered, and each bound less +1% is read against the
 band, exactly from the whole cycle counts a request (`count-perf.mjs` rounds each to a whole
 number), so a bound at an end of the band is inside. The pair count is a whole number from 5, the
@@ -2333,8 +2337,8 @@ settings, including the runner's `BENCH_COUNT_EVERY_EVENT=1` in `env`), the SHA-
 host as the count's environment reaches it (the Docker daemon's ID, version
 and name, `DOCKER_HOST` and `DOCKER_CONTEXT`, the `docker` and `perf` the count's PATH gives with
 their versions, the kernel, Node and the k6 image by digest); `invocations.jsonl`, each invocation
-as it starts and as it ends, with the SHA-256 and size of the four files it is read from (its
-`instructions.json` row, the k6 summaries of its two loads and `count-images.json`), and between
+as it starts and as it ends, with the SHA-256 and size of the eight files it is read from (its
+`instructions.json` rows, the k6 summaries of its six loads and `count-images.json`), and between
 those, as `count.mjs` is started and as it exits (its exit status written before the image read
 and the seals, which can fail; past an exit 4 or a signal neither is made); each invocation's log under
 `inv/`; and `report.json`. A wrapper that starts `count-pairs.mjs`, as a kit's `run.sh` does, is
@@ -2345,13 +2349,14 @@ invocation whose path appeared since is recorded as not valid and not run. An in
 only when its tag succeeded and named the side's image before and after it, the container
 `count.mjs` counted was started from the side's image by ID (`count.mjs` records it in
 `count-images.json` before the warmup), `count.mjs` exited 0,
-and its one row has 5,000 requests in each of its two loads (`requests` and `kernelPass`), none
-failed, each of its five counts a whole number with
+and each of its three rows has 5,000 requests in each of its two loads (`requests` and
+`kernelPass`), none failed, each of its five counts a whole number with
 perf's running percentage at 100% (user plus kernel cycles at most 2^53 - 1, so their sum is
 exact; both are from the first load), all of k6's checks passed in both loads, each load's k6
-summary gives the requests and failed requests its part of the row records, and the four files it is read
+summary gives the requests and failed requests its part of the row records, and the eight files it is read
 from are the bytes sealed when it ended: one replaced, removed or never written leaves it not
-valid. The side's image is the ID `run.json` pins for the side of the invocation's slot in the
+valid. A load that is not valid leaves its whole invocation not valid, named by the load: no
+load is dropped so that the other two are read. The side's image is the ID `run.json` pins for the side of the invocation's slot in the
 schedule; a replay reads each record against that, not against the image the record names.
 `count.mjs` attaches `perf` to the counted container by the ID `docker run` gave and removes
 it by that ID. k6 reaches it by its name, `fsw-corten`, which Docker's DNS answers for every
@@ -2381,8 +2386,23 @@ it and another runner make its own) and that each file `run.json` binds still ha
 not, it stops, naming the lost lock or the file, with no further invocation and no report, and
 exits 2; an invocation that ran while it changed is recorded as not valid. The report gives each comparison's bounds and, as diagnostics, each
 side's median user cycles, kernel cycles, user and kernel instructions and user L1
-instruction-cache misses a request, with the median per-pair change in each; a pair not valid
-is named by its comparison, pair and side.
+instruction-cache misses a request, each from the load its invocation is read from, with the
+median per-pair change in each; each side's slow loads, how many of its valid recorded
+invocations' loads were more than 10% above their own invocation's least, so a change that
+makes slow loads more frequent shows there though the bound reads the least; each side's slow
+invocations, how many of them were read from a least more than 10% above the side's median
+least (all three of their loads slow, which the slow loads cannot count, as each load is read
+against its own invocation's least); each comparison's median per-pair change read from each
+invocation's median load instead of its least; and each pair not valid, named by its
+comparison, pair and side. It closes with the run's slow invocations, every target and side
+together, and whether they are more than one in eight. Where the change's slow loads, `head`
+less `base`, are more than 1.75 times the square root of the recorded pairs, rounded up (7 loads
+at 16 pairs, 10 at 30, 18 at 100), the report says so with the verdict and the count goes to the
+maintainer: a reading that would pass is not decided and does not pass on its own, and a miss
+still holds ([Why the least of three loads](#why-the-least-of-three-loads) gives how often that
+is estimated to happen). `report.json` keeps every load's counts, which load each invocation was
+read from, how many of its loads were slow, each side's slow invocations, the change's
+slow-load difference with its margin, and the median-load changes.
 
 The supported procedure needs, for the run's whole length, a resumed run included, a Docker
 host and network the run has to itself and a private checkout no one changes. The checks above
@@ -2404,10 +2424,12 @@ decided", read as one inside the band is, whatever its own bound: a miss there n
 the pull request by itself. Where the A/A has no bound (an invocation that failed, pair 0's included, too few
 pairs), the count failed, as one whose change has no bound has: it returns to the maintainer and
 does not pass until the maintainer decides. The A/A doubles a run's time: 808 invocations for
-both targets where the change alone is 404, about 7.8 hours at the 34.8 s an invocation took on
-the host of
+both targets where the change alone is 404, about 7.8 hours at the 34.8 s an invocation of one
+load took on the host of
 [#2066 Poll a connection's wait for shutdown only when the wait was woken, not at every wake of its task](https://github.com/corten-run/corten/pull/2066)
-(measured per invocation there; the total is estimated). It shows only whether this run's two
+(measured per invocation there; the total is estimated), and about 9.0 hours at the 40.1 s an
+invocation of three loads took on a c-16 (measured on one A/A, below; the total is estimated).
+It shows only whether this run's two
 base-against-base bounds landed inside the band; it does not say why when they did not.
 
 Why: on that host (8 CPUs of a Xeon Platinum 8168 as `lscpu` prints them, one thread a core, the
@@ -2445,15 +2467,141 @@ except where it says it is read from the kit's posted tables:
    values, less 1, is +11.62%; the label-swap draws above reach a difference at least that large
    either way in 18.7% of draws.
 
-What sets an invocation's level is not shown. Two hypotheses fit the pairs: where a fresh
-container's code and data land (its addresses and physical pages, set at each start), or another
-CPU on the app's physical core, which a VM's `lscpu` does not show, being busy for that
-invocation (k6's four CPUs among the candidates). One run on such a host would locate the
-variation without identifying its cause: one app container kept running, counted for ten windows
-of 5,000 requests in a row, then started again, twenty times. Levels steady inside a container
-and apart between containers put the variation between starts; levels that move as much inside a
-container put it within one. The 808 invocations' records saved for that issue would also say,
-with no run, whether user and kernel cycles rise together in an invocation.
+Those pairs did not show what sets an invocation's level. They left two hypotheses: where a
+fresh container's code and data land, or another CPU on the app's physical core being busy for
+that invocation. A later count's records answered where the variation is, though not its cause:
+it is in single loads, not in containers (below).
+
+#### Why the least of three loads
+
+The catalog count taken for
+[#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)
+([its report](https://github.com/corten-run/corten/pull/3013#issuecomment-7656422000)), 248
+invocations of one load each on one c-16 host (a Xeon Platinum 8168, the kit at `8acda93d09`),
+was read again for where its spread comes from. Measured from its records:
+
+1. The spread is a one-sided tail of whole loads of 5,000 requests (about 0.35 s each) above a
+   tight core. Of each target's 120 recorded loads, 24 (`page`) and 33 (`json`) were more than
+   10% above their image's median and none more than 5% below; the largest were +50.0% and
+   +61.0% above it.
+2. A slow load does the same work more slowly. User instructions a request stayed within 0.2%
+   (`page`); a slow load's instructions per cycle fell as low as 0.59 (`page`) and 0.54
+   (`json`) times the others'; kernel cycles rose with user cycles (Pearson r 0.99); user L1i
+   misses barely rose; and slow loads took longer by the clock as well (Spearman rho of cycles
+   with requests a second -0.68 and -0.73).
+3. It is a transient of one load, not of a container or a side. The kernel instructions' load
+   that follows in the same container, 0.02 s later, and the 30-second warm-up before it do not
+   go with it; 23.0% of loads were slow overall and 24.6% of those after a slow load; order, the
+   side's name and drift across the run show no effect, and no saturated warm-up was slow.
+4. One such load decides a pair. `page`'s bound was the 20th of 30 changes, so 11 changes above
+   +4.33% made a miss: it had exactly 11, ten of them a slow `head` load against a normal `base`
+   one. At `page`'s slow share of 20%, ten or more slow loads of 30 occur with probability
+   0.061 (P(Binomial(30, 0.2) >= 10), worked out, not measured).
+
+What makes a load slow is not shown. Ruled out by those records: counter granularity, the
+request mix, frequency changes, order, names and drift, and where in the guest the helpers ran.
+Not supported: a background task of the app. Disfavored: per-container allocator or page-cache
+state, and sharing a last-level cache with k6. Supported but not separated: the cost of the
+app's vCPU idling and waking under the light four-user load in a KVM guest (halt exits, the
+host's halt polling and idle states, vCPU migration, the VM-entry mitigations an 8168 needs,
+perf's counters reprogrammed per cgroup). Counting context switches, task-clock and ref-cycles,
+and reading CPU 1's interrupts, `/proc/stat` and cpuidle use a load at a time, would separate
+them; the count does not record them, as they are not in the counted perf session.
+
+Those figures and the estimates below are read again by the scripts under
+[`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
+which keeps that count's `report.json` as their input.
+
+So each invocation counts three loads in one container after its warm-up and is read from the
+least, each load's row kept: a slow load moves its invocation only when all three are slow.
+Resampled from those 248 invocations' recorded loads (`resample.mjs` there, seed 2150, 20,000
+simulated runs a cell, loads drawn independently; estimated, not measured):
+
+| reading, 30 pairs | `page` A/A not resolved / no-change run read a miss | `page` read a miss at +3% / +5% | `json` A/A not resolved / no-change run read a miss |
+| --- | ---: | ---: | ---: |
+| one load (before) | 12.8% / 5.6% | 53% / 86% | 40.9% / 12.2% |
+| least of three | 0.0% / 0.0% | 8% / 99.9% | 0.0% / 0.0% |
+| median of three | 0.7% / 0.3% | 34% / 99% | 14.3% / 6.0% |
+| one load, 100 pairs | 0.0% / 0.0% | 21% / 99.9% | 0.5% / 0.2% |
+
+At a 50% slow share, as on the c-8 host of
+[#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150),
+the least of three is estimated to leave 0.6% (`page`) and 1.2% (`json`) of A/As unresolved
+and the least of five none; at 60% it leaves 9.0% and 12.4%, at 70% 41.4% and 48.7%.
+
+The least reads the core's level, so a change that only makes slow loads more frequent does not
+move the bound. The report's slow loads, each side's count of loads more than 10% above their
+own invocation's least, see it, but cannot see an invocation whose three loads were all slow:
+read against its own least, it has none. So that count stays under half whatever the share,
+estimated at 42% where half the loads are slow and at most about 49%, near 70%, where the
+least of three no longer resolves the A/A in nearly half of runs. The report also counts each
+side's slow invocations, those read from a least more than 10% above the side's median least:
+estimated at 1% to 3% of a run's invocations at a 20% to 30% share of slow loads and 12.9% at
+50%. [Design Choice 72](../../docs/design.md#choice-placement-runs) is reopened when more than
+one in eight of a complete run's recorded invocations are such: estimated, for a 30-pair run of
+both targets, to happen in 0.1% of runs at a 40% share, 52% at 50% and every run at 60%, where an
+A/A of either target does not resolve in 20% of runs.
+
+A count does not pass on the least alone where its slow loads rise: where the change's slow
+loads, `head` less `base`, are more than 1.75 sqrt(pairs) loads, rounded up (10 at 30 pairs),
+the count goes to the maintainer with its verdict. The A/A takes no part: with no change its
+difference centres on 0 as the change's does, so subtracting it only adds its spread. A change
+with fewer slow loads on its head is never sent, as the least reads it whole. The margin is
+resampled from the same loads by `margin.mjs` under
+[`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2)
+(as `resample.mjs` draws them, seed 2150, 20,000 runs a cell, at 16, 30 and 100 pairs only;
+estimated, not measured): with no change,
+the change's difference passes it in 1.9% to 3.0% of 30-pair runs at every slow share from 20%
+to 80% and at each target's own (2.1% to 3.5% at 16 pairs, 2.5% to 3.6% at 100), and 1.46 to
+1.75 times sqrt(pairs) is the least whole margin that keeps each of those cells at 5% or under,
+1.75 at 16 pairs. A change that raises the slow share and nothing else is sent at 30 pairs in
+30% of runs for +10 points and 74% for +20 from `page`'s own share (20%), 26% and 65% from
+`json`'s (27.5%), and 29% and 75% from a set 20%; about 10% and 14% to 19% from 50%; and no
+more than 5% from 60% up, where the slow-load count, read against each invocation's own least,
+barely moves. At 16 pairs it is 17% to 20% and 42% to 50% from the targets' own shares, at 100
+pairs 65.5% to 75.1% and 99.2% to 99.7%. The first margin, over the A/A's difference
+(`margin.mjs` under
+[`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin)),
+needed 14 loads at 30 pairs and sent 16% to 18% and 40% to 48% from the targets' own shares;
+and a split wider either way than the A/A's, with no margin, would send 46% to 49% of no-change
+runs.
+
+Two costs neither the bound nor the slow-load count shows. A cost under 10% of a load that only
+some loads carry: +5% in half of the head's loads moves the 30-pair bound by an estimated +1.8%
+read from the least, +3.4% from one load, and the least reads most of it (+3.8%) only where it
+hits about three loads in four. And a wider spread of the core reads as faster: the least of
+three draws sits about 0.85 standard deviations below their middle (-3 / (2 sqrt(pi)) for a
+normal spread). The report gives, for both, each comparison's median per-pair change read from
+each invocation's median load beside the bound. Not
+chosen: 100 pairs (3.3 times the time, and that issue's 100-pair run still read +9.85%); longer
+windows, more warm-up or pinning; a counted load that saturates the app, promising but another
+workload, for a declared diagnostic first; and deciding on instructions, which is
+[design Choice 76](../../docs/design.md#choice-counted-or-measured)'s to say. The evidence is one
+run on one 8168 host, and the mechanism is not proven.
+
+One A/A was taken with this reading before it went in, measured on one c-16 host (a Xeon Platinum
+8280, not the 8168 above), kit and image at `25cc2268ca`: the image against itself under a
+second image ID (its layers, with a label added), so the run's change was an A/A too, 16 pairs
+of each target (the droplet-hour cap of that run allowed no more; the bound is the 12th of 16).
+Read from the least of three, all four comparisons resolved: `page` +1.89% and +0.77% (its
+A/A, as recorded and swapped) and +0.70% and +2.62% (its change, both ways); `json` +1.48% and
++1.22%, and +0.69% and +1.07%. Read from the first load of each invocation alone, the one load
+a count read before, the same invocations resolved none of the four: the larger bound of each
+was +8.29% and +17.71% (`page`), +17.34% and +12.35% (`json`). Slow loads were 121 of the 384
+loads of recorded invocations, 25% to 44% a side (12 to 21 of 48), on a host other than the
+one the estimates came from. The least does not remove every outlier: each comparison's
+smallest per-pair change was still -9.2% to -15.5%. Read with the report's later
+diagnostics, worked out from the slow counts `aa.mjs` under the same tag prints, 5 of the 128
+recorded invocations were slow invocations, no side more than one of its 16; neither target's
+change had more slow loads on its head than the margin of 7 at 16 pairs, so neither would have
+gone to the maintainer on that. Slow loads, `head` less `base`, were -5 (`page`) and -2
+(`json`) for the change and +5 and -9 for the A/A: -9 is past 7, but in the direction that is
+never referred, and with no change the resample puts a difference beyond 7 either way in about
+4% to 7% of 16-pair comparisons (estimated: twice the one side `margin.mjs` gives, 2.1% to 3.5%,
+as both sides draw alike). Read from each invocation's
+median load the per-pair changes' medians were -4.13% and +0.08% (`page`, change and A/A) and
+-1.44% and -0.39% (`json`). An invocation took 40.1 s (median of 136, from 39.9 to 40.3 s).
+The run's `report.json` and ledger are under that tag.
 
 ### Drift across rounds
 
