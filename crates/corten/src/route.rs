@@ -3894,7 +3894,10 @@ where
 {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = ParamsRejection;
-    const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
+    const URL_ONLY: crate::handler::UrlOnly<Self> = crate::handler::UrlOnly(Some(|matched| {
+        let path = <R::Path as __private::ReadPath>::from_match(matched)?;
+        R::__read(path, matched.matched().query().unwrap_or_default()).map(Params).map_err(ParamsRejection::query)
+    }));
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
         let path = <R::Path as __private::ReadPath>::read(parts).await?;
@@ -3938,7 +3941,10 @@ impl ParamsRejection {
 /// router matched ([`crate::middleware::MatchedPath`]): each percent-decoded, then read as its
 /// type (a 400 when it is not one).
 pub(crate) fn read_path<T: serde::de::DeserializeOwned>(parts: &http::request::Parts) -> Result<T, ParamsRejection> {
-    let matched = parts.extensions.get::<crate::router::MatchedPath>();
+    read_matched_path(parts.extensions.get::<crate::router::MatchedPath>())
+}
+
+fn read_matched_path<T: serde::de::DeserializeOwned>(matched: Option<&crate::router::MatchedPath>) -> Result<T, ParamsRejection> {
     crate::router::path_params(matched).map_err(|error| match error {
         crate::router::PathError::Invalid(error) => ParamsRejection::query(error),
         crate::router::PathError::Unreadable(why) => ParamsRejection::unreadable(why),
@@ -5531,6 +5537,10 @@ pub mod __private {
     /// struct Agent;
     ///
     /// impl ReadPath for Agent {
+    ///     fn from_match(_: &corten::middleware::MatchedPath) -> Result<Self, ParamsRejection> {
+    ///         Ok(Agent)
+    ///     }
+    ///
     ///     fn read(
     ///         parts: &mut corten::http::request::Parts,
     ///     ) -> impl std::future::Future<Output = Result<Self, ParamsRejection>> + Send {
@@ -5540,6 +5550,8 @@ pub mod __private {
     /// }
     /// ```
     pub trait ReadPath: Sized + Send + read_path::Sealed {
+        fn from_match(matched: &crate::router::MatchedPath) -> Result<Self, super::ParamsRejection>;
+
         fn read(
             parts: &mut http::request::Parts,
         ) -> impl std::future::Future<Output = Result<Self, super::ParamsRejection>> + Send;
@@ -5554,6 +5566,10 @@ pub mod __private {
     impl<T> read_path::Sealed for InPath<T> {}
 
     impl ReadPath for () {
+        fn from_match(_: &crate::router::MatchedPath) -> Result<Self, super::ParamsRejection> {
+            Ok(())
+        }
+
         #[inline]
         fn read(_: &mut http::request::Parts) -> impl std::future::Future<Output = Result<Self, super::ParamsRejection>> + Send {
             std::future::ready(Ok(()))
@@ -5564,6 +5580,10 @@ pub mod __private {
     pub struct InPath<T>(pub T);
 
     impl<T: serde::de::DeserializeOwned + Send> ReadPath for InPath<T> {
+        fn from_match(matched: &crate::router::MatchedPath) -> Result<Self, super::ParamsRejection> {
+            super::read_matched_path(Some(matched)).map(InPath)
+        }
+
         #[inline]
         fn read(
             parts: &mut http::request::Parts,
