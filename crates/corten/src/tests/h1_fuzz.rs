@@ -167,6 +167,9 @@
 //!    same bytes apart from that token (and its separator or otherwise empty field) and closed
 //!    before the probe. If the FIN explains the difference, replaying without it must keep the
 //!    connection open and retain the token or wait for the rest of the cut upload.
+//! 9. hyper removes the final chunking even with another transfer coding before it. Own
+//!    refuses the head. As for the third difference, require both the bytes and the refusal
+//!    count, identical prior answers, a complete empty server 501 and a close.
 //!
 //! The servers of a run are on one thread, the run's own, over pipes in memory, with tokio's time
 //! paused: a client that waits for the server to go quiet waits until every task is idle, not for
@@ -960,6 +963,13 @@ pub(super) const BARE_LF: &str = "a body with a bare LF among its trailers: refu
 /// `Transfer-Encoding` together, whose body hyper's reads by its chunks.
 pub(super) const BOTH_FRAMINGS: &str = "a head with a length and chunks: refused by own, read by its chunks by hyper";
 
+/// Why the first list item is not the sole chunked coding. The
+/// production counter observes the refusal, not which item the independent reader found.
+pub(super) const EXTRA_CODING: &str = "more than a single chunked: 501 from own, only dechunked by hyper";
+const REPEATED_CHUNKED: &str = "chunked followed by a comma and another coding";
+const REPEATED_FIELD: &str = "another transfer-encoding line after a bare chunked";
+const EMPTY_CODING: &str = "empty item before the final chunked";
+
 /// The sixth class in the trace and the pins: Corten's connection refused a body for a size line
 /// RFC 9112 7.1.1 does not have (spaces before its end, a `;` with no name, a byte no token
 /// holds), which hyper's takes.
@@ -1095,24 +1105,40 @@ fn empty_lines(bytes: &[u8]) -> usize {
     }
 }
 
-/// Whether the request behind the first `answered` of `sent` ([`unanswered_from`]) has a head
-/// with a `Content-Length` line and a `Transfer-Encoding` line, and, for a head with the second
-/// alone, the stricter class its chunked body falls in ([`refused_body`]); what its method says of
-/// the answer to it; and its version.
-fn framings_of(sent: &[u8], answered: usize) -> Option<(bool, Option<&'static str>, Asked, Option<u8>)> {
+/// The stricter framing class of the request behind the first `answered` of `sent`.
+/// Read the final coding independently as hyper does, even where own refuses the list.
+fn framings_of(sent: &[u8], answered: usize) -> Option<Refused> {
     let from = unanswered_from(sent, answered)?;
     let mut headers = [httparse::EMPTY_HEADER; 100];
     let mut request = httparse::Request::new(&mut headers);
     let httparse::Status::Complete(head) = request.parse(&sent[from..]).ok()? else { return None };
-    let named = |name: &str| request.headers.iter().any(|header| header.name.eq_ignore_ascii_case(name));
-    let (length, chunks) = (named("content-length"), named("transfer-encoding"));
-    let body = if !length && chunks { refused_body(&sent[from + head..], |_| {}) } else { None };
+    let mut codings = request.headers.iter().filter(|field| field.name.eq_ignore_ascii_case("transfer-encoding"));
+    let first = codings.next()?.value;
+    let later = codings.next_back();
+    let class = if request.headers.iter().any(|field| field.name.eq_ignore_ascii_case("content-length")) {
+        BOTH_FRAMINGS
+    } else if later.is_some() || first.contains(&b',') {
+        let last = later.map_or(first, |field| field.value);
+        let visible = last.iter().all(|byte| *byte == b'\t' || (b' '..0x7f).contains(byte));
+        let coding = last.rsplit(|byte| *byte == b',').next()?.trim_ascii();
+        if request.version != Some(1) || !visible || !coding.eq_ignore_ascii_case(b"chunked") {
+            return None;
+        }
+        match first.split(|byte| *byte == b',').next()?.trim_ascii() {
+            b"" => EMPTY_CODING,
+            _ if first.eq_ignore_ascii_case(b"chunked") => REPEATED_FIELD,
+            item if item.eq_ignore_ascii_case(b"chunked") => REPEATED_CHUNKED,
+            _ => EXTRA_CODING,
+        }
+    } else {
+        refused_body(&sent[from + head..], |_| {})?
+    };
     let asked = match request.method {
         Some("HEAD") => Asked::Head,
         Some("CONNECT") => Asked::Connect,
         _ => Asked::Other,
     };
-    Some((length && chunks, body, asked, request.version))
+    Some((class, answered, asked, request.version))
 }
 
 /// What a request's method says of the answer to it: an answer to a `HEAD` has no body whatever
@@ -1129,7 +1155,7 @@ pub(super) enum Asked {
 /// the answer to it, and that request's version where its head was read (`Some(0)` for HTTP/1.0).
 pub(super) type Refused = (&'static str, usize, Asked, Option<u8>);
 
-/// The stricter class, [`BARE_LF`], [`BOTH_FRAMINGS`], [`CHUNK_LINE`], [`EMPTY_LINES`] or
+/// The stricter class, [`BARE_LF`], [`BOTH_FRAMINGS`], [`EXTRA_CODING`], [`CHUNK_LINE`], [`EMPTY_LINES`] or
 /// [`LONG_METHOD`], that the bytes of the request Corten's connection refused describe, where they
 /// describe one: that request is found behind the ones before it as both servers frame them
 /// ([`unanswered_from`]), and its own head and body are read for what the class says, not for what
@@ -1150,7 +1176,8 @@ pub(super) fn class_by_bytes(sent: &[u8], own: &Outcome, limit: usize) -> Option
         if refused && unanswered_from(sent, last).is_some_and(|from| empty_lines(&sent[from..]) > 32) {
             return Some((EMPTY_LINES, last, Asked::Other, None));
         }
-        if ours[last] == (Answer { status: 501, apps: false })
+        let not_implemented = ours[last] == (Answer { status: 501, apps: false });
+        if not_implemented
             && unanswered_from(sent, last).is_some_and(|from| {
                 let lines = empty_lines(&sent[from..]);
                 let left = limit.saturating_sub(lines);
@@ -1159,17 +1186,14 @@ pub(super) fn class_by_bytes(sent: &[u8], own: &Outcome, limit: usize) -> Option
         {
             return Some((LONG_METHOD, last, Asked::Other, None));
         }
-        if let Some((both, body, head, version)) = framings_of(sent, last) {
-            if both && refused {
-                return Some((BOTH_FRAMINGS, last, head, version));
-            }
-            if let Some(class) = body {
-                return Some((class, last, head, version));
-            }
+        match framings_of(sent, last) {
+            Some((BOTH_FRAMINGS, ..)) if !refused => {}
+            Some((EXTRA_CODING | REPEATED_CHUNKED | REPEATED_FIELD | EMPTY_CODING, ..)) if !not_implemented => {}
+            Some(class) => return Some(class),
+            None => {}
         }
     }
-    let (_, body, head, version) = framings_of(sent, ours.len())?;
-    body.map(|class| (class, ours.len(), head, version))
+    framings_of(sent, ours.len()).filter(|(class, ..)| matches!(*class, BARE_LF | CHUNK_LINE))
 }
 
 /// Every answer a server sent, to the stream and to the last request.
@@ -1466,7 +1490,9 @@ fn refused_as(
         {
             return fails("hyper's answer to the long method is no 431, or 400 of a malformed head, of its own");
         }
-        LONG_METHOD => empty_refusal(reply, 501).then_some(reply.len()),
+        LONG_METHOD | EXTRA_CODING | REPEATED_CHUNKED | REPEATED_FIELD | EMPTY_CODING => {
+            empty_refusal(reply, 501).then_some(reply.len())
+        }
         BARE_LF | CHUNK_LINE => bare_lf_reply(reply, asked, version),
         _ => unreachable!("not a stricter class: {class}"),
     };
@@ -1898,7 +1924,7 @@ fn half_close_held_behind_a_refused_connect(
 }
 
 /// The half-close class where the replay differs from own by a stricter class alone ([`BARE_LF`],
-/// [`BOTH_FRAMINGS`], [`CHUNK_LINE`], [`EMPTY_LINES`] or [`LONG_METHOD`]): the last request own
+/// [`BOTH_FRAMINGS`], [`EXTRA_CODING`], [`CHUNK_LINE`], [`EMPTY_LINES`] or [`LONG_METHOD`]): the last request own
 /// answers behind the half-close is one it refuses by that class's rule and hyper, without the
 /// half-close, reads. `stricter` is that class as [`judged`] finds it, by the refused request's
 /// bytes and Corten's own count of the rule's refusals, and the replay is held to own as [`judge`]
@@ -1988,8 +2014,7 @@ enum Framed {
     Chunks,
 }
 
-/// [`Framed`] for `request`: chunks where the last coding of its last `Transfer-Encoding` line is
-/// `chunked`, that line in visible ASCII and the coding trimmed of spaces and tabs, on HTTP/1.1,
+/// [`Framed`] for `request`: chunks for a single bare `chunked` on HTTP/1.1,
 /// with no `Content-Length`; a length where every `Content-Length` line is the same number in
 /// digits alone, no more than `u64::MAX - 2`, and there is no `Transfer-Encoding`; `Some(None)` for
 /// neither line; `None` for framing that parser refuses (a coding other than chunked last, chunks
@@ -2003,7 +2028,8 @@ fn framed(request: &httparse::Request<'_, '_>) -> Option<Option<Framed>> {
             .flatten()
     };
     let mut lengths = named("content-length").map(|field| digits(field.value));
-    match (lengths.next(), named("transfer-encoding").next_back()) {
+    let mut codings = named("transfer-encoding");
+    match (lengths.next(), codings.next()) {
         (None, None) => Some(None),
         (Some(first), None) => {
             // Above this the parser refuses the head as too large, before any line behind.
@@ -2011,12 +2037,8 @@ fn framed(request: &httparse::Request<'_, '_>) -> Option<Option<Framed>> {
             lengths.all(|other| other == Some(first)).then_some(Some(Framed::Length(first)))
         }
         (None, Some(coding)) => {
-            // The parser reads the coding as `HeaderValue::to_str` gives it, visible ASCII (and
-            // tabs) alone, so the white space trimmed from it is spaces and tabs alone.
-            let visible = coding.value.iter().all(|byte| *byte == b'\t' || (b' '..0x7f).contains(byte));
-            let last = std::str::from_utf8(coding.value).ok().filter(|_| visible)?.rsplit(',').next()?;
-            let last = last.trim_matches([' ', '\t']);
-            (request.version == Some(1) && last.eq_ignore_ascii_case("chunked")).then_some(Some(Framed::Chunks))
+            (request.version == Some(1) && codings.next().is_none() && coding.value.eq_ignore_ascii_case(b"chunked"))
+                .then_some(Some(Framed::Chunks))
         }
         (Some(_), Some(_)) => None,
     }
@@ -3481,6 +3503,10 @@ struct Found {
     chunk_lines: usize,
     empty_lines: usize,
     long_methods: usize,
+    extra_codings: usize,
+    repeated_chunked: usize,
+    repeated_field: usize,
+    empty_codings: usize,
     unused_upgrades: usize,
     /// Cut refusals that needed a replay to prove a parser refusal.
     replayed_refusals: usize,
@@ -3501,6 +3527,10 @@ struct Found {
     first_chunk_line: Option<String>,
     first_empty_lines: Option<String>,
     first_long_method: Option<String>,
+    first_extra_coding: Option<String>,
+    first_repeated_chunked: Option<String>,
+    first_repeated_field: Option<String>,
+    first_empty_coding: Option<String>,
     first_unused_upgrade: Option<String>,
     first_connect: Option<String>,
     first_half_close: Option<String>,
@@ -3544,17 +3574,21 @@ async fn judged<I: CaptureIo>(
     // A refused answer that is not the fixture's leaves the stream without its stricter class,
     // and a stream no other class lists fails for that reason, not for what the judge then finds.
     let mut not_the_fixtures = None;
-    let stricter =
-        match counted.and_then(|counted| class_by_bytes(own_input, ours, limit).filter(|(class, ..)| *class == counted)) {
-            Some(refused) => match checked_refusal(own_input, ours, refused).await {
-                Ok(refused) => Some(refused),
-                Err(reason) => {
-                    not_the_fixtures = Some(reason);
-                    None
-                }
-            },
-            None => None,
-        };
+    let stricter = match counted.and_then(|counted| {
+        class_by_bytes(own_input, ours, limit).filter(|(class, ..)| match *class {
+            REPEATED_CHUNKED | REPEATED_FIELD | EMPTY_CODING => counted == EXTRA_CODING,
+            _ => *class == counted,
+        })
+    }) {
+        Some(refused) => match checked_refusal(own_input, ours, refused).await {
+            Ok(refused) => Some(refused),
+            Err(reason) => {
+                not_the_fixtures = Some(reason);
+                None
+            }
+        },
+        None => None,
+    };
     let long_and_malformed = match stricter {
         Some((LONG_METHOD, ..)) => long_method_grammar(theirs, hyper_sent, wide_hyper).await,
         _ => limit_and_grammar(hyper_capture.evidence(), own_capture.evidence(), limit, wide_hyper).await,
@@ -3809,6 +3843,7 @@ async fn run(
                 crate::h1::body::SIZE_LINES.get(),
                 crate::h1::EMPTIED.get(),
                 crate::h1::head::LONG_METHODS.get(),
+                crate::h1::head::UNSUPPORTED_CODINGS.get(),
             ]
         };
         let before = counts();
@@ -3818,7 +3853,7 @@ async fn run(
         let counted = counts()
             .into_iter()
             .zip(before)
-            .zip([BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES, LONG_METHOD])
+            .zip([BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES, LONG_METHOD, EXTRA_CODING])
             .find_map(|((now, then), class)| (now != then).then_some(class));
         found.streams += 1;
         found.generated += usize::from(index >= fixed);
@@ -3855,6 +3890,10 @@ async fn run(
                 HALF_CLOSE,
                 ANSWERED_ON,
                 CLOSING_HTTP10,
+                EXTRA_CODING,
+                REPEATED_CHUNKED,
+                REPEATED_FIELD,
+                EMPTY_CODING,
             ];
             let class = classes.iter().position(|listed| listed == class).map_or(0, |at| at + 1);
             found.trace.push(format!("H1 TRACE stream={index} class={class} replayed={replayed}{cut}"));
@@ -3900,6 +3939,26 @@ async fn run(
                 found.listed += 1;
                 found.long_methods += 1;
                 found.first_long_method.get_or_insert_with(|| describe(class));
+            }
+            Verdict::Listed(EXTRA_CODING) => {
+                found.listed += 1;
+                found.extra_codings += 1;
+                found.first_extra_coding.get_or_insert_with(|| describe(EXTRA_CODING));
+            }
+            Verdict::Listed(REPEATED_CHUNKED) => {
+                found.listed += 1;
+                found.repeated_chunked += 1;
+                found.first_repeated_chunked.get_or_insert_with(|| describe(REPEATED_CHUNKED));
+            }
+            Verdict::Listed(REPEATED_FIELD) => {
+                found.listed += 1;
+                found.repeated_field += 1;
+                found.first_repeated_field.get_or_insert_with(|| describe(REPEATED_FIELD));
+            }
+            Verdict::Listed(EMPTY_CODING) => {
+                found.listed += 1;
+                found.empty_codings += 1;
+                found.first_empty_coding.get_or_insert_with(|| describe(EMPTY_CODING));
             }
             Verdict::Listed(class) if class == UNUSED_UPGRADE => {
                 found.listed += 1;
@@ -3993,6 +4052,10 @@ where
         all.chunk_lines += found.chunk_lines;
         all.empty_lines += found.empty_lines;
         all.long_methods += found.long_methods;
+        all.extra_codings += found.extra_codings;
+        all.repeated_chunked += found.repeated_chunked;
+        all.repeated_field += found.repeated_field;
+        all.empty_codings += found.empty_codings;
         all.unused_upgrades += found.unused_upgrades;
         all.replayed_refusals += found.replayed_refusals;
         all.replayed_limits += found.replayed_limits;
@@ -4008,6 +4071,10 @@ where
         all.first_chunk_line = all.first_chunk_line.or(found.first_chunk_line);
         all.first_empty_lines = all.first_empty_lines.or(found.first_empty_lines);
         all.first_long_method = all.first_long_method.or(found.first_long_method);
+        all.first_extra_coding = all.first_extra_coding.or(found.first_extra_coding);
+        all.first_repeated_chunked = all.first_repeated_chunked.or(found.first_repeated_chunked);
+        all.first_repeated_field = all.first_repeated_field.or(found.first_repeated_field);
+        all.first_empty_coding = all.first_empty_coding.or(found.first_empty_coding);
         all.first_unused_upgrade = all.first_unused_upgrade.or(found.first_unused_upgrade);
         all.first_connect = all.first_connect.or(found.first_connect);
         all.first_half_close = all.first_half_close.or(found.first_half_close);
@@ -4031,6 +4098,10 @@ fn report(seed: u64, found: &Found) {
         chunk_lines,
         empty_lines,
         long_methods,
+        extra_codings,
+        repeated_chunked,
+        repeated_field,
+        empty_codings,
         unused_upgrades,
         replayed_refusals,
         replayed_limits,
@@ -4047,6 +4118,10 @@ fn report(seed: u64, found: &Found) {
         first_chunk_line,
         first_empty_lines,
         first_long_method,
+        first_extra_coding,
+        first_repeated_chunked,
+        first_repeated_field,
+        first_empty_coding,
         first_unused_upgrade,
         first_connect,
         first_half_close,
@@ -4063,13 +4138,17 @@ fn report(seed: u64, found: &Found) {
         - chunk_lines
         - empty_lines
         - long_methods
+        - extra_codings
+        - repeated_chunked
+        - repeated_field
+        - empty_codings
         - unused_upgrades
         - connects
         - half_closes
         - answered_on
         - closing_http10;
     eprintln!(
-        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}, closing HTTP/1.0 in {closing_http10}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
+        "H1 FUZZ seed={seed} streams={streams} same={same} (the app answered in {answered}) listed={listed} (head at the limit in {limit_or_grammar}, of which held by a replay in {replayed_limits}, a bare LF among trailers in {bare_lfs}, a length and chunks in {both_framings}, a size line outside the grammar in {chunk_lines}, empty lines past the cap in {empty_lines}, a method at the limit in {long_methods}, a refusal behind an unused Upgrade in {unused_upgrades}, a CONNECT refused in {connects}, answered behind a half-close in {half_closes}, of which a CONNECT refused in the replay in {half_close_connects}, answered on behind hyper's close in {answered_on}, closing HTTP/1.0 in {closing_http10}, extra coding in {extra_codings}, repeated chunked in {repeated_chunked}, repeated field in {repeated_field}, empty coding in {empty_codings}) failed={} last_request_replied={last_replied} committed_switches_alike={switched} replayed_refusals={replayed_refusals}",
         failures.len()
     );
     eprintln!("H1 HTTP/1.0 token differences in generated streams: {generated_closing_http10} of {generated}");
@@ -4080,6 +4159,10 @@ fn report(seed: u64, found: &Found) {
         first_chunk_line,
         first_empty_lines,
         first_long_method,
+        first_extra_coding,
+        first_repeated_chunked,
+        first_repeated_field,
+        first_empty_coding,
         first_unused_upgrade,
         first_connect,
         first_half_close,
@@ -4188,7 +4271,8 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // listed: head at the limit, bare LF among trailers, length with chunks, a refusal behind
         // an unused Upgrade, a refused CONNECT, a size line outside the grammar, empty lines past
         // the cap, a method at the limit, an answer behind a half-close and requests answered on
-        // behind hyper's close, and a closing HTTP/1.0 answer without keep-alive; then the
+        // behind hyper's close, a closing HTTP/1.0 answer without keep-alive, and the four
+        // transfer-coding refusals (other, repeated in a list, repeated field, empty); then the
         // refusals and limit refusals held by a replay, and the half-closes whose replay differs
         // by a refused CONNECT. Stream 120458 is alike in both builds: both connections refuse
         // a path-form CONNECT before dispatch.
@@ -4196,12 +4280,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (255_972, 1_846, [268, 8, 59, 269, 0, 26, 0, 3, 960, 0, 253], 30, 3, 0),
+                (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 30, 3, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (255_975, 1_843, [268, 8, 59, 266, 0, 26, 0, 3, 960, 0, 253], 49, 3, 0),
+                (255_742, 2_076, [268, 5, 59, 266, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 49, 3, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -4212,6 +4296,10 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             - all.chunk_lines
             - all.empty_lines
             - all.long_methods
+            - all.extra_codings
+            - all.repeated_chunked
+            - all.repeated_field
+            - all.empty_codings
             - all.half_closes
             - all.answered_on
             - all.closing_http10;
@@ -4227,6 +4315,10 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
             all.half_closes,
             all.answered_on,
             all.closing_http10,
+            all.extra_codings,
+            all.repeated_chunked,
+            all.repeated_field,
+            all.empty_codings,
         ];
         assert_eq!(
             (all.same, all.listed, classes, all.replayed_refusals, all.replayed_limits, all.half_close_connects),
@@ -4248,8 +4340,8 @@ const AT_MORE_SEEDS: usize = 30_000;
 /// The gate at each of [`MORE_SEEDS`], so that its result is not one seed's: the streams made at
 /// random alone (the fixed ones are the same at every seed, and the long run sends them), with no
 /// failure and every additional switch committed at each, the head-limit and switch classes
-/// within their bound at each and the two stricter ones over the seeds together, and no total
-/// pinned. Run by `rust-release` after the long run. `H1_FUZZ_STREAMS` overrides how many streams
+/// within their bound at each and the stricter ones over the seeds together. Pin the transfer
+/// refusals per seed too. Run by `rust-release` after the long run. `H1_FUZZ_STREAMS` overrides how many streams
 /// each seed sends.
 #[test]
 #[ignore]
@@ -4267,7 +4359,22 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         })
         .collect();
     let mut all = Found::default();
-    for (seed, found) in &runs {
+    const CODING_COUNTS: [[usize; 4]; MORE_SEEDS.len()] = [
+        [8, 4, 13, 2],
+        [3, 6, 8, 4],
+        [5, 5, 18, 4],
+        [5, 5, 7, 2],
+        [4, 2, 10, 6],
+        [7, 3, 13, 4],
+        [2, 6, 16, 6],
+        [7, 7, 21, 3],
+        [7, 6, 18, 3],
+    ];
+    for (at, (seed, found)) in runs.iter().enumerate() {
+        if random == AT_MORE_SEEDS {
+            let refused = [found.extra_codings, found.repeated_chunked, found.repeated_field, found.empty_codings];
+            assert_eq!(refused, CODING_COUNTS[at], "seed {seed}: transfer coding refusals");
+        }
         assert_eq!(found.streams, random, "seed {seed}: every stream was sent");
         assert!(found.failures.is_empty(), "seed {seed}: {} of {} streams fail the gate", found.failures.len(), found.streams);
         assert_eq!(found.switched, random.div_ceil(257), "seed {seed}: every additional switch committed");
@@ -4277,6 +4384,10 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
             - found.chunk_lines
             - found.empty_lines
             - found.long_methods
+            - found.extra_codings
+            - found.repeated_chunked
+            - found.repeated_field
+            - found.empty_codings
             - found.half_closes
             - found.answered_on
             - found.closing_http10;
@@ -4293,6 +4404,10 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         all.chunk_lines += found.chunk_lines;
         all.empty_lines += found.empty_lines;
         all.long_methods += found.long_methods;
+        all.extra_codings += found.extra_codings;
+        all.repeated_chunked += found.repeated_chunked;
+        all.repeated_field += found.repeated_field;
+        all.empty_codings += found.empty_codings;
         all.half_closes += found.half_closes;
         all.answered_on += found.answered_on;
         all.closing_http10 += found.closing_http10;
@@ -4506,6 +4621,10 @@ fn the_streams_other_seeds_failed_on_are_listed_by_their_class() {
                     - found.chunk_lines
                     - found.empty_lines
                     - found.long_methods
+                    - found.extra_codings
+                    - found.repeated_chunked
+                    - found.repeated_field
+                    - found.empty_codings
                     - found.unused_upgrades
                     - found.connects
                     - found.half_closes
@@ -5376,12 +5495,19 @@ fn framing_the_request_parser_refuses_frames_no_body() {
         ("the largest length the parser takes", post, "content-length: 18446744073709551613\r\n", "hel", true),
         ("a length one past it", post, "content-length: 18446744073709551614\r\n", "hel", false),
         ("the largest length", post, "content-length: 18446744073709551615\r\n", "hel", false),
-        ("chunked with spaces and tabs around it", post, "transfer-encoding: gzip, \t chunked\r\n", "5\r\nhel", true),
+        ("chunked with spaces and tabs around it", post, "transfer-encoding: \t chunked\t \r\n", "5\r\nhel", true),
+        ("another coding before chunked", post, "transfer-encoding: gzip, \t chunked\r\n", "5\r\nhel", false),
         ("chunked behind a no-break space", post, "transfer-encoding: gzip,\u{a0}chunked\r\n", "5\r\nhel", false),
         ("chunked before a no-break space", post, "transfer-encoding: chunked\u{a0}\r\n", "5\r\nhel", false),
         ("chunked behind a coding with a no-break space", post, "transfer-encoding: gzip\u{a0}, chunked\r\n", "5\r\nhel", false),
         ("chunks on HTTP/1.0", "POST /seen HTTP/1.0", "transfer-encoding: chunked\r\n", "5\r\nhel", false),
-        ("chunked on the last of two lines", post, "transfer-encoding: gzip\r\ntransfer-encoding: chunked\r\n", "5\r\nhel", true),
+        (
+            "chunked on the last of two lines",
+            post,
+            "transfer-encoding: gzip\r\ntransfer-encoding: chunked\r\n",
+            "5\r\nhel",
+            false,
+        ),
         (
             "chunked on the first of two lines",
             post,
@@ -6026,7 +6152,7 @@ fn one_answer_more_to_the_refused_body_is_listed_only_while_hyper_reads_it() {
         let verdict = judge(&reading, &other, false, refused);
         assert!(matches!(verdict, Verdict::Laxer(_)), "another answer before the refused one: {verdict:?}");
     }
-    for class in [BOTH_FRAMINGS, EMPTY_LINES, LONG_METHOD] {
+    for class in [BOTH_FRAMINGS, EMPTY_LINES, LONG_METHOD, EXTRA_CODING] {
         let verdict = judge(&reading, &outcome(&more, true, true), false, Some((class, 1, Asked::Other, Some(1))));
         assert!(matches!(verdict, Verdict::Laxer(_)), "{class}: {verdict:?}");
     }
@@ -6080,6 +6206,10 @@ fn bounded(found: &Found) {
         - found.chunk_lines
         - found.empty_lines
         - found.long_methods
+        - found.extra_codings
+        - found.repeated_chunked
+        - found.repeated_field
+        - found.empty_codings
         - found.half_closes
         - found.answered_on
         - found.closing_http10;
@@ -6090,6 +6220,10 @@ fn bounded(found: &Found) {
         (CHUNK_LINE, found.chunk_lines, 2_000),
         (EMPTY_LINES, found.empty_lines, 2_000),
         (LONG_METHOD, found.long_methods, 2_000),
+        (EXTRA_CODING, found.extra_codings, 2_000),
+        (REPEATED_CHUNKED, found.repeated_chunked, 2_000),
+        (REPEATED_FIELD, found.repeated_field, 2_000),
+        (EMPTY_CODING, found.empty_codings, 2_000),
         (HALF_CLOSE, found.half_closes, 200),
         (ANSWERED_ON, found.answered_on, 2_000),
     ];
@@ -6963,7 +7097,7 @@ fn the_judge_names_each_kind_of_difference() {
     assert!(matches!(shown(&outcome(&refusal, false, ""), &outcome(&method, false, ""), long_method(0)), Verdict::Unlisted(_)));
     // Not where Corten's connection is the laxer, kept its connection, or answered a request
     // before that one otherwise than hyper's; and the same is the same.
-    for name in [BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES, LONG_METHOD] {
+    for name in [BARE_LF, BOTH_FRAMINGS, CHUNK_LINE, EMPTY_LINES, LONG_METHOD, EXTRA_CODING] {
         let class = Some((name, 0, Asked::Other, Some(1)));
         assert!(matches!(stricter(&outcome(&one, true, ""), &outcome(&two, true, ""), class), Verdict::Laxer(_)));
         assert!(matches!(stricter(&outcome(&refusal, true, ""), &outcome(&one, true, ""), class), Verdict::Laxer(_)));
@@ -7312,6 +7446,25 @@ fn a_stricter_class_is_read_from_the_bytes_of_the_refused_request() {
         (both.to_owned(), own(app), None),
         (after(both, get), own(&after(app, refusal)), None),
         (after(get, &both.replace("content-length", "x-content-length")), own(&after(app, refusal)), None),
+        // The extra coding must be in the refused HTTP/1.1 head, with no length and a final chunked.
+        (crlf.replace("chunked", "gzip, chunked"), own(long), Some((EXTRA_CODING, 0, Asked::Other, Some(1)))),
+        (crlf.replace("chunked", "chunked, chunked"), own(long), Some((REPEATED_CHUNKED, 0, Asked::Other, Some(1)))),
+        (
+            crlf.replace("chunked", "chunked\r\nTransfer-Encoding: chunked"),
+            own(long),
+            Some((REPEATED_FIELD, 0, Asked::Other, Some(1))),
+        ),
+        (crlf.replace("chunked", ", chunked"), own(long), Some((EMPTY_CODING, 0, Asked::Other, Some(1)))),
+        (
+            crlf.replace("chunked", "gzip\r\nTransfer-Encoding: Chunked"),
+            own(long),
+            Some((EXTRA_CODING, 0, Asked::Other, Some(1))),
+        ),
+        (crlf.clone(), own(long), None),
+        (crlf.replace("chunked", "chunked, gzip"), own(long), None),
+        (crlf.replace("chunked", "gzip, chunked"), own(refusal), None),
+        (crlf.replace("chunked", "gzip, chunked").replace("1.1", "1.0"), own(long), None),
+        (both.replace("chunked", "gzip, chunked"), own(long), None),
         // A bare LF among the trailers of the request answered last, or of the one behind it
         // where it was not answered.
         (lf.to_owned(), own(app), Some((BARE_LF, 0, Asked::Other, Some(1)))),
