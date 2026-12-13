@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { observationSlackSeconds } from "../catalog/upstream-workers.mjs";
-import { commandStopGraceMs, descriptor, loadTimeoutSlackMs, parseArgs, payloads, upstreamObservationTailMs, upstreamObserveRequestMs } from "./contract.mjs";
+import { observationMaxSeconds, observationSampleLimit, observationSlackSeconds, observationTickMs } from "../catalog/upstream-workers.mjs";
+import { commandStopGraceMs, descriptor, loadConfig, loadTimeoutSlackMs, parseArgs, payloads, upstreamObservationTailMs, upstreamObserveRequestMs } from "./contract.mjs";
 import { captureJson, readUpstreamSnapshot } from "./check.mjs";
 import { verifyFunctional } from "./evidence.mjs";
+import { capturePhase } from "./phase.mjs";
 
 async function startUpstream(t, p) {
   const dir = mkdtempSync(join(tmpdir(), "json-workers-")), fixture = join(dir, "records.json");
@@ -71,15 +72,47 @@ for (const p of Object.values(payloads)) test(`${p.path} sums reads and finishes
 });
 
 test("a k6 timeout and its stop end before the workers' own observation deadline", () => {
-  // The k6 command is stopped at its timeout and settles within one stop grace (a second one
-  // covers Windows' taskkill wait). The runner then waits for the delayed ticks and asks the
-  // workers to end, bounded by its request timeout. Otherwise the deadline kills the shared
-  // upstream, and every later cell of that payload fails.
-  const latestEndMs = loadTimeoutSlackMs + 2 * commandStopGraceMs + upstreamObservationTailMs + upstreamObserveRequestMs;
+  // The workers' deadline starts when they take "begin", up to one request timeout before the
+  // runner starts the k6 command. The command is stopped at its timeout and settles within one
+  // stop grace (a second one covers Windows' taskkill wait). The runner sends "end" as soon as
+  // it settles, before the CPU counter reads and sampler drains (the next test checks the
+  // order), after waiting for the delayed ticks, bounded by its request timeout. Otherwise the
+  // deadline exits the shared upstream, and every later cell of that payload fails.
+  const latestEndMs = upstreamObserveRequestMs + loadTimeoutSlackMs + 2 * commandStopGraceMs + upstreamObservationTailMs + upstreamObserveRequestMs;
   assert.ok(observationSlackSeconds * 1000 > latestEndMs, `${observationSlackSeconds} s deadline before a ${latestEndMs} ms end`);
-  // The longest load the runner accepts still fits the workers' 700-sample bound at 500 ms.
-  assert.throws(() => parseArgs(["j1", "--group", "json-api", "--duration", "301"]), /--duration must be 1\.\.300/);
-  assert.ok(1 + (300 + observationSlackSeconds) * 2 + 1 <= 700);
+  // The longest load the runner accepts still fits the workers' sample bound at their tick.
+  assert.throws(() => parseArgs(["j1", "--group", "json-api", "--duration", String(observationMaxSeconds + 1)]), /--duration must be 1\.\.300/);
+  assert.ok(1 + (observationMaxSeconds + observationSlackSeconds) * 1000 / observationTickMs + 1 <= observationSampleLimit);
+  // The runner hands its stop grace to the command helper, which keeps its own default.
+  const runner = readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
+  assert.ok(runner.includes("commands(repo, { pipeGrace: c.commandStopGraceMs })"), "run.mjs no longer passes the stop grace");
+  assert.ok(runner.includes("AbortSignal.timeout(c.upstreamObserveRequestMs)"), "run.mjs no longer bounds the observe request");
+});
+
+test("the phase ends the workers' observation before reading CPU counters or draining samplers", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "json-observe-order-"));
+  t.after(() => { assert.equal(dirname(folder), tmpdir()); rmSync(folder, { recursive: true, force: true }); });
+  mkdirSync(join(folder, "order"));
+  const options = { duration: 1, warmup: 1, rate: 3 }, order = [];
+  let counterReads = 0, saved;
+  const io = {
+    async observe() { return { participants: { load: { containerId: "a".repeat(64) } } }; },
+    async counters() { order.push(counterReads++ ? "CPU after" : "CPU before"); return {}; },
+    sample() { return { async stop() { order.push("sampler drained"); return { app: [], upstream: [] }; } }; },
+    async workers(observation) { order.push(observation); return observation === "end" ? [] : undefined; },
+    async execute() {
+      order.push("k6 settled");
+      throw Object.assign(new Error("command deadline"), { exit: { code: null, signal: "SIGKILL" }, clock: { startedAt: 1, finishedAt: 2 } });
+    },
+    async reads() { return {}; },
+    async copy() { throw new Error("no command artifacts"); },
+    write(path, raw) { saved = raw; return { path }; },
+  };
+  await assert.rejects(capturePhase({ folder, path: "order", stage: "sat64", config: loadConfig(options, "sat64"),
+    expected: { source: "api" }, options, tools: { node: {}, k6: {} }, context: { workers: true }, io }), /command deadline/);
+  assert.deepEqual(order.slice(0, 4), ["CPU before", "begin", "k6 settled", "end"]);
+  assert.ok(order.indexOf("end") < order.indexOf("CPU after") && order.indexOf("end") < order.indexOf("sampler drained"));
+  assert.deepEqual(saved.processes, []);
 });
 
 // Identities are native only on Linux. Elsewhere give each real process a native-shaped
@@ -134,10 +167,22 @@ test("functional replay checks each worker's receipt and exactly one epoch per c
     assert.throws(() => verify(edit(controls.at(-1), (body) => { body.workers[1].epoch++; })), /worker controls disagree/, profile.key);
     assert.throws(() => verify(edit(controls.at(-1), (body) => { body.workers[0].identity.pid += 10; })), /workers changed/, profile.key);
     assert.throws(() => verify(edit(controls.at(-1), (body) => { body.workers[0].identity.native = false; })), /invalid upstream process identity/, profile.key);
+    // Forged finishes and configurations in the right epoch: an abort, or another status.
+    const forged = (body) => { body.workers[0].aborted = 7; };
+    const unhealthy = (body) => { for (const row of [body, ...body.workers]) row.status = 503; };
+    for (const i of [controls[0], controls.at(-1)]) {
+      assert.throws(() => verify(edit(i, forged)), /did not finish its reads as expected/, profile.key);
+      assert.throws(() => verify(edit(i, unhealthy)), /status or configuration differs from its control/, profile.key);
+    }
     if (profile.source === "api") {
       // The coordinator's sum alone is not enough: a worker's receipt must add up to it.
       const read = controls.find((i) => events[i].method === "GET");
       assert.throws(() => verify(edit(read, (body) => { body.workers[0].requests = {}; body.workers[1].requests = {}; })), /worker counts disagree/, profile.key);
+      assert.throws(() => verify(edit(read, forged)), /did not finish its reads as expected/, profile.key);
+      assert.throws(() => verify(edit(read, unhealthy)), /status or configuration differs from its control/, profile.key);
+      // Each worker's finishes carry the configured status, not just the right total.
+      assert.throws(() => verify(edit(read, (body) => { for (const w of body.workers) w.completed = Object.fromEntries(Object.entries(w.completed).map(([, n]) => [503, n])); })),
+        /did not finish its reads as expected/, profile.key);
     }
   }
 });

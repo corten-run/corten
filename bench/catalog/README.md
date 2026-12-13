@@ -582,8 +582,9 @@ selects `node-cluster-2/v1`: exactly two
 long-lived Node request workers and one coordinator, all inside the unchanged
 2-CPU/512-MiB upstream container. Each Node process has a 64-MiB V8 old-space cap;
 this is not an increase in container memory. There is no respawn, retry,
-adaptive worker count, proxy allocation or app/load budget change. The separate
-JSON producer and ungrouped catalog runner do not select this apparatus.
+adaptive worker count, proxy allocation or app/load budget change. The JSON producer
+also runs this apparatus for each payload ([JSON API](../json-api/README.md)); the
+ungrouped catalog runner does not select it.
 
 Record GETs retain the encoded-byte fast path and local exact counters. Cluster
 distributes connections, not individual HTTP requests over IPC. Administrative
@@ -596,7 +597,10 @@ Missing/late acknowledgement, worker loss, identity change, observation overflow
 or bounded administrative/request queue overflow terminates the apparatus.
 Readiness requires both listeners; shutdown closes both workers. The separate
 POST `/__catalog/observe` endpoint starts/stops bounded phase CPU observations
-without resetting or changing ordinary control state.
+without resetting or changing ordinary control state. An observation still active
+49 seconds after its requested length terminates the apparatus; the timed phase
+begins it after its CPU read, just before `docker start -a`, and ends it as soon as
+that command settles, before draining its samplers.
 
 Each `*-workers.json` binds source, actual upstream container/image/lifetime and
 budget to all three roles. Identities use PID, Linux process start ticks, boot ID

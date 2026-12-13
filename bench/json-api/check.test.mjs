@@ -14,6 +14,7 @@ import { commands } from "./process.mjs";
 import { firstJson } from "./cold.mjs";
 import "./upstream-observer.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
+import { fixtureWorkerIds, workerControl } from "./test-fixtures.mjs";
 import { inspectJson } from "./report.mjs";
 
 async function listen(server) {
@@ -136,6 +137,20 @@ test("actual native child exits one with complete negative response bytes for ev
           const changed = structuredClone(observed); mutate(changed); assert.throws(() => verifyFunctionalFailure(changed, events, profile, records));
         }
         const changed = structuredClone(events); changed.pop(); assert.throws(() => verifyFunctionalFailure(observed, changed, profile, records));
+        // With fixed workers, each source's control answers carry both workers' receipts in one epoch.
+        const controlled = (bodies) => events.map((e) => e.kind === "control" ? { ...e, body: bodies.shift() } : e);
+        const workers = (list) => verifyFunctionalFailure(observed, controlled(list), profile, records, { workers: true });
+        const controls = events.filter((e) => e.kind === "control").length;
+        for (const forged of ["{}", '{"requests":{},"status":200}'])
+          assert.throws(() => workers(Array(controls).fill(forged)), /upstream worker/);
+        if (profile.source === "fixture") {
+          const reset = JSON.stringify(workerControl({ epoch: 1 }));
+          assert.equal(workers([reset, reset]), true);
+          for (const bad of [[reset, JSON.stringify(workerControl({ epoch: 2 }))], [JSON.stringify(workerControl({ epoch: 1, aborted: 7 })), reset],
+            [reset, JSON.stringify(workerControl({ epoch: 1, completed: { 503: 1 } }))],
+            [reset, JSON.stringify({ ...workerControl({ epoch: 1 }), coordinator: { ...fixtureWorkerIds[0], pid: 2 } })]])
+            assert.throws(() => workers(bad), /upstream/);
+        }
       } finally { await close(app); await close(upstreamServer); }
     }
   } finally { processIO.dispose(); assert.equal(dirname(folder), join(tmpdir(), ".")); rmSync(folder, { recursive: true, force: true }); }

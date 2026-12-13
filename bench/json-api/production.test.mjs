@@ -146,7 +146,14 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     [r => { epochOn(r.upstreamControl.before); epochOn(r.upstreamControl.after); }, /upstream coordinator changed/],
     [r => { r.upstreamControl.after.workers[1].identity.pid += 10; }, /worker changed between cases/],
     [r => { r.upstreamControl.after.workers[0].requests = {}; }, /worker counts disagree/],
-    [r => { r.upstreamControl.before = structuredClone(r.upstreamControl.after); }, /cold upstream worker reads differ/],
+    [r => { r.upstreamControl.before = structuredClone(r.upstreamControl.after); }, /cold upstream worker reads or status differ/],
+    // Forged finishes in the same epoch: an abort, a 503 status, or a read that never finished with 200.
+    [r => { r.upstreamControl.after.workers[0].aborted = 7; }, /cold upstream worker did not finish its reads with 200/],
+    [r => { for (const c of [r.upstreamControl.after, ...r.upstreamControl.after.workers]) c.status = 503; }, /cold upstream worker reads or status differ/],
+    [r => { const w = r.upstreamControl.after.workers.find(w => w.completed[200]); w.completed = { 503: w.completed[200] }; },
+      /cold upstream worker did not finish its reads with 200/],
+    [r => { r.upstreamControl.before.configuration = r.upstreamControl.after.configuration = 'f'.repeat(64);
+      for (const w of [...r.upstreamControl.before.workers, ...r.upstreamControl.after.workers]) w.configuration = 'f'.repeat(64); }, /upstream not reset/],
   ]) {
     const pass = structuredClone(run), cold = f.load(pass.cold.raw);
     change(cold); pass.cold.raw = f.put(cold);

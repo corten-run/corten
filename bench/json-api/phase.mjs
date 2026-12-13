@@ -65,14 +65,18 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
         timeout: config.seconds * 1000 + loadTimeoutSlackMs });
     }
     catch (error) { failure = error; raw.command = { exit: error.exit ?? null, clock: error.clock ?? null, ioErrors: error.ioErrors ?? [error.message] }; }
-    // The attached command has already settled. Request sampler shutdown now,
-    // but snapshot CPU before waiting for sampler terminal reads or pipe drains.
+    // The attached command has already settled. End the workers' observation now, so their
+    // own deadline depends only on the command's timeout and stop grace, never on the counter
+    // reads or sampler drains below. Request sampler shutdown now too, but snapshot CPU before
+    // waiting for sampler terminal reads or pipe drains.
+    const ending = workers ? (async () => io.workers("end", raw.command.clock?.finishedAt))() : undefined;
+    ending?.catch(() => {}); // Awaited below; this only keeps an early rejection handled.
     const joining = joinSamplers();
     let countersAfter;
     try { countersAfter = await io.counters(); }
     finally {
       await joining;
-      if (workers) raw.processes = await io.workers("end", raw.command.clock?.finishedAt);
+      if (workers) raw.processes = await ending;
     }
     raw.after = await io.observe();
     if (loadResult && !loadResult.error) {

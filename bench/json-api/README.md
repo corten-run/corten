@@ -210,9 +210,14 @@ and coordinator inside that same upstream budget. No extra runner flag is needed
 The runner refuses, before it creates a result folder or container, a `JSON_API_API_CPUS`
 naming fewer than two CPUs, or an unpinned host with fewer than two: two workers sharing
 one CPU each stay near 50% of a core and would pass every upstream bound while saturated.
-A worker ends its CPU observation itself 45 seconds after the requested load length,
-after k6's 25-second timeout, the runner's stop grace and the request that ends it, so a
-k6 timeout fails only its own cell rather than the payload's shared upstream.
+Replay refuses a recorded upstream pin narrower than two CPUs. The runner also refuses a
+pin that names a CPU the host does not have.
+A CPU observation still active 49 seconds after the requested load length makes the
+workers throw, and the upstream container exits. The runner begins the observation just
+before k6 and sends its end as soon as k6 settles, before reading CPU counters or draining
+samplers. That end comes after the begin request, k6's 25-second timeout, the runner's
+stop grace, the delayed ticks and the end request (`upstream.test.mjs` checks the sum and
+the order), so a k6 timeout fails only its own cell rather than the payload's shared upstream.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
 #### Opt-in c-16 load placement
@@ -536,8 +541,15 @@ The workers count record starts, finished responses by HTTP status and aborts lo
 Control and health requests are not counted. A control GET freezes both workers and
 sums their per-record counters. A successful reset begins a new epoch on both.
 Replay checks each worker as well as the sum, in phase, functional and cold observations.
-Each functional control POST must move both workers exactly one epoch, and the cold probe's
-reads must stay in one epoch on the same processes. Before, after and settled phase observations must
+Each functional control POST must move both workers exactly one epoch and answer empty,
+with the status and configuration it posted; each counter read stays in that epoch, and
+every worker finished each of its reads with the expected status and no abort. A failed
+functional sweep is checked the same way for either source: an empty opening reset, then
+its counter read on the same processes in the same epoch. The cold probe's reads must stay
+in one epoch at the default configuration on the same processes, and each worker must
+finish every read the probe started with a 200. Evidence written by the two-worker runner
+before these checks lacks the cold receipts and no longer replays; no published result
+depends on it. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
 Without a completed 200 for every API request, the failed load remains observed
 but unattributed.

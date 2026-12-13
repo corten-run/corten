@@ -9,6 +9,9 @@ import { leanApps, leanProfile, recordedLeanApps, wideLayout } from "./contract.
 import { workerAware, workerPhaseSchema, workerCommand, verifyWorkers, workerHeadroom } from "./apparatus.mjs";
 import { observeLoadLimits, verifyLoadLimits } from "./cgroup.mjs";
 
+// k6 is stopped this long after its configured duration, and a worker control request is
+// bounded by the second; workers.test.mjs checks both against the workers' own deadline.
+export const loadTimeoutSlackSeconds = 25, workerControlTimeoutMs = 5000;
 export const timedRawSchema = "catalog-saved-evidence/v3";
 export const phaseSchema = "catalog-timed-phase/v1";
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
@@ -306,27 +309,33 @@ export async function collectTimedPhase(context, subject) {
       ...Object.entries(phaseEnvironment(name, target, phase, seconds, summary.options.rate)).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
       k6Image, "run", "--quiet", "--summary-export", "/tmp/catalog-summary.json", "/bench/catalog/load.js"], container));
     receipt.before = await attempt("before participants", participants) ?? {};
-    if (workers) {
-      workerBefore = await attempt("worker epoch reset", () => upstreamControl({}));
-      observing = true;
-      await attempt("worker sampler start", () => upstreamControl({ observation: "begin", seconds }));
-    }
+    if (workers) workerBefore = await attempt("worker epoch reset", () => upstreamControl({}));
     startedAt = Date.now(); before = await attempt("before CPU", () => cpu(names));
     if (!receipt.errors.length) {
       sampler = await attempt("sampler start", () => sampleStats([...names, container], join(raw, `${phase}-stats.log`), seconds + 35));
+      // Begin the workers' observation just before the load, so their own deadline counts from
+      // the load command rather than from the counter reads before it. It still precedes the
+      // load container's start, which bounds the observed window.
+      if (workers && !receipt.errors.length) {
+        observing = true;
+        await attempt("worker sampler start", () => upstreamControl({ observation: "begin", seconds }));
+      }
       if (!receipt.errors.length) try {
         const load = wide ? receipt.before.load.id : container;
-        const loadCommand = docker(["start", "-a", load], { timeout: (seconds + 25) * 1000, file: join(raw, `${phase}.log`) });
+        const loadCommand = docker(["start", "-a", load], { timeout: (seconds + loadTimeoutSlackSeconds) * 1000, file: join(raw, `${phase}.log`) });
         if (wide) loadLimits = attempt("live load cgroup", () => collectLoadLimits(docker, summary, subject, load));
         await loadCommand;
         receipt.exit = { code: 0, signal: null, expired: false, interrupted: false };
       } catch (e) { receipt.exit = e.exit ?? null; if (!e.exit || e.exit.code !== 99 || e.exit.signal !== null || e.exit.expired || e.exit.interrupted) error("load command", e); }
     }
   } finally {
+    // End the workers' observation as soon as the load settles, before the load-limit and
+    // sampler drains, which have their own longer bounds.
+    const ending = observing ? attempt("worker sampler stop", () => upstreamControl({ observation: "end" })) : undefined;
     if (wide) receipt.loadLimits = await loadLimits ?? null;
     if (sampler) await attempt("sampler stop", () => sampler.stop());
     if (observing) {
-      observation = await attempt("worker sampler stop", () => upstreamControl({ observation: "end" }));
+      observation = await ending;
       workerAfter = await attempt("worker epoch acknowledgement", () => upstreamControl());
     }
     after = await attempt("after CPU", () => cpu(names)); finishedAt = Date.now();
