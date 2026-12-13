@@ -182,7 +182,7 @@ fn one_component_borrows_props_where_it_is_built() {
     }
 
     let view = html! { <Label text={&String::from("New")} /> };
-    let props: &Label<'_> = &view;
+    let props: &Label<'_> = &view.props;
     assert_eq!(props.text, "New");
     assert_eq!(view.to_html(), Label { text: "New" }.to_html());
 }

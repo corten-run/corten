@@ -675,6 +675,9 @@ so `req={&req}` borrows the handler's `req`. The view holds the props and the
 [scope in which it was built](scripts.md#components-and-their-roots). Return a view as
 `impl Render` (or `impl Document` for a layout). To return the props struct itself,
 construct it directly, for example `Label { text }` instead of `html! { <Label text={text} /> }`.
+Borrow the view as `&impl Render` or `&dyn Render` to keep its scope. A borrow as
+`&Label` would discard that scope and does not compile. For the fields alone use
+`&view.props`, which does not carry the view's owner.
 A prop that borrows something the function made
 for the view is made inside the markup, where the view owns it:
 

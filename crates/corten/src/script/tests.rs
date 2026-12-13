@@ -586,6 +586,72 @@ mod deferred_scope {
         assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
     }
 
+    #[test]
+    fn borrowing_a_single_tag_as_a_view_keeps_its_owner() {
+        #[component]
+        fn Plain() -> impl Render {
+            html! { <div>{button()}</div> }
+        }
+
+        fn passes() -> impl Render {
+            let plain = html! { <Plain /> };
+            let erased = html! { <Plain /> };
+            html! {
+                <Outside prebuilt={&plain} />
+                <Outside prebuilt={&erased as &dyn Render} />
+            }
+        }
+
+        #[component]
+        fn First() -> impl Render {
+            let f = refs();
+            let views = passes();
+            html! { <main ref={f}>{views}</main> }
+        }
+
+        let unowned = passes().to_html();
+        let owned = First {}.to_html();
+        assert_eq!(unowned.matches("shared.run($c)").count(), 2, "{unowned}");
+        assert_eq!(owned.matches("shared.run($c/first)").count(), 2, "{owned}");
+    }
+
+    #[test]
+    fn a_deferred_handler_prop_takes_scope_where_the_caller_supplies_it() {
+        use crate::script::Bind;
+
+        struct Later<F>(F);
+        impl<F: Fn() -> T, T: Bind> Bind for Later<F> {
+            fn write_bind(&self, out: &mut String) {
+                (self.0)().write_bind(out);
+            }
+        }
+
+        #[component]
+        fn Pane<'a, T: Bind>(on_go: &'a dyn Fn() -> T, on_other: Handler<'a>) -> impl Render {
+            let p = refs();
+            html! {
+                <section ref={p}>
+                    <button on:click={on_go()}></button>
+                    <button on:click={on_other}></button>
+                </section>
+            }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            html! {
+                <article ref={a}>
+                    <Pane on:go={|| shared::run(scope)} on:other={Later(|| shared::run(scope))} />
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert!(page.contains(r#"<section data-scope="pane""#), "{page}");
+        assert_eq!(page.matches("shared.run($c/outside)").count(), 2, "{page}");
+    }
+
     #[tokio::test]
     async fn serializing_before_placement_keeps_addresses_relative_to_the_original_root() {
         #[component]
@@ -710,7 +776,7 @@ mod deferred_scope {
                     </table>
                 </Layout>
             };
-            format!("{} {}", std::mem::size_of_val(&page), std::mem::size_of_val(&page.children))
+            format!("{} {}", std::mem::size_of_val(&page), std::mem::size_of_val(&page.props.children))
         })
         .await;
         // The single-tag view adds one owner pointer to the 40-byte props struct.

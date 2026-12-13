@@ -828,6 +828,20 @@ pub use corten_macros::html;
 /// Parameters that are `Copy` (references, numbers, `bool`) arrive with their declared type;
 /// others arrive by reference. The function body runs when the component renders.
 ///
+/// A single tag is a view holding its props and construction scope. Borrow it as a view
+/// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
+/// `&view.props` when you explicitly want the fields rather than the view.
+///
+/// ```compile_fail,E0308
+/// # use corten::prelude::*;
+/// #[component]
+/// fn Plain() -> impl Render {
+///     html! { <i></i> }
+/// }
+/// let view = html! { <Plain /> };
+/// let props: &Plain = &view;
+/// ```
+///
 /// Every prop is written where the component is used, even an empty one (`head=""`, an
 /// `Option` as `None`), so the markup says what the component gets. A prop left out does not
 /// compile:
@@ -2780,48 +2794,56 @@ pub mod __private {
         view.render(out)
     }
 
+    /// Keep the scope guard in the caller. Inlining a whole child loop into it
+    /// made the request-cost table reload constants and spill pointers on every row.
+    #[inline]
+    pub fn child(render: impl FnOnce(&mut String)) -> super::Html<impl FnOnce(&mut String)> {
+        #[inline(never)]
+        fn draw(render: impl FnOnce(&mut String), out: &mut String) {
+            render(out);
+        }
+
+        super::Html::child(move |out: &mut String| draw(render, out))
+    }
+
     /// A single component's props are already built. Run its body with the same
     /// construction scope as a component following a `let`, without deferring the props.
-    pub struct Built<T>(pub T, pub crate::script::__private::Owner);
-
-    impl<T> std::ops::Deref for Built<T> {
-        type Target = T;
-
-        fn deref(&self) -> &T {
-            &self.0
-        }
+    /// Do not dereference to `T`: coercing a borrowed view would discard its owner.
+    pub struct Built<T> {
+        pub props: T,
+        pub owner: crate::script::__private::Owner,
     }
 
     impl<T: Render> Render for Built<T> {
         #[inline]
         fn render(&self, out: &mut String) {
-            crate::script::__private::with_markup_scope(self.1, || self.0.render(out));
+            crate::script::__private::with_markup_scope(self.owner, || self.props.render(out));
         }
 
         #[inline]
         fn to_html(&self) -> String {
-            crate::script::__private::with_markup_scope(self.1, || self.0.to_html())
+            crate::script::__private::with_markup_scope(self.owner, || self.props.to_html())
         }
     }
 
     impl<T: super::Document> super::Document for Built<T> {
         #[inline]
         fn render_part(&self, out: &mut String, part: super::Part) {
-            crate::script::__private::with_markup_scope(self.1, || self.0.render_part(out, part));
+            crate::script::__private::with_markup_scope(self.owner, || self.props.render_part(out, part));
         }
     }
 
     impl<T: super::Patch> PatchSealed for Built<T> {
         #[inline(always)]
         fn __check_whole_patch(&self) {
-            self.0.__check_whole_patch();
+            self.props.__check_whole_patch();
         }
     }
     impl<T: super::Patch> super::Patch for Built<T> {}
 
     impl<T: crate::style::ClassList> crate::style::ClassList for Built<T> {
         fn write_classes(&self, out: &mut String) {
-            crate::script::__private::with_markup_scope(self.1, || self.0.write_classes(out));
+            crate::script::__private::with_markup_scope(self.owner, || self.props.write_classes(out));
         }
     }
 

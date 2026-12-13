@@ -140,9 +140,9 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 "{
                     #[allow(unused_imports)]
                     use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
-                    ::corten::view::__private::Built(__A0, ::corten::script::__private::markup_scope())
+                    ::corten::view::__private::Built { props: __A0, owner: ::corten::script::__private::markup_scope() }
                 }",
-                &[built],
+                &[with_scope(built)],
             )
         }
         // `let`s, then one component: a view that owns what the `let`s make (a title it formats,
@@ -208,6 +208,16 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
     }
 }
 
+// A handler prop can be a closure, or contain one. Bind its explicit `scope`
+// in the supplying markup, not when the receiver eventually calls it.
+fn with_scope(body: TokenStream) -> TokenStream {
+    q("{ let __A1 = ::corten::script::__private::ScopeKw::capture(); __A0 }", &[body, scope_var(Span::call_site())])
+}
+
+fn scope_var(at: Span) -> TokenStream {
+    TokenTree::Ident(Ident::new("__corten_markup_scope", Span::mixed_site().located_at(at))).into()
+}
+
 fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
     let params = format!("__OUT: &mut ::std::string::String{}", part.map_or_else(String::new, |ty| format!(", __PART: {ty}")));
     let traits = match part {
@@ -223,7 +233,7 @@ fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenS
             __A0
         }}"
         ),
-        &[body],
+        &[with_scope(body)],
     );
     let capture = if inside { "" } else { "move " };
     q(&format!("{capture}|{params}| __A0"), &[body])
@@ -2664,8 +2674,8 @@ impl Gen {
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
-            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| __A0"), &[body]);
-            fields.extend(q("children: ::corten::view::Html::child(__A0),", &[draw]));
+            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| __A0"), &[with_scope(body)]);
+            fields.extend(q("children: ::corten::view::__private::child(__A0),", &[draw]));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
         let mut out = path.clone();
@@ -3351,7 +3361,10 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "event" => q("::corten::script::__private::EventKw::<__A0>::NEW", std::slice::from_ref(event_ty)),
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
-                    _ => q("::corten::script::__private::ScopeKw::capture()", &[]),
+                    _ => {
+                        out.extend(scope_var(id.span()));
+                        continue;
+                    }
                 };
                 // Errors about the keyword point at it.
                 out.extend(replaced.into_iter().map(|mut t| {
