@@ -310,45 +310,71 @@ the quota. A phase that misses any of them is incomplete
 or `counted-upstream-container-lacks-observed-headroom`), and a warmup that misses one
 fails as before. Fixture phases read no upstream and sample no process.
 
-The upstream keeps two CPUs in every layout. The app, load and probe budgets and pins
-are unchanged, and c-16 has no other free CPU without taking one from k6. See
-[the measurement](#upstream-worker-headroom-measurement) for why two workers suffice.
+The upstream keeps its two-CPU quota in every layout, one CPU per worker. The runner
+refuses a `JSON_API_API_CPUS` that names fewer CPUs than there are workers before it
+creates a result folder, and replay refuses such evidence: two workers sharing one CPU
+would each sit near half a core and the container near 100%, under every bound, while
+that CPU saturated. Unpinned, the quota may use any of the host's CPUs. The app, load
+and probe budgets and pins are unchanged, and c-16 has no other free CPU without
+taking one from k6. [The measurement](#upstream-worker-headroom-measurement) gives the
+margin two workers left for the fastest adapters.
+
+The observation is begun with 20 s more than the phase's length (`phase.mjs`), and the
+workers end it 25 s after that (`bench/catalog/upstream-workers.mjs`, at most 325 s), so a
+load command stopped at its own 25 s timeout is stopped, and the observation ended,
+while the shared upstream still runs. A length the workers could not finish is refused
+with a 400 before any process takes it.
 
 Older evidence keeps its rules. `json-api-producer/v3` and `v2` receipts replay with
 the single-process command, the one-core bounds and the earlier bytes of the sources
 this producer changed. A measured commit that contains `upstream-workers.mjs` requires
-v4; its producer receipt adds that file's digest and the recorded worker apparatus.
+v4; its producer receipt adds the digests of that file and of the pool's servers, which
+count, barrier and sample (`bench/catalog/upstream-workers.mjs`, `bench/catalog/upstream.mjs`
+and `bench/marketplace/upstream.mjs`, named by repository path), and the recorded worker
+apparatus.
 
 #### Upstream worker headroom measurement
 
-One pass of the HTTP-upstream cells for Corten, axum + Maud and ntex ran on a 32-vCPU
-dedicated-CPU cloud host (one thread per core) with the c-32 layout and
-`--pace-api-warmup`, at the producer's own commit. It was a diagnostic run, not a
-round: the other apps and the fixture cells were not timed, so it is incomplete by
-design. All twelve functional checks passed, and every one of the 24 timed phases
-rederived from its saved receipts as passed, with complete observations, no failed
-or dropped requests, and upstream reads equal to requests. Measured figures for each
-cell's phase with the highest upstream container peak (Corten's marketplace sat256 had
-the cell's highest process peak, 59.2%):
+No full v4 round has run yet; the next nightly JSON API round is the first. These are
+diagnostic runs of the HTTP-upstream cells for Corten, axum + Maud and ntex, on a
+32-vCPU dedicated-CPU cloud host (one thread per core), with the c-32 layout and
+`--pace-api-warmup`. The other apps and the fixture cells were not timed, so neither
+run is a round or a baseline.
 
-| Cell | Successful rps | App counted | Busiest process peak | Container peak | Container counted |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Corten catalog sat64 | 18,905 | 99.9% | 72.2% | 113.2% | 85.6% |
-| Corten marketplace sat64 | 13,585 | 99.9% | 55.7% | 90.3% | 68.6% |
-| axum + Maud catalog sat256 | 16,516 | 99.9% | 64.1% | 93.6% | 75.1% |
-| axum + Maud marketplace sat64 | 9,813 | 100% | 45.4% | 63.8% | 50.1% |
-| ntex catalog sat64 | 16,611 | 99.9% | 64.4% | 104.0% | 79.6% |
-| ntex marketplace sat64 | 8,933 | 100% | 48.6% | 72.7% | 52.4% |
+Three passes at `244ce28bf7`, measured: all twelve functional checks passed, all 18 cold
+probes and all 72 timed phases rederived from their saved receipts, and every phase was
+complete, with no failed or dropped requests and upstream reads equal to requests. Each
+app counted 99.9% to 100% of its core in every saturated phase. Per cell, the highest
+value over sat64 and sat256 in passes 1 / 2 / 3, and the range of the busier worker's
+share of the reads in those phases:
 
-Each app used its whole one-core budget while every upstream process stayed below
-80% of a core and the container below 160%, so the app, not the upstream, bounded
-those passes. One process would have had to carry the container's counted CPU, which
-was above 80% of one core for Corten's catalog sat64. The coordinator's peak was at
-most 4.0%. Two workers are the budget: they use the container's two-core quota, and
-the per-process bound is the one that sits closest (72.2% against 80% for Corten's
-catalog). A host with faster cores is expected to speed up the app and the upstream
-alike, so the measured ratio, not the absolute rate, is the margin. If a later run trips the
-worker bound, the fence reports it; it does not pass a saturated upstream.
+| Cell | Busiest worker peak | Container peak | Container counted | Busier worker's share |
+| --- | ---: | ---: | ---: | ---: |
+| Corten catalog | 66.3 / 66.5 / 63.0% | 99.5 / 106.7 / 98.9% | 85.3 / 90.0 / 83.0% | 51-63% |
+| Corten marketplace | 58.4 / 53.0 / 55.1% | 84.1 / 82.8 / 81.4% | 67.1 / 65.5 / 68.0% | 56-63% |
+| axum + Maud catalog | 60.9 / 57.4 / 59.6% | 91.1 / 96.0 / 92.8% | 75.4 / 75.5 / 73.7% | 54-65% |
+| axum + Maud marketplace | 37.7 / 39.1 / 41.5% | 58.6 / 59.1 / 55.4% | 46.4 / 47.2 / 47.2% | 56-68% |
+| ntex catalog | 59.0 / 61.9 / 67.3% | 100.0 / 106.1 / 106.5% | 80.3 / 84.1 / 82.2% | 51-61% |
+| ntex marketplace | 46.6 / 48.6 / 41.2% | 75.6 / 72.8 / 77.4% | 62.8 / 57.7 / 56.8% | 51-65% |
+
+The bounds are 80% for each worker and 160% for the container. The coordinator peaked
+at 3.9%. An earlier single pass at `d8cfb61e9a`, with the same worker pool, peaked
+higher: 72.2% for Corten catalog's busier worker, with the container at 113.2%.
+
+So the apps, not the upstream, bounded these passes, and the closest bound is each
+worker's: the busiest worker of each pass peaked at 66.3%, 66.5% and 67.3%, at least
+12.7 points of a core below it, and 7.8 points in the earlier pass. Corten's catalog
+upstream counted up to 90.0% of one core in total, above the old single-process bound.
+The margin is narrower than an even split would give, because Node's cluster hands out
+connections, not requests, so the split follows how the apps spread their requests
+over their pooled upstream connections. At 150 requests per
+second one connection carried 99% to 100% of the reads; saturated, the busier worker
+took up to 68%. A request-level balance would need a proxy in front of the workers or
+forced connection turnover, and either changes what the upstream measures, so the
+workers stay on connection round-robin and the per-worker bound is the guard: a run
+that trips it reports the phase incomplete, never a saturated upstream as headroom.
+A host with faster cores is expected to speed up the app and the upstream alike, so
+the measured ratio, not the absolute rate, is the margin.
 
 #### Load resource acquisition
 
