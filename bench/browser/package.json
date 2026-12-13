@@ -1,12 +1,10 @@
 {
-  "//": "Browser benchmark of Corten's views against plain JavaScript, Solid, Svelte, Vue, React and Remix 3. Bench-only dependencies; the framework does not depend on any of them.",
+  "//": "Locked compiler and runtime dependencies for Client Heavy. The framework does not depend on them.",
   "name": "corten-browser-bench",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs",
-    "serve": "node serve.mjs",
-    "bench": "node run.mjs"
+    "build": "node build.mjs"
   },
   "overrides": {
     "@remix-run/test@1.2.0": {
