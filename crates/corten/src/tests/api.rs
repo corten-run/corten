@@ -1809,7 +1809,10 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
         id: u32,
     }
     // A route that may keep its answer makes the app count writes against kept answers.
-    let kept = || Table::new().route("/kept", get(|| async { Public::new(Duration::from_secs(60), "text") }));
+    async fn kept_answer() -> Public<&'static str> {
+        Public::new(Duration::from_secs(60), "text")
+    }
+    let kept = || Table::new().route("/kept", crate::route::get(kept_answer).0);
     assert!(kept().keeps(), "the control keeps answers");
     let post = || crate::route::post(|crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
         crate::Json(i64::from(at.id) + n)

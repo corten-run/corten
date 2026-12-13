@@ -442,6 +442,13 @@ test("each case is its request, byte for byte, to its configuration", () => {
       `Cache-Control: no-cache\r\nPragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n` +
       `Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: "Chromium"\r\n` +
       `Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: "Windows"\r\nX-Forwarded-For: 192.0.2.7\r\n\r\n`],
+    ...Object.fromEntries([
+      ["json-write", ""],
+      ["json-write-origin", "Origin: http://localhost:8123\r\n"],
+      ["json-write-cross-site", "Origin: https://elsewhere.test\r\n"],
+      ["json-write-cookie", "Cookie: probe=1\r\n"],
+    ].map(([name, field]) => [name, ["json-read",
+      `POST /read/sum/7 HTTP/1.1\r\n${host}${field}Content-Type: application/json\r\nContent-Length: 2\r\n\r\n20`]])),
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
