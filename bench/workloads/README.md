@@ -145,7 +145,7 @@ browser captures, independent deployment review or a complete measured matrix.
 ```sh
 node bench/workloads/plan.mjs catalog-page
 node bench/workloads/plan.mjs localized-marketplace
-node bench/workloads/plan.mjs live-delivery --evidence bench/live/evidence/native-delivery/coverage.json
+node bench/workloads/plan.mjs live-delivery --evidence path/to/coverage.json
 node --test bench/workloads/*.test.mjs
 ```
 

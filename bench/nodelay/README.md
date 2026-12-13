@@ -65,7 +65,7 @@ docker run --rm --network container:nodelay-default alpine:3 sh -c \
 
 Measured on 2026-11-11 on Docker Desktop's Linux VM (kernel 6.18.58, WSL 2) on a Windows
 workstation that was also running other builds, nginx 1.29.8. Two runs of each build, alternated
-(`before-a`, `after-a`, `before-b`, `after-b` in [results](results)), 900 streams each: after
+(`before-a`, `after-a`, `before-b`, `after-b` in [results](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/results)), 900 streams each: after
 is this branch at `4ecc8841` (its Rust as at `a833b4e3`), before the same without the line above.
 Every number below is read from, or
 summed over, those four summaries. Each cell of the table gives the two runs' medians of how late

@@ -139,7 +139,7 @@ change supplies no new timing results and does not requalify historical measurem
 
 ## Results
 
-All numbers are measured (`results/r16/`, 2026-11-06 to 2026-11-07 UTC, the tree at `eea6adb`),
+All numbers are measured ([`results/r16/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r16), 2026-11-06 to 2026-11-07 UTC, the tree at `eea6adb`),
 with three load-test passes (medians; ranges in `summary.json`), not three complete rounds,
 on one DigitalOcean c-8 droplet (Intel Xeon Platinum 8168); see [Method](#method). Failed
 means the app could not do the test with its usual settings in one CPU and 1 GiB (see caveat 5);
@@ -149,16 +149,16 @@ A load-test failure in any pass marks that app failed, even when its median pass
 in-memory page served 158/s with 36.2% never sent in pass 2, and its item-API page 82/s with
 20.5% never sent in pass 1. Laravel never answered either in-memory test in pass 1, and its
 item-API page served 104/s with 20.14% never sent in pass 1. The tables keep the available medians.
-r15 (`results/r15/`, the same CPU model, Corten at `ec10c8f`, one load pass,
-with all offers in Corten's initial HTML and no Corten failures), r14 (`results/r14/`, the same CPU model, Corten
+r15 ([`results/r15/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r15), the same CPU model, Corten at `ec10c8f`, one load pass,
+with all offers in Corten's initial HTML and no Corten failures), r14 ([`results/r14/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r14), the same CPU model, Corten
 at `557920c`, where Rails, Nuxt and Django failed the in-memory page test and Django also failed
-the item-API page test), r13 (`results/r13/`, the same CPU model, Corten at `7f0b81f`), r12
-(`results/r12/`, the same CPU model, Corten at `094f72d`, without Topcoat, axum + Maud, Gin
-and Drogon and with no instruction counts), r11 (`results/r11/`, a Platinum 8280, Corten at
-`512dc73`), r10 (`results/r10/`, a Platinum 8280, Corten at `f5c76a0`), r8
-(`results/r8/`, a Platinum 8168, Corten at `2976f15`, with no instruction counts), r7
-(`results/r7/`, a Platinum 8280, Corten at `a9b1163`, with no browser pass), r6
-(`results/r6/`, a Platinum 8280, Corten at `cf8ac0f`, with CPU sampled once a second rather
+the item-API page test), r13 ([`results/r13/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r13), the same CPU model, Corten at `7f0b81f`), r12
+([`results/r12/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r12), the same CPU model, Corten at `094f72d`, without Topcoat, axum + Maud, Gin
+and Drogon and with no instruction counts), r11 ([`results/r11/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r11), a Platinum 8280, Corten at
+`512dc73`), r10 ([`results/r10/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r10), a Platinum 8280, Corten at `f5c76a0`), r8
+([`results/r8/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r8), a Platinum 8168, Corten at `2976f15`, with no instruction counts), r7
+([`results/r7/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r7), a Platinum 8280, Corten at `a9b1163`, with no browser pass), r6
+([`results/r6/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r6), a Platinum 8280, Corten at `cf8ac0f`, with CPU sampled once a second rather
 than counted and a one-process item API), and r1-r5 are kept for the record; times are compared within a round, not across rounds.
 
 ### Cold start
@@ -480,7 +480,7 @@ the former launcher’s `browser-4 --suite browser` invocation reran parity, byt
 twenty apps on a c-8 droplet (Xeon Platinum 8358, not the 8280 of browser-3), with Corten at
 `3fb4b1ac`. Every browser run worked, and parity passed on 17 pages for every app. Corten's item page
 loads 15.0 KB of JavaScript (gzip, three files; browser-3 6.9 KB in four). All rows are in
-[results/browser-4](results/browser-4); the browser table in
+[results/browser-4](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/browser-4); the browser table in
 [docs/performance.md](../../docs/performance.md#in-the-browser) is still round r16's. The round
 did not run as the former launcher intends; in order, from `run.log`:
 
@@ -537,7 +537,7 @@ fourteen apps on a c-8 droplet (Xeon Platinum 8280), with Corten at `77002fe` (t
 finds ref names in many new rows with one query per name); the other apps are unchanged. Every
 browser run worked and parity passed on 16 pages for every app. Corten's item page loads 6.9 KB of
 JavaScript (gzip, four files; browser-1 6.8 KB). All rows are in
-[results/browser-3](results/browser-3); the README's browser table came from this round until r5. A
+[results/browser-3](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/browser-3); the README's browser table came from this round until r5. A
 selection, median (p90):
 
 | App | Interactive | LCP | Blocking time | Form action | Client navigation | JS heap |
@@ -571,7 +571,7 @@ fourteen apps on a fresh c-8 droplet (Xeon Platinum 8280), with Corten at the co
 handler modules as module scripts and serves views; the other apps are unchanged from r3. Every
 browser run worked. Corten's item page now loads 6.8 KB of
 JavaScript (gzip, four files) against 6.2 KB in r3; the rest are within 0.1 KB of r3. All rows
-are in [results/browser-1](results/browser-1); the README's browser table came from this round until browser-3.
+are in [results/browser-1](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/browser-1); the README's browser table came from this round until browser-3.
 A selection, median (p90):
 
 | App | Interactive | LCP | Blocking time | Form action | Client navigation | JS heap |
@@ -603,7 +603,7 @@ the former launcher’s `aot1 --apps corten,aspnet,aspnet-aot` invocation ran th
 c-8 droplet (Xeon Platinum 8168), the tree at `origin/main` `4a32139` with this app added. One
 run each; differences under about 10% are noise (caveat 1). The instruction counts are missing:
 the droplet restarted as `count.mjs` began, as r8's and r12's did (caveat 11), and the round went
-on (`results/aot1/skipped.txt`). In this round both ASP.NET Core apps also logged four
+on ([`results/aot1/skipped.txt`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/aot1/skipped.txt)). In this round both ASP.NET Core apps also logged four
 Information lines from `HttpClient` for each call to the item API (Corten logs none per request;
 both now log its warnings only), so their rows "from the item API" include that cost, which was
 not measured; the rows "from memory" make no such call.
@@ -651,7 +651,7 @@ network, not through a published port: on Docker Desktop the port proxy lost Cor
 forwarding them. Measured locally (Docker Desktop on Windows) from `cb-*` images built on
 `origin/main` `5ef191ed` (`62f3199f` adds a `no_store` route form to Corten that card-market does
 not use, and changes no app), by `conform.mjs` at `1cad81bd` with no local changes; one probe
-each. Results in `results/conform2/conformance.json`.
+each. Results in [`results/conform2/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform2/conformance.json).
 
 The columns are what Corten does by default, so Corten's 0 below is by construction: the matrix
 shows which of Corten's defaults each other app also has, not which app is better hardened. How a
@@ -717,7 +717,7 @@ and checking that each app does the same work is
 How each app holds up against slow clients, oversized requests and connection floods, as its
 framework starts it (the step is Method, The hardening step). Measured locally (Docker Desktop on
 Windows, one run each, with Rust builds running on the machine, so the well-behaved client's
-latencies are indicative; `results/harden-local3/hardening.json`, where each phase's `taken` says
+latencies are indicative; [`results/harden-local3/hardening.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/harden-local3/hardening.json), where each phase's `taken` says
 the commit it ran at: the first four phases at `d456063e` with local changes, this step's probe
 before the commit that adds it, and the clients that stop reading and the oversized requests run
 again at `330ff623` with none, each keeping its first pass in `earlier`; the first pass's `taken`
@@ -768,7 +768,7 @@ answers and closes without reading the rest. Whether the answer arrives before t
 race: axum-maud's 413 arrived and its connection was then reset, Corten's 413 arrived with no reset,
 and Corten's 431 for the 1 MiB header arrived before its connection was reset, the reset
 [Choice 19](../../docs/design.md#choice-head-size) describes for a head past the limit (an earlier
-local run read 413 from both Corten and axum-maud, `results/harden-local1/hardening.json`).
+local run read 413 from both Corten and axum-maud, [`results/harden-local1/hardening.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/harden-local1/hardening.json)).
 
 Where Corten leads: it closed every abusive connection in every phase, was never degraded, and its
 well-behaved client's p99 stayed under 500 ms throughout. Its idle connections were closed by the
@@ -826,7 +826,7 @@ the fields the page reads (1.08 million instructions an item), and the same view
 all 508 fixture items. Leptos's app, as it is written, still parses into a `Value`.
 
 Before and after on one c-8 droplet (Xeon Platinum 8280), the build before (`1ee12d4`) and after
-one at a time, alternating, two rounds, items from the item API (`results/ab-typed-parse`):
+one at a time, alternating, two rounds, items from the item API ([`results/ab-typed-parse`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/ab-typed-parse)):
 
 | | Before | After | ASP.NET Core, same droplet |
 |---|---|---|---|
@@ -1035,7 +1035,7 @@ crate bundles, where the rounds' image preloads jemalloc and links Debian's libz
 ([design Choice 23](../../docs/design.md#choice-jemalloc-image) puts this page at about 83,000
 under jemalloc against 87,000), so these are the rounds' request shape, not their configuration.
 These counts are [cost-by-default.sh](cost-by-default.sh)'s, split by [cost-by-default.mjs](cost-by-default.mjs)
-(results and each build's answer headers in [results/defaults1](results/defaults1/)); requests per
+(results and each build's answer headers in [results/defaults1](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/defaults1)); requests per
 CPU-second under load are [below](#what-each-production-default-costs-under-load-c-8-droplet-2026-11-08). The headers
 show what four patches remove: the security headers patch seven headers on the page and five on
 the JSON, the `Cache-Control` patch that header, the `ETag` patch the page's tag for a browser
@@ -1102,7 +1102,7 @@ phase after a warmup: a fixed 300 requests a second and 64 users, with `Accept-E
 and with a browser's. CPU is the app's cgroup's; no request failed. A default's cost is the CPU a
 request takes in the build as it is less in the build without it, round by round, median (range) of
 the three ([cost-under-load.sh](cost-under-load.sh), split by
-[cost-under-load.mjs](cost-under-load.mjs); [results/cost-under-load](results/cost-under-load/)).
+[cost-under-load.mjs](cost-under-load.mjs); [results/cost-under-load](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/cost-under-load)).
 Round to round a build moves by about 3 microseconds (median) and up to 9 in either phase, so a row
 whose range crosses zero says no cost that can be seen. Each round ran the build as it is first and
 the others after it in one order, so a drift within a round reads as a cost (or, if later slots run
@@ -1179,7 +1179,7 @@ measure; an app short of CPU behind a proxy that compresses can build without th
 
 `ab.mjs` runs the image Corten's first r1 rows were measured with (`cb-corten`) and the current build
 (`cb-corten-next`) one at a time on one CPU, items from memory, alternating, two rounds each
-(`results/ab-r1`, `results/ab-r2`; the r2 build also has the faster island scan). "browser" sends
+([`results/ab-r1`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/ab-r1), [`results/ab-r2`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/ab-r2); the r2 build also has the faster island scan). "browser" sends
 `Accept-Encoding: gzip, deflate, br, zstd` as Chrome, Edge, Firefox and current Safari do, so
 compression is measured; the tables above sent `identity`. Measured, Docker Desktop with other
 containers running, so throughput at 64 users moved by up to 25% between rounds of the same image.
@@ -1202,21 +1202,21 @@ on this page). Compressed responses are 9% larger for 2.4-3x the throughput.
 
 The evidence behind [design Choice 23](../../docs/design.md#choice-jemalloc-image), card-market
 built at `81f1f8ef` with only its allocator's environment changed, except the tuned image in
-`results/alloc-faults` and `alloc-idle` (`corten-card-market-p1011b`), a build of this change whose
+[`results/alloc-faults`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-faults) and `alloc-idle` (`corten-card-market-p1011b`), a build of this change whose
 commit was not recorded, which matched the environment-only `cm-p1011-tc65536` in
-`results/alloc-faults-br`. The fault folders' JSON records every image's id and settings, the flood
+[`results/alloc-faults-br`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-faults-br). The fault folders' JSON records every image's id and settings, the flood
 folders' the image's id and each variant's settings added to it; the table gives the `ab.mjs`
 folders':
 
 | Folder | What | Images |
 |---|---|---|
-| `results/flood-memory`, `-mmap`, `-tuned` | `flood-memory.mjs`: eight floods of 4,000 unfinished heads, three runs each | jemalloc unset, `background_thread:true`, and that with `tcache_max:65536`; glibc, with two arenas or one, and with a 16 KiB mmap threshold |
-| `results/alloc-faults` | `alloc-faults.mjs`: page faults and CPU a request, three encodings, three rounds | jemalloc unset (`cm-p1011-je`), the tuned image as committed (`corten-card-market-p1011b`), glibc (`cm-p1011-glibc`) |
-| `results/alloc-idle` | `alloc-faults.mjs` with `IDLE_SECONDS=60`: CPU and threads of an untouched app, three rounds | jemalloc unset, the tuned image, and that with `max_background_threads:1` (`jecap1`) |
-| `results/alloc-faults-br` | the same, brotli only | jemalloc unset, `background_thread:true` (`jebg`), no decay (`jenodecay`), `thp:never`, `retain:false`, `tcache_max` 64 KiB and 8 MiB, the tuned image, glibc |
-| `results/ab-jemalloc` | `ab.mjs`, three encodings, three rounds | jemalloc unset (`je`), `background_thread:true` (`jebg`), glibc |
-| `results/ab-jemalloc-br` | `ab.mjs`, brotli only | jemalloc unset, `oversize_threshold` 0 (`jeos0`) and 64 MiB (`jeos64`), glibc |
-| `results/ab-jemalloc-tuned` | `ab.mjs`, three encodings, three rounds | jemalloc unset, `background_thread:true,tcache_max:65536` (`jecand`), glibc |
+| [`results/flood-memory`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/flood-memory), `-mmap`, `-tuned` | `flood-memory.mjs`: eight floods of 4,000 unfinished heads, three runs each | jemalloc unset, `background_thread:true`, and that with `tcache_max:65536`; glibc, with two arenas or one, and with a 16 KiB mmap threshold |
+| [`results/alloc-faults`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-faults) | `alloc-faults.mjs`: page faults and CPU a request, three encodings, three rounds | jemalloc unset (`cm-p1011-je`), the tuned image as committed (`corten-card-market-p1011b`), glibc (`cm-p1011-glibc`) |
+| [`results/alloc-idle`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-idle) | `alloc-faults.mjs` with `IDLE_SECONDS=60`: CPU and threads of an untouched app, three rounds | jemalloc unset, the tuned image, and that with `max_background_threads:1` (`jecap1`) |
+| [`results/alloc-faults-br`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-faults-br) | the same, brotli only | jemalloc unset, `background_thread:true` (`jebg`), no decay (`jenodecay`), `thp:never`, `retain:false`, `tcache_max` 64 KiB and 8 MiB, the tuned image, glibc |
+| [`results/ab-jemalloc`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/ab-jemalloc) | `ab.mjs`, three encodings, three rounds | jemalloc unset (`je`), `background_thread:true` (`jebg`), glibc |
+| [`results/ab-jemalloc-br`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/ab-jemalloc-br) | `ab.mjs`, brotli only | jemalloc unset, `oversize_threshold` 0 (`jeos0`) and 64 MiB (`jeos64`), glibc |
+| [`results/ab-jemalloc-tuned`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/ab-jemalloc-tuned) | `ab.mjs`, three encodings, three rounds | jemalloc unset, `background_thread:true,tcache_max:65536` (`jecand`), glibc |
 
 All ran on a desktop with other containers running, so the `ab.mjs` rounds moved by up to 2.4
 times between rounds of one image; the fault counts repeat to 0.1 a request. A quiet host has not
@@ -1309,7 +1309,7 @@ passes, a separate diagnostic build of card-market's crate run after it:
 
 ### The editor's server and the Docker build after an edit (Docker Desktop, 2026-11-08)
 
-`rust-analyzer.mjs` (`results/dev-loop`, at `9da8fb8d`; `results/dev-loop-default` with
+`rust-analyzer.mjs` ([`results/dev-loop`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/dev-loop), at `9da8fb8d`; [`results/dev-loop-default`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/dev-loop-default) with
 `RA_EXPERIMENTAL=off`) and `docker-rebuild.mjs dev-loop corten,axum-maud 3` (at `c65c10ec`, with
 only this folder's scripts changed), on Docker Desktop (WSL2, 8 CPUs, 11.7 GiB) with other work
 running, each pinned to cores 0-3 with a 9.7 GiB cap, one app at a time: once, kept for the
@@ -1345,7 +1345,7 @@ page's markup, then the file's errors asked for at once):
    what an app with Corten from crates.io would take, is not measured here. Peak memory is the
    warm server's processes' peaks summed (the server and the proc-macro server that expands the
    markup), read after the five edits.
-3. With the experimental diagnostics off, as rust-analyzer ships (`results/dev-loop-default`),
+3. With the experimental diagnostics off, as rust-analyzer ships ([`results/dev-loop-default`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/dev-loop-default)),
    the server reported the unknown field in none of the four, Maud's included, in any of the
    five edits:
    `cargo check` on save (Build) is what shows it then.
@@ -2098,7 +2098,7 @@ fifth and seventh in that survey, left the four when FastAPI and Express joined 
    cold start, the counts and the matrix). `PROFILE=matched` turns on the profile in `Program.cs`,
    each part ASP.NET Core's own middleware or setting; without it the app starts as before, and its
    defaults-tier matrix is unchanged (every cell as r16's, measured at `2fa883a6`:
-   `results/conform-defaults-aspnet1/conformance.json`), though it gains the template's `/Error`
+   [`results/conform-defaults-aspnet1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-defaults-aspnet1/conformance.json)), though it gains the template's `/Error`
    page. Kestrel takes `MAX_CONNECTIONS` as `MaxConcurrentConnections` and a 2 MiB request body
    limit (`MaxRequestBodySize`; its default is 30 MB), and its request head timeout is already 30 s.
    The host filter (`AddHostFiltering`) lists localhost, the loopback addresses and `HOSTS`
@@ -2208,18 +2208,18 @@ fifth and seventh in that survey, left the four when FastAPI and Express joined 
 `BENCH_TIER=matched node conform.mjs [apps] [name]` writes the tier's matrix on its own. Measured
 locally (Docker Desktop on Windows, one probe each), from `cb-corten` and `cb-axum-maud` built
 from the tree `conform.mjs` ran from, `720c8a88` with no local changes (its `commit` and `dirty`
-in `results/conform-matched1/conformance.json`; `imagesFrom` is set only by a droplet round):
+in [`results/conform-matched1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched1/conformance.json); `imagesFrom` is set only by a droplet round):
 of the 24 counted columns Corten met all, its unfinished head closed in 29.3 s, a request was
 answered with 950 connections held, and one past 1,050 waited until they closed (then a 200);
 axum-maud met 12 and missed 12:
 the ETag, the cross-site post, the two failed reads (502 `text/plain`), the 404 and 405 formats
 (empty), the unknown Host and the 64 KiB header (200), liveness and readiness, the unfinished head
 (still held at 45 s) and the cap (answered with 1,050 held). Leptos, probed the same way from
-`cb-leptos` built at `07ee94b6` (`results/conform-matched-leptos1/conformance.json`), met the
+`cb-leptos` built at `07ee94b6` ([`results/conform-matched-leptos1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched-leptos1/conformance.json)), met the
 same 12 and missed the same 12, with two of those answered differently: its failed read's page
 (200 `text/html`) and the cross-site post to its server function (302 with no `serverfnerror`).
 Topcoat, probed the same way from `cb-topcoat` built at `9a17b8ea`
-(`results/conform-matched-topcoat1/conformance.json`), met 13 and missed 11: it meets the
+([`results/conform-matched-topcoat1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched-topcoat1/conformance.json)), met 13 and missed 11: it meets the
 cross-site post (403) and the unfinished head (closed in 30.0 s) that axum-maud misses, and misses
 the page's script CSP (`'unsafe-eval'`) that axum-maud meets. Of the misses it shares with
 axum-maud, three are answered differently: its failed reads are a 500 `text/plain` (axum-maud's a
@@ -2227,27 +2227,27 @@ axum-maud, three are answered differently: its failed reads are a 500 `text/plai
 (the JSON 404, the 405, both failed reads, the 403 and the 413) go without the profile's headers,
 where axum-maud's answers to the same four carry them.
 Next.js, from `cb-nextjs-matched` built at `eedbcc2a`
-(`results/conform-matched-nextjs1/conformance.json`), met 14 and missed 10: the ETag, the JSON's
+([`results/conform-matched-nextjs1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched-nextjs1/conformance.json)), met 14 and missed 10: the ETag, the JSON's
 compression (none), 405 and failed read (empty), the unknown Host (200), liveness and readiness,
 the item API's deadline and the unfinished head (each held 45 s), and the cap (served with 1,050
 held).
 ASP.NET Core's Razor Pages app, from `cb-aspnet` built at `2fa883a6`
-(`results/conform-matched-aspnet1/conformance.json`), met 22 and missed 2: the ETag, and
+([`results/conform-matched-aspnet1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched-aspnet1/conformance.json)), met 22 and missed 2: the ETag, and
 readiness with the item API hung (200); its deadline is a 500 in 10.3 s. aspnet-aot, from
 `cb-aspnet-aot` built at the same commit, met all 14 of its columns that are not about pages
 (its readiness 503 in 2.0 s, its deadline 503 in 10.1 s), 13 by the tier's rule, since its
 readiness is a health check of its own.
-FastAPI, from `cb-fastapi` built at `042f5716` (`results/conform-matched-fastapi1/conformance.json`),
+FastAPI, from `cb-fastapi` built at `042f5716` ([`results/conform-matched-fastapi1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched-fastapi1/conformance.json)),
 met 15 and missed 9: the ETag, the cross-site post (200), both failed reads (502 `text/plain`), the
 64 KiB header (200), liveness and readiness, the unfinished head (held 45 s) and the cap (a request
 was answered with 950 connections held, and with 1,050 held one more was answered 503). Express, from
-`cb-express` built at the same commit (`results/conform-matched-express1/conformance.json`), met 17
+`cb-express` built at the same commit ([`results/conform-matched-express1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-matched-express1/conformance.json)), met 17
 and missed 7: the cross-site post (200), the JSON's 404 (`text/plain`), wrong method (an HTML 404)
 and failed read (an HTML 500), the unknown Host (200), liveness and readiness; its unfinished head
 closed in 30.7 s, and with 1,050 connections held the request on one more was closed (then a 200).
 Without the profile both apps' matrices are as before: from the same two images,
-`results/conform-defaults-fastapi-express1/conformance.json` has every cell as
-`results/conform-defaults-fastapi-express-before1/conformance.json`, probed the same way from images
+[`results/conform-defaults-fastapi-express1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-defaults-fastapi-express1/conformance.json) has every cell as
+[`results/conform-defaults-fastapi-express-before1/conformance.json`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/conform-defaults-fastapi-express-before1/conformance.json), probed the same way from images
 built at `31e0443a`, the commit before, except FastAPI's deadline time (a 502 in 10.1 s, then 10.2 s).
 No load phase has run in the tier yet.
 
@@ -2749,7 +2749,7 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
    touch.
 7. Laravel ran with PHP's default `memory_limit` throughout r3 to r16. (r2's main run had raised it
    to 512 MB and measured Laravel again with the default afterwards; `laravel-rerun.log` in r2's raw
-   output ([results/r2/raw.txt](results/r2/raw.txt)).) Through r16 its in-memory tests failed under
+   output ([results/r2/raw.txt](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r2/raw.txt)).) Through r16 its in-memory tests failed under
    that limit: every worker decoded the whole 27.7 MB fixture at boot and ran out of memory before it
    answered. From
    [#981 bench: Laravel cannot start with items in memory, so check-app.mjs laravel fails: decoding the 27.7 MB fixture passes PHP's 128 MB memory_limit](https://github.com/corten-run/corten/issues/981)
@@ -2762,7 +2762,7 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
    passes. So a round from then on has Laravel's in-memory numbers, which no earlier round has.
 8. r4's droplet had a slower CPU than r3's (Platinum 8168 against 8280). Django and Nuxt, which
    passed r3's in-memory page test near their limit, failed it on r4's; their settings did not
-   change. r3's numbers stay in `results/r3/`. In r5, on the same CPU model as r4, Django passed
+   change. r3's numbers stay in [`results/r3/`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r3). In r5, on the same CPU model as r4, Django passed
    it again (4.1% never sent) and Nuxt did not; in r6 and r7, on a Platinum 8280, both passed, and in
    r8, on a Platinum 8168 again, both passed (Nuxt with 1.73% never sent), as they did in r10 and r11,
    on a Platinum 8280. In r12, on a Platinum 8168 and rendering Corten's markup, Django (7.59% never
@@ -2773,7 +2773,7 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
    page test for the first time (121 of 150 a second, 8.46% never sent). In r15 Django and
    Nuxt still failed the in-memory page test; Rails and Django's item-API page passed again.
    In r16 Django and Nuxt passed the in-memory page test in all three passes.
-9. r16 measured the tree at `eea6adb` (`results/r16/commit.txt`).
+9. r16 measured the tree at `eea6adb` ([`results/r16/commit.txt`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r16/commit.txt)).
    Changes merged to `main` after that are not in these numbers.
 10. r6's efficiency numbers divide by CPU sampled once a second, which is coarse for an app using
     a few percent of its core (Corten's 5.7% at the fixed rate); from r7 they divide by the
@@ -2786,7 +2786,7 @@ maintainer instead. r16's report, the first to read it, found no drift and no wa
     r7's (the tree at `a9b1163`), the last round before it that counted: counts do not depend on
     the droplet, but Corten changed between the two commits. r12 has none either: its droplet
     restarted while `count.mjs` ran, and the round went on from the next step
-    (`results/r12/skipped.txt`). r13 counted again, and its counts are compared with r11's
+    ([`results/r12/skipped.txt`](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/r12/skipped.txt)). r13 counted again, and its counts are compared with r11's
     (the tree at `512dc73`), the last round before it that counted, r15's with r14's, and r16's with r15's.
 12. Through r11 the other apps rendered Corten's visible text with markup and stylesheets of their
     own (the stylesheets last changed on 2026-10-22, the markup on 2026-10-31 only for the plural
@@ -3110,14 +3110,13 @@ This does not rewrite previously saved summaries.
    MiB); a checkout has 142 files of results (5.7 MB) instead of 11,150 (22.1 MB), and a new round
    packs its raw output into one archive instead of a thousand files.
 4. The rounds packed before raw output left the tree (r15, r16, `cost-under-load` and the
-   `ab-jemalloc` rounds) keep their `raw.tar.xz` where it is, listed in `scripts/bench-size.allow`:
-   their paths are cited, and removing them at the tip would shrink no full clone, since their
-   blobs stay reachable in history. A new round's archive is not committed, because a normal full
+   `ab-jemalloc` rounds) have their `raw.tar.xz` in the
+   [archived results](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results).
+   A new round's archive is not committed, because a normal full
    clone fetches every version of a committed file still reachable in history; `npm run check` fails on a file under `bench/` with an archive suffix that the
    base's list does not have, in any commit of the pull request, and the list only shrinks
    ([#1719 Benchmark runs commit raw output and archives under bench/, so every clone grows with every run](https://github.com/corten-run/corten/issues/1719)).
-   A kept file is held to 256 KiB the same way: r16's log and summary, over it, are listed, and a
-   new round's over it fails the check until it is made smaller or its detail moves to the archive.
+   A new round's log or summary over 256 KiB fails the check until it is made smaller or its detail moves to the archive.
    A dependency lock file is source input, not output: the size limit skips one at a path listed
    in `LOCKS` in `scripts/bench-size.mjs` beside its manifest (Laravel's `composer.lock` with
    `composer.json`, Nuxt's `package-lock.json` with `package.json`); a new one over the limit

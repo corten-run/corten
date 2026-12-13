@@ -1,1 +1,0 @@
-api: excluded: pageScripts, page500, json404, json405, json500, host, bigHead, live, connectionCap
