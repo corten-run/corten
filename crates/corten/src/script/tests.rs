@@ -652,6 +652,89 @@ mod deferred_scope {
         assert_eq!(page.matches("shared.run($c/outside)").count(), 2, "{page}");
     }
 
+    #[test]
+    fn a_deferred_handler_and_its_nested_markup_bind_scope_separately() {
+        #[component]
+        fn Receiver<'a, T: crate::script::Bind, V: Render>(on_go: &'a dyn Fn() -> (T, V)) -> impl Render {
+            let r = refs();
+            let (handler, view) = on_go();
+            html! {
+                <section ref={r}>
+                    <button on:click={handler}></button>
+                    {view}
+                </section>
+            }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            html! {
+                <article ref={a}>
+                    <Receiver
+                        on:go={move || (shared::run(scope), html! {
+                            <aside>
+                                <button on:click={shared::run(scope)}></button>
+                                {button()}
+                            </aside>
+                        })}
+                    />
+                    <Receiver on:go={move || (shared::run(scope), pair())} />
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        let supplied = "<button data-on='click:shared.run($c/outside)'></button>";
+        let local = "<button data-on='click:shared.run($c)'></button>";
+        let expected = format!("{supplied}<aside>{local}{local}</aside>");
+        assert_eq!(page.matches(&expected).count(), 2, "{page}");
+    }
+
+    #[test]
+    fn a_deferred_handler_can_store_a_view_and_return_just_the_binding() {
+        use std::cell::Cell;
+
+        #[component]
+        fn Receiver<'a, T: crate::script::Bind, V: Render>(on_go: &'a dyn Fn() -> T, slot: &'a Cell<Option<V>>) -> impl Render {
+            let r = refs();
+            let handler = on_go();
+            let view = slot.take().unwrap();
+            html! {
+                <section ref={r}>
+                    <button on:click={handler}></button>
+                    {view}
+                </section>
+            }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            let slot = Cell::new(None);
+            html! {
+                <article ref={a}>
+                    <Receiver
+                        slot={&slot}
+                        on:go={|| {
+                            slot.set(Some(corten::html! { <button on:click={shared::run(scope)}></button> }));
+                            shared::run(scope)
+                        }}
+                    />
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert!(
+            page.contains(concat!(
+                "<button data-on='click:shared.run($c/outside)'></button>",
+                "<button data-on='click:shared.run($c)'></button>"
+            )),
+            "{page}"
+        );
+    }
+
     #[tokio::test]
     async fn serializing_before_placement_keeps_addresses_relative_to_the_original_root() {
         #[component]
