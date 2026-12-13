@@ -70,9 +70,8 @@ function fixture(original = descriptor(), { status = "complete", mutate = () => 
     verifyNative: () => true, verifyPerformance: () => true } };
 }
 
-test("all nine group contracts are pinned independently of historical catalog replay", () => {
-  assert.equal(groupDescriptor("catalog-page", { historical: true }).contractSha256,
-    "c267655acacf8083ce51cbd92d80cbfafbe5fe8f5f56141d4ef1d12a48ac89ee");
+test("all nine group contracts are pinned and Catalog uses the current contract", () => {
+  assert.equal(groupDescriptor("catalog-page").contractSha256, contractSha256("catalog-page"));
   const hashes = {
     "catalog-page": "fff1d9843a1f4934744a0022f36d042c20fb4d7d910e3dc7eb96fef7b4fbc779",
     "json-api": "ad8cf64f1285022b63ace2972c141996fda6cc7efcb792cd4e8a0ea6eea04ea4",
