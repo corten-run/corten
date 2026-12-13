@@ -74,6 +74,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       if (scheduled) {
         const checked = entry.checks[p.key], raw = f.load(checked.raw), context = runtimeContext(s, p);
         raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
+        raw.participants.upstream = participantReceipt(runtimeInfo(checked.identity, context, "upstream"), checked.identity, context, "upstream");
         checked.raw = f.put(raw);
       }
     }
@@ -113,9 +114,18 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
         const requests = synthetic.summary.metrics.http_reqs.count - (responses?.filter((r) => r === "timeout").length ?? 0);
         const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
+        const ids = ["coordinator", "worker-1", "worker-2"].map((role, i) => ({ role, pid: i + 1, native: true,
+          start: "123", boot: "a".repeat(36), cgroup: "0::/" }));
         const upstream = (reads) => {
           const n = Object.values(reads).reduce((a, b) => a + b, 0);
-          return { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
+          const snapshot = { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
+          if (scheduled) {
+            const common = { epoch: 1, status: 200, configuration: sha256(JSON.stringify({ status: 200, override: null })) };
+            snapshot.upstreamControl = { ...common, coordinator: ids[0], requests: reads, workers: [
+              { ...common, identity: ids[1], requests: reads, ...snapshot.upstreamResponses },
+              { ...common, identity: ids[2], requests: {}, completed: {}, aborted: 0 }] };
+          }
+          return snapshot;
         };
         const infos = { app: appInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };
         infos.app.Id = appId; infos.upstream.Id = upId;
@@ -124,6 +134,11 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
           priorTailUnobserved, io: {
             write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 20,
+            workers() {
+              return ids.map(identity => ({ identity, samples: [0, 1000, 2000, 2600].map(ms => ({
+                beginNs: String(ms * 1e6), endNs: String(ms * 1e6 + 1000), wallMs: synthetic.command.clock.startedAt + ms, cpuUsec: ms * 10,
+              })) }));
+            },
             async execute(opts) {
               // Assert the production command capture asks for the actual 99 path.
               if (!opts.observeExit) throw new Error("normal99 capture not enabled");

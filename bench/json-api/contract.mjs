@@ -12,6 +12,7 @@ export { aggregate, phases };
 export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+export const upstreamCommand = path => ["node", "--max-old-space-size=64", "/bench/json-api/upstream.mjs", path];
 export const appUpstreamSocketPolicy = "wide-ports-tcp-tw-reuse-v1";
 const clientSocketSysctls = Object.freeze({
   "net.ipv4.ip_local_port_range": "1024 65535",
@@ -131,7 +132,8 @@ export function runtimeContext(summary, profile) {
     // The opt-in c-16 layout records the cold probe's own CPUs (report.mjs checks that record); the default has none.
     ...(summary.measurement?.generatorPlacement === undefined ? {} : { coldProbe: summary.measurement.generatorPlacement.coldProbe }),
     ...(summary.schema === timedSchema ? { timed: true,
-      runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt, producerSchema: summary.producer?.schema } : {}),
+      runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt, producerSchema: summary.producer?.schema,
+      workers: Object.hasOwn(summary.producer?.sources ?? {}, "upstream.mjs") } : {}),
     ...(summary.schema === timedSchema && summary.producer?.schema === scheduledProducerSchema
       && summary.producer.appUpstreamSockets === appUpstreamSocketPolicy ? { checkAppSysctls: true } : {}),
     appExecutions: Object.fromEntries(Object.entries(summary.apps ?? {}).map(([app, entry]) => [app, entry.images?.[profile.payload]?.execution])) };
@@ -142,7 +144,7 @@ function observedConfiguration(info, expected, context, role) {
   for (const item of info.Config?.Env ?? []) {
     const at = item.indexOf("="), key = item.slice(0, at);
     const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", "K6_MIN_ITERATION_DURATION", ...(context.timed ? ["JSON_PROTOTYPE_OUTPUT"] : [])]
-      : role === "upstream" ? ["NODE_OPTIONS"]
+      : role === "upstream" ? context.workers ? ["NODE_OPTIONS", "CATALOG_FIXTURE_PATH"] : ["NODE_OPTIONS"]
       : [`${payloads[expected.payload].path.toUpperCase()}_SOURCE`, `${payloads[expected.payload].path.toUpperCase()}_FIXTURE_PATH`, "API_BASE", "PROFILE"];
     if (keys.includes(key)) {
       assert.ok(!Object.hasOwn(env, key), "duplicate runtime environment key"); env[key] = item.slice(at + 1);
@@ -162,7 +164,8 @@ function expectedConfiguration(expected, context, role) {
   const names = { app: `${context.runId}-app`, upstream: `${context.runId}-${p.path}-api`, load: `${context.runId}-k6`, probe: `${context.runId}-app-probe` };
   const image = role === "app" ? context.appExecutions?.[expected.app] : context.toolExecutions?.[role === "load" ? "k6" : "node"];
   verifyImageExecution(image);
-  const command = role === "app" ? image.Cmd : role === "upstream" ? ["node", `/bench/${p.path}/upstream.mjs`]
+  const command = role === "app" ? image.Cmd
+    : role === "upstream" ? (context.workers ? upstreamCommand(p.path) : ["node", `/bench/${p.path}/upstream.mjs`])
     : role === "probe" ? ["node", "/bench/json-api/cold.mjs", `http://${context.runId}-app:8080`, route(expected), String(context.startupTimeout)]
     : context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"];
   const argv = [...(image.Entrypoint ?? []), ...(command ?? [])];
@@ -174,7 +177,7 @@ function expectedConfiguration(expected, context, role) {
         MODE: context.load.mode, RATE: String(context.load.rate), VUS: String(context.load.vus),
         ...(context.load.minIterationDuration === undefined ? {} : { K6_MIN_ITERATION_DURATION: context.load.minIterationDuration }),
         ...(context.timed && context.load.mode === "fixed" ? { JSON_PROTOTYPE_OUTPUT: "/tmp" } : {}) } }
-      : role === "upstream" && context.timed && (context.cold || context.load) ? { env: { NODE_OPTIONS: "--import=/bench/json-api/upstream-observer.mjs" } } : {}),
+      : role === "upstream" && context.timed && (context.cold || context.load) ? { env: context.workers ? {} : { NODE_OPTIONS: "--import=/bench/json-api/upstream-observer.mjs" } } : {}),
     ...(role === "app" && context.checkAppSysctls ? { sysctls: expected.source === "api" ? clientSocketSysctls : {} } : {}),
     entrypoint: image.Entrypoint, command, path: argv[0], args: argv.slice(1) };
 }
@@ -255,11 +258,30 @@ export function summarizeResourceWindow(rows, start, end) {
 
 export const upstreamCpuBoundPct = 80;
 
+export function workerSnapshot(control) {
+  const { workers, coordinator, requests, status, epoch, configuration } = control;
+  assert.ok(Array.isArray(workers) && workers.length === 2, "upstream worker pair missing");
+  assert.deepEqual([coordinator, ...workers.map(w => w.identity)].map(id => id.role), ["coordinator", "worker-1", "worker-2"]);
+  const reads = {}, completed = {};
+  let aborted = 0;
+  for (const w of workers) {
+    assert.ok(w.epoch === epoch && w.status === status && w.configuration === configuration, "worker controls disagree");
+    for (const [from, to] of [[w.requests, reads], [w.completed, completed]]) {
+      upstreamReadDelta({ before: {}, after: from });
+      for (const [key, count] of Object.entries(from)) to[key] = (to[key] ?? 0) + count;
+    }
+    assert.ok(Number.isSafeInteger(w.aborted) && w.aborted >= 0);
+    aborted += w.aborted;
+  }
+  assert.deepEqual(reads, requests, "upstream worker counts disagree");
+  return { upstreamControl: control, upstreamReads: reads, upstreamResponses: { status, completed, aborted } };
+}
+
 // The sampler can deliver a row after k6 exits that reflects CPU used during load.
 // It can veto headroom through the terminal observation, but cannot supply coverage.
-export function delayedUpstreamAtBound(rows, end, observedAt) {
+export function delayedUpstreamAtBound(rows, end, observedAt, bound = upstreamCpuBoundPct) {
   return Array.isArray(rows) && Number.isFinite(observedAt) && rows.some((s) =>
-    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= upstreamCpuBoundPct
+    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= bound
     && Number.isFinite(s.mem) && s.mem > 0);
 }
 

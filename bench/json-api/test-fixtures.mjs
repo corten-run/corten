@@ -40,7 +40,8 @@ export function runtimeInfo(expected, context, role = "app") {
   const p = payloads[expected.payload], budget = role === "probe" && context.coldProbe ? context.coldProbe
     : expected.cpus[role === "app" ? "app" : role === "upstream" ? "api" : "load"];
   const execution = role === "app" ? context.appExecutions[expected.app] : context.toolExecutions[role === "load" ? "k6" : "node"];
-  const command = role === "upstream" ? ["node", `/bench/${p.path}/upstream.mjs`] : role === "load" ? context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"]
+  const command = role === "upstream" ? (context.workers ? ["node", "--max-old-space-size=64", "/bench/json-api/upstream.mjs", p.path] : ["node", `/bench/${p.path}/upstream.mjs`])
+    : role === "load" ? context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"]
     : role === "probe" ? ["node", "/bench/json-api/cold.mjs", `http://${context.runId}-app:8080`, route(expected), String(context.startupTimeout)] : execution.Cmd;
   const argv = [...(execution.Entrypoint ?? []), ...(command ?? [])];
   const mount = (Source, Destination) => ({ Type: "bind", Source, Destination, RW: false });
@@ -53,7 +54,7 @@ export function runtimeInfo(expected, context, role = "app") {
         `MODE=${context.load.mode}`, `RATE=${context.load.rate}`, `VUS=${context.load.vus}`,
         ...(context.load.minIterationDuration === undefined ? [] : [`K6_MIN_ITERATION_DURATION=${context.load.minIterationDuration}`]),
         ...(context.timed && context.load.mode === "fixed" ? ["JSON_PROTOTYPE_OUTPUT=/tmp"] : [])]
-      : role === "upstream" && context.timed ? ["NODE_OPTIONS=--import=/bench/json-api/upstream-observer.mjs"] : [],
+      : role === "upstream" && context.timed && !context.workers ? ["NODE_OPTIONS=--import=/bench/json-api/upstream-observer.mjs"] : [],
       Entrypoint: execution.Entrypoint, Cmd: command }, Path: argv[0], Args: argv.slice(1),
     NetworkSettings: { Networks: { [context.network]: {} } },
     HostConfig: { Memory: role === "app" ? 2 ** 30 : role === "upstream" ? 512 * 2 ** 20 : role === "probe" ? 256 * 2 ** 20 : 2 ** 31,

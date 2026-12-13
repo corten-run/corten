@@ -135,6 +135,13 @@ export async function run(args) {
       return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
         io: {
           write, reads: () => upstreamSnapshot(profile.payload),
+          async workers(observation) {
+            const url = `${upstreams[profile.payload].url}/__${c.payloads[profile.payload].path}/observe`;
+            const response = await fetch(url, { method: "POST", body: JSON.stringify({ observation, seconds: config.seconds }),
+              redirect: "manual", signal: AbortSignal.timeout(5000) });
+            assert.equal(response.status, 200);
+            return (await response.json()).processes;
+          },
           execute: (opts) => docker(["start", "-a", k6], opts),
           copy: (source, target) => docker(["cp", `${k6}:${source}`, target]),
           async counters() { const values = await counters(names); return Object.fromEntries(roles.map((r, i) => [r, values[names[i]]])); },
@@ -176,8 +183,7 @@ export async function run(args) {
     for (const [payload, p] of Object.entries(c.payloads)) {
       const name = `${runId}-${p.path}-api`;
       await own(["run", "-d", "--network", network, ...cpus.api.args, "--memory", "512m", "-p", "127.0.0.1::8080", ...mount,
-        "-v", `${fixtureDirs[payload]}:/fixtures:ro`, "-e", "NODE_OPTIONS=--import=/bench/json-api/upstream-observer.mjs",
-        summary.tools.node.imageId, "node", `/bench/${p.path}/upstream.mjs`], name);
+        "-v", `${fixtureDirs[payload]}:/fixtures:ro`, summary.tools.node.imageId, ...c.upstreamCommand(p.path)], name);
       upstreams[payload] = { name, url: await port(name) }; await ready(upstreams[payload].url, "/health");
     }
     await matrix.executeMatrix(options, {

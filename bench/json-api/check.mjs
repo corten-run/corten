@@ -3,12 +3,14 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { checkJsonApp } from "../workloads/json-check.mjs";
-import { payloads } from "./contract.mjs";
+import { payloads, workerSnapshot } from "./contract.mjs";
 
 export async function readUpstreamSnapshot(url) {
   const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
   assert.equal(r.status, 200);
-  const { requests, status } = await r.json();
+  const control = await r.json();
+  if (control.workers) return workerSnapshot(control);
+  const { requests, status } = control;
   return { upstreamReads: requests, upstreamResponses: { ...JSON.parse(r.headers.get("X-Json-Bench-Responses")), status } };
 }
 

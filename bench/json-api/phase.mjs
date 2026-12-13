@@ -56,6 +56,8 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     writeFileSync(output, "", { flag: "wx" }); writeFileSync(log, "", { flag: "wx" });
     raw.before = await io.observe(); countersBefore = await io.counters();
     sampler = io.sample();
+    const workers = context.workers && expected.source === "api";
+    if (workers) await io.workers("begin");
     try {
       loadSampler = io.sampleLoad?.(raw.before.participants.load.containerId);
       raw.command = await io.execute({ observeExit: true, onExit: () => loadSampler?.requestStop?.(), stdoutFile: output, stderrFile: log,
@@ -67,7 +69,10 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     // but snapshot CPU before waiting for sampler terminal reads or pipe drains.
     const joining = joinSamplers();
     let countersAfter;
-    try { countersAfter = await io.counters(); }
+    try {
+      if (workers) raw.processes = await io.workers("end");
+      countersAfter = await io.counters();
+    }
     finally { await joining; }
     raw.after = await io.observe();
     if (loadResult && !loadResult.error) {
@@ -81,6 +86,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     const settled = await io.reads();
     raw.upstreamReads = { before: raw.before.upstreamReads, after: raw.after.upstreamReads, settled: settled.upstreamReads };
     raw.settledResponses = settled.upstreamResponses;
+    if (context.workers) raw.settledControl = settled.upstreamControl;
     raw.settledAt = io.now ? io.now() : Date.now();
     const logBytes = bounded(log, captureLimits.stderrBytes), decode = (bytes) => new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
     raw.logs = decode(logBytes);

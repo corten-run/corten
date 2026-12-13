@@ -207,7 +207,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   const cold = load(run.cold.raw);
   same(verifyCold(cold, expected, options, context), run.cold.result, "v2 cold differs from raw");
   const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
-  let timedUpstreamLife, metricMismatch;
+  let timedUpstreamLife, metricMismatch, previousControl;
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
   for (const phase of ["warmup", ...phases]) {
     const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
@@ -223,6 +223,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       assert.ok(!loadIds.has(raw.before?.participants?.load?.containerId), "load container reused across phases");
       loadIds.add(raw.before?.participants?.load?.containerId);
       same(raw.upstreamReads?.before, previousReads, "cross-phase upstream reads/contamination");
+      if (previousControl) same(raw.before.upstreamControl, previousControl, "upstream workers changed between phases");
       assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
       const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
       timedUpstreamLife = raw.after.liveness.upstream;
@@ -237,6 +238,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       }
       if (phase !== "warmup") observations[phase] = derived;
       previousReads = raw.upstreamReads.after; previousEnd = raw.settledAt;
+      if (context.workers) previousControl = raw.settledControl;
       priorTailUnobserved ||= derived.counts.timeout > 0;
     } catch (error) { if (prefix) break; throw error; }
   }

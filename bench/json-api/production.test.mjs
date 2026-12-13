@@ -27,7 +27,7 @@ test('production v2 dispatch retains missing matrix cells instead of rejecting t
   }
 });
 
-test('marked scheduled production replay requires app sysctls in cold and each timed bookend', async (t) => {
+test('scheduled replay requires app sysctls, both upstream workers and per-process headroom', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'json-scheduled-socket-replay-'));
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
   const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
@@ -49,6 +49,41 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   assert.ok(out.window);
   assert.deepEqual(Object.keys(out.phases), ['fixed', 'sat64', 'sat256']);
   assert.ok(Object.values(out.phases).every(p => p.observationComplete && p.targetOutcome === 'passed'));
+  const api = f.load(run.phases.sat64.raw);
+  const derive = raw => deriveProductionPhase(raw, run.identity, 'sat64', f.summary.options, f.summary.tools, context);
+  api.samples.upstream[0].cpu = 120;
+  assert.equal(derive(api).observationComplete, true, 'two workers can use more than one core');
+  for (const change of [
+    r => { r.samples.upstream[0].cpu = 160; },
+    r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },
+    r => { r.counters.upstream.after = r.counters.upstream.before + r.clock.k6DurationMs * 1600; },
+    ...[0, 1, 2].map(i => r => { r.processes[i].samples.at(-1).cpuUsec = 500000; }),
+    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 2600 * r.clock.k6DurationMs * 800); },
+  ]) {
+    const busy = structuredClone(api); change(busy);
+    assert.match(derive(busy).incompleteReasons.join(','), /lacks-observed-headroom/);
+  }
+  for (const change of [
+    r => r.processes.pop(), r => r.processes[1].samples.shift(),
+    r => { r.processes[2].identity.pid++; },
+    r => { r.after.upstreamControl.workers[1].requests.synthetic = 1; },
+    r => { r.settledControl.workers[0].completed[200]--; },
+    r => { r.before.participants.upstream.configuration.command.pop(); },
+  ]) {
+    const bad = structuredClone(api); change(bad);
+    assert.throws(() => derive(bad));
+  }
+  const borrowed = structuredClone(api);
+  borrowed.after.upstreamControl.workers[0].completed[200]--;
+  borrowed.after.upstreamControl.workers[1].completed[200] = 1;
+  assert.match(derive(borrowed).incompleteReasons.join(','), /upstream-not-observed/);
+  const changed = structuredClone(run), shifted = f.load(changed.phases.fixed.raw);
+  for (const control of [shifted.before.upstreamControl, shifted.after.upstreamControl, shifted.settledControl]) {
+    control.epoch++;
+    for (const w of control.workers) w.epoch++;
+  }
+  changed.phases.fixed.raw = f.put(shifted);
+  assert.throws(() => replay(changed), /upstream workers changed between phases/);
   const report = inspectJson(f.summary, { load: f.load, commit });
   assert.deepEqual(report.warnings, []);
   assert.equal(report.attemptComplete, true);
