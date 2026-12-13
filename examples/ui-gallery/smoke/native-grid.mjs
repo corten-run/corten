@@ -184,6 +184,7 @@ export async function nativeGridSweep(browser) {
         sent + ", HTTP " + posted.status());
     }
     let pairs = 0, agreed = 0;
+    const ordinary = new Set();
     for (const grid of grids()) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
@@ -198,7 +199,10 @@ export async function nativeGridSweep(browser) {
           const moved = target !== draft;
           const post = await widget.request.post(url, {headers: {origin: base}, form: {value: sent}});
           const matches = equal(main[0], target) && main[1] === (moved ? "input,change" : "") && main[2];
-          if (matches) agreed++;
+          if (matches) {
+            agreed++;
+            if (min === "11" || min === "-19" || min === "-1.20" || min === "0.25") ordinary.add(key);
+          }
           pairs++;
           const ok = (moved ? equal(sent, target) && valid && post.status() === 200 : sent === draft) &&
             events === (moved ? "input,change" : "") && (!matches || (equal(sent, main[0]) && main[1] === events && main[2] === valid));
@@ -207,7 +211,7 @@ export async function nativeGridSweep(browser) {
         }
       }
     }
-    check("Main's ordinary values and event sequences agree on " + agreed + " of " + pairs + " decimal controls", agreed > pairs / 2);
+    check("Main's ordinary values and event sequences agree on " + agreed + " of " + pairs + " decimal controls", ordinary.size === 6);
     for (const key of ["Home", "End"]) {
       const url = base + "/number-grid/11/999/1";
       await Promise.all([oracle.goto(url), widget.goto(url)]);

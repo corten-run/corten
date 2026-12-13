@@ -207,14 +207,15 @@ function step(input, by) {
   const value = target(grid, by);
   if (value === undefined) {
     // An alternate spelling of a selected endpoint can itself be blocked.
-    if (grid.float && input.value && !Number.isFinite(by)) allow(input, input.value);
+    const endpoint = point(by > 0 ? grid.last : grid.lo, grid.places);
+    if (grid.float && input.value && grid.read(input.value) === grid.read(endpoint)) allow(input, input.value);
     return false;
   }
-  const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
-  probe.value = value;
-  if (!probe.value) return false;
-  const { stepMismatch, rangeOverflow, rangeUnderflow } = probe.validity;
-  if (!grid.bound && (stepMismatch || rangeOverflow || rangeUnderflow)) return false;
+  if (!grid.bound) {
+    const probe = /** @type {HTMLInputElement} */ (input.cloneNode());
+    probe.value = value;
+    if (!probe.value || !probe.validity.valid) return false;
+  }
   restore(input);
   input.value = value;
   allow(input, value);

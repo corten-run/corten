@@ -365,7 +365,7 @@ impl<T: Numeric> Spacing<T> for T {
 
     #[inline]
     fn render_widget_attrs(bounds: &Bounds<T>, out: &mut String) {
-        bounds.max.write_widget_bounds(bounds.min, bounds.step, out);
+        bounds.max.write_bounds::<true>(bounds.min, bounds.step, out);
     }
 
     #[inline]
@@ -385,7 +385,7 @@ impl<T: Numeric> Spacing<T> for T {
     }
 
     fn render_attrs(bounds: &Bounds<T>, out: &mut String) {
-        bounds.max.write_bounds(bounds.min, bounds.step, out);
+        bounds.max.write_bounds::<false>(bounds.min, bounds.step, out);
     }
 
     fn write_value_attr(bounds: &Bounds<T>, name: &str, value: T, out: &mut String) {
@@ -480,15 +480,7 @@ pub trait Numeric: Copy + PartialOrd + Render + std::fmt::Debug + sealed::Sealed
 
 mod sealed {
     pub trait Sealed {
-        fn write_widget_bounds(self, min: Self, step: Self, out: &mut String)
-        where
-            Self: super::Numeric,
-        {
-            // For integers max already is the last point.
-            self.write_bounds(min, step, out);
-        }
-
-        fn write_bounds(self, min: Self, step: Self, out: &mut String)
+        fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String)
         where
             Self: super::Numeric,
         {
@@ -552,46 +544,48 @@ macro_rules! whole {
 whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize,
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
-impl sealed::Sealed for f64 {
-    fn write_widget_bounds(self, min: Self, step: Self, out: &mut String) {
-        // Use the exact Display digits already sent to the browser. In particular,
-        // don't format and parse three floats a second time to find the last step.
-        fn hint(out: &mut String, prefix: &str, value: f64) -> Option<Decimal> {
-            out.push_str(prefix);
-            let start = out.len();
-            value.render(out);
-            value.is_finite().then(|| Decimal::hint(&out[start..]))
+// Reuse the exact fixed Display digits sent to the browser. Only the
+// widget needs the endpoint; a plain Bounds spread pays nothing for it.
+fn float_bounds<T: Float, const WIDGET: bool>(
+    min: T,
+    max: T,
+    step: T,
+    out: &mut String,
+    write: impl Fn(T, &mut String),
+) -> [std::ops::Range<usize>; 3] {
+    let mut hint = |prefix: &str, value| {
+        out.push_str(prefix);
+        let start = out.len();
+        write(value, out);
+        start..out.len()
+    };
+    let lo = hint(" min=\"", min);
+    let hi = hint("\" max=\"", max);
+    let spacing = hint("\" step=\"", step);
+    out.push('"');
+    if WIDGET {
+        let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
+        out.push_str(" data-grid-last=\"");
+        if let [Some(from), Some(cap), Some(gap)] = grid {
+            write_last(from, cap, gap, max, out);
         }
-        let lo = hint(out, " min=\"", min);
-        let cap = hint(out, "\" max=\"", self);
-        let gap = hint(out, "\" step=\"", step);
         out.push('"');
-        if let (Some(lo), Some(cap), Some(gap)) = (lo, cap, gap) {
-            write_last(lo, cap, gap, self, out);
-        }
+    }
+    [lo, hi, spacing]
+}
+
+impl sealed::Sealed for f64 {
+    fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
+        float_bounds::<_, WIDGET>(min, self, step, out, |value, out| value.render(out));
     }
 }
 
 impl sealed::Sealed for f32 {
-    fn write_widget_bounds(self, min: Self, step: Self, out: &mut String) {
-        self.write_bounds(min, step, out);
-        out.push_str(" data-grid-f32");
-        if let (Some(lo), Some(cap), Some(gap)) = (Decimal::of(min), Decimal::of(self), Decimal::of(step)) {
-            write_last(lo, cap, gap, self, out);
+    fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
+        let [lo, hi, spacing] = float_bounds::<_, WIDGET>(min, self, step, out, crate::view::push_f32_hint);
+        if WIDGET {
+            out.push_str(" data-grid-f32");
         }
-    }
-
-    fn write_bounds(self, min: Self, step: Self, out: &mut String) {
-        fn hint(out: &mut String, prefix: &str, v: f32) -> std::ops::Range<usize> {
-            out.push_str(prefix);
-            let start = out.len();
-            crate::view::push_f32_hint(v, out);
-            start..out.len()
-        }
-        let lo = hint(out, " min=\"", min);
-        let hi = hint(out, "\" max=\"", self);
-        let spacing = hint(out, "\" step=\"", step);
-        out.push('"');
         let (from, gap) = (&out[lo], &out[spacing]);
         let (min_places, step_places) = (fraction_places(from), fraction_places(gap));
         let places = min_places.max(step_places);
@@ -1040,11 +1034,14 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, max: T, out: &m
     if high < from {
         return;
     }
-    let mut last = high - (high - from) % stride;
+    let remainder = (high - from) % stride;
+    let mut last = high - remainder;
     // The next point above a cap can read as that very float. Only test it
     // when the shortest cap is no finer than the grid and a grid unit
     // could fit in its rounding interval.
-    let may_round = last != high && cap.exponent >= exponent && high.unsigned_abs() >= 10_u128.pow(T::DIGITS - 1);
+    let may_round = remainder != 0
+        && cap.exponent >= exponent
+        && (stride - remainder) as u128 <= high.unsigned_abs() / 10_u128.pow(T::DIGITS - 1);
     if let Some(next) = last.checked_add(stride).filter(|&n| may_round && n <= limit) {
         use std::fmt::Write;
         let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
@@ -1053,18 +1050,19 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, max: T, out: &m
             last = next;
         }
     }
-    out.push_str(" data-grid-last=\"");
     last.render(out);
     if exponent != 0 {
         out.push('e');
         exponent.render(out);
     }
-    out.push('"');
 }
 
 impl Decimal {
-    // Fixed ASCII Display of a finite f64, at most 17 significant digits.
-    fn hint(text: &str) -> Self {
+    // Fixed ASCII Display of a float, at most 17 significant digits.
+    fn hint(text: &str) -> Option<Self> {
+        if !text.as_bytes().last()?.is_ascii_digit() {
+            return None;
+        }
         let magnitude = text.strip_prefix('-').unwrap_or(text);
         let significant = magnitude.trim_end_matches('0');
         let mut digits = 0_i64;
@@ -1076,10 +1074,10 @@ impl Decimal {
                 digits = digits * 10 + i64::from(b - b'0');
             }
         }
-        Self {
+        Some(Self {
             digits: i128::from(if magnitude.len() == text.len() { digits } else { -digits }),
             exponent: if digits == 0 { 0 } else { exponent },
-        }
+        })
     }
 
     // Only called on f32 Display output, with its already counted fractional

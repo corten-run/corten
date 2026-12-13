@@ -1,3 +1,4 @@
+// @ts-check
 import { base, check } from "./helpers.mjs";
 
 /** Independent decimal test data, using integer coefficients at a common scale.
@@ -122,6 +123,7 @@ export async function numberGridSweep(browser) {
     }
     await regressions(js);
     await edits(js);
+    await walk(js);
     await aliases(js);
     await withoutScript(bare);
   } finally {
@@ -240,6 +242,29 @@ async function edits(page) {
   const refused = await page.goto(base + "/number-grid/1e-100/1/1");
   check("Gallery refuses an unverifiable prefill before offering the form",
     refused?.status() === 400 && await page.getByRole("button", {name: "Submit"}).count() === 0);
+}
+
+// The same rule applies before, on and after the old 64-point cutoff.
+// Check the actual decimal at every index, not just the rounded float.
+async function walk(page) {
+  const stride = 10000000000000002n;
+  for (const [min, cap, steps] of [[10, "10.45", 4], [1000, "1006.35", 63], [1000, "1006.45", 64]]) {
+    const url = base + "/number-grid/" + min + "/" + cap + "/0.10000000000000002";
+    await page.goto(url);
+    const input = field(page);
+    for (const direction of [1, -1]) {
+      const key = direction === 1 ? "ArrowUp" : "ArrowDown";
+      for (let i = 1; i <= steps; i++) {
+        const index = direction === 1 ? i : steps - i;
+        const expected = spell(BigInt(min) * 10n ** 17n + BigInt(index) * stride, -17);
+        await input.press(key);
+        const value = await input.inputValue();
+        const reply = await post(page, url, value);
+        check(key + " to step " + index + " below " + cap, equal(value, expected) &&
+          await input.evaluate(i => i.validity.valid) && reply.status() === 200, value);
+      }
+    }
+  }
 }
 
 async function aliases(js) {
