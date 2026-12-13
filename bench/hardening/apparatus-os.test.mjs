@@ -93,7 +93,7 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
     const limit = summary.budget.resources.apparatus, name = `${runId}-ready`;
     await recorder.owned(name, ["create", "--network", `container:${targetId}`, "--cpus", String(limit.cpu), "--memory", String(limit.memory), "--memory-swap", String(limit.memory),
       "--pids-limit", "512", "--ulimit", "nofile=65536:65536", base.Id, "node", "--input-type=module", "-e", readyScript]);
-    await recorder.docker(["start", "-a", name], { timeout: 55000 }); await recorder.remove(name); recorder.seal();
+    await recorder.docker(["start", "-a", name], { timeout: 55000 }); await recorder.remove(name);
     summary.tools = { node: base }; summary.finishedAt = new Date().toISOString();
     const sealed = savedFiles(result), r = recorder.records[0]; verifyContainerLimit(r.created, limit);
     assert.equal(verifyOwnedReceipts(recorder.records, summary).get(summary.cells[0].key).length, 1);
@@ -105,7 +105,7 @@ test("actual cached Docker build, charged worker lifetime and final cleanup repl
       "--pids-limit", "512", "--ulimit", "nofile=65536:65536", base.Id, "node", "-e",
       'process.stdout.write("observed failure stdout");process.stderr.write("observed failure stderr");process.exit(23)']);
     await assert.rejects(recorder.docker(["start", "-a", failedName]), (error) => error.code === 23);
-    await recorder.remove(failedName); recorder.seal();
+    await recorder.remove(failedName);
     const failed = JSON.parse(readFileSync(join(result, "owned-containers/00000001.json")));
     assert.equal(failed.start.exitCode, 23); assert.equal(failed.start.failed, true);
     assert.equal(failed.terminal.State.ExitCode, 23);

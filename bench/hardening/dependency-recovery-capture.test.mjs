@@ -4,18 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { records } from "../marketplace/fixtures.mjs";
-import { featureProfile, qualificationSettings } from "../marketplace/feature-contract.mjs";
 import { boundedQualification } from "./qualification.mjs";
 import { livePaths } from "../fullstack/conformance.mjs";
 import { assembleRecovery } from "./dependency-recovery-capture.mjs";
 import { assembleBounded, boundedProbeConfig } from "./request-capture.mjs";
 import { boundedReadPlan } from "./bounded-requests.mjs";
 import { recoverySchedule } from "./dependency-recovery-contract.mjs";
-import { artifacts, digest, savedFiles, savedProofVersion, verifyArtifacts } from "./evidence.mjs";
+import { digest } from "./evidence.mjs";
 import { ownedContainerRecorder, terminalHealthPaths } from "./lifecycle.mjs";
 import { assessNative } from "./native.mjs";
-import { budgets, matrix, nativeGroup, parseArgs, registryDigest, schema, boundedRequestsVersion, deploymentQualificationVersion } from "./plan.mjs";
-import { verify } from "./verify.mjs";
+import { budgets, matrix, nativeGroup, boundedRequestsVersion } from "./plan.mjs";
 import { finalizeCell } from "./run.mjs";
 
 const budget = budgets(), phase = "dependency-recovery", commit = "a".repeat(40), subjectSha256 = "b".repeat(64);
@@ -117,7 +115,7 @@ test("isolated runner finalizes a bounded cell using owned receipts, not the emp
     const created = service ? { ...service, State: { ...service.State, Pid: pid } }
       : { Id: digest(step), Image: "sha256:" + digest("image " + step), State: { Pid: 0 } };
     const startedAt = service?.State.StartedAt ?? new Date(wall - 10).toISOString();
-    const terminal = { State: { StartedAt: startedAt, FinishedAt: new Date(wall + 60).toISOString() } };
+    const terminal = service ? structuredClone(input.lifecycle[step].after) : { State: { StartedAt: startedAt, FinishedAt: new Date(wall + 60).toISOString() } };
     recorder.records.push({ intent: { cell: cell.key, step, role }, created, terminal });
     const path = `/system.slice/docker-${created.Id}.scope`;
     before[step] = { id: created.Id, imageId: created.Image, startedAt, pid, startTicks: "12345", path, atMs: wall - 5,
@@ -132,11 +130,12 @@ test("isolated runner finalizes a bounded cell using owned receipts, not the emp
   writeFileSync(cpuFile, JSON.stringify(cpuRoles));
   assert.throws(() => finalizeCell(out, cell, true, input.cleanup.containers, input));
   assert.equal(cell.status, "not-run");
+  const app = recorder.records.find((r) => r.intent.cell === cell.key && r.intent.step === "application");
+  Object.assign(app.terminal.State, { Running: false, OOMKilled: true, ExitCode: 137 });
+  assert.throws(() => finalizeCell(out, cell, true, recorder.records, input), /changed after terminal health/);
+  app.terminal = structuredClone(input.lifecycle.application.after);
   finalizeCell(out, cell, true, recorder.records, input);
   const capture = JSON.parse(readFileSync(join(out, "capture.json"), "utf8"));
-  const manifest = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8"));
-  verifyArtifacts(out, manifest);
-  assert.ok(manifest.some((row) => row.path === "cpu-roles.json"));
   assert.equal(cell.status, "observed");
   assert.equal(cell.apparatusValid, true);
   assert.equal(cell.capture, cell.key + "/capture.json");
@@ -295,42 +294,10 @@ test("a server error during health discovery is not an absent endpoint", () => {
   assert.notEqual(assessment.liveness, "missing");
 });
 
-test("standalone replay distinguishes an undiscovered endpoint from a terminal HTTP failure", (t) => {
-  const prefix = join(tmpdir(), "dependency-recovery-replay-"), folder = mkdtempSync(prefix);
-  t.after(() => { assert.ok(folder.startsWith(prefix)); rmSync(folder, { recursive: true }); });
+test("live recovery distinguishes an undiscovered endpoint from a terminal HTTP failure", (t) => {
+  const out = mkdtempSync(join(tmpdir(), "dependency-recovery-cell-"));
+  t.after(() => rmSync(out, { recursive: true }));
   const input = fixture(), cells = matrix(), cell = cells.find((c) => c.app === "corten" && c.phase === phase && c.mode === "direct" && c.source === "api");
-  const options = parseArgs(["w17", "--build", "--review", subjectSha256]);
-  const runId = "recovery-replay-fixture", tools = Object.fromEntries(["node", "checker", "edge", "cert"].map((name) => [name, { Id: "sha256:" + digest(name) }]));
-  const sourceHash = digest("fixture application source");
-  const out = join(folder, cell.key); mkdirSync(out, { recursive: true }); mkdirSync(join(folder, "fixtures"));
-  const put = (name, value) => writeFileSync(join(out, name), JSON.stringify(value));
-  const writeSummary = (capture, q, controls, terminalHealthy = capture.terminal.healthy) => {
-    Object.assign(cell, { status: "observed", parity: "passed", apparatusValid: true, nativeMissingFeatures: q.missing, nativeAssessment: assessNative(controls, q),
-      dependencyRecovery: capture.assessment, dependencyTerminalHealthy: terminalHealthy });
-    writeFileSync(join(folder, "summary.json"), JSON.stringify({ schema, options, budget, cells, runId, tools, commit, registryDigest, complete: false,
-      groupReady: false, failures: [], cleanupFailures: [], nativeGroup: nativeGroup(cells), fixtureSha256: digest(readFileSync(join(folder, "fixtures/marketplace.json"))),
-      savedProofVersion, boundedRequestsVersion, lifecycleVersion: 4, nativeControlsVersion: 1, deploymentQualificationVersion }));
-    writeFileSync(join(folder, "run-manifest.json"), JSON.stringify(savedFiles(folder).filter((f) => f.path !== "run-manifest.json")));
-  };
-  writeFileSync(join(folder, "fixtures/marketplace.json"), JSON.stringify(records()));
-  const deployment = { processes: [], provenance: input.provenance, totalBudget: budget.resources, network: { Name: runId + "-net", Id: digest(runId), Containers: {} } };
-  for (const p of input.settings.deployment.processes) {
-    const life = input.lifecycle[p.id], origin = input.provenance.find(({ id }) => id === p.id), before = life.before;
-    deployment.processes.push({ ...p, containerId: before.Id }); deployment.network.Containers[before.Id] = {};
-    if (p.id === "application") {
-      before.Config = { Labels: { "run.corten.marketplace.commit": commit, "run.corten.marketplace.dirty": "false", "run.corten.marketplace.profile": featureProfile,
-        "run.corten.hardening.source": sourceHash }, Env: ["PROFILE=" + qualificationSettings.nativeProfile, "MAX_CONNECTIONS=" + qualificationSettings.maxConnections, "MARKETPLACE_SOURCE=api"] };
-      origin.source = commit + ":sha256:" + sourceHash;
-    } else {
-      before.Image = tools.node.Id; origin.image = before.Image; origin.source = commit + ":bench/hardening/dependency-recovery-upstream.mjs";
-    }
-    life.after = structuredClone(before);
-    put(p.id + "-before.json", { info: before, top: "PID COMMAND\n42 fixture\n" });
-    origin.config = digest(readFileSync(join(out, p.id + "-before.json")));
-  }
-  put("deployment.json", deployment);
-  put("native-parity.json", input.parity); put("parity.json", input.parity); put("cleanup.json", input.cleanup);
-  writeFileSync(join(out, "raw.jsonl"), input.raw.map((row) => JSON.stringify(row)).join("\n") + "\n");
   const applicationHealth = structuredClone(input.lifecycle.application.health);
   for (const [missingLive, status, terminalDisposition] of [
     [false, 200, "recovered"], [false, 503, "not-recovered"], [true, 200, "missing-liveness"], [true, 503, "not-recovered"],
@@ -340,20 +307,15 @@ test("standalone replay distinguishes an undiscovered endpoint from a terminal H
     input.settings.terminalHealthPaths = terminalHealthPaths(q);
     input.lifecycle.application.health = missingLive ? { path: null, response: null } : structuredClone(applicationHealth);
     input.lifecycle[missingLive ? "upstream" : "application"].health.response.status = status;
-    put("settings.json", input.settings); put("qualification.json", q); put("native-controls.json", controls);
-    for (const [id, life] of Object.entries(input.lifecycle)) put(id + "-lifecycle.json", life);
-    const capture = assembleRecovery(input); put("capture.json", capture); put("manifest.json", artifacts(out)); writeSummary(capture, q, controls);
-    assert.equal(capture.assessment.status, "recovered");
-    const verified = verify(folder);
-    assert.equal(verified.connectionFloodResistance, "Connection-flood resistance: not measured.");
-    assert.deepEqual(verified.dependencyRecovery, [{ key: cell.key, assessment: capture.assessment, terminalHealthy, terminalDisposition }]);
-    if (missingLive && status === 503) {
-      put("capture.json", { ...capture, terminal: { ...capture.terminal, disposition: "missing-liveness" } });
-      put("manifest.json", artifacts(out)); writeSummary(capture, q, controls);
-      assert.throws(() => verify(folder), /saved capture differs from raw observations/);
-    } else if (!terminalHealthy) {
-      writeSummary(capture, q, controls, true);
-      assert.throws(() => verify(folder), /saved dependency terminal health differs from replay/);
-    }
+    Object.assign(cell, { parity: "passed", nativeAssessment: assessNative(controls, q), dependencyTerminalHealthy: !terminalHealthy });
+    const launches = Object.entries(input.lifecycle).map(([step, { after }]) => ({ intent: { cell: cell.key, step }, terminal: structuredClone(after) }));
+    finalizeCell(out, cell, false, launches, input);
+    const capture = JSON.parse(readFileSync(join(out, "capture.json")));
+    assert.equal(cell.dependencyRecovery.status, "recovered");
+    assert.equal(cell.dependencyTerminalHealthy, terminalHealthy);
+    assert.equal(capture.terminal.disposition, terminalDisposition);
+    assert.equal(nativeGroup(cells)[0].observed, 1);
+    assert.notEqual(nativeGroup(cells)[0].productionQualification, "qualified");
   }
+  assert.throws(() => finalizeCell(out, { ...cell, source: "fixture" }, false, [], input));
 });

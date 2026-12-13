@@ -4,7 +4,7 @@ import { records as fixture } from "../marketplace/fixtures.mjs";
 import { expectedPage, labels } from "../marketplace/records.mjs";
 import { createPlan } from "../workloads/mixed.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
-import { answeredFunctionalRequest, captureSource, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, responseOutcome, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
+import { answeredFunctionalRequest, captureSource, nativeObservation, sha256, checkCell, combine, emptyCapture, expectedOutcome, functionalFindings, oracle, responseOutcome, timingExclusion, unsent, upstreamEvidence } from "./capture.mjs";
 import { formatResult, parseArgs, runExitCode } from "./run.mjs";
 
 const record = fixture().item_1; record.contents = []; record.included_in = [];
@@ -83,6 +83,19 @@ test("missing form remains an unsupported unsent cell; no page substitution", as
   });
   assert.equal(posts, 0);
   assert.ok(part.cells.filter((c) => c.category.endsWith("-write")).every((c) => c.outcome === "unsupported" && !c.passed));
+});
+
+test("an interrupted primary remains an attempted failure, never an answer", () => {
+  const request = plan.requests[0];
+  const marker = { row: { ...unsent(request), outcome: "network-error", error: "network-error" },
+    evidence: { source: request.source, requestId: request.id, primaryStartedAt: new Date().toISOString(), gaps: [], stages: [] },
+    check: { passed: false, error: "native primary capture incomplete" } };
+  const observed = nativeObservation(marker, request);
+  assert.equal(observed.incomplete, true);
+  assert.equal(observed.row.outcome, "network-error");
+  assert.equal(answeredFunctionalRequest(observed, request), false);
+  marker.check.passed = true;
+  assert.throws(() => nativeObservation(marker, request));
 });
 
 test("a transport exception after the primary starts cannot be relabeled unsent", async () => {
@@ -193,7 +206,7 @@ test("CLI accepts explicit bounded native windows but no cloud/nightly or qualif
   assert.equal(parseArgs(["w1"]).slowDelayMs, 40000);
   assert.ok(parseArgs(["w1"]).requestTimeoutMs > parseArgs(["w1"]).slowDelayMs);
   assert.equal(parseArgs(["w1", "--build", "--apps", "corten,express"]).build, true);
-  assert.equal(parseArgs(["w1", "--build", "--build-ref", "e8c23cf"]).buildRef, "e8c23cf");
+  assert.throws(() => parseArgs(["w1", "--build", "--build-ref", "e8c23cf"]));
   assert.equal(parseArgs(["w1", "--build", "--measure", "--profile", "matched", "--duration", "60"]).duration, 60);
   for (const args of [["r17"], ["w01"], ["w1", "--cloud", "yes"], ["w1", "--duration", "0"], ["w1", "--clients", "0"],
     ["w1", "--request-timeout-ms", "NaN"], ["w1", "--apps", "corten,corten"], ["w1", "--seed", "1", "--seed", "2"],
@@ -212,4 +225,56 @@ test("the default measured window leaves cycle headroom for the r128 fixture pac
   assert.ok(maxCycles > cyclesToFillWindow, `fixture needs ${cyclesToFillWindow} cycles; cap is ${maxCycles}`);
   assert.ok(maxCycles <= 128);
   assert.equal(parseArgs([...official, "--max-cycles", "16"]).maxCycles, 16);
+});
+
+test("live capture binds the correct JSON answer to its bytes and upstream observation", async () => {
+  const { saved } = await testVector("api");
+  const { request, row, evidence } = saved.find((v) => v.request.category === "json");
+  const body = Buffer.from(JSON.stringify(row.record));
+  const { status, error, contentType, contentEncoding } = row;
+  evidence.responseSchema = "mixed-native-response-source/v1";
+  evidence.stages = [{ stage: "primary", status, error, contentType, contentEncoding, elapsedMs: 1,
+    decodedBodyBytes: body.length, decodedBodySha256: sha256(body), sourceBody: { kind: "record", base64: body.toString("base64") } }];
+  nativeObservation({ row, evidence }, request);
+  const malformed = structuredClone({ row, evidence });
+  malformed.row.record = null;
+  malformed.evidence.gaps = ["native-body-extraction-failed"];
+  delete malformed.evidence.stages[0].sourceBody;
+  const cell = { outcome: "not-run", status: 0, passed: false };
+  assert.throws(() => nativeObservation(malformed, request, undefined, cell));
+  assert.deepEqual(cell, { outcome: "completed", status: 200, passed: false });
+  for (const [error, outcome] of [["unexpected transport text", "completed"], [null, "failed"], ["timeout", "timeout"]]) {
+    malformed.evidence.stages[0].error = malformed.row.error = error;
+    malformed.row.outcome = outcome;
+    const refused = { outcome: "not-run", status: 0, passed: false };
+    assert.throws(() => nativeObservation(malformed, request, undefined, refused));
+    assert.deepEqual(refused, { outcome: "not-run", status: 0, passed: false });
+  }
+  for (const change of [
+    (v) => { v.row.record.title = "wrong"; }, (v) => { delete v.evidence.stages[0].sourceBody; },
+    (v) => { v.evidence.upstream.pending++; }, (v) => { v.evidence.source = "fixture"; },
+    (v) => { v.evidence.stages = []; },
+  ]) {
+    const value = structuredClone({ row, evidence });
+    change(value);
+    assert.throws(() => nativeObservation(value, request));
+  }
+});
+
+test("native redirect refusal retains the real HTTP clock only as diagnostic evidence", () => {
+  const request = plan.requests.find((r) => r.method === "POST"), { id, source, category, locale, variant, client } = request;
+  const value = { row: { ...unsent(request), outcome: "network-error", error: "network-error" }, evidence: { requestId: id, source,
+    gaps: ["capture-failed-after-primary-start"], stages: [{ stage: "primary", status: 303, error: null, elapsedMs: 2,
+      decodedBodyBytes: 0, decodedBodySha256: sha256(Buffer.alloc(0)) }] },
+    operation: { requestId: id, category, locale, variant, client, startedMs: 0, primaryStartedMs: 1, finishedMs: 4,
+      journeyMs: 4, primaryMs: 2, outcome: "network-error", status: 0, nativeHttpResponses: 1 }, incomplete: false };
+  const observe = (v) => nativeObservation(v, request);
+  assert.equal(observe(value).operation.primaryMs, 2);
+  for (const mutate of [
+    (v) => { v.evidence.gaps = []; }, (v) => { v.evidence.stages[0].status = 200; },
+    (v) => { v.operation.nativeHttpResponses = 0; }, (v) => { v.operation.primaryStartedMs = 3; },
+    (v) => { v.evidence.stages[0].decodedBodyBytes = 1; }, (v) => { v.row.page = {}; }, (v) => { v.operation.primaryMs = 1; },
+  ]) {
+    const changed = structuredClone(value); mutate(changed); assert.throws(() => observe(changed));
+  }
 });

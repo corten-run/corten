@@ -3,16 +3,16 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { performance } from "node:perf_hooks";
 import { cpuSettings } from "../catalog/contract.mjs";
-import { sampleStats } from "./stats.mjs";
+import { replayStatsClient, sampleStats } from "./stats.mjs";
 import { boundedFeatureProfile, boundedQualificationSettings } from "../marketplace/feature-contract.mjs";
 import { spread } from "../fullstack/passes.mjs";
-import { sha256, sleep } from "./capture.mjs";
+import { emptyCapture, nativeObservation, sha256, sleep } from "./capture.mjs";
 import { calibrationPolicy, deriveWindow, observedCpuCeiling } from "./metrics.mjs";
 import { resourceBoundary, resourceCoveragePolicy, mergeResourceSamples } from "./resources.mjs";
 import { reconcileLedger, upstreamManifest, upstreamPhase } from "./upstream-ledger.mjs";
 import { nativeDeployment, sourceSnapshot, verifyImageDeployment } from "./source-audit.mjs";
 import { cpuBoundary, participantEvidence } from "./producer-evidence.mjs";
-import { producerEvidenceFiles, qualificationScope } from "./qualification-evidence.mjs";
+import { producerEvidenceFiles, qualificationScope, replayQualificationEvidence } from "./qualification-evidence.mjs";
 import { createAttachedParticipant } from "./execution-evidence.mjs";
 import { executionMountArgs } from "./execution-inputs.mjs";
 
@@ -23,7 +23,7 @@ export function savedRelative(root, path) {
 }
 
 export async function measureNativeGroup(context) {
-  const { summary, options, folder, repo, nativeBuildRoot, runId, network, nodeImage, browserImage, plan, records, token, readbacks,
+  const { summary, options, folder, repo, nativeBuildRoot, runId, network, nodeImage, browserImage, plan, records, token,
     docker, io, own, remove, inspect, ready, save, timingApps } = context;
   assert.ok(timingApps.length, "no selected adapter answered its functional capture");
   assert.equal(summary.cleanupFailures.length, 0, "unclean native participants block measurement");
@@ -51,18 +51,23 @@ export async function measureNativeGroup(context) {
   const outputPath = (path) => `/out/${savedRelative(folder, path)}`;
   const env = options.profile === "matched" ? ["-e", "PROFILE=matched", "-e", `MAX_CONNECTIONS=${boundedQualificationSettings.maxConnections}`] : ["-e", "PROFILE="];
   const failure = (app, source, stage) => { result.failures.push({ app, source, stage }); save(); };
-  const record = (path, value) => { writeFileSync(path, JSON.stringify(value, null, 2)); return { path: savedRelative(folder, path), sha256: sha256(readFileSync(path)) }; };
+  const record = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2));
   record(join(root, "producer-provenance.json"), { schema: "mixed-native-producer-evidence/v1",
     commit: summary.provenance.commit,
-    files: Object.fromEntries(producerEvidenceFiles(boundedFeatureProfile).map((file) =>
+    files: Object.fromEntries(producerEvidenceFiles().map((file) =>
       [file, sha256(readFileSync(join(repo, file)))])) });
   const cleanup = async (names) => {
     let failed = false;
     for (const name of names) try { await remove(name); }
-    catch { summary.cleanupFailures.push({ name }); failed = true; }
+    catch {
+      // An invalid terminal state rejects this window. Only an unconfirmed
+      // removal can leave a participant running during the next window.
+      if (!summary.participants?.[name]?.removed) summary.cleanupFailures.push({ name });
+      failed = true;
+    }
     if (failed) {
       result.complete = false; result.timingBlocked = true; result.comparisonEligible = false;
-      throw new Error("owned native participant cleanup failed");
+      throw new Error("owned native participant or cleanup failed");
     }
   };
   const participant = (dir, phase, name, imageId, role, paused = false) => participantEvidence({ inspect, name, imageId, role, paused,
@@ -89,11 +94,14 @@ export async function measureNativeGroup(context) {
       const raw = JSON.parse(readFileSync(join(dir, "qualification.json"), "utf8"));
       assert.deepEqual([raw.schema, raw.app, raw.source, raw.imageId, raw.nativeProfile, raw.profile],
         ["mixed-native-qualification/v1", app, source, imageId, options.profile, boundedFeatureProfile]);
-      raw.eligible = !failed && raw.eligible === true && raw.failure === null;
-      const participants = { app: await participant(dir, "qualification", appName, imageId, "app"), upstream: await participant(dir, "qualification", up, nodeImage.Id, "upstream") };
-      return { eligible: raw.eligible, missing: raw.missing ?? [], failure: raw.failure, artifact: record(join(dir, "qualification.json"), raw),
-        participants, readiness: probes };
+      assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"))), settings);
+      const checked = replayQualificationEvidence(JSON.parse(readFileSync(join(dir, "qualification-evidence.json"))), raw, settings);
+      await participant(dir, "qualification", appName, imageId, "app");
+      await participant(dir, "qualification", up, nodeImage.Id, "upstream");
+      return result.cells[app][source].qualification = { eligible: !failed && checked.eligible && raw.eligible === true && raw.failure === null,
+        missing: raw.missing ?? [], failure: raw.failure, readiness: probes };
     } catch (error) {
+      result.cells[app][source].qualification = { eligible: false, failure: "native-qualification-execution-failed" };
       record(join(dir, "failure.json"), { schema: "mixed-native-stage-failure/v1", app, source, stage: "qualification", readiness: probes,
         failure: "native-qualification-execution-failed", errorSha256: sha256(String(error)) });
       throw error;
@@ -108,7 +116,7 @@ export async function measureNativeGroup(context) {
     const dir = join(root, app, source, `${stage}-${pass}`); mkdirSync(dir, { recursive: true });
     const name = `${runId}-${stage}-${pass}-${app}-${source}`, up = `${name}-up`, worker = `${name}-worker`, imageId = summary.apps[app].image.id;
     const probes = [], names = { app: name, upstream: up, load: worker };
-    let sampler, stats;
+    let sampler;
     try {
       await own(["run", "-d", "--network", network, ...cpus.api.args, "--memory", "512m", "-p", "127.0.0.1::8080", ...mount,
         "-e", `MIXED_CONTROL_TOKEN=${token}`, "-e", "MARKETPLACE_FIXTURE_PATH=/out/marketplace.json", nodeImage.Id, "node", "bench/mixed-production/load-upstream.mjs"], up);
@@ -120,7 +128,7 @@ export async function measureNativeGroup(context) {
       await own(appArgs(app, name, source, up, imageId), name); await ready(name, "/marketplace/en-US/item_1", probes, "app", startupWire);
       const startupObservation = await control(`http://127.0.0.1:${port}`, token, "startup");
       const seconds = stage === "calibration" ? options.calibration : options.duration;
-      const settings = { plan, records, app, source, observeFindings: true, base: "http://127.0.0.1:8080", upstream: `http://${up}:8080`, readbackPath: readbacks[app] ?? "/api/alerts",
+      const settings = { plan, app, source, observeFindings: true, base: "http://127.0.0.1:8080", upstream: `http://${up}:8080`, readbackPath: "/api/alerts",
         seconds, warmup: options.warmup, tailSeconds: options.tailSeconds, maxCycles: options.maxCycles, folder: outputPath(dir), settings: options, startupObservation };
       record(join(dir, "settings.json"), settings);
       await own(["run", "-d", "--network", `container:${name}`, ...cpus.load.args, "--memory", "2g", "--shm-size", "512m", ...mount,
@@ -135,7 +143,7 @@ export async function measureNativeGroup(context) {
       await sampler.ready;
       const beforeBoundary = await resourceBoundary(docker, Object.values(names),
         (receipt) => record(join(dir, "resource-before.json"), receipt));
-      const before = await counters(dir, "before", participantsBefore), hostStart = performance.now();
+      const before = await counters(dir, "before", participantsBefore), hostStart = performance.now(), baselineUnixMs = Date.now();
       record(join(dir, "go.json"), { go: true });
       const until = Date.now() + (seconds + options.tailSeconds + 10) * 1000;
       let window;
@@ -148,45 +156,51 @@ export async function measureNativeGroup(context) {
       // requests already in flight remain visible; no app can enqueue more work
       // between reconciliation and admission. Cleanup removes the paused app.
       await docker(["pause", name]);
-      const admission = { nativePausedUnixMs: Date.now(), settleMs: options.cleanupMs };
+      const admission = { baselineUnixMs, nativePausedUnixMs: Date.now(), settleMs: options.cleanupMs };
       await sleep(options.cleanupMs);
       const finalUpstreamLedger = await control(`http://127.0.0.1:${port}`, token, "ledger");
       record(join(dir, "final-upstream-ledger.json"), { admission, ledger: finalUpstreamLedger });
       const after = await counters(dir, "after", participantsBefore), afterBoundary = await resourceBoundary(docker, Object.values(names),
         (receipt) => record(join(dir, "resource-after.json"), receipt));
-      record(join(dir, "resource-boundaries.json"), { before: beforeBoundary, after: afterBoundary });
-      stats = await sampler.stop(); sampler = null;
+      const { summary: observed, samples: sampled } = await sampler.stop(); sampler = null;
       const hostElapsedMs = performance.now() - hostStart;
-      const sampled = JSON.parse(readFileSync(join(dir, "stats.log.json"), "utf8")).samples;
       const participantsAfter = { app: await participant(dir, "after", name, imageId, "app", true), upstream: await participant(dir, "after", up, nodeImage.Id, "upstream"), load: await participant(dir, "after", worker, browserImage.Id, "load") };
-      for (const role of Object.keys(names)) assert.deepEqual([participantsAfter[role].id, participantsAfter[role].startedAt], [participantsBefore[role].id, participantsBefore[role].startedAt]);
-      const requestArtifacts = [];
-      const captures = window.cycles.map((cycle) => {
-        const rawDir = join(dir, `cycle_${cycle.cycle}`), capture = JSON.parse(readFileSync(join(rawDir, "capture.json"), "utf8"));
-        capture.observations = plan.requests.filter((r) => r.source === source).map((r) => {
-          const path = join(rawDir, `${r.id}.json`), body = readFileSync(path);
-          requestArtifacts.push({ path: savedRelative(folder, path), sha256: sha256(body) }); return JSON.parse(body);
-        });
-        return capture;
-      });
-      const warmups = Array.from({ length: window.warmup.cycles }, (_, i) => {
-        const rawDir = join(dir, `warmup_${i}`), capture = JSON.parse(readFileSync(join(rawDir, "capture.json"), "utf8"));
-        capture.observations = plan.requests.filter((r) => r.source === source)
-          .map((r) => JSON.parse(readFileSync(join(rawDir, `${r.id}.json`), "utf8")));
-        return capture;
-      });
-      const raw = { schema: "mixed-native-window-receipt/v1", app, source, stage, pass, planSha256: plan.sha256, imageId, nativeProfile: options.profile,
-        hostElapsedMs, window, participantsBefore, participantsAfter, counters: Object.fromEntries(Object.keys(names).map((role) => [role, { before: before[role], after: after[role] }])),
+      for (const role of Object.keys(names)) {
+        const first = participantsBefore[role], last = participantsAfter[role];
+        assert.ok(Date.parse(first.startedAt) <= window.startedUnixMs, "participant started after observation began");
+        assert.deepEqual([last.id, last.startedAt, last.config], [first.id, first.startedAt, first.config]);
+      }
+      assert.deepEqual([window.app, window.source, window.seconds], [app, source, seconds]);
+      assert.ok(window.warmup.elapsedMs >= options.warmup * 1000 && hostElapsedMs >= window.elapsedMs);
+      assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"))), settings);
+      replayStatsClient(JSON.parse(readFileSync(join(dir, "stats.log.process.json"))), Object.values(names),
+        sha256(readFileSync(join(dir, "stats.log"))), window);
+      const captures = [], warmups = [], selected = plan.requests.filter((r) => r.source === source);
+      for (const [phase, count, elapsed, list] of [["warmup", window.warmup.cycles, window.warmup.elapsedMs, warmups],
+        ["cycle", window.cycles.length, window.elapsedMs, captures]]) {
+        assert.ok(Number.isInteger(count) && count > 0 && count <= options.maxCycles && Number.isFinite(elapsed));
+        for (let i = 0; i < count; i++) {
+          const capture = emptyCapture(plan, app);
+          const observations = selected.map((request) => {
+            const path = join(dir, `${phase}_${i}`, `${request.id}.json`);
+            const value = nativeObservation(JSON.parse(readFileSync(path)), request, folder);
+            assert.equal(value.incomplete, false);
+            capture.results[request.index] = value.row;
+            return value;
+          });
+          list.push({ capture, observations });
+        }
+      }
+      const manifest = upstreamManifest(plan, source, startupObservation,
+        [...warmups.map((c, i) => upstreamPhase("warmup", i, c.capture, source)), ...captures.map((c, i) => upstreamPhase("cycle", i, c.capture, source))]);
+      assert.deepEqual(window.upstreamReconciliation, reconcileLedger(JSON.parse(readFileSync(join(dir, "upstream-ledger.json"))), manifest));
+      const metrics = deriveWindow({ window, source, captures, warmups, plan, records, observeFindings: true, stage,
+        counters: Object.fromEntries(Object.keys(names).map((role) => [role, { before: before[role], after: after[role] }])),
         samples: Object.fromEntries(Object.entries(names).map(([role, n]) => [role,
-          mergeResourceSamples(beforeBoundary.samples[n], sampled[n] ?? [], afterBoundary.samples[n])])), readiness: probes,
-        startupObservation, finalUpstreamLedger, admission, resourceBoundaries: { before: beforeBoundary, after: afterBoundary },
-        upstreamReconciliation: reconcileLedger(finalUpstreamLedger, upstreamManifest(plan, source, startupObservation,
-          [...warmups.map((c, i) => upstreamPhase("warmup", i, c.capture, source)), ...captures.map((c, i) => upstreamPhase("cycle", i, c.capture, source))])),
-        requestArtifacts, warmupCaptures: warmups.map((_, i) => { const path = join(dir, `warmup_${i}`, "capture.json"); return { path: savedRelative(folder, path), sha256: sha256(readFileSync(path)) }; }),
-        cycleCaptures: window.cycles.map((cycle) => { const path = join(dir, `cycle_${cycle.cycle}`, "capture.json"); return { path: savedRelative(folder, path), sha256: sha256(readFileSync(path)) }; }) };
-      const artifact = record(join(dir, "receipt.json"), raw);
-      const metrics = deriveWindow({ ...raw, captures, warmups, plan, records, observeFindings: true, quotas: Object.fromEntries(Object.entries(cpus).map(([role, value]) => [role === "api" ? "upstream" : role, observedCpuCeiling(value)])), stage });
-      return { outcome: metrics.eligible ? "measured" : "calibration-or-window-rejected", artifact, metrics, stats };
+          mergeResourceSamples(beforeBoundary.samples[n], sampled[n] ?? [], afterBoundary.samples[n])])),
+        startupObservation, finalUpstreamLedger, admission,
+        quotas: Object.fromEntries(Object.entries(cpus).map(([role, value]) => [role === "api" ? "upstream" : role, observedCpuCeiling(value)])) });
+      return { outcome: metrics.eligible ? "measured" : "calibration-or-window-rejected", metrics, stats: observed };
     } catch (error) {
       record(join(dir, "failure.json"), { schema: "mixed-native-stage-failure/v1", app, source, stage, pass, readiness: probes,
         failure: "native-window-execution-failed", errorSha256: sha256(String(error)) });
@@ -228,10 +242,6 @@ export async function measureNativeGroup(context) {
     result.timedApps = timingApps.filter((app) => Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics !== null)));
     result.complete = result.timedApps.length === timingApps.length;
     result.timingBlocked = result.timedApps.length === 0;
-    result.comparisonEligible = summary.functionalPassed === true && !summary.failures.length && result.complete && result.calibrated
-      && result.timedApps.length === summary.inventory.length && options.passes >= 3 && Object.values(cpus).every((role) => role.cpuset !== null)
-      && result.timedApps.every((app) => summary.apps[app].cells.every((cell) => cell.passed && !cell.gaps.length)
-        && Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics.eligible)));
     for (const app of result.timedApps) for (const c of Object.values(result.cells[app])) c.aggregate = {
       achievedOperationsPerSecond: spread(c.passes.map((p) => p.metrics.achievedPrimaryOperationsPerSecond)),
       primaryHttpP99Ms: spread(c.passes.map((p) => p.metrics.primaryHttpLatency.p99Ms)),
