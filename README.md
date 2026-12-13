@@ -28,23 +28,25 @@ live data streams in over server-sent events. One handler answers the browser, n
 AI agents.
 
 It is for teams that want Rust on the server and the platform's own HTML and JavaScript in the
-browser, with the seams between them checked by the compiler: stores, marketplaces, dashboards,
-admin tools, rich editing screens and content with live parts. [When to use it](#when-to-use-it)
-says where it does not fit. [corten.run](https://corten.run) is a page built with Corten that
-demonstrates it.
+browser, with the seams between them checked by the compiler.
+[When to use it](#when-to-use-it) says what it fits and where it does not.
+[corten.run](https://corten.run) is a page built with Corten that demonstrates it.
 
 ## Status
 
 Corten is 0.3: usable and tested, on Rust 1.89 or later, and built for
 [Chase Sets](https://chasesets.com). It is pre-1.0: the API will change before 1.0, and any minor
-version may break it; [CHANGELOG.md](CHANGELOG.md) lists what changed. A release publishes every
-crate at one version on crates.io and attaches a prebuilt `corten` for Linux, macOS and Windows to
-the [GitHub release](https://github.com/corten-run/corten/releases). The framework's package is
-`corten-run` (`corten` on crates.io is someone else's) and its library is `corten`, so an app
-depends on `corten = { package = "corten-run", version = ".." }` (`corten new` writes it) and its
-code writes `use corten::...`. `corten::serve` speaks HTTP/1.1, so an app with live streams goes
-behind a proxy or CDN that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
-Security fixes go to the newest release ([SECURITY.md](SECURITY.md)).
+version may break it; [CHANGELOG.md](CHANGELOG.md) lists what changed. Security fixes go to the
+newest release ([SECURITY.md](SECURITY.md)).
+
+A release publishes every crate at one version on crates.io and attaches a prebuilt `corten` for
+Linux, macOS and Windows to the [GitHub release](https://github.com/corten-run/corten/releases).
+The framework's package is `corten-run` (`corten` on crates.io is someone else's) and its library
+is `corten`, so an app depends on `corten = { package = "corten-run", version = ".." }`
+(`corten new` writes it) and its code writes `use corten::...`.
+
+`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN that
+serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 ## Requirements
 
@@ -54,8 +56,8 @@ Security fixes go to the newest release ([SECURITY.md](SECURITY.md)).
    `features = ["compress"]` from the app's `corten` dependency to build without one and without
    response compression ([Response compression](docs/guide/deploy.md#response-compression)).
 3. **Node.js and TypeScript 6.0 or later** for `corten check`, which type-checks the app's scripts
-   with `tsc`. `corten dev`, `corten build` and the built app need neither: an app has no
-   JavaScript build step.
+   with `tsc`; `corten stub` needs Node.js too. `corten dev`, `corten build` and the built app
+   need neither: an app has no JavaScript build step.
 4. **Platforms.** The prebuilt `corten` command is released for Linux (x86-64, Arm64), macOS
    (Intel, Apple silicon) and Windows (x86-64); `cargo install` builds it from source. CI runs
    on Linux. `corten build --profile-from` (a profile-guided build) needs a Unix system.
@@ -250,20 +252,20 @@ Look elsewhere for:
 | If you are weighing | What is different with Corten |
 |---|---|
 | axum or another Rust server with a template engine | A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and the production defaults above. |
-| htmx | HTML first either way. A patch comes from the same handler as the page, and browser behavior is JavaScript functions next to their component, checked when the crate compiles. |
+| htmx | HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles. |
 | Leptos or another WASM framework | Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived. |
-| Next.js, SvelteKit or Nuxt | No hydration, no bundler, and the server is Rust. You give up server-side JSX and the component libraries built for it. |
-| Rails, Phoenix or Laravel | Those bring the ORM, jobs and mail. With Corten they are yours to choose. |
+| Next.js, SvelteKit or Nuxt | No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them. |
+| Rails, Phoenix or Laravel | Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own. |
 
 The measured comparisons are under [Performance](#performance); the reasons behind each choice and
 what Corten does not do are in [Design decisions and limits](docs/design.md).
 
 ## Performance
 
-Every figure here is measured, not estimated, and each row links the report with its method,
+Every figure here is measured, not estimated, and each row links its report, which gives the
 host, passes and limits. A report compares the adapters of one run; it is not a ranking across
-runs or of what each framework could do. Read [Performance](docs/performance.md) for the method
-and every table.
+runs or of what each framework could do. The method is in [Performance](docs/performance.md),
+with every table, and in the [workload guide](bench/workloads/README.md) and the READMEs it links.
 
 The latest [workload results](bench/results/README.md) ran on 2026-12-13 (UTC) at
 `12de6b2574ff49873b0ce25ebfdee0931e84972d`, except JSON API, which ran on 2026-12-11 at
@@ -272,8 +274,8 @@ The latest [workload results](bench/results/README.md) ran on 2026-12-13 (UTC) a
 | Group | Host | Corten's result |
 |---|---|---|
 | [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 41,451 successful requests/s from memory and 12,601 over HTTP, ahead of axum + Maud's 36,059 and 11,608. FastAPI's failures leave the baseline incomplete. |
-| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users, the highest median requests/s in all four cases, with Topcoat second in each: HTML from memory 25,132 (6,445), HTML over HTTP 6,957 (3,942), JSON from memory 30,197 (23,246), JSON over HTTP 12,070 (6,459). The report marks other adapters' failed 256-user profiles. |
-| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, ahead from memory (catalog-v1 51,459 requests/s vs. ntex's 48,832; marketplace-v2 41,091 vs. ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 vs. ASP.NET's 7,854; marketplace-v2 3,557 vs. 5,062). The run predates the fix for [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130). FastAPI's results were incomplete and are excluded. |
+| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users, the highest median requests/s in all four cases, with Topcoat second in each: HTML from memory 25,132 vs. 6,445, HTML over HTTP 6,957 vs. 3,942, JSON from memory 30,197 vs. 23,246, JSON over HTTP 12,070 vs. 6,459. The report marks other adapters' failed 256-user profiles. |
+| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, ahead from memory (catalog-v1 51,459 requests/s vs. ntex's 48,832; marketplace-v2 41,091 vs. ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 vs. ASP.NET's 7,854; marketplace-v2 3,557 vs. 5,062). The run predates the fix for [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130). FastAPI's results were incomplete and are excluded. The 2026-12-13 run at `12de6b2574ff` did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ([#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex](https://github.com/corten-run/corten/issues/3253)). |
 | [Hardening](bench/results/hardening/report.md) | c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
 | [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
@@ -287,7 +289,7 @@ Corten's own figures from the earlier marketplace workload, round r16 (2026-11-0
 at `eea6adb`, one c-8, one CPU and 1 GiB per app), except the last row, from client-heavy round
 browser-4 (2026-11-11, at `3fb4b1ac`). In r16 the apps' localization work differed and requests
 were uncompressed, so it is not a fair framework ranking; axum + Maud rendered more item pages a
-second than Corten (27,327). Every app's row is in
+second than Corten (27,327 against 20,705). Every app's row is in
 [Historical measurements](docs/performance.md#historical-measurements), and the v2 Marketplace
 baseline, round r20, in [On the server](docs/performance.md#on-the-server).
 
