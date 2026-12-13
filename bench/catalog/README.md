@@ -57,7 +57,7 @@ overrides, pretty JSON, errors and exact per-record read counters still apply.
 This reduces apparatus work, not the measured apps' fetch, parse, render or
 serialization work. Explicit catalog-page group runs use two fixed request
 workers and a coordinator in the existing upstream container, as described below.
-Ungrouped runs and callers without `--fixed-workers` retain the single-process
+Standalone parity checks and callers without `--fixed-workers` retain the single-process
 upstream. Neither topology alone proves sufficient native capacity.
 
 Every page uses the app's normal layout and the same `catalog.css`, with this content inside
@@ -144,8 +144,7 @@ gate, browser checks, field filtering and fresh request-time rendering.
 The runner selects `PROFILE=catalog-lean` for the registry's catalog-page
 contenders in both correctness and timed containers. Other diagnostic adapters
 retain their existing profile; richer group runners keep their production or
-matched settings. A new ungrouped run that includes both checked and unchecked
-adapters reports their rows separately; it is not a header-matched baseline.
+matched settings.
 This is one supported lean recipe per contender, not an
 unbounded search across runtimes, compilers or framework internals.
 
@@ -174,29 +173,18 @@ Results measured before these settings changed retain their original settings.
 The next measurement establishes the lean configuration; do not relabel earlier
 numbers or attribute their gap to these settings without a matched A/B measurement.
 
-No comparative results are published for this workload yet. Its first round establishes a new
-baseline. Marketplace rounds `r1` through `r16` must not be described as before measurements of
-this page, or mixed into a catalog trend. Framework production settings can still differ;
-equal application work is not a claim that their middleware, hydration or transports are equal.
-
-Generate a read-only report from a saved `summary.json`, including preliminary or failed runs:
+Generate a read-only report from a current `summary.json`, including preliminary or failed runs:
 
 ```sh
 node bench/catalog/report.mjs bench/catalog/results/c1/summary.json
 node bench/catalog/report.mjs bench/catalog/results/c1/summary.json --commit FULL_MEASURED_SHA --require-complete
 ```
 
-For a historical ungrouped round, the second command exits unsuccessfully unless all twenty apps,
-all requested 64-user passes,
-the per-app correctness evidence, canonical fixture identity, measurement configuration,
-clean-tree provenance and cleanup succeeded. A new ungrouped run that mixes header
-contracts fails this strict comparison even if every app finishes; use the grouped
-catalog report for a header-matched comparison. Supply the full measured
-commit, not a branch name. Reports include phase duration, warmup, fixed rate and CPU placement,
-label partial pass counts and every app's throughput range, show Corten's CPU efficiency,
-memory and latency, and flag underutilized app CPUs or busy single-process
-upstreams. A successful correctness baseline is not proof the app saturated its CPU. Inspect
-the raw artifacts and `host.txt` as well; the report does not collect results or delete a host.
+Use the measured commit, not a branch name. The runner checks the original observations
+during capture. The report checks the selection, fixture, configuration, complete pass
+matrix, aggregates and dispositions in the summary. It does not replay raw files.
+`--require-complete` exits unsuccessfully if any check, timed target or cleanup failed.
+A successful baseline is not proof that an app saturated its CPU.
 
 Application logs preserve both stdout and stderr directly in each raw `app.log`, including
 output larger than the command's bounded in-memory diagnostic tail. Command deadlines and
@@ -296,33 +284,12 @@ failure without a valid record-response failure receipt retains its original dia
 Such failures remain incomplete and block timing; they do not become replayable negative
 attempts or passing checks.
 
-Grouped campaigns additionally use `verify.mjs FOLDER cN FULL_COMMIT`, run from a checkout of
-FULL_COMMIT (for example `git worktree add --detach <dir> FULL_COMMIT`), to replay
-`catalog-saved-evidence/v2` through `catalog-saved-evidence/v5` observations without running Docker, Git or a browser.
-This schema requires the selected k6 image, platform and actual executable version;
-older evidence is not retroactively assigned that identity.
-The native producer preserves the fixture, checker receipts, native build/image
-receipts, cold probe and container identity, k6 summaries, before/after cgroup
-counters, raw Docker memory/CPU samples and a final owned-resource query. The
-validator checks the complete registry matrix, phase clock windows, cumulative
-counter and upstream-container identity continuity, and recomputes every saved metric
-and aggregate. Truncated stats framing fails in the producer as well as replay,
-preserving its raw bytes.
-Exit 0 means native evidence replay passed; exit 2 means required
-observations are missing; exit 1 means malformed or contradictory evidence.
-For a gated negative attempt, the retained upstream and checker image references are checked
-against the pins of the checkout that loads `verify.mjs`, and the k6 reference is checked wherever
-k6 was recorded, so evidence measured before a pin moved fails from a newer checkout. `verify.mjs`
-reports that refusal as it is: the pin it expected and the measured commit to verify from, never
-the saved reference. Every other failure stays "native evidence invalid or contradictory".
-The underlying command checks still compare the full saved entrypoint, executable path and
-arguments exactly. Their diagnostic names the differing observation, not either saved value.
-Complete and timed evidence does not compare the upstream and checker references with the
-checkout's pins; replay it from a checkout of its measured commit all the same.
-This is not host-isolation or independent source-audit approval. Those remain
-separate campaign gates. Old summaries remain reportable, but cannot acquire the
-new raw proof retroactively; images not built in the native run are not qualified
-by this validator.
+The runner checks the fixture, checker and tool identities, cold probe, k6 summaries,
+worker observations, cgroup counters and Docker samples as each phase completes.
+It checks participant lifetimes and cumulative CPU counters by container ID across
+phases, then checks the final owned-resource inventory. The report checks the
+requested commit, matrix, metrics and verdicts in the summary. It does not replay
+raw files or certify host isolation.
 
 Dependency input: this refresh moves the Corten app's brotli from 9.1.1 to 9.1.3 and zstd from
 0.14.3 to 0.14.4, with other crates it shares with the workspace lock ([#1767 The catalog and marketplace Corten apps lock brotli 9.1.1 and zstd 0.14.3 behind the workspace lock, so those benchmarks time a compression stack CI no longer tests](https://github.com/corten-run/corten/issues/1767)).
@@ -369,14 +336,7 @@ Elixir, OTP major and ERTS from the release and, when the file is present, the O
 build the release as `otpBuild`. Older Phoenix images without that file report no OTP patch.
 See [build-toolchain evidence](../workloads/deployments.md#build-toolchain-evidence-in-native-images).
 
-New timed Catalog group attempts also save `runtime-observations.json`. The same
-image probes run only after every timed window, or after the functional gate if
-it stops timing. The receipt covers every selected app and binds each entry to
-its built image ID and the measured commit. A failed or unsupported probe records
-an unavailable reason; a probe cleanup failure still fails normal cleanup. Raw
-replay checks the inventory, fields and artifact digest, and a verified report
-points to the receipt. Older rounds do not require or gain these observations.
-The flag is not available on grouped or timed runs; these observations do not qualify a result.
+Timed runs do not launch version probes. The optional probe is for standalone parity only.
 
 Catalog Contract and the Catalog observer diagnostic run on hosted Ubuntu 26.04. This is the
 host for CI parity and diagnostics, not the host measured by a catalog round. Its job times
@@ -416,7 +376,7 @@ Non-root native image users can read the read-only mount without opening checkou
 results, campaign state or audit files. Gin's production image likewise makes only its
 public static assets readable and their directories traversable before switching to `nobody`.
 
-The default inventory is all twenty page apps in `fullstack/apps.mjs`, not its JSON-only
+The default check-only inventory is all twenty page apps in `fullstack/apps.mjs`, not its JSON-only
 ASP.NET AOT app. `--apps corten,axum-maud` selects a subset for development. Each app is built
 in its existing production image, except Corten's standalone `corten/` app, which uses the
 local framework without the marketplace's localized model. Catalog image tags are
@@ -424,78 +384,21 @@ local framework without the marketplace's localized model. Catalog image tags ar
 
 ### Explicit catalog-page group
 
-Image and checker-boundary projections retain optional Docker `Entrypoint` and `Cmd`
-as explicit `null` when omitted. Image projection first requires a non-null, non-array
-configuration object; malformed configuration cannot become null defaults.
-Replay still requires the inspected image defaults,
-the full native checker/upstream commands, and the exact effective executable/arguments;
-an omitted observation cannot stand in for a required nonempty command.
+Use the [remote runner](../REMOTE.md) for measurements:
 
 ```sh
-node bench/catalog/run.mjs c3 --group catalog-page --build --check-only
-node bench/catalog/run.mjs c4 --group catalog-page --build --passes 3
-node bench/catalog/report.mjs bench/catalog/results/c4/summary.json --commit FULL_MEASURED_SHA --require-complete
-node --test bench/catalog/group.test.mjs bench/catalog/runner.test.mjs bench/catalog/report.test.mjs bench/catalog/contract.test.mjs
+node bench/remote.mjs --group catalog-page
 ```
 
-`--group catalog-page` selects eight apps: Corten, ASP.NET,
-Express, FastAPI, axum/Maud, Drogon, Gin and Proa. It cannot be combined with `--apps`; missing native
-inventory entries fail selection rather than shrinking the group. No group is selected by
-default, and this does not change the scheduled benchmark or historical twenty-app results.
-The `json-api` group is not implemented by this option.
-Historical group results replay against their original roster. Use their measured
-checkout for strict qualification; they are not evidence for the expanded group.
-
-**Proa admission pilot, 2026-11-27 (not a baseline).** The Proa 0.4.1 release
-image passed the native checker in both modes: 120 page checks, 500 JSON
-records and eight browser profiles per mode. For a fixture-only timing smoke,
-the lean Corten build from `468264ace` and this Proa adapter each had one CPU
-(same pin) and 1 GiB. A loopback client rotated records 1, 17 and 250 over a
-single persistent connection, identity encoding, 60 warmup then 600 measured
-GETs per pass, alternating adapter order over three passes. No request failed.
-
-| Adapter | Successful requests/s, median [min, max] | p99 ms, median [min, max] | App CPU µs/success, median [min, max] |
-|---|---:|---:|---:|
-| Corten | 74 [51, 138] | 51 [24, 80] | 617 [482, 739] |
-| Proa | 76 [41, 77] | 62 [50, 73] | 656 [632, 813] |
-
-The shared host and serial client did not establish capacity: variation between
-passes was larger than the difference between medians. Include Proa as a native
-SSR peer, not a new speed leader. These checks do not qualify it for the localized
-marketplace; no marketplace port or extra scheduled case is proposed.
-
-Both fixture and API sources retain the full native **page AND JSON correctness gate** below,
-including all eight browser profiles and upstream error/uncached-read checks. Only **page**
-responses are timed, including cold start, warmup, fixed-rate, 64-user and 256-user phases.
-There are no JSON timing runs. These stronger correctness gates are not a JSON-group result.
-
-Group summaries use `catalog-group-results/v1` and a `catalog-group/v1` descriptor from
-`group.mjs::groupDescriptor("catalog-page")`. It records the registry schema, exact contract
-SHA-256, ordered apps, cases, sources, timing targets and stronger correctness targets.
-Qualification captures (`<source>/<app>/qualification.json`) and per-pass timing evidence bind
-the app, source, payload and targets to the immutable image ID. Raw native `checks.json` and
-phase artifacts remain unchanged. After cleanup, group runs also capture `commitAfter` and
-`dirtyAfter`; a changed HEAD or dirty tree fails the run. Reports require the same HEAD and
-clean tree before and after the run, plus the canonical fixture hash. An image ID identifies
-the image used, not proof of its source revision when reusing an image without `--build`.
-
-The report accepts a complete group comparison only with the full roster for that contract, both sources, exact
-qualification/timing identities, every requested pass, valid cold/warmup and all three load
-phases. Every saved phase aggregate must exactly match the native aggregation of its individual
-runs, including collected and requested pass counts; missing, altered or extra aggregate fields
-cannot establish a complete comparison. Missing evidence is incomplete; contradictory contracts,
-duplicate passes, unexpected apps/sources/targets or wrong identity bindings are rejected. Group reports have page columns
-only and disclose the stronger correctness gate. Ungrouped CLI defaults, summary shape and
-historical full-baseline validation remain unchanged. This integration is not a claim that a
-native group run has passed or that a dedicated-host baseline exists.
+The registry selects eight apps. Each must pass the page and JSON checks in both
+sources before timing. Only the page is timed. Publish with
+[`bench/results/publish.mjs`](../results/publish.mjs), which takes its comparative
+tables from the report, including failures and incomplete cells.
 
 ### Completed timed request outcomes
 
-V3 group observations separate an observed
-load/request failure from an incomplete apparatus attempt and from a successful
-baseline. It does not diagnose the framework, event loop or underlying cause.
-The v2 replay rules remain unchanged; an old partial run cannot acquire v3 proof
-or become a new baseline by relabeling its summary or copying its raw metrics.
+A completed attempt with observed request failures is not a baseline. An incomplete
+attempt is not a measured failure of the target. Neither verdict diagnoses a cause.
 
 All functional checks still pass before any timing. Warmup remains strictly
 successful. Every requested app/source/pass and fixed/64-user/256-user phase
@@ -519,71 +422,21 @@ response-decompression error code, another status or a wrong content type). A su
 never reaches that classification and no class series receives a sample, so a run
 without failures emits exactly the samples it did before the split; k6 reports only
 series that received a sample. The six class Counters are still created at init and a
-success makes one more comparison; that cost is not measured, and the counters are a timed input
-for groups measured from this point (a correctness-only exception, with no performance claim;
-saved results are unchanged). A replay reads the classes when any is present, requires
-them to account exactly for the HTTP errors and invalid responses, and names a transport
-error when it refuses a phase; without any (no failures, or a producer from before the
-split) the split is unknown, and the phase replays to the same metrics either way. Any
-other series named `catalog_failed_...` is refused, alone or beside the known ones. Counts,
-root checks, rates, completed iterations and all three threshold results must
-agree exactly. Existing full page/JSON content and browser correctness gates
-remain mandatory; timed requests still discard bodies and check status/type,
-not full response-body parity under load. Error-response media-type check failures
-remain visible and agree exactly with the check totals; successful responses must
-still pass the success media-type check. Every positive checker must finish before
-the first cold timing starts, across the entire selected group.
-
-Each phase retains `*-boundary.json` (`catalog-timed-phase/v1`): actual Docker
-command exit, independent side errors, before/after app/upstream/load identities,
-native commands, source environment, mounts, budgets and lifetime state. The
-load container must exit normally with code 0 for a passing phase or exactly 99
-for independently replayed crossed thresholds. Exit 99 alone proves nothing.
-Timeout/cancellation, OOM, restarts, unknown lifecycle, early termination,
-counter/sampler/copy errors and incomplete cleanup cannot complete an attempt.
-Side errors are preserved together even when k6 has already exited 99.
-
-V3 replay requires a successful `checker.json` boundary for every positive
-functional check, including peers of a timed-failed app. Both app and upstream
-must retain a valid no-termination state. The full retained lifetime state and
-restart count for each participant ID must agree across functional and timed
-observations, including the shared upstream. Cumulative CPU windows are checked
-by participant ID across all runs and passes in observation-clock order, not
-the app/source/pass order in the summary.
-
-Replay checks raw CPU deltas and cumulative continuity, raw/sample agreement,
-complete resource windows (no sample gap over two seconds), exact aggregates,
-immutable native images and unchanged source/cleanup provenance. App and load
-containers cannot be reused across separate runs/phases. Failed phases require
-observed load-generator CPU headroom (sampled peak below 80% of its quota);
-API-source phases additionally require upstream peak below 80% of one core.
-Only fixed-rate phases can retain drops, and they additionally require app
-average CPU at least 95% of its quota. These conservative eligibility conditions
-do not establish a causal capacity limit.
-
-An observed failure keeps native runner exit 1 and `baseline: false`, while a
-complete raw replay returns `attemptComplete: true` and the affected app's
-`outcome: "failed"`. That app is never comparison-eligible; fully passing peers
-retain their own eligibility. The saved verifier's exit 0 means a complete
-replayed attempt, not that every app passed. The strict report command still
-exits 1 for a failed baseline. Summary-only reports require an exact failure ledger
-derived from retained phases and a matching baseline disposition before labeling
-an attempt complete; missing or invented failures remain incomplete. This does
-not replace raw replay or retrofit old evidence. Reports expose all phase/pass outcome counts and
-median [minimum, maximum] ranges, separating successful req/s from attempted
-req/s, request failures and dropped work. Campaign host/source/lifecycle gates
-remain independent and unchanged.
+series that received a sample. The runner compares error totals, named checks, threshold
+crossings and the native exit. A normal exit 99 needs a matching threshold failure.
+A signal, timeout, interrupted command, failed sampler or incomplete response cannot
+be counted as a completed phase. Closed-loop drops contradict the executor. A fixed
+drop requires observed target CPU pressure and spare generator and upstream capacity.
+The report shows successful and attempted rates separately and keeps the failed passes.
 
 ### Fixed upstream workers
 
-New explicit timed group runs write `catalog-saved-evidence/v5` and
-`catalog-timed-phase/v2`. The worker-aware evidence (also used by old v4 rounds)
-selects `node-cluster-2/v1`: exactly two
+The `node-cluster-2/v1` apparatus uses exactly two
 long-lived Node request workers and one coordinator, all inside the unchanged
 2-CPU/512-MiB upstream container. Each Node process has a 64-MiB V8 old-space cap;
 this is not an increase in container memory. There is no respawn, retry,
-adaptive worker count, proxy allocation or app/load budget change. The separate
-JSON producer and ungrouped catalog runner do not select this apparatus.
+adaptive worker count, proxy allocation or app/load budget change. JSON API uses
+the same worker protocol for each payload.
 
 Record GETs retain the encoded-byte fast path and local exact counters. Cluster
 distributes connections, not individual HTTP requests over IPC. Administrative
@@ -604,7 +457,7 @@ and cgroup-v2 identity. Raw samples retain monotonic nanosecond read windows,
 wall milliseconds and cumulative `process.cpuUsage()` microseconds. The nominal
 interval is 500 ms, with no gap above two seconds; a short final interval is
 merged into the preceding interval. Missing windows, counters moving backwards,
-epoch changes and churn reject replay, including across source/app/pass boundaries.
+epoch changes and churn fail the run, including across source/app/pass boundaries.
 Portable test identities cannot qualify native evidence.
 
 On attributed API negatives, each worker AND the coordinator must have sampled
@@ -612,8 +465,7 @@ peak CPU strictly below 80% of one core, and upstream container peak must be
 strictly below 160%. Aggregate headroom cannot excuse a busy/skewed worker.
 On the default four-CPU layout generator peak must stay below 320% wherever
 headroom is required; failed warmup, closed-loop drops and
-the fixed-drop target-pressure rules are unchanged. Old v2/v3 evidence keeps the
-single-process interpretation and its original strict 80% gate, never v4 limits.
+the fixed-drop target-pressure rules apply even if other phases succeed.
 
 After all native correctness checks, before repeated timing, the runner makes
 one bounded first-host qualification attempt with the unchanged Corten image:
@@ -621,30 +473,9 @@ fixture warmup/sat256, then API warmup/sat256, using the round's existing full
 warmup/duration and VU settings. All four must have successful requests, zero
 drops, complete worker/container observations, generator and upstream headroom,
 and owned app cleanup. These observations live under `preflight/`, never in
-official repetitions or aggregates. Failure preserves `preflight.json` and raw
-artifacts, exits through ordinary owned cleanup, and stops before repeated timing.
-It does not authorize provisioning or claim qualification before a native run.
-
-`apparatus-source.json` lists and hashes the apparatus dependency closure exported
-as `apparatusSources`; the campaign still owns the complete application/framework,
-image/build and shared source audit. `evidence-index.json` hashes the exact required
-replay artifact list exported by `requiredRoundArtifacts`, including first-host
-proof, worker observations and `upstream.log`. Replay checks source/index hashes,
-native observations, controls, global continuity and every summary aggregate.
-V4 command-line reports join this raw replay even without `--require-complete`;
-an invalid/missing preflight or index cannot become a complete summary-only report.
-A valid timed-negative replay still reports a complete attempt, not a baseline.
-
-Portable bounded checks (synthetic evidence is not native qualification):
-
-```sh
-node --max-old-space-size=256 --test --test-concurrency=1 bench/catalog/workers.test.mjs bench/catalog/workers-replay.test.mjs bench/catalog/workers-producer.test.mjs
-```
+official repetitions or aggregates. A refusal stops timing and runs the same cleanup.
 
 ### Remote Catalog runs
-
-Use the [remote runner](../REMOTE.md) with `--group catalog-page`, or invoke the
-Catalog runner directly on your local host. Validate saved results on their measured checkout.
 
 Every selected app must pass checks in both sources before **any** load runs. Checks compare
 all 500 JSON records with the fixture, representative pages and filter prefixes with the
@@ -659,12 +490,6 @@ across in-app catalog transitions. Script and stylesheet failures still fail the
 `styles.mjs --check` checks all twenty-one stylesheet copies byte-for-byte. After changing
 `catalog.css`, run `node bench/catalog/styles.mjs --write` and rebuild the images.
 
-On a quiet, dedicated Linux benchmark host, use a new round name and omit `--check-only`:
-
-```sh
-node bench/catalog/run.mjs c2 --build --passes 3
-```
-
 Each source, app and target starts a fresh container per pass, measures container-start to
 first complete 200 response, warms for 30 seconds, then runs 60-second fixed-rate (150/s),
 64-user and 256-user phases. `--duration`, `--warmup`, `--rate` and `--passes` allow bounded
@@ -675,38 +500,19 @@ the app's cgroup counter, memory and sampled utilization from `docker stats`; ra
 image IDs, fixture hash, commit and dirty status are retained. An API stand-in's utilization
 must also be inspected before attributing a throughput ceiling to an app.
 
-By default the app, load generator and API have CPU quotas of one, four and two cores respectively.
-For a dedicated 16-vCPU catalog-page qualification, `CATALOG_LOAD_LAYOUT=c16-generator-v1`
-requires the explicit CPU sets `CATALOG_APP_CPUS=1`, `CATALOG_API_CPUS=2-3`, and
-`CATALOG_LOAD_CPUS=4-15`. Only the generator quota changes, from four CPUs to twelve.
-
-```sh
-CATALOG_LOAD_LAYOUT=c16-generator-v1 CATALOG_APP_CPUS=1 CATALOG_API_CPUS=2-3 CATALOG_LOAD_CPUS=4-15 \
-  node bench/catalog/run.mjs c4 --group catalog-page --build --passes 3
-```
-
+The remote runner sets the app, upstream and generator CPU sets. The generator
+budget is specific to the recorded layout; do not mix layouts in one comparison.
 The runner records the layout and verifies the same strict peak limit (below 80% of
-the generator's quota) in preflight and in every timed phase in this layout, including
+the generator's quota) in preflight and in every timed phase on wide layouts, including
 successful responses. A phase without headroom is not comparison evidence. The browser
 checker and first-response probe retain their original four CPUs (4–7), and the
 observer keeps its original placement. Wide runs record the cold probe's budget
 and sample the running generator's host PID, kernel cgroup membership, effective
-CPU set and quota ancestry throughout each phase. Replay rejects a missing window
+CPU set and quota ancestry throughout each phase. The runner rejects a missing window
 (more than two seconds) or a restricted sample. These are sampled limits, not
 continuous tracing. A requested Docker limit alone is not evidence of available CPUs.
-The load profile, request checks and app budget are unchanged.
-This opt-in does not select a host size for the remote runner or qualify a mixed-layout
-comparison. A wider CPU set without the named layout still has the original four-CPU quota.
-By default they are not pinned. For dedicated-host measurements set
-`CATALOG_APP_CPUS`, `CATALOG_LOAD_CPUS` and `CATALOG_API_CPUS` to disjoint Docker CPU sets
-(for example `0`, `1-4` and `5-6` on an eight-core host). Placement is recorded in the summary;
-overlapping sets are rejected. Keep it identical across compared rounds. The API stand-in is
-one Node process, not two workers: its two-core quota does not make it use two cores, and high
-API CPU can cap HTTP-source throughput independently of the framework.
 
-Results go to `bench/catalog/results/cN/`, which Git ignores: a published round commits its report,
-summary and provenance, recording where a maintainer published its raw output, so it can be
-fetched, and its SHA-256 ([Benchmark results](../../CONTRIBUTING.md#benchmark-results)). An existing round directory is never overwritten,
+An existing round directory is never overwritten,
 including a failed or check-only round. Failures and cleanup errors make the command fail;
 only containers and the network with this invocation's ownership label are removed. The
 runner does not create cloud machines or operate the fullstack/nightly state. The CI
@@ -798,20 +604,14 @@ fixture/API page, JSON, style and browser checks, then removes its containers, i
 not the short harness job. It needs the installed root Playwright dependencies. This is
 correctness evidence, not timing or dedicated-host qualification.
 
-For the registry group, saved raw replay can also establish a complete negative attempt
-without establishing a baseline. The bounded failure is an observed initial JSON record
-response violation, replayed from `checks.json.failure.json` (`record-json-attempt/v1`)
-against canonical records. Every started request must have a complete response, the upstream
+An initial JSON record response violation is checked against the canonical records
+at capture. Every started request must have a complete response, the upstream
 must be reset/observed healthy, and the owned checker must have normally exited one, without
 OOM, timeout or cancellation. `checker.json` retains actual checker/app/upstream identity,
 source, CPU/memory and lifetime observations; unrelated image environment is omitted.
 Every selected app/source is still checked. Any proven negative gates all group timing;
-no successful subset is measured. Saved `validateSaved` verification is raw-attempt
-verification, not baseline success: its report exposes `attemptComplete`, per-app `outcomes`
-and empty `comparisonEligibleApps` for a negative, with `baseline: false`. The native runner
-still exits one. Missing artifacts, browser assertions, network/harness errors, incomplete
-cleanup or absent source/host proof cannot be promoted through this path. Other failure
-classes remain incomplete until their native observations support equally strict replay.
+no successful subset is measured. The runner exits unsuccessfully. Missing responses,
+browser assertions, network errors and incomplete cleanup are not target evidence.
 
 Before it starts another navigation or accepts a profile, the checker gives scripts and
 stylesheets already in flight up to ten seconds to finish. A stalled asset still fails,
@@ -830,10 +630,4 @@ confirmed failures so a page of blocked preloads cannot crowd out a stylesheet o
 Pending requests follow confirmed observations; if space permits, both kinds are shown.
 This display order does not excuse any failure.
 
-This first suite measures server rendering, JSON, cold start and CPU/memory under load. Its
-browser checks prove parity and functionality, not interactive timing; marketplace build,
-byte, instruction and browser-timing tables remain historical. Do not relabel them as catalog
-measurements. Before changing the nightly schedule to this workload, merge and pass the
-contract workflow, run the full suite on a fresh dedicated host, and establish a reviewed
-catalog baseline and reporting path. Do not point the old marketplace summarizer or trend
-baseline at these results.
+Browser checks prove functionality, not interactive timing.

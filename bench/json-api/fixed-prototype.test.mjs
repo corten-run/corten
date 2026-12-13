@@ -1,18 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import test from "node:test";
 import { classify } from "./load-outcome.js";
 import { fixedFixture } from "./fixed-test-fixtures.mjs";
 import { prototypeSchema, readFixedStream, streamLimits, timestampNs } from "./fixed-stream.mjs";
-import { joinFixedPrototype, prototypeLimits, verifyFixedPrototype, verifyPrototypeLogs } from "./fixed-prototype.mjs";
-import { probeFixture } from "./fixed-probe.mjs";
+import { joinFixedPrototype, verifyPrototypeLogs } from "./fixed-prototype.mjs";
 import { inspectJson } from "./report.mjs";
-import { fixedPrototypeArgv } from "./fixed-identity.mjs";
-import { fileURLToPath } from "node:url";
-import { dirname } from "node:path";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 function files(t) {
@@ -61,20 +57,6 @@ test("nominal+one and later source-permitted starts are retained, not rejected b
     assert.equal(report.requests, count); assert.equal(report.loadOutcome, "passed");
     assert.equal(report.scheduling.endpointContainedByStartObservations, false);
     assert.equal(report.attemptComplete, false); assert.equal(report.scheduling.qualified, false);
-  }
-});
-
-test("parent probe defaults to ordinary healthy JSON; optional hostile fixture counts stay separate", async () => {
-  for (const mode of ["healthy", "mixed"]) {
-    const { server, counts } = probeFixture(mode);
-    try {
-      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-      const base = `http://127.0.0.1:${server.address().port}`;
-      for (const status of mode === "healthy" ? [200, 200, 200] : [200, 429, 503]) {
-        const response = await fetch(`${base}/api/catalog/record_1`); await response.arrayBuffer(); assert.equal(response.status, status);
-      }
-      assert.equal(counts.requests, 3);
-    } finally { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); }
   }
 });
 
@@ -196,26 +178,6 @@ test("wrapped timeouts reject unexpected errors and malformed warnings without e
   assert.throws(() => verifyPrototypeLogs(url + "\n", 99), { message: "malformed k6 log record" });
 });
 
-test("portable replay requires full raw plus exact independent summary/clock/log hashes", async (t) => {
+test("a fixed stream alone is not a JSON API summary", () => {
   assert.throws(() => inspectJson({ schema: prototypeSchema }, { load: () => {} }), /not a json-api result schema/);
-  const { file, folder } = files(t), f = fixedFixture(); writeFileSync(file, f.bytes());
-  writeFileSync(join(folder, "summary.json"), JSON.stringify(f.summary)); writeFileSync(join(folder, "clock.json"), JSON.stringify(f.clock)); writeFileSync(join(folder, "stderr.jsonl"), "");
-  const capture = { schema: prototypeSchema, config: f.config, command: f.command, errors: [], limits: prototypeLimits,
-    instrumentation: { output: "stock-json-stdout", script: "fixed-prototype-load.js", changedGeneratorIO: true, gzip: false, nativeQualified: false },
-    raw: (await readFixedStream(file)).receipt, files: Object.fromEntries(["summary.json", "clock.json", "stderr.jsonl"].map((name) => {
-      const bytes = readFileSync(join(folder, name)); return [name, { bytes: bytes.length, sha256: hash(bytes) }];
-    })) };
-  const here = dirname(fileURLToPath(import.meta.url));
-  capture.config = { ...capture.config, payload: "catalog-v1", base: "http://127.0.0.1:8080" };
-  capture.executable = { path: "/synthetic/k6", sha256: "a".repeat(64), version: "k6 v2.4.0 (synthetic; not native qualification)" };
-  capture.sources = Object.fromEntries(["fixed-prototype-load.js", "load.js", "load-outcome.js"].map((name) => [name, hash(readFileSync(join(here, name)))]));
-  capture.argv = fixedPrototypeArgv(capture.config, join(folder, "summary.json"), join(here, "fixed-prototype-load.js"), folder);
-  capture.command.stdoutBytes = f.bytes().length; capture.command.stderrBytes = 0;
-  writeFileSync(join(folder, "capture.json"), JSON.stringify(capture));
-  assert.equal((await verifyFixedPrototype(folder)).status, "unqualified");
-  writeFileSync(join(folder, "summary.json"), JSON.stringify({ ...f.summary, forged: true }));
-  await assert.rejects(verifyFixedPrototype(folder), /length\/hash differs/);
-  writeFileSync(join(folder, "summary.json"), JSON.stringify(f.summary));
-  const changed = Buffer.from(f.bytes()); changed[20] ^= 1; writeFileSync(file, changed);
-  await assert.rejects(verifyFixedPrototype(folder));
 });

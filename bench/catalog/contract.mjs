@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spread } from "../fullstack/passes.mjs";
 import { catalogPeers } from "../fullstack/inventory.mjs";
-import { groupDescriptor, originalCatalogApps } from "./group.mjs";
+import { groupDescriptor } from "./group.mjs";
 
 export const workload = "catalog-v1";
 export const sources = ["fixture", "api"];
@@ -10,11 +10,8 @@ export const phases = ["fixed", "sat64", "sat256"];
 export const leanProfile = "catalog-lean";
 export const leanApps = Object.freeze(groupDescriptor("catalog-page").apps);
 export function recordedLeanApps(summary) {
-  if (summary.group) return groupDescriptor("catalog-page", { savedHash: summary.group.contractSha256 }).apps;
-  const selected = summary.options?.apps;
-  const peers = summary.options?.checkOnly === true && Array.isArray(selected)
-    ? leanApps.filter((app) => Object.hasOwn(catalogPeers, app) && selected.includes(app)) : [];
-  return peers.length ? [...originalCatalogApps, ...peers] : originalCatalogApps;
+  if (summary.group) return leanApps;
+  return leanApps.filter(app => !Object.hasOwn(catalogPeers, app) || summary.options.apps.includes(app));
 }
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;

@@ -6,11 +6,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { parseStatsSample, summarizeSamples } from "./stats.mjs";
 import { leanApps, leanProfile, recordedLeanApps, wideLayout } from "./contract.mjs";
-import { workerAware, workerPhaseSchema, workerCommand, verifyWorkers, workerHeadroom } from "./apparatus.mjs";
+import { workerPhaseSchema, workerCommand, verifyWorkers, workerHeadroom } from "./apparatus.mjs";
 import { observeLoadLimits, verifyLoadLimits } from "./cgroup.mjs";
 
-export const timedRawSchema = "catalog-saved-evidence/v3";
-export const phaseSchema = "catalog-timed-phase/v1";
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 const finite = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0;
@@ -119,11 +117,10 @@ export function verifyTimedPhase(summary, subject, { readJson, readText }, previ
   const { app, source, target, phase, seconds, instance } = subject;
   const metrics = readTimedLoad(readJson(`${phase}.json`)), proof = readJson(`${phase}-cpu-counters.json`), receipt = readJson(`${phase}-boundary.json`);
   const appName = `${summary.runId}-${app}`, upstreamName = `${summary.runId}-upstream`, loadName = `${summary.runId}-k6`;
-  const workers = workerAware(summary);
-  const names = [appName, ...(source === "api" || workers ? [upstreamName] : [])], sampled = [...names, loadName];
+  const names = [appName, upstreamName], sampled = [...names, loadName];
   const wide = wideGenerator(summary);
   same(Object.keys(receipt).sort(), ["schema", "exit", "errors", "before", "after", "observedAt", ...(wide ? ["loadLimits"] : [])].sort(), "timed boundary fields differ");
-  assert.equal(receipt.schema, workers ? workerPhaseSchema : phaseSchema); same(receipt.errors, [], "timed apparatus errors retained");
+  assert.equal(receipt.schema, workerPhaseSchema); same(receipt.errors, [], "timed apparatus errors retained");
   same(receipt.exit, { code: metrics.outcome === "failed" ? 99 : 0, signal: null, expired: false, interrupted: false }, "timed native exit is not a normal matching threshold exit");
   assert.ok(Number.isSafeInteger(proof.startedAt) && Number.isSafeInteger(proof.finishedAt) && proof.startedAt >= Date.parse(summary.startedAt)
     && proof.startedAt >= (previous.finishedAt ?? Date.parse(instance.startedAt)) && proof.finishedAt > proof.startedAt, "invalid timed clock");
@@ -144,7 +141,7 @@ export function verifyTimedPhase(summary, subject, { readJson, readText }, previ
     same(runtime.mounts, [mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")], "timed app mounts differ");
     assert.equal(runtime.id, instance.id); assert.equal(runtime.state.StartedAt, instance.startedAt);
     healthy(upstream, summary, upstreamName, summary.tools.upstream.imageId, "api", 512 * 2 ** 20, "running");
-    execution(upstream, summary.tools.upstream.execution, workers ? workerCommand : ["node", "/bench/catalog/upstream.mjs"]);
+    execution(upstream, summary.tools.upstream.execution, workerCommand);
     same(upstream.env, [], "timed upstream environment differs");
     same(upstream.mounts, [mount(`${checkout}/bench`, "/bench"), mount(`${checkout}/bench/catalog/fixtures`, "/fixtures")], "timed upstream mounts differ");
     for (const info of [runtime, upstream]) assert.ok(Number.isFinite(Date.parse(info.state.StartedAt)) && Date.parse(info.state.StartedAt) >= Date.parse(summary.startedAt)
@@ -201,31 +198,25 @@ export function verifyTimedPhase(summary, subject, { readJson, readText }, previ
   same(stats.summary, derived, "timed sample aggregates differ");
   for (const name of names) {
     assert.equal(proof.ids[name], name === appName ? instance.id : receipt.after.upstream.id);
-    assert.ok(count(proof.before[name]) && count(proof.after[name]) && proof.after[name] > proof.before[name]
-      && proof.before[name] >= (previous.counters?.[name] ?? 0), "timed CPU counter invalid");
+    assert.ok(count(proof.before[name]) && count(proof.after[name]) && proof.after[name] > proof.before[name], "timed CPU counter invalid");
     same(deltas[name], { usec: proof.after[name] - proof.before[name] }, "timed CPU delta differs");
   }
   if (phase === "warmup") assert.equal(metrics.outcome, "passed", "failed warmup is not a completed timed target outcome");
   if (phase !== "fixed") assert.equal(metrics.dropped, 0, "closed-loop dropped iterations contradict the executor");
-  const workerEvidence = workers ? readJson(`${phase}-workers.json`) : null;
-  const workerPeaks = workers ? verifyWorkers(summary, { app, source, target, phase }, workerEvidence,
-    { start, end, container: receipt.after.upstream }) : null;
+  const workerEvidence = readJson(`${phase}-workers.json`);
+  const workerPeaks = verifyWorkers(summary, { app, source, target, phase }, workerEvidence,
+    { start, end, container: receipt.after.upstream, previous: previous.workerEvidence });
   if (metrics.outcome === "failed" || wide) {
     assert.ok(derived[loadName].cpuMaxPct < summary.measurement.cpus.load.quota * 80, "load generator has no demonstrated CPU headroom");
   }
   if (metrics.outcome === "failed") {
-    if (source === "api") {
-      if (workers) workerHeadroom(workerPeaks, derived[upstreamName].cpuMaxPct);
-      else assert.ok(derived[upstreamName].cpuMaxPct < 80, "busy upstream cannot establish an app request outcome");
-    }
+    if (source === "api") workerHeadroom(workerPeaks, derived[upstreamName].cpuMaxPct);
     if (metrics.dropped) assert.ok(derived[appName].cpuAvgPct >= summary.measurement.cpus.app.quota * 95, "dropped work lacks observed target pressure");
   }
   Object.assign(metrics, derived[appName], { cpuUsec: deltas[appName].usec, perCpuSecond: metrics.requests / (deltas[appName].usec / 1e6),
     upstream: source === "api" ? { ...derived[upstreamName], cpuUsec: deltas[upstreamName].usec,
-      ...(workers ? { workerPeaks, highCpu: derived[upstreamName].cpuMaxPct >= 160 || Object.values(workerPeaks).some((p) => p >= 80),
-        interpretation: "two fixed request workers; per-process skew and container headroom both matter" }
-        : { highCpu: derived[upstreamName].cpuAvgPct >= 80,
-          interpretation: "single-process upstream; a busy API may be the throughput limit, not the app" }) } : null });
+      workerPeaks, highCpu: derived[upstreamName].cpuMaxPct >= 160 || Object.values(workerPeaks).some((p) => p >= 80),
+      interpretation: "two fixed request workers; per-process skew and container headroom both matter" } : null });
   readText(`${phase}.log`);
   const participants = [receipt.after.runtime, receipt.after.upstream].map((info) => {
     const name = info.name.slice(1);
@@ -234,11 +225,10 @@ export function verifyTimedPhase(summary, subject, { readJson, readText }, previ
     } : {}) };
   });
   participants.push({ id: load.id, lifetime: { restarts: load.restarts, state: load.state }, load: { startedAt: start, finishedAt: end } });
-  return { metrics, counters: proof.after, finishedAt: receipt.observedAt, upstreamId: receipt.after.upstream.id, loadId: load.id, participants,
-    ...(workers ? { workerEvidence, workerPeaks, workerWindow: { start, end }, resources: derived } : {}) };
+  return { metrics, finishedAt: receipt.observedAt, upstreamId: receipt.after.upstream.id, loadId: load.id, participants,
+    workerEvidence, workerPeaks, resources: derived };
 }
 
-// Summary traversal groups passes by app, not by their native observation clock.
 export function verifyTimedContinuity(observations) {
   const participants = new Map(), loads = [];
   for (const { id, lifetime, cpu, load } of observations) {
@@ -292,10 +282,9 @@ export async function collectLoadLimits(docker, summary, subject, id, readLimits
 export async function collectTimedPhase(context, subject) {
   const { summary, raw, docker, owned, inspect, remove, cpu, sampleStats, cpus, mount, k6Image, upstreamControl } = context;
   const { app, source, target, phase, seconds } = subject, name = `${summary.runId}-${app}`, container = `${summary.runId}-k6`;
-  const workers = workerAware(summary);
   const wide = wideGenerator(summary);
-  const names = [name, ...(source === "api" || workers ? [`${summary.runId}-upstream`] : [])];
-  const receipt = { schema: workers ? workerPhaseSchema : phaseSchema, exit: null, errors: [], before: {}, after: {}, observedAt: null };
+  const names = [name, `${summary.runId}-upstream`];
+  const receipt = { schema: workerPhaseSchema, exit: null, errors: [], before: {}, after: {}, observedAt: null };
   const error = (stage, e) => receipt.errors.push({ stage, message: e.message ?? String(e) });
   const attempt = async (stage, fn) => { try { return await fn(); } catch (e) { error(stage, e); } };
   const participants = async () => Object.fromEntries(await Promise.all([["runtime", name], ["upstream", `${summary.runId}-upstream`], ["load", container]]
@@ -306,11 +295,9 @@ export async function collectTimedPhase(context, subject) {
       ...Object.entries(phaseEnvironment(name, target, phase, seconds, summary.options.rate)).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
       k6Image, "run", "--quiet", "--summary-export", "/tmp/catalog-summary.json", "/bench/catalog/load.js"], container));
     receipt.before = await attempt("before participants", participants) ?? {};
-    if (workers) {
-      workerBefore = await attempt("worker epoch reset", () => upstreamControl({}));
-      observing = true;
-      await attempt("worker sampler start", () => upstreamControl({ observation: "begin", seconds }));
-    }
+    workerBefore = await attempt("worker epoch reset", () => upstreamControl({}));
+    observing = true;
+    await attempt("worker sampler start", () => upstreamControl({ observation: "begin", seconds }));
     startedAt = Date.now(); before = await attempt("before CPU", () => cpu(names));
     if (!receipt.errors.length) {
       sampler = await attempt("sampler start", () => sampleStats([...names, container], join(raw, `${phase}-stats.log`), seconds + 35));
@@ -331,10 +318,10 @@ export async function collectTimedPhase(context, subject) {
     }
     after = await attempt("after CPU", () => cpu(names)); finishedAt = Date.now();
     receipt.after = await attempt("after participants", participants) ?? {};
-    if (workers) await attempt("worker artifacts", () => {
+    await attempt("worker artifacts", () => {
       const container = receipt.after.upstream;
       writeFileSync(join(raw, `${phase}-workers.json`), JSON.stringify({ schema: "catalog-worker-observations/v1",
-        binding: { commit: summary.commit, sourceSha256: summary.savedEvidence.apparatusSourceSha256, container: container.id,
+        binding: { commit: summary.commit, container: container.id,
           image: container.image, startedAt: container.state.StartedAt, budget: container.budget, app, source, target, phase },
         before: workerBefore, after: workerAfter, processes: observation?.processes }, null, 2));
     });
@@ -351,5 +338,5 @@ export async function collectTimedPhase(context, subject) {
   }
   if (receipt.errors.length) throw new AggregateError(receipt.errors.map((e) => new Error(`${e.stage}: ${e.message}`)), "timed phase apparatus failed");
   const reader = { readJson: (key) => JSON.parse(readFileSync(join(raw, key), "utf8")), readText: (key) => readFileSync(join(raw, key), "utf8") };
-  return verifyTimedPhase(summary, subject, reader).metrics;
+  return verifyTimedPhase(summary, subject, reader, context.previous);
 }
