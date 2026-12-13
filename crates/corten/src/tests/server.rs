@@ -5849,8 +5849,10 @@ fn a_given_back_extension_map_comes_back_empty() {
     panics.insert(Mark(held.clone()));
     panics.insert(PanicsAsDropped);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| give_back_extensions(panics))).is_err());
-    assert_eq!((kept(), Arc::strong_count(&held)), (before + 1, 1), "not kept, and the other value dropped");
-    assert!(spare_extensions().is_empty());
+    // Whether its other value is dropped depends on the order the map drops them in.
+    assert_eq!(kept(), before + 1, "not kept");
+    let next = spare_extensions();
+    assert!(next.is_empty() && next.get::<Mark>().is_none());
 }
 
 /// A route's extractor that takes the router's value out of the request's extension map and puts
