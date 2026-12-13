@@ -2907,7 +2907,8 @@ fn only_a_page_s_own_document_defers_its_lines() {
         assert_eq!(res.headers().len(), 4, "{name}: no line added");
         let taken = NonceSlot::new(7, false);
         taken.get();
-        let changes: [(&str, fn(&mut Response)); 8] = [
+        type Change = fn(&mut Response);
+        let changes: [(&str, Change); 8] = [
             ("JSON", |res| {
                 res.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
             }),

@@ -1603,7 +1603,12 @@ Public routers, outer layers, access logging and `corten dev` keep the ordinary 
 does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
 excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
 request marked personal, and an answer with any header but one `Content-Type` before the policy
-is added.
+is added. A page's own document takes the same deferral when served directly: the page
+`Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
+`If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
+stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
+`GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
+a redirect and the error page keep the ordinary path.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,

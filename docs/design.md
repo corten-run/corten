@@ -2931,7 +2931,30 @@ rules something out.
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
-    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. The pass leaves
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. A page
+    scope's own document takes the same deferral on the same native server
+    ([#3094 Bind page routes without bypassing validators, layout or CSP](https://github.com/corten-run/corten/issues/3094)):
+    the answer `Req::page` makes, its `Content-Type` exactly the page type first and then only
+    `Vary`, `Content-Language` and the shell key, with no mark of any kind on it (a style block,
+    a cache mark, a relayed page), to a `GET` for a document (not the runtime's navigation or
+    action, not data) that names no tag and accepts no coding, from a route whose scope is fixed,
+    outside `corten dev`, under the same status, nonce, personal and submit-key checks
+    (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
+    `Applied::document` give that answer, compiled once from a representative of it by
+    `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
+    stages put theirs, so the order holds. A request that names a tag is left to the stages, so
+    a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
+    answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
+    a caller or the runtime's request says of it is read as before. A public or kept page is not
+    deferred: a kept copy holds its map, and what deferral would save there against cache hits
+    and invalidation is not measured.
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
+    bytes with deferral on and off under each policy, masking only `Date` and a taken nonce, for
+    each answer it takes and each it leaves (a `HEAD`, a `304` and a stale tag, a coding offered,
+    each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
+    a relayed page), `a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred` a
+    page whose layout reads a value, and `only_a_page_s_own_document_defers_its_lines` holds the
+    compiled lines to the two stages' and each refusal to an untouched answer. The pass leaves
     to the stages every answer they would treat differently (one with a header that is not its
     type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
@@ -3695,7 +3718,10 @@ rules something out.
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
     deferred field, or the saved work no longer justifies the larger box on plain buffered
-    answers that never defer.
+    answers that never defer. Revisit deferring a page's document lines if the native writer and
+    the stages disagree on a page's lines or their order, a stage after `Layer::secure` comes to
+    read a document line, a public or kept page is to defer (measure cache hits and invalidation
+    first), or `page` saves fewer than about 1,000 instructions a request by it (PAGE_SAVED).
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
