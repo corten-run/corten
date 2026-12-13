@@ -1,2 +1,2 @@
-- On fine decimal grids that use its fallback, NumberField preserves stored prefills without JavaScript. Its keys skip steps that read as the same number and stop at the exact-arithmetic limit. The handler still rejects off-grid values.
+- With JavaScript, NumberField's arrows, buttons and page keys follow the decimal step. End stops at the last legal step even on fine grids. At a limit, the field keeps the draft without sending a change event.
   [#2339 NumberField End and PageUp can miss the last submittable step below an unaligned maximum](https://github.com/corten-run/corten/issues/2339)

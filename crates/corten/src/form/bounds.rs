@@ -435,8 +435,9 @@ pub trait Stepped: sealed::Sealed {}
 
 impl<T: Numeric> Stepped for T {}
 
-trait Float: Numeric {
+trait Float: Numeric + std::fmt::LowerExp {
     const DIGITS: u32;
+    fn previous(self) -> Self;
     fn write_value(self, out: &mut String);
 }
 
@@ -567,7 +568,7 @@ fn float_bounds<T: Float, const WIDGET: bool>(
         let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
         out.push_str(" data-grid-last=\"");
         if let [Some(from), Some(cap), Some(gap)] = grid {
-            write_last(from, cap, gap, max, out);
+            write_last(from, cap, gap, Bounds::new(min, max).step(step), out);
         }
         out.push('"');
     }
@@ -621,6 +622,9 @@ macro_rules! float {
     ($($t:ty),*) => {$(
         impl Float for $t {
             const DIGITS: u32 = <$t>::DIGITS;
+            fn previous(self) -> Self {
+                self.next_down()
+            }
             fn write_value(self, out: &mut String) {
                 // Written out unless that would take more than 18 digits. Measured on 6,222 numbers,
                 // each between the doubles next to it: Chromium and WebKit took every one written
@@ -1023,7 +1027,14 @@ fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Optio
 
 // Bound the step distance and the result by the very same i128 arithmetic
 // as plus_steps. A distant cap need not fit: it must not disable earlier steps.
-fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, max: T, out: &mut String) {
+fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<T>, out: &mut String) {
+    fn read<T: Float>(digits: i128, exponent: i32) -> Option<T> {
+        use std::fmt::Write;
+        let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
+        write!(text, "{digits}e{exponent}").ok()?;
+        T::read(text.text())
+    }
+
     let exponent = lo.exponent.min(gap.exponent);
     let (Some(from), Some(stride)) = (lo.at(exponent), gap.at(exponent)) else { return };
     if stride <= 0 {
@@ -1041,13 +1052,21 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, max: T, out: &m
     // could fit in its rounding interval.
     let may_round = remainder != 0
         && cap.exponent >= exponent
-        && (stride - remainder) as u128 <= high.unsigned_abs() / 10_u128.pow(T::DIGITS - 1);
+        && (stride - remainder) as u128 <= high.unsigned_abs() / 10_u128.pow(T::DIGITS);
     if let Some(next) = last.checked_add(stride).filter(|&n| may_round && n <= limit) {
-        use std::fmt::Write;
-        let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
-        write!(text, "{next}e{exponent}").unwrap();
-        if T::read(text.text()) == Some(max) {
+        if read(next, exponent) == Some(bounds.max) {
             last = next;
+        }
+    }
+    // At the i128 limit even a point that fits can round to a float
+    // whose shortest decimal overflows the handler's distance. Go directly
+    // to the preceding reading, not back one step among many aliases.
+    if high == limit && last > from {
+        let Some(edge) = read::<T>(last, exponent) else { return };
+        if !bounds.holds(edge) {
+            let Some(lower) = Decimal::of(edge.previous()).and_then(|d| d.floor_at(exponent)) else { return };
+            let high = lower.clamp(from, last - 1);
+            last = high - (high - from) % stride;
         }
     }
     last.render(out);
@@ -1063,11 +1082,15 @@ impl Decimal {
         if !text.as_bytes().last()?.is_ascii_digit() {
             return None;
         }
-        let magnitude = text.strip_prefix('-').unwrap_or(text);
-        let significant = magnitude.trim_end_matches('0');
+        let bytes = text.as_bytes();
+        let magnitude = bytes.strip_prefix(b"-").unwrap_or(bytes);
+        let mut significant = magnitude;
+        while let Some(rest) = significant.strip_suffix(b"0") {
+            significant = rest;
+        }
         let mut digits = 0_i64;
         let mut exponent = (magnitude.len() - significant.len()) as i32;
-        for (i, b) in significant.bytes().enumerate() {
+        for (i, &b) in significant.iter().enumerate() {
             if b == b'.' {
                 exponent = i as i32 + 1 - significant.len() as i32;
             } else {
@@ -1261,6 +1284,21 @@ mod tests {
             bounds.number_field_attrs().render_attrs(&mut widget);
             assert_eq!(widget, format!(r#"{plain} data-grid-last="{last}""#));
             assert!(bounds.read(&Entry::typed(last)).is_some(), "{widget}");
+        }
+    }
+
+    #[test]
+    fn a_point_at_the_arithmetic_limit_must_still_read_back() {
+        for exponent in -100..=-36 {
+            let step = format!("1e{exponent}").parse::<f64>().unwrap();
+            for min in [0.0, -step] {
+                let bounds = Bounds::new(min, 1.0).step(step);
+                let mut attrs = String::new();
+                bounds.number_field_attrs().render_attrs(&mut attrs);
+                let last = attrs.split_once("data-grid-last=\"").unwrap().1.trim_end_matches('"');
+                let value = bounds.read(&Entry::typed(last)).unwrap_or_else(|| panic!("{attrs}"));
+                assert!(!bounds.holds(value.next_up()), "{attrs}");
+            }
         }
     }
 

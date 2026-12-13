@@ -8184,74 +8184,33 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
-    A stepped `f64` `NumberField` decides once, when drawing the input, whether
-    to use native decimal stepping. [Blink](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/wtf/decimal.cc)
-    and [WebKit](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/Decimal.cpp)
-    keep at most 18 fractional places on fixed input and write fractional step results
-    with at most 15 significant digits. Thus neither the first step `2.9e-18` from
-    zero (the fixed stride reads as `2e-18`) nor the last step below `0.01` by
-    `2.9e-17` (written as `0.00999999999999998`) survives. Whole grids do not
-    have the fractional output limit. For decimal grids:
+    **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
+    `min`, `max`, `step` and prefill, including the native limitations above. Without
+    script a number input still has its own arrows and validation. With script, do
+    not delegate even a single step to the browser. Binary64 arithmetic can lose
+    the fractional part of an integer draft, and native decimal precision varies
+    too. For example, Chromium and WebKit can read a fixed `2.9e-18` as `2e-18`.
+    Shortening a step to `0.1` can yield the right first reading but the wrong
+    endpoint. Checking a few points cannot establish that the others work, and
+    checking a whole grid makes rendering depend on the number of steps.
 
-    1. Keep the ordinary input unchanged if the minimum and step fit a common
-       scale of at most 18 fractional places and the larger absolute bound at
-       that scale fits 15 digits. Every point then fits. The cap limits the
-       magnitude, not the scale.
-    2. Otherwise, for at most 64 points including the minimum, check the fixed
-       origin and every step. Form the exact decimal points with integers and
-       compare their binary64 readings with those of native-precision output.
-       Keep native stepping only if none is lost. Firefox can reject its own
-       `10.1` on `10 .. 10.45` by `0.10000000000000002`. Use the shorter native
-       stride `0.1` only after checking the step count and every reading. A
-       whole two-point field such as `0 .. 1e38` by `1e38` keeps its original step.
-    3. Otherwise use the fallback. The limit bounds render work, not the number
-       of steps the handler accepts. Never infer safety from samples: on
-       `-0.013 .. 0.0075` by `0.0010000000000000005` the third step is lost,
-       though the outer pairs fit. On `0 .. 1` by `3e-18` the last two can
-       both read as the cap.
+    Use the minimum and step strings already on the input. An integer's native
+    maximum is its last step. For a float, add the last decimal point separately:
+    align the displayed digits, floor the cap at the grid scale, then subtract
+    the remainder of the distance from the minimum modulo the step. Keep the
+    next point if it rounds back to the cap. Limit the distance and result by
+    the handler's checked `i128` reconstruction, not by the size of the cap.
+    At that limit, if rounding makes the distance overflow on readback, use
+    the preceding float to bound the last step. A distant cap must not disable
+    the first ten steps. An unrepresentable origin or stride gives no selection.
 
-    A long fixed cap can truncate toward zero **past** a legal point. For example,
-    on `-0.01 .. -0.0010000000000000002` by `0.001`, End selects `-0.002` but
-    a native increase can submit `-0.001` (422). This is a cap problem, not lost
-    step precision ([#3224 Keep NumberField from stepping past a negative cap rounded toward zero](https://github.com/corten-run/corten/issues/3224)).
-
-    Native validation can itself misread a draft. From `0.0000000000000000003e1`
-    on the native grid starting at `1e-18` by `2e-18`, Chromium and WebKit report
-    underflow and can step backward on Arrow Up. That spelling alone is not a
-    lost grid point: the same browsers can step from `3e-18`. Without the
-    fallback, do not retry from a different spelling. Even an equivalent
-    spelling can change the step, event order and whether the form submits.
-
-    For the fallback use `step="any"` and give the script the three logical operands separately.
-    For the native range hints, bracket the midpoint to the adjacent binary64 value in
-    exponent notation. Prefer the inside bracket when both have the same native decimal
-    coefficient. There is no largest decimal strictly below an exclusive midpoint.
-    Blink and WebKit also count leading fractional zeros against that coefficient: a
-    fixed spelling, or an unnormalized mantissa, can truncate all the way to zero.
-    Include zero in the advisory range on that side of a one-sided fallback grid.
-    This admits some extra drafts to the typed handler rather than blocking valid
-    spellings before POST. Never use a hint as a new grid origin or cap.
-    The authority is `Bounds::read`: a selectable value is the binary64 reading of
-    an exact decimal point `min + k * step`, in range, that the handler can reconstruct.
-    Draw stored fallback values as themselves, never rounded to the step's fractional
-    places. Leave submitted text alone. Order the points by their binary64 readings:
-    a directional key skips the current reading's entire run of aliases, then counts
-    the remaining steps (nine for a page). A true endpoint preserves text and sends no
-    edit. Include a point above the cap's shortest decimal only if it reads as the cap.
-
-    The server aligns the shortest decimals and reconstructs the witness in signed
-    `i128`; if alignment fails it tries a floating index estimate strictly below
-    `1e30` in magnitude and its two neighbors. The widget does not offer that
-    approximate path. At the finer of units, origin and step scales, it limits the
-    absolute origin, stride, distance and absolute point coefficient to `10^20`.
-    This leaves room to align another 17 digits of a binary64 reading and subtract
-    in `i128`. Thus End and Page Up stop at the verifiable prefix, not an arbitrary
-    BigInt endpoint. If even the origin or stride exceeds that budget the field is
-    manual-entry only. These are limits on navigation, not new server refusals.
-    A fixed or scientific step spelling
-    alone can admit the last valid point but block the first, or vice versa, in Chromium and
-    WebKit ([control on #2429 Keep fine NumberField steps submittable at the upper bound](https://github.com/corten-run/corten/pull/2429#issuecomment-7265959108)).
-    Plain inputs, non-`f64` widgets and ordinary native grids keep their existing hints.
+    The script scales decimal strings to integers. A snap counts as the first
+    step. For floats, skip neighbors that read as the current typed value, then
+    count the remaining nine steps for a page. Compare integer drafts without
+    rounding. At a limit keep the draft and send no event. Native validation can
+    still block a selected point or an equivalent endpoint spelling. Relax only
+    the conflicting hints for that selection and restore them on edit or reset.
+    Never rewrite a submission. The handler still checks the original bounds.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -8266,20 +8225,11 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-12, UI Gallery's stepped-number smoke. The controls submit
-    the last step with and without script and send an off-grid neighbor to the same typed
-    handler. They include a cap with a rounded witness, a longer spelling of the last
-    point below a cap, grids for `2.9e-18`, `2.9e-17` and `2.91e-17`, and a working native
-    18-place grid whose native validation stays enabled. A generated sweep repeats the
-    typed POSTs for multiple decimal scales and origins, with both signs and with aligned,
-    unaligned and rounded caps. A native-key differential compares every key from six
-    or more start and caret states with main's rule, including non-power-of-ten strides,
-    coarse two-point grids, negative caps, leading fractional zeroes, drafts with over
-    1,000 decimal places and fractional drafts on `i64` and `f64` fields just below 2^53.
-    The typed sweep also crosses zero with steps from `2.9e-15` to `2.91e-20`,
-    posts both interior Page Up controls above and checks the untouched `1e-19`
-    minimum by `0.1`. The native sweep walks all five and all 64 points on the
-    equivalent-tenths grids in both directions, with and without script.
+    Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
+    Chromium, Firefox and WebKit. They cover fractional drafts, crossing zero,
+    negative and rounded caps, the last step on a fine grid, adjacent points
+    that read as one float, integers near the safe-integer limit, and the
+    browser's own number input without script;
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
     JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
     widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit

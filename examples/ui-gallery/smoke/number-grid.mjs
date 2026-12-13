@@ -123,6 +123,7 @@ export async function numberGridSweep(browser) {
     }
     await regressions(js);
     await edits(js);
+    await singles(js);
     await walk(js);
     await aliases(js);
     await withoutScript(bare);
@@ -167,6 +168,7 @@ async function regressions(page) {
     ["1/10/0.5", "0.0000000000000000002e19", "ArrowUp", "2.5"],
     ["0/1/3e-18", "0.009999999999999999", "PageUp", "0.010000000000000029"],
     ["1/1e39/1e21", "1", "PageUp", "10000000000000000000001"],
+    ["0/1/1e-42", "0", "End", "0.0001701411834604692"],
     ["1/1000/1e-22", "12", "End", "1000"],
     ["1/1000/1e-22", "12", "Home", "1"],
     ["1e-19/0.9/0.1", "0", "Home", "1e-19"],
@@ -196,7 +198,7 @@ async function edits(page) {
   await page.goto(url);
   const input = field(page);
   const more = page.getByRole("button", {name: "Raise grid value"});
-  const step = await input.getAttribute("step");
+  const hints = await input.evaluate(i => [i.min, i.max, i.step]);
   await input.press("End");
   check("Increase stops at the last point below the cap", await more.isDisabled());
   await input.press("PageDown");
@@ -207,11 +209,15 @@ async function edits(page) {
   await input.fill("0.0000000009999999995");
   await input.press("PageUp");
   check("Page Up never lowers an above-grid draft and manual input restores native validation",
-    await input.inputValue() === "0.0000000009999999995" && await input.getAttribute("step") === step);
+    await input.inputValue() === "0.0000000009999999995" && await input.evaluate((i, [min, max, step]) =>
+      i.min === min && i.max === max && i.step === step, hints));
   await input.press("End");
   await input.evaluate(i => i.form.reset());
-  await page.waitForFunction(step => document.querySelector("input").step === step, step);
-  check("Reset restores the original step", await input.getAttribute("step") === step);
+  await page.waitForFunction(([min, max, step]) => {
+    const i = document.querySelector("input");
+    return i.min === min && i.max === max && i.step === step;
+  }, hints);
+  check("Reset restores the native grid and original value", Number(await input.inputValue()) === 0);
   await input.fill("");
   await input.pressSequentially("1e");
   const unfinished = await input.evaluate(i => i.validity.badInput);
@@ -242,6 +248,26 @@ async function edits(page) {
   const refused = await page.goto(base + "/number-grid/1e-100/1/1");
   check("Gallery refuses an unverifiable prefill before offering the form",
     refused?.status() === 400 && await page.getByRole("button", {name: "Submit"}).count() === 0);
+}
+
+// The prefill handler also checks the original binary32 bits for each field.
+async function singles(page) {
+  const url = base + "/number-prefills";
+  await page.goto(url);
+  for (const [label, draft, key, expected] of [
+    ["Gauge", "1000000", "ArrowUp", "1000000.105"],
+    ["Positive maximum, widget", "", "End", "1000000.45"],
+    ["Negative maximum, widget", "", "End", "-1000000.55"],
+  ]) {
+    const input = page.getByLabel(label, { exact: true });
+    await input.fill(draft);
+    await input.press(key);
+    const value = await input.inputValue();
+    check(label + " selects the exact decimal for the stored float", equal(value, expected), value);
+  }
+  const form = await page.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
+  const response = await page.request.post(url, { headers: { origin: base }, form });
+  check("The typed handler reads all three selections as the stored f32 values", response.status() === 200);
 }
 
 // The same rule applies before, on and after the old 64-point cutoff.
