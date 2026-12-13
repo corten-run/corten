@@ -13507,6 +13507,13 @@ rules something out.
     tell which function an alias names. Running the markup first to find out would have
     to preserve its output or evaluate expressions twice. The type check does neither.
 
+    Borrowing a view or iterating over a slice forwards the item requirement. A prop
+    that erases a handler or an inline view must first transfer the requirement to its
+    caller. Otherwise only independently renderable values can be erased. A generic
+    document can gain a root from one instantiation but not another. Its shell key
+    includes that root, so navigation cannot keep an unmarked opening tag and swap in
+    a handler that needs the mark.
+
     An independently rendered part cannot ask a future caller to supply a root. Its
     owner must already have one through a ref or `keep`. Otherwise keep the view typed
     until the owner renders it. The existing `data-scope` and `data-on` spellings stay:

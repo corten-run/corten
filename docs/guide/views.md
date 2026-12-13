@@ -159,6 +159,13 @@ If a call in the markup borrows an argument and returns an opaque view with a sc
 requirement, build that view in a `let` before the outer `html!`. That keeps the borrow
 alive while the component checks its root.
 
+An ordinary view prop, including an inline `panel: &html! { .. }` inside a tab, keeps the
+scope of the component building it. Keep a child that needs this scope typed as
+`impl Render` until then. To store it as `Box<dyn Render>`, put the markup in a component
+that provides its own root. A raw view that still needs its caller's root cannot be
+erased or rendered independently. For a generic borrowed renderer use `T: Render`
+(sized), or accept `&dyn Render` for independently renderable values.
+
 Every prop is written where the component is used, an empty one too: `head=""` for a page that
 adds no head tags, `toast={None}` for no toast. A prop left out does not compile, so the markup
 always says what the component gets. Rust has no stable way to leave a struct field to a default

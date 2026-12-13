@@ -3013,7 +3013,7 @@ pub mod __private {
         fn __render(&self, out: &mut String);
     }
 
-    impl<T: Render + ?Sized> ViaRender for Wrap<'_, T> {
+    impl<T: Referent + ?Sized> ViaRender for Wrap<'_, T> {
         #[inline]
         fn __render(&self, out: &mut String) {
             self.0.__render_into(out, None);

@@ -435,13 +435,15 @@
 //! fn RemoveButton() -> impl Patch {
 //!     html! { <button id={RemoveId} on:click={&js::remove(scope) as Handler<'_>}></button> }
 //! }
-//! fn independent(req: Req) {
+//! async fn independent(req: Req) -> HtmlResult {
 //!     let _ = req.rendered(RemoveButton {});
+//!     req.patch_or(RemoveButton {}, || async { req.redirect(&corten::Local::parse("/").unwrap()) }).await
 //! }
 //! ```
 //!
 //! A function pointer cannot erase which root a call needs. Give the owner and the
-//! part a ref each to make both homes unconditional, or use separate markup branches:
+//! part a ref each to make both homes unconditional, or use separate markup branches
+//! (see [E0308 and NeedsLocalRoot](https://github.com/corten-run/corten/blob/main/docs/guide/scripts.md#choosing-a-handlers-root)):
 //!
 //! ```compile_fail,E0308
 //! use corten::prelude::*;

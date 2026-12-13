@@ -210,7 +210,13 @@ macro_rules! independent {
         fn requirements() -> impl Roots { Independent }
     })* }
 }
-independent!(str, dyn Render + '_, dyn super::Document + '_, dyn super::Patch + '_);
+macro_rules! objects {
+    ($($t:path),*) => { $(
+        independent!(dyn $t + '_, dyn $t + Send + '_, dyn $t + Sync + '_, dyn $t + Send + Sync + '_);
+    )* }
+}
+independent!(str);
+objects!(Render, super::Document, super::Patch);
 
 pub trait ChildDemand {
     fn __demand(self) -> impl Roots;

@@ -498,9 +498,53 @@ mod handler_roots {
             let buttons = [super::opaque_markup(key_button!())];
             html! { <article>for button in &buttons { {button} }</article> }
         }
-        for (name, view) in [("borrowed", Borrowed {}.to_html()), ("slice", Slice {}.to_html()), ("iterated", Iterated {}.to_html())] {
-            assert_eq!(view, format!(r#"<article data-scope="{name}"><button data-on='document.keydown:shared.run($c)'></button></article>"#));
+        for (name, view) in
+            [("borrowed", Borrowed {}.to_html()), ("slice", Slice {}.to_html()), ("iterated", Iterated {}.to_html())]
+        {
+            assert_eq!(
+                view,
+                format!(r#"<article data-scope="{name}"><button data-on='document.keydown:shared.run($c)'></button></article>"#)
+            );
         }
+    }
+
+    #[test]
+    fn an_ordinary_typed_prop_keeps_the_callers_scope() {
+        #[component]
+        fn Pane(content: impl Render) -> impl Render {
+            let root = refs();
+            html! { <section ref={root}>{content}</section> }
+        }
+        #[component]
+        fn Dashboard() -> impl Render {
+            let panel = super::opaque_markup(key_button!());
+            html! { <article><Pane content={panel} /></article> }
+        }
+        let view = Dashboard {}.to_html();
+        assert!(view.starts_with(r#"<article data-scope="dashboard"><section data-scope="pane""#), "{view}");
+        assert!(view.contains("shared.run($c/dashboard)"), "{view}");
+    }
+
+    #[test]
+    fn handwritten_arguments_and_bindings_can_declare_independence() {
+        use crate::script::{__private::Ctx, ts, Arg, Bind, Handler};
+        struct Count;
+        impl Arg<ts::Number> for Count {
+            type Scope = ();
+            fn write_arg(&self, _: &Ctx, out: &mut String) {
+                out.push('1');
+            }
+        }
+        impl Bind for Count {
+            type Demand = ();
+            fn write_bind(&self, out: &mut String) {
+                out.push_str("count.show(");
+                self.write_arg(&Ctx::UNSCOPED, out);
+                out.push(')');
+            }
+        }
+        let handler: Handler<'_> = &Count;
+        assert_eq!(html! { <button on:click={handler}></button> }.to_html(), "<button data-on='click:count.show(1)'></button>");
     }
 
     #[test]
@@ -510,7 +554,10 @@ mod handler_roots {
         fn Layout<V: Render, F: Fn() -> V>(make: F) -> impl Document {
             html! {
                 <html>
-                    <head><title>"Page"</title><Corten /></head>
+                    <head>
+                        <title>"Page"</title>
+                        <Corten />
+                    </head>
                     <body><main>{make()}</main></body>
                 </html>
             }

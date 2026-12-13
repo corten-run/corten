@@ -657,11 +657,14 @@ needs a root: render the part inside the owner's element. A part that calls only
 handlers can return siblings. An owner without a script does not compile (E0432, naming
 the owner's hidden handler module).
 
+### Choosing a handler's root
+
 `js::name(scope)`, `(js::name)(scope)` and an alias of that function all ask for the same owner.
-A shared script's handler asks for the part's own root instead. To choose between the two at
-run time, put the calls in separate markup branches. A single function pointer works when
-both roots are unconditional (for example, each has a ref); otherwise Rust rejects the
-different return types instead of guessing which element to pass.
+A shared script's handler asks for the part's own root instead. If Rust reports E0308
+(`NeedsLocalRoot` instead of `()`) when choosing a function pointer, the two calls need
+different roots. Either put the calls in separate markup branches, or give both the part
+and the owner unconditional roots (for example, a ref each). Pass the call to an `on:`
+prop directly. Casting it to `Handler` first would discard the check and does not compile.
 
 For a part you render **separately**, as with `req.rendered` or `patch_or`, give the owner
 a ref with `refs()`, or use the root it already has if its script imports `keep`. Keep the

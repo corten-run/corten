@@ -322,6 +322,20 @@ fn inside_marker(input: TokenStream) -> (bool, TokenStream) {
     (false, input)
 }
 
+// A local html! or Corten's macro by path. Never rewrite another macro's input.
+fn html_path(path: &[TokenTree]) -> bool {
+    fn colon_pair(path: &[TokenTree]) -> bool {
+        is_punct(path.first(), ':') && is_punct(path.get(1), ':')
+    }
+    if path.is_empty() {
+        return true;
+    }
+    let path = if colon_pair(path) { &path[2..] } else { path };
+    is_ident(path.first(), "corten")
+        && colon_pair(&path[1..])
+        && (path.len() == 3 || (path.len() == 6 && is_ident(path.get(3), "view") && colon_pair(&path[4..])))
+}
+
 /// A prop whose whole value is a view lent to it (`action={&html! { .. }}`, or `corten::html!`),
 /// marked to borrow what it uses: it is built and rendered inside the enclosing view's closure,
 /// which already owns or borrows those locals, so the same local can be read again in the rest of
@@ -344,18 +358,9 @@ fn borrowing(value: &TokenStream) -> TokenStream {
     // nothing, where a view given by value may be kept (a prop that needs `'static`). And this
     // macro, by its name or its path in `corten`, not another crate's `html!`.
     let refs = path.iter().take_while(|t| is_punct(Some(t), '&')).count();
-    let segments: Vec<String> = path[refs..].iter().filter(|t| !is_punct(Some(t), ':')).map(ToString::to_string).collect();
-    let colons = path[refs..].iter().filter(|t| is_punct(Some(t), ':')).count();
-    let ours = match segments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => colons == 0,
-        ["corten"] | ["corten", "view"] => colons == 2 * segments.len() || colons == 2 * segments.len() + 2,
-        _ => false,
-    };
-    let idents_only = path[refs..].iter().all(|t| matches!(t, TokenTree::Ident(_) | TokenTree::Punct(_)));
     if refs == 0
         || inside_marker(body.stream()).0
-        || !ours
-        || !idents_only
+        || !html_path(&path[refs..])
         || name.to_string() != "html"
         || bang.as_char() != '!'
         || body.delimiter() == Delimiter::None
@@ -2806,9 +2811,8 @@ impl Gen {
             };
             if is_punct(tokens.last(), '!') {
                 if let Some(at) = tokens.iter().rposition(|t| is_punct(Some(t), '&')) {
-                    let path = &tokens[at + 1..];
-                    if matches!(stream(path.iter().cloned()).to_string().replace(' ', "").as_str(),
-                        "html!" | "corten::html!" | "::corten::html!" | "corten::view::html!" | "::corten::view::html!") {
+                    let call = &tokens[at + 1..];
+                    if call.len() >= 2 && is_ident(call.get(call.len() - 2), "html") && html_path(&call[..call.len() - 2]) {
                         let mut view = stream(tokens.drain(at + 1..));
                         view.extend([TokenTree::Group(group)]);
                         tokens.extend(q("::corten::view::__private::lend(&__A0, __A1)", &[self.fact().unwrap(), view]));
