@@ -2655,13 +2655,13 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
         let mut bytes = Vec::new();
         tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
         let mut bytes = undated(&bytes);
-        // A nonce differs on every request, so it is blanked where one was taken: in the policy
-        // and in the page.
-        for (mark, ends) in [(&b"'nonce-"[..], b'\''), (b"nonce=\"", b'"')] {
+        // A nonce differs on every request, so it is blanked where one was taken: in the policy,
+        // in a page and in the text that shows it.
+        for mark in [&b"'nonce-"[..], b"nonce=\"", b"nonce "] {
             let mut from = 0;
             while let Some(at) = find(&bytes[from..], mark) {
                 let start = from + at + mark.len();
-                let end = start + bytes[start..].iter().position(|&b| b == ends).unwrap();
+                let end = start + bytes[start..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
                 bytes[start..end].fill(b'-');
                 from = end;
             }
