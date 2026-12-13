@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { availableParallelism, hostname, platform, release } from "node:os";
+import { availableParallelism, cpus as hostCpus, hostname, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { commands } from "./process.mjs";
@@ -35,7 +35,7 @@ export async function run(args) {
   const options = c.parseArgs(args), group = c.descriptor();
   // Without JSON_API_LOAD_LAYOUT this is exactly c.cpuSettings(process.env). An opt-in layout
   // refuses here, before any result folder or container, if the host has too few CPUs.
-  const layout = placement.runnerPlacement(process.env, availableParallelism()), cpus = layout.cpus;
+  const layout = placement.runnerPlacement(process.env, availableParallelism(), hostCpus().length || availableParallelism()), cpus = layout.cpus;
   const folder = join(here, "results", options.round);
   mkdirSync(dirname(folder), { recursive: true }); mkdirSync(folder); // Never overwrite old evidence.
   const runId = `json-api-${options.round}-${randomBytes(5).toString("hex")}`, network = `${runId}-net`, label = "run.corten.json-api";

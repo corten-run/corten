@@ -547,7 +547,10 @@ every worker finished each of its reads with the expected status and no abort. A
 functional sweep is checked the same way for either source: an empty opening reset, then
 its counter read on the same processes in the same epoch. The cold probe's reads must stay
 in one epoch at the default configuration on the same processes, and each worker must
-finish every read the probe started with a 200. Evidence written by the two-worker runner
+finish every read the probe started with a 200. A read still pending on a worker when the
+probe starts, from an earlier phase in the same epoch, may finish with 200 or abort during
+it; no other status may grow, and no worker may finish more reads than the probe started
+plus those pending. Evidence written by the two-worker runner
 before these checks lacks the cold receipts and no longer replays; no published result
 depends on it. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.

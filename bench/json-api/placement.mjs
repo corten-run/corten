@@ -63,15 +63,17 @@ export function requireUpstreamWorkerCpus(api, logicalCpus) {
 
 // Runner side: refuses before any result folder or container exists. A pin must name CPUs
 // this host has, and an opt-in layout also refuses on a host with too few CPUs.
-export function runnerPlacement(env, logicalCpus) {
+// `hostCpus` counts every online CPU, not just the runner's own affinity: Docker pins
+// containers to host CPUs, so a valid pin may lie outside a restricted runner.
+export function runnerPlacement(env, logicalCpus, hostCpus = logicalCpus) {
   const cpus = placementCpus(env), loadLayout = env[layoutKey];
   const minimum = loadLayout === undefined ? undefined : definition(loadLayout).logicalCpus;
   if (minimum !== undefined) assert.ok(Number.isSafeInteger(logicalCpus) && logicalCpus >= minimum,
     `${loadLayout} needs ${minimum} logical CPUs; this host has ${logicalCpus}`);
   for (const role of roles) {
     const cpuset = cpus[role].cpuset, key = `JSON_API_${role.toUpperCase()}_CPUS`;
-    if (cpuset !== null) assert.ok(Number.isSafeInteger(logicalCpus) && Math.max(...cpusetIndices(cpuset)) < logicalCpus,
-      `${key}=${cpuset} names a CPU this host does not have; it has ${logicalCpus} logical CPUs`);
+    if (cpuset !== null) assert.ok(Number.isSafeInteger(hostCpus) && Math.max(...cpusetIndices(cpuset)) < hostCpus,
+      `${key}=${cpuset} names a CPU this host does not have; it has ${hostCpus} logical CPUs`);
   }
   requireUpstreamWorkerCpus(cpus.api, logicalCpus);
   if (loadLayout === undefined) return { cpus };

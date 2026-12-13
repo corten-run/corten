@@ -13,7 +13,7 @@ import { readFixedStreamSync } from './fixed-stream.mjs';
 import { loadResourceCaptureSchema } from './load-resource-proof.mjs';
 import { writer, reader } from './artifacts.mjs';
 import { deriveTimedObservation, timedCaseProjection } from './timed-outcomes.mjs';
-import { joinWorkers, replayTimedRun, verifyAggregates } from './evidence.mjs';
+import { joinWorkers, replayTimedRun, verifyAggregates, verifyCold } from './evidence.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 test('production v2 dispatch retains missing matrix cells instead of rejecting the schema', () => {
@@ -158,6 +158,34 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     const pass = structuredClone(run), cold = f.load(pass.cold.raw);
     change(cold); pass.cold.raw = f.put(cold);
     assert.throws(() => replay(pass), message);
+  }
+  // A read still pending at the first boundary, from an earlier phase in the same epoch, may
+  // finish with 200 or abort during the probe; nothing else may finish, and no more than it.
+  // Checked on the cold observation alone, since an earlier read would also move the warmup join.
+  const pending = (r, after, i = 1) => {
+    const id = Object.keys(r.upstreamControl.after.requests)[0];
+    for (const at of ['before', 'after']) {
+      const c = r.upstreamControl[at], w = c.workers[i];
+      c.requests = { ...c.requests, [id]: (c.requests[id] ?? 0) + 1 }; w.requests = { ...w.requests, [id]: (w.requests[id] ?? 0) + 1 };
+      r.upstreamReads[at] = c.requests;
+    }
+    after(r.upstreamControl.after.workers[i]);
+  };
+  const coldCheck = (r) => verifyCold(r, run.identity, f.summary.options, context);
+  assert.ok(coldCheck(f.load(run.cold.raw)));
+  for (const [change, passes] of [
+    [r => pending(r, () => {}), true],
+    [r => pending(r, a => { a.completed = { ...a.completed, 200: (a.completed[200] ?? 0) + 1 }; }), true],
+    [r => pending(r, a => { a.aborted++; }), true],
+    [r => pending(r, a => { a.completed = { ...a.completed, 200: (a.completed[200] ?? 0) + 2 }; }), false],
+    [r => pending(r, a => { a.aborted++; a.completed = { ...a.completed, 200: (a.completed[200] ?? 0) + 1 }; }), false],
+    [r => pending(r, a => { a.completed = { ...a.completed, 503: 1 }; }), false],
+    // On the worker that served the probe: one of its reads aborts while the earlier one stays pending.
+    [r => pending(r, a => { assert.ok(a.completed[200] >= 1); a.completed = { ...a.completed, 200: a.completed[200] - 1 }; if (!a.completed[200]) delete a.completed[200]; a.aborted++; }, 0), false],
+  ]) {
+    const cold = f.load(run.cold.raw); change(cold);
+    if (passes) assert.ok(coldCheck(cold));
+    else assert.throws(() => coldCheck(cold), /cold upstream worker did not finish its reads with 200/);
   }
   for (const field of ['cpuUsec', 'beginNs']) {
     const pass = structuredClone(run), reset = f.load(pass.phases.fixed.raw);

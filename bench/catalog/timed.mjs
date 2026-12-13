@@ -10,7 +10,7 @@ import { workerAware, workerPhaseSchema, workerCommand, verifyWorkers, workerHea
 import { observeLoadLimits, verifyLoadLimits } from "./cgroup.mjs";
 
 // k6 is stopped this long after its configured duration, and a worker control request is
-// bounded by the second; workers.test.mjs checks both against the workers' own deadline.
+// bounded by the second; workers-producer.test.mjs checks both against the workers' own deadline.
 export const loadTimeoutSlackSeconds = 25, workerControlTimeoutMs = 5000;
 export const timedRawSchema = "catalog-saved-evidence/v3";
 export const phaseSchema = "catalog-timed-phase/v1";

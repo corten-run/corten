@@ -88,12 +88,16 @@ test("the runner refuses an upstream narrower than its two workers before any re
   // A pin must name CPUs the host has, whichever role it is for.
   for (const [env, cpus] of [[pinned, 4], [{ ...pinned, JSON_API_API_CPUS: "2,9" }, 8], [{ JSON_API_APP_CPUS: "8" }, 8]])
     assert.throws(() => runnerPlacement(env, cpus), /names a CPU this host does not have; it has \d+ logical CPUs/);
+  // Counted against the host's online CPUs, so a runner restricted to four CPUs keeps its pins.
+  assert.deepEqual(runnerPlacement(pinned, 4, 8), { cpus: cpuSettings(pinned) });
+  assert.throws(() => runnerPlacement(pinned, 8, 4), /JSON_API_LOAD_CPUS=4-7 names a CPU this host does not have; it has 4 logical CPUs/);
 
   // The runner applies the refusal before its result folder. With no PATH, a regression fails
   // at its first git or Docker command instead of starting containers.
   const round = `j${process.pid}${Date.now() % 100000}`, folder = fileURLToPath(new URL(`./results/${round}`, import.meta.url));
   const saved = { JSON_API_API_CPUS: process.env.JSON_API_API_CPUS, PATH: process.env.PATH };
-  process.env.JSON_API_API_CPUS = "2"; process.env.PATH = "";
+  // CPU 0 exists on every host, so the narrow-pin refusal is the one that fires.
+  process.env.JSON_API_API_CPUS = "0"; process.env.PATH = "";
   try { await assert.rejects(run([round, "--group", "json-api"]), /JSON_API_API_CPUS must name at least 2 logical CPUs/); }
   finally {
     for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
