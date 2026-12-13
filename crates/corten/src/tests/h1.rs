@@ -2033,7 +2033,8 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
         }
         let mut bytes = Vec::new();
         let asked = Asked { head: false, http11: true, keep_alive: true };
-        head::write(&mut bytes, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, policy).unwrap();
+        head::write(&mut bytes, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, policy)
+            .unwrap();
         let head = String::from_utf8(bytes).unwrap();
         let names: Vec<String> = head
             .lines()
@@ -2051,13 +2052,16 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
     let (vary, coding) = (("vary", "corten, accept"), ("vary", "accept-encoding"));
     for (lines, expected) in [
         (&[kind, cache][..], &["content-type", "x-policy", "cache-control"][..]),
-        (&[kind, vary, coding, shell, cache, ("etag", "\"a\"")], &["content-type", "vary", "vary", "corten-shell", "x-policy", "cache-control", "etag"]),
+        (
+            &[kind, vary, coding, shell, cache, ("etag", "\"a\"")],
+            &["content-type", "vary", "vary", "corten-shell", "x-policy", "cache-control", "etag"],
+        ),
         (&[kind, vary, shell], &["content-type", "vary", "corten-shell", "x-policy"]),
         (&[cache], &["x-policy", "cache-control"]),
         (&[], &["x-policy"]),
     ] {
         assert_eq!(names(lines, Some(&policy)), expected, "{lines:?}");
-        let without: Vec<_> = expected.iter().filter(|name| **name != "x-policy").collect();
+        let without: Vec<&str> = expected.iter().copied().filter(|name| *name != "x-policy").collect();
         assert_eq!(names(lines, None), without, "{lines:?}");
     }
 }

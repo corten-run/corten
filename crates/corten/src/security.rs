@@ -1433,7 +1433,8 @@ impl Wire {
     /// give such an answer under `csp`, made once here, not a second list of them. `None` where
     /// one of them is a line the writer does not take from compiled bytes.
     pub(crate) fn document(applied: &Applied, csp: &Csp, policies: &mut WirePolicies) -> Option<PolicyIndex> {
-        let mut res = crate::page::html_response(StatusCode::OK, String::new(), None, HeaderValue::from_static(crate::page::VARY));
+        let mut res =
+            crate::page::html_response(StatusCode::OK, String::new(), None, HeaderValue::from_static(crate::page::VARY));
         res.headers_mut().insert(crate::page::SHELL_HEADER, HeaderValue::from_static("0"));
         let own = res.headers().len();
         applied.headers(&mut res, Some(&NonceSlot::default()), csp, true);
@@ -1751,7 +1752,8 @@ impl Applied {
         }
         let mut fields = res.headers().iter();
         if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
-            || !fields.all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
+            || !fields
+                .all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
             || !res.body_mut().defer_policy(run)
         {
             return false;
