@@ -926,6 +926,7 @@ export function subscribe(url, handlers, { signal } = {}) {
     request?.abort();
     if (signal?.aborted) return;
     if (!shown) status("syncing");
+    if (signal?.aborted) return;
     const current = (request = new AbortController());
     try {
       const res = await fetch(new URL(url, base), { headers: { accept: "application/json" }, signal: current.signal });
