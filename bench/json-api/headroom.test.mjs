@@ -86,9 +86,10 @@ test("a late upstream sample can veto headroom without changing the published pe
 test("the bounds and their sample windows mirror production.mjs", () => {
   const source = readFileSync(new URL("./production.mjs", import.meta.url), "utf8");
   assert.ok(source.includes(`stats.load.cpuMaxPct >= expected.cpus.load.quota * ${headroomBounds.loadPctOfQuotaCore}`));
-  assert.ok(source.includes("stats.upstream.cpuMaxPct >= upstreamCpuBoundPct"));
-  assert.ok(source.includes("/ (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct"));
-  assert.ok(source.includes("delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at)"));
+  assert.ok(source.includes("const cores = workers ? 2 : 1"));
+  assert.ok(source.includes("stats.upstream.cpuMaxPct >= upstreamCpuBoundPct * cores"));
+  assert.ok(source.includes("/ (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct * cores"));
+  assert.ok(source.includes("delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at, upstreamCpuBoundPct * cores)"));
   assert.ok(source.includes("const born = timestampNs(loadLife.startedAt), exited = timestampNs(loadLife.finishedAt);"));
   assert.ok(source.includes("summarizeResourceWindow(rows, begin, finish)"));
 });

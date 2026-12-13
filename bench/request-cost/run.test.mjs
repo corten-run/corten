@@ -22,7 +22,7 @@ import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
@@ -1226,10 +1226,14 @@ function seedReadings(at) {
       case: expect.case, port, requestBytes: scenario.request(port).length, replies: 16,
       connections: WARM + expect.requests, offers: { warm: WARM, counted: expect.requests },
     } } : {};
+    const feed = scenario?.configuration === "idle-feed" ? { feedClose: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, sequence: FEED_CLOSE_SEQUENCE,
+      connections: WARM + expect.requests, released: { warm: WARM, counted: expect.requests },
+    } } : {};
     const refusal = scenario?.parkedFin ? { refusalClose: {
       case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
     } } : {};
-    const witnesses = { ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
+    const witnesses = { ...post, ...refusal, ...feed, ...fin, ...discard, ...drain, ...reset, ...offer };
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...((turnover || expect.case.startsWith("static-")) && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees },
     }), ...(turnover && { ...sweep, pace: { batch: 160, pauseMs: 1250 } }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({

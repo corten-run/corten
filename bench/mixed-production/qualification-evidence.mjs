@@ -1,31 +1,25 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { formOf, livePaths } from "../fullstack/conformance.mjs";
-import { boundedDeadlineMs, boundedFeatureProfile, boundedResponseBytes, featureProfile, produceBoundedQualification,
-  validateActiveQualification, validateQualification } from "../marketplace/feature-contract.mjs";
+import { boundedDeadlineMs, boundedFeatureProfile, boundedResponseBytes, produceBoundedQualification,
+  validateActiveQualification } from "../marketplace/feature-contract.mjs";
 
 const digest = (value) => createHash("sha256").update(value).digest("hex");
 export const qualificationScope = "Connection-flood resistance: not measured.";
-const probeOrder = (profile) => [
+const probeOrder = [
   "page", "json", "pageBr", "jsonBr", "jsonGzip", "page404", "json404", "json405", "head", "badHost",
-  ...(profile === featureProfile ? ["bigHead"] : []), "ownPost", "crossSite",
-  ...(profile === featureProfile ? ["bigBody", "afterBig"] : []), "liveness", "page500", "json500",
-  ...(profile === featureProfile ? ["slow"] : []), "afterUpstream",
-  ...(profile === featureProfile ? ["unfinishedHead", "cap", "afterConnections"] : []),
+  "ownPost", "crossSite", "liveness", "page500", "json500", "afterUpstream",
 ];
-export const qualificationProbeKeys = (profile) => new Set([...probeOrder(profile), "form", "live"]);
+const qualificationProbeKeys = new Set([...probeOrder, "form", "live"]);
 
-export function producerEvidenceFiles(profile) {
+export function producerEvidenceFiles() {
   return [
     "bench/mixed-production/producer-evidence.mjs", "bench/mixed-production/qualification-evidence.mjs",
     "bench/catalog/cgroup.mjs", "bench/marketplace/qualify.mjs", "bench/marketplace/feature-contract.mjs",
-    "bench/fullstack/conformance.mjs",
-    ...(profile === boundedFeatureProfile ? ["bench/hardening/qualification.mjs"]
-      : ["bench/fullstack/conform-probe.mjs", "bench/fullstack/conform-hold.mjs"]),
+    "bench/fullstack/conformance.mjs", "bench/hardening/qualification.mjs",
   ];
 }
 
-const errors = new Set(["EPIPE", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EHOSTUNREACH", "closed without an answer", "could not connect"]);
 const headerRules = {
   "content-type": /^(?:text\/(?:html|plain)|application\/(?:json|problem\+json|octet-stream))(?:;\s*charset=(?:utf-8|UTF-8))?$/,
   "content-encoding": /^(?:identity|br|gzip|deflate|zstd)?$/,
@@ -112,43 +106,21 @@ export function pageProjection(base64) {
   return { body: projected.toString("base64"), rawSha256: digest(raw), spans: spans.toSorted((a, b) => a.offset - b.offset) };
 }
 
-export function probeProjection(probe, profile = boundedFeatureProfile) {
+export function probeProjection(probe) {
   assert.ok(probe && typeof probe === "object" && !Array.isArray(probe));
-  if (profile === boundedFeatureProfile) {
-    const { status, ms, bodyLength, headers, path } = probe;
-    assert.ok(Number.isInteger(status) && status >= 100 && status <= 599);
-    assert.ok(Number.isFinite(ms) && ms >= 0 && ms <= boundedDeadlineMs);
-    assert.ok(Number.isSafeInteger(bodyLength) && bodyLength >= 0 && bodyLength <= boundedResponseBytes);
-    assert.ok(path === undefined || livePaths.includes(path));
-    return { status, ms, bodyLength, headers: headersProjection(headers), ...(path === undefined ? {} : { path }) };
-  }
-  // Archived evidence only; no such probes are collected by the worker.
-  assert.equal(profile, featureProfile);
-  const result = {};
-  for (const key of ["status", "ms", "bodyLength", "closedMs", "timedOutMs", "below", "belowHeld", "held", "whileHeld", "releaseMs", "afterwards"]) {
-    if (!Object.hasOwn(probe, key)) continue;
-    const value = probe[key];
-    assert.ok(value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0));
-    result[key] = value;
-  }
-  if (Object.hasOwn(probe, "afterRelease")) {
-    assert.ok(probe.afterRelease === null || ["refused", "closed"].includes(probe.afterRelease)
-      || (Number.isSafeInteger(probe.afterRelease) && probe.afterRelease >= 0));
-    result.afterRelease = probe.afterRelease;
-  }
-  if (Object.hasOwn(probe, "timedOut")) { assert.equal(typeof probe.timedOut, "boolean"); result.timedOut = probe.timedOut; }
-  if (Object.hasOwn(probe, "error")) { assert.ok(errors.has(probe.error), "unfilterable probe error"); result.error = probe.error; }
-  if (Object.hasOwn(probe, "path")) { assert.ok(livePaths.includes(probe.path)); result.path = probe.path; }
-  if (Object.hasOwn(probe, "headers")) result.headers = headersProjection(probe.headers);
-  return result;
+  const { status, ms, bodyLength, headers, path } = probe;
+  assert.ok(Number.isInteger(status) && status >= 100 && status <= 599);
+  assert.ok(Number.isFinite(ms) && ms >= 0 && ms <= boundedDeadlineMs);
+  assert.ok(Number.isSafeInteger(bodyLength) && bodyLength >= 0 && bodyLength <= boundedResponseBytes);
+  assert.ok(path === undefined || livePaths.includes(path));
+  return { status, ms, bodyLength, headers: headersProjection(headers), ...(path === undefined ? {} : { path }) };
 }
 
 export function qualificationEvidence(actual) {
   validateActiveQualification(actual);
   const probes = {}, probeSha256 = {};
-  const allowed = qualificationProbeKeys(boundedFeatureProfile);
   for (const [key, value] of Object.entries(actual.probes)) {
-    assert.ok(allowed.has(key));
+    assert.ok(qualificationProbeKeys.has(key));
     probeSha256[key] = digest(JSON.stringify(value));
     if (key === "form") { assert.equal(value, "no native POST form"); probes[key] = value; }
     else if (key === "liveness") probes[key] = value.map((row) => probeProjection(row));
@@ -163,16 +135,10 @@ export function qualificationEvidence(actual) {
     pageProjection: { rawSha256: page.rawSha256, spans: page.spans }, qualification: replay };
 }
 
-export function replayQualificationEvidence(receipt, raw, expected, profile = boundedFeatureProfile) {
+export function replayQualificationEvidence(receipt, raw, expected) {
   assert.deepEqual([receipt.schema, receipt.app, receipt.source, receipt.imageId, receipt.nativeProfile],
     ["mixed-native-qualification-evidence/v1", expected.app, expected.source, expected.imageId, expected.nativeProfile]);
-  const active = profile === boundedFeatureProfile;
-  if (active) assert.deepEqual([receipt.profile, raw.profile], [profile, profile]);
-  else {
-    assert.equal(profile, featureProfile);
-    assert.equal(receipt.profile, undefined);
-    assert.ok(raw.profile === undefined || raw.profile === profile);
-  }
+  assert.deepEqual([receipt.profile, raw.profile], [boundedFeatureProfile, boundedFeatureProfile]);
   if (receipt.failure === "native-production-qualification-failed" && receipt.qualification === undefined) {
     assert.equal(raw.failure, "native-production-qualification-failed"); assert.equal(raw.eligible, false);
     assert.ok(Array.isArray(receipt.events) && receipt.events.length >= 2);
@@ -181,7 +147,7 @@ export function replayQualificationEvidence(receipt, raw, expected, profile = bo
       assert.deepEqual(Object.keys(event).sort(), ["index", "kind", "inputSha256", "responseSha256", "response", "failure"].sort());
       assert.equal(event.index, index); assert.equal(event.kind, "http"); assert.equal(event.failure, null);
       assert.match(event.inputSha256, /^[a-f0-9]{64}$/); assert.match(event.responseSha256, /^[a-f0-9]{64}$/);
-      assert.deepEqual(probeProjection(event.response, profile), event.response);
+      assert.deepEqual(probeProjection(event.response), event.response);
       assert.deepEqual(Object.keys(event.response).sort(), ["status", "ms", "bodyLength", "headers"].sort());
       assert.ok(Number.isInteger(event.response.status) && event.response.status >= 100 && event.response.status <= 599
         && Number.isSafeInteger(event.response.bodyLength) && event.response.bodyLength >= 0 && typeof event.response.ms === "number" && Number.isFinite(event.response.ms));
@@ -190,14 +156,14 @@ export function replayQualificationEvidence(receipt, raw, expected, profile = bo
     // unhealthy target gate.
     assert.equal(receipt.events.length, 2); assert.ok(first.some((event) => event.response.status !== 200));
     assert.equal(raw.probes, undefined); assert.equal(raw.cells, undefined);
-    return { profile, source: expected.source, missing: [], eligible: false,
+    return { profile: boundedFeatureProfile, source: expected.source, missing: [], eligible: false,
       targetFailure: first[0].response.status !== 200 ? "native-qualification-unhealthy-page" : "native-qualification-unhealthy-json" };
   }
   assert.equal(receipt.failure, null); assert.match(receipt.rawProbeSha256, /^[a-f0-9]{64}$/);
   assert.equal(receipt.rawProbeSha256, raw.rawProbeSha256);
-  const q = active ? validateActiveQualification(receipt.qualification) : validateQualification(receipt.qualification);
+  const q = validateActiveQualification(receipt.qualification);
   assert.equal(q.source, expected.source);
-  if (active) for (const [key, value] of Object.entries(q.probes)) {
+  for (const [key, value] of Object.entries(q.probes)) {
     if (key === "form") continue;
     if (key === "liveness") assert.deepEqual(value, value.map((row) => probeProjection(row)));
     else if (key === "page") assert.deepEqual(value, { ...probeProjection(value), body: pageProjection(value.body).body });
@@ -213,11 +179,11 @@ export function replayQualificationEvidence(receipt, raw, expected, profile = bo
   }
   assert.ok(Array.isArray(receipt.events) && receipt.events.length > 0 && receipt.events.length <= 64);
   const responses = [];
-  for (const key of probeOrder(profile)) {
+  for (const key of probeOrder) {
     const probe = q.probes[key]; if (probe === undefined) continue;
     for (const value of key === "liveness" ? probe : [probe]) responses.push({
-      kind: !active && ["unfinishedHead", "cap"].includes(key) ? "connection" : "http",
-      value: probeProjection(value, profile),
+      kind: "http",
+      value: probeProjection(value),
       sha256: key === "liveness" ? undefined : receipt.probeSha256[key],
     });
   }
@@ -226,11 +192,9 @@ export function replayQualificationEvidence(receipt, raw, expected, profile = bo
     assert.deepEqual(Object.keys(event).sort(), ["index", "kind", "inputSha256", "responseSha256", "response", "failure"].sort());
     assert.equal(event.index, index); assert.equal(event.kind, responses[index].kind); assert.equal(event.failure, null);
     assert.match(event.inputSha256, /^[a-f0-9]{64}$/); assert.match(event.responseSha256, /^[a-f0-9]{64}$/);
-    if (active && responses[index].sha256 !== undefined) assert.equal(event.responseSha256, responses[index].sha256);
+    if (responses[index].sha256 !== undefined) assert.equal(event.responseSha256, responses[index].sha256);
     const expectedResponse = { ...responses[index].value }; delete expectedResponse.path;
-    const actualResponse = { ...event.response };
-    if (!active && actualResponse.path !== undefined) { assert.equal(actualResponse.path, responses[index].value.path); delete actualResponse.path; }
-    assert.deepEqual(actualResponse, expectedResponse);
+    assert.deepEqual(event.response, expectedResponse);
   }
   const page = Buffer.from(q.probes.page.body, "base64");
   assert.match(receipt.pageProjection.rawSha256, /^[a-f0-9]{64}$/); assert.ok(Array.isArray(receipt.pageProjection.spans));

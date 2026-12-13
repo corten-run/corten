@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow,
-  upstreamCpuBoundPct, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
+  upstreamCpuBoundPct, upstreamReadDelta, upstreamTickMaxMs, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
@@ -15,6 +15,7 @@ export const captureLimits = Object.freeze({ ...streamLimits, stderrBytes: 4 * 2
 export const producerSources = Object.freeze(["load.js", "load-outcome.js", "timed-load.js", "fixed-prototype-load.js", "upstream-observer.mjs"]);
 export const legacyProducerSchema = "json-api-producer/v2";
 const scheduledSources = Object.freeze([...producerSources, "run.mjs", "phase.mjs", "process.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"]);
+const markedSources = ["contract.mjs", "upstream.mjs", "check.mjs", "../catalog/upstream-workers.mjs"];
 // Exact previously readable scheduled source hashes (including r164). The old
 // receipt did not carry contract.mjs, so strict replay checks its pinned blob
 // directly rather than requiring a new field in historical evidence.
@@ -26,7 +27,7 @@ const beforeAppSocketPolicy = {
   "load-resource-proof.mjs": "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70",
 };
 function producerSourceNames(schema, marked) {
-  if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, "contract.mjs"] : scheduledSources;
+  if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, ...markedSources] : scheduledSources;
   assert.ok(schema === legacyProducerSchema, "unknown timed producer schema");
   return producerSources;
 }
@@ -41,7 +42,7 @@ export function verifyProducer(value) {
   if (expected.schema === scheduledProducerSchema && !Object.hasOwn(value, "appUpstreamSockets")
       && value.sources?.["run.mjs"] === beforeAppSocketPolicy["run.mjs"]) {
     delete expected.appUpstreamSockets;
-    delete expected.sources["contract.mjs"];
+    for (const name of markedSources) delete expected.sources[name];
     for (const name of ["run.mjs", "phase.mjs", "load-resource-capture.mjs", "load-resource-proof.mjs"])
       expected.sources[name] = beforeAppSocketPolicy[name];
   }
@@ -89,6 +90,83 @@ export function successfulUpstream(snapshot, requests) {
   // No pending read may lend its completion to an unfinished read in the window.
   const started = upstreamReadDelta({ before: {}, after: requests });
   return snapshot?.status === 200 && snapshot.aborted === 0 && isDeepStrictEqual(snapshot.completed, started ? { 200: started } : {});
+}
+
+export function verifyWorkerReset(first) {
+  const identities = [first.coordinator, ...first.workers.map(w => w.identity)];
+  assert.equal(new Set(identities.map(id => id.pid)).size, 3, "duplicate upstream process");
+  for (const id of identities) {
+    assert.ok(id.native === true && count(id.pid) && id.pid > 0 && /^[1-9]\d*$/.test(id.start)
+      && /^[a-f0-9-]{36}$/.test(id.boot) && id.boot === first.coordinator.boot
+      && /^0::\//.test(id.cgroup) && id.cgroup === first.coordinator.cgroup, "invalid upstream process identity");
+  }
+  assert.ok(count(first.epoch) && first.configuration === sha256(JSON.stringify({ status: 200, override: null })), "upstream not reset");
+  return identities;
+}
+
+// Replay the frozen control snapshots, not just the coordinator's totals. No resets
+// between phase bookends, and a completion on one worker cannot cover another.
+function verifyWorkerControls(raw) {
+  const first = raw.before.upstreamControl, identities = verifyWorkerReset(first);
+  let complete = true;
+  for (const [control, reads, responses] of [[first, raw.upstreamReads.before, raw.before.upstreamResponses],
+    [raw.after.upstreamControl, raw.upstreamReads.after, raw.after.upstreamResponses],
+    [raw.settledControl, raw.upstreamReads.settled, raw.settledResponses]]) {
+    const snapshot = workerSnapshot(control);
+    same(snapshot.upstreamReads, reads, "upstream worker reads differ");
+    same(snapshot.upstreamResponses, responses, "upstream worker finishes differ");
+    same([control.coordinator, ...control.workers.map(w => w.identity)], identities, "upstream worker changed");
+    assert.ok(control.epoch === first.epoch && control.configuration === first.configuration, "upstream reset during phase");
+    for (const [i, w] of control.workers.entries()) {
+      upstreamReadDelta({ before: first.workers[i].requests, after: w.requests });
+      if (!successfulUpstream(w, w.requests)) complete = false;
+    }
+  }
+  same(raw.after.upstreamControl.workers.map(w => w.requests), raw.settledControl.workers.map(w => w.requests), "worker reads continued");
+  return { identities, complete };
+}
+
+function processPeaks(raw, identities, start, end) {
+  const { processes, clock: { k6DurationMs: duration } } = raw;
+  assert.equal(processes?.length, 3, "missing upstream CPU observations");
+  return processes.map(({ identity, samples }, i) => {
+    same(identity, identities[i], "upstream CPU identity differs");
+    // Only the last interval can include a merged short tail. It must start
+    // after load, so no completed in-load sample can disappear into idle time.
+    assert.ok(Array.isArray(samples) && samples.length >= 3 && samples.length <= 700
+      && samples[0].wallMs >= raw.before.at && samples[0].wallMs <= start
+      && samples.at(-3).wallMs > end && samples.at(-1).wallMs >= end + 1300 && samples.at(-1).wallMs <= raw.after.at,
+      "upstream CPU window incomplete");
+    const load = raw.after.liveness.load;
+    const born = Date.parse(load.startedAt), exited = Date.parse(load.finishedAt);
+    let peak = 0, prior, opening, closing;
+    for (const row of samples) {
+      assert.ok(count(row.cpuUsec) && count(row.wallMs) && typeof row.beginNs === "string" && typeof row.endNs === "string"
+        && /^\d{1,20}$/.test(row.beginNs) && /^\d{1,20}$/.test(row.endNs), "invalid upstream process sample");
+      const begin = BigInt(row.beginNs), elapsed = BigInt(row.endNs) - begin;
+      assert.ok(elapsed >= 0n && elapsed <= 100000000n, "invalid upstream sample duration");
+      // wallMs follows the CPU read. The previous tick must already be inside
+      // the lifetime; exclude both boundary milliseconds of Docker's finer clock.
+      if (prior?.wallMs > born && row.wallMs < exited) {
+        opening ??= row;
+        closing = row;
+      }
+      if (prior) {
+        const ms = Number(begin - BigInt(prior.beginNs)) / 1e6, wall = row.wallMs - prior.wallMs;
+        // A missing 500 ms tick must not average a busy interval with its neighbour.
+        // Only the post-load terminal interval may include a merged short tail.
+        const terminal = row === samples.at(-1);
+        assert.ok(ms >= (terminal ? 200 : 450) && ms <= upstreamTickMaxMs + (terminal ? 250 : 0) && wall >= 0 && Math.abs(ms - wall) < 100
+          && begin >= BigInt(prior.endNs) && row.cpuUsec >= prior.cpuUsec, "upstream CPU counter reversed or gap");
+        // Shortest possible interval between the two bracketed CPU reads.
+        const shortestMs = Number(begin - BigInt(prior.endNs)) / 1e6;
+        peak = Math.max(peak, (row.cpuUsec - prior.cpuUsec) / (shortestMs * 10));
+      }
+      prior = row;
+    }
+    assert.ok(opening && closing.cpuUsec > opening.cpuUsec, "upstream process CPU counter did not advance during load");
+    return { role: identity.role, peak, counted: (prior.cpuUsec - samples[0].cpuUsec) / (duration * 10) };
+  });
 }
 
 export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved = false } = {}) {
@@ -143,16 +221,24 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   else assert.ok(stats.load.memMaxMiB * 2 ** 20 < raw.before.participants.load.memoryBytes, "load memory at budget");
   const reasons = [...observed.incompleteReasons];
   if (priorTailUnobserved) reasons.push("prior-phase-application-tail-unobserved");
-  // The single-threaded upstream must have headroom below one core, not its two-core quota.
   if (scheduled ? !stats.load.loadHasHeadroom : stats.load.cpuMaxPct >= expected.cpus.load.quota * 80)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
-  if (expected.source === "api" && (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct
-    || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at)))
-    reasons.push("single-process-upstream-lacks-observed-headroom");
-  if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct)
-    reasons.push("counted-single-process-upstream-lacks-observed-headroom");
+  const workers = context.workers && verifyWorkerControls(raw);
+  if (expected.source === "api") {
+    const cores = workers ? 2 : 1, kind = workers ? "two-worker" : "single-process";
+    if (workers) {
+      stats.upstream.processes = processPeaks(raw, workers.identities, start, end);
+      if (stats.upstream.processes.some(p => p.peak >= upstreamCpuBoundPct || p.counted >= upstreamCpuBoundPct))
+        reasons.push("upstream-process-lacks-observed-headroom");
+    }
+    if (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct * cores
+      || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at, upstreamCpuBoundPct * cores))
+      reasons.push(`${kind}-upstream-lacks-observed-headroom`);
+    if ((raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct * cores)
+      reasons.push(`counted-${kind}-upstream-lacks-observed-headroom`);
+  }
   const reads = upstreamReadDelta(raw.upstreamReads);
-  if (!successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)
+  if ((workers && !workers.complete) || !successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)
     || !successfulUpstream(raw.after.upstreamResponses, raw.upstreamReads.after)
     || !successfulUpstream(raw.settledResponses, raw.upstreamReads.settled))
     reasons.push("upstream-not-observed-completing-every-read-with-200");

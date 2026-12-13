@@ -8,7 +8,7 @@ import test from "node:test";
 import { catalogServer } from "../catalog/upstream.mjs";
 import { marketplaceServer } from "../marketplace/upstream.mjs";
 import { captureJson } from "./check.mjs";
-import { descriptor, payloads } from "./contract.mjs";
+import { descriptor, payloads, sha256 } from "./contract.mjs";
 import { verifyFunctional, verifyFunctionalFailure } from "./evidence.mjs";
 import { commands } from "./process.mjs";
 import { firstJson } from "./cold.mjs";
@@ -61,6 +61,35 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
       const events = structuredClone(raw.events); change(events.find((e) => e.kind === "control" && e.method === "GET"));
       assert.throws(() => verifyFunctionalFailure(failure, events, checked.identity, records), /upstream/);
     }
+    const verify = () => verifyFunctionalFailure(failure, raw.events, checked.identity, records, { workers: true });
+    assert.throws(verify, /upstream worker/);
+    const requests = counter.sweepEnd.upstreamReads;
+    const id = (pid, role) => ({ pid, role, native: true, start: "123", boot: "a".repeat(36), cgroup: "0::/" });
+    const common = { status, epoch: 1, configuration: sha256(JSON.stringify({ status, override: null })) };
+    const end = counter.sweepEnd.upstreamControl = { ...common, coordinator: id(1, "coordinator"), requests,
+      workers: [{ ...common, identity: id(2, "worker-1"), requests, completed: { 200: 8 }, aborted: 0 },
+        { ...common, identity: id(3, "worker-2"), requests: {}, completed: {}, aborted: 0 }] };
+    counter.body = JSON.stringify(end);
+    raw.events[0].body = JSON.stringify({ ...end, requests: {},
+      workers: end.workers.map(w => ({ ...w, requests: {}, completed: {} })) });
+    assert.equal(verify(), true);
+    for (const row of [end, ...end.workers]) row.configuration = sha256("stale override");
+    counter.body = JSON.stringify(end);
+    assert.throws(verify, /upstream not reset/);
+    for (const row of [end, ...end.workers]) row.configuration = common.configuration;
+    counter.body = JSON.stringify(end);
+    end.epoch++;
+    for (const w of end.workers) w.epoch++;
+    assert.throws(verify, /upstream worker/);
+    counter.body = JSON.stringify(end);
+    assert.throws(verify, /upstream coordinator changed/);
+    end.epoch--;
+    for (const w of end.workers) w.epoch--;
+    const [first, second] = counter.sweepEnd.upstreamControl.workers;
+    first.completed[200]--;
+    second.completed[200] = 1;
+    counter.body = JSON.stringify(end);
+    assert.throws(verify, /upstream worker/);
   } else {
     assert.ok(report.warnings.some((w) => w.includes("upstream")));
     delete s.timingDisposition; // The runner only declares the functional gate for a verified violation.

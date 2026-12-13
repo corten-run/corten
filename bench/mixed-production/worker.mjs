@@ -6,7 +6,8 @@ import { nativeTransport } from "./native.mjs";
 import { responseSourceWriter } from "./response-evidence.mjs";
 
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const { plan, records, app, source, base, upstream, settings, folder, readbackPath } = config;
+const records = JSON.parse(readFileSync("/out/marketplace.json"));
+const { plan, app, source, base, upstream, settings, folder, readbackPath } = config;
 const token = process.env.MIXED_CONTROL_TOKEN;
 const browser = await chromium.launch({ headless: true });
 let transport;
@@ -17,9 +18,8 @@ const save = (name, value) => {
 };
 try {
   transport = await nativeTransport({ browser, base, settings, readbackPath, saveSource: responseSourceWriter("/out") });
-  const result = await captureSource({ plan, records, app, source, transport, settings,
+  await captureSource({ plan, records, app, source, transport, settings,
     injector: { begin: (id, mode, delayMs) => control(upstream, token, id, { mode, delayMs }), read: (id) => control(upstream, token, id) },
     save: async (request, evidence) => save(`${request.id}.json`, evidence),
   });
-  save("capture.json", result);
 } finally { await transport?.close(); await browser.close(); }

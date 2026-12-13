@@ -40,12 +40,31 @@ export function deriveWindow({ window, captures, warmups, plan, records, source,
   else assert.ok(functionalPassed, "native warmup oracle failed");
   assert.ok(cycles.length > 0 && cycles.length === captures.length);
   assert.ok(Number.isFinite(window.elapsedMs) && window.elapsedMs >= window.seconds * 1000);
+  // Each phase has one monotonic epoch. The native worker awaits every complete
+  // cycle, and loadCycle awaits each client's preceding request within a cycle.
+  for (const [list, elapsed] of [[warmups, window.warmup.elapsedMs], [captures, window.elapsedMs]]) {
+    assert.ok(Number.isFinite(elapsed) && elapsed >= 0, "invalid phase lifetime");
+    let previousCycleEnd = 0;
+    for (const capture of list) {
+      const ops = new Map(capture.observations.map((o) => [o.row.request.id, o.operation]));
+      const clients = new Map(); let cycleEnd = previousCycleEnd;
+      for (const request of selected) {
+        const op = ops.get(request.id); assert.ok(op, "operation clock receipt missing");
+        assert.ok(op.startedMs >= previousCycleEnd && op.finishedMs <= elapsed, "serial cycle clocks overlap or escape their phase");
+        assert.ok(op.startedMs >= (clients.get(request.client) ?? 0), "client requests overlap or reverse native order");
+        clients.set(request.client, op.finishedMs); cycleEnd = Math.max(cycleEnd, op.finishedMs);
+      }
+      previousCycleEnd = cycleEnd;
+    }
+  }
   const phases = [...warmups.map((c, i) => upstreamPhase("warmup", i, c.capture, source)),
     ...captures.map((c, i) => upstreamPhase("cycle", i, c.capture, source))];
   const reconciled = reconcileLedger(finalUpstreamLedger, upstreamManifest(plan, source, startupObservation, phases));
   assert.ok((observeFindings || reconciled.valid) && finalUpstreamLedger.sealed === true && finalUpstreamLedger.sealedUnixMs >= window.finishedUnixMs,
     "final upstream ledger differs from saved operations or contains late work");
-  assert.ok(Number.isSafeInteger(admission?.nativePausedUnixMs) && Number.isSafeInteger(admission.settleMs) && admission.settleMs > 0
+  assert.ok(Number.isSafeInteger(admission?.baselineUnixMs) && admission.baselineUnixMs <= window.startedUnixMs,
+    "CPU baseline must precede the measured window");
+  assert.ok(Number.isSafeInteger(admission.nativePausedUnixMs) && Number.isSafeInteger(admission.settleMs) && admission.settleMs > 0
     && admission.nativePausedUnixMs >= finalUpstreamLedger.sealedUnixMs
     && finalUpstreamLedger.snapshotUnixMs >= admission.nativePausedUnixMs + admission.settleMs,
   "final upstream ledger must follow native producer cutoff and settlement");

@@ -74,6 +74,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       if (scheduled) {
         const checked = entry.checks[p.key], raw = f.load(checked.raw), context = runtimeContext(s, p);
         raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
+        raw.participants.upstream = participantReceipt(runtimeInfo(checked.identity, context, "upstream"), checked.identity, context, "upstream");
         checked.raw = f.put(raw);
       }
     }
@@ -113,9 +114,18 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
         const requests = synthetic.summary.metrics.http_reqs.count - (responses?.filter((r) => r === "timeout").length ?? 0);
         const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
+        const ids = ["coordinator", "worker-1", "worker-2"].map((role, i) => ({ role, pid: i + 1, native: true,
+          start: "123", boot: "a".repeat(36), cgroup: "0::/" }));
         const upstream = (reads) => {
           const n = Object.values(reads).reduce((a, b) => a + b, 0);
-          return { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
+          const snapshot = { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
+          if (scheduled) {
+            const common = { epoch: 1, status: 200, configuration: sha256(JSON.stringify({ status: 200, override: null })) };
+            snapshot.upstreamControl = { ...common, coordinator: ids[0], requests: reads, workers: [
+              { ...common, identity: ids[1], requests: reads, ...snapshot.upstreamResponses },
+              { ...common, identity: ids[2], requests: {}, completed: {}, aborted: 0 }] };
+          }
+          return snapshot;
         };
         const infos = { app: appInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };
         infos.app.Id = appId; infos.upstream.Id = upId;
@@ -123,7 +133,13 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         let observed = 0, counted = 0, saved;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
           priorTailUnobserved, io: {
-            write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 20,
+            write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + (scheduled ? 1320 : 20),
+            workers() {
+              return ids.map(identity => ({ identity, samples: [0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 3900].map(ms => ({
+                beginNs: String((offset + ms) * 1e6), endNs: String((offset + ms) * 1e6 + 1000),
+                wallMs: synthetic.command.clock.startedAt + ms, cpuUsec: (offset + ms) * 10,
+              })) }));
+            },
             async execute(opts) {
               // Assert the production command capture asks for the actual 99 path.
               if (!opts.observeExit) throw new Error("normal99 capture not enabled");
@@ -152,7 +168,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
               } };
             } } : {}),
             async observe() {
-              const before = observed++ === 0, at = before ? synthetic.command.clock.startedAt - 10 : synthetic.command.clock.finishedAt + 10;
+              const before = observed++ === 0, at = before ? synthetic.command.clock.startedAt - 10 : synthetic.command.clock.finishedAt + (scheduled ? 1310 : 10);
               const liveness = Object.fromEntries(Object.entries(infos).map(([role, info]) => [role, {
                 containerId: info.Id, startedAt: role === "load" ? before ? "0001-01-01T00:00:00Z" : new Date(synthetic.command.clock.startedAt).toISOString()
                   : role === "app" ? cold.result.containerStartedAt : s.startedAt,
@@ -169,12 +185,12 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         }
         if (stage === "warmup") run.warmup = saved; else run.phases[stage] = saved;
         captured.push({ app, key: profile.key, pass, stage, code: synthetic.command.exit.code });
-        reads = afterReads; counter += 200000; offset += 3000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
+        reads = afterReads; counter += 200000; offset += scheduled ? 4000 : 3000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
       }
       run.complete = true;
       } catch (error) { run.failed = error.message; s.failures.push({ app, key: profile.key, stage: `timing pass ${pass}`, error: error.message }); }
       finally {
-        run.tail = f.put({ before: reads, after: reads, beforeStopAt: epoch + baseOffset + 15000, afterStopAt: epoch + baseOffset + 15010 });
+        run.tail = f.put({ before: reads, after: reads, beforeStopAt: epoch + baseOffset + 17000, afterStopAt: epoch + baseOffset + 17010 });
         upstreamCounters[profile.payload] = reads;
         // The same saved-metrics reductions run.mjs writes, including a faulted run's earlier phases.
         for (const stage of phases) entry.aggregates[profile.key][stage] = { ...aggregate(entry.runs[profile.key].filter((r) => r.phases[stage]?.metrics).map((r) => r.phases[stage].metrics)), asked: passes };
