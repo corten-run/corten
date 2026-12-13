@@ -14,10 +14,10 @@ import { extractNativeSource, nativeBuildContext } from "./build-context.mjs";
 import { createAttachedParticipant, createExecutionEvidence, executionContext, participantSetupCause } from "./execution-evidence.mjs";
 import { withImmutableGit } from "./immutable-git.mjs";
 import { executionMountArgs, prepareExecutionInputs, finalizeExecutionInputs } from "./execution-inputs.mjs";
-import { checkNativeEvidenceStorage, packTimingEvidence } from "./producer-evidence.mjs";
+import { checkNativeEvidenceStorage } from "./producer-evidence.mjs";
 
 export function parseArgs(args) {
-  const options = { round: args[0], apps: null, images: null, readbacks: null, build: false, buildRef: null, seed: 42, clients: 2, repetitions: 1,
+  const options = { round: args[0], apps: null, build: false, seed: 42, clients: 2, repetitions: 1,
     measure: false, profile: "defaults", passes: 3, duration: 120, warmup: 15, calibration: 30, tailSeconds: 120, maxCycles: 64,
     requestTimeoutMs: 60000, completeDelayMs: 100, slowDelayMs: slowMs, cancelAfterMs: 50, cleanupMs: 500, startupTimeoutMs: 120000 };
   assert.match(options.round ?? "", /^w[1-9]\d*$/, "use a fresh local development identity wN");
@@ -30,16 +30,14 @@ export function parseArgs(args) {
     assert.ok(args[i] && !args[i].startsWith("--"), "option value required");
     if (flag === "--django-deployment") { options.djangoDeployment = args[i++]; continue; }
     if (flag === "--spring-deployment") { options.springDeployment = args[i++]; continue; }
-    const key = flag === "--build-ref" ? "buildRef" : names[flag.slice(2)] ?? flag.slice(2); assert.ok(key !== "round" && Object.hasOwn(options, key), "unknown option");
-    options[key] = ["apps", "images", "readbacks", "buildRef", "profile"].includes(key) ? args[i++] : Number(args[i++]);
+    const key = names[flag.slice(2)] ?? flag.slice(2); assert.ok(key !== "round" && Object.hasOwn(options, key), "unknown option");
+    options[key] = ["apps", "profile"].includes(key) ? args[i++] : Number(args[i++]);
   }
   if (options.apps) { options.apps = options.apps.split(","); assert.equal(new Set(options.apps).size, options.apps.length, "duplicate app"); }
   for (const key of ["seed", "clients", "repetitions", ...Object.values(names)]) assert.ok(Number.isSafeInteger(options[key]) && options[key] >= (key === "seed" ? 0 : 1), "positive integer settings required");
   assert.ok(options.seed <= 0xffffffff && options.clients <= 32 && options.repetitions <= 10, "bounded functional plan required");
   assert.ok(options.slowDelayMs > options.cancelAfterMs && options.completeDelayMs < options.requestTimeoutMs, "invalid fault schedule");
   assert.ok(options.slowDelayMs <= 120000 && options.requestTimeoutMs <= 120000 && options.startupTimeoutMs <= 120000 && options.cleanupMs <= 10000, "bounded timeouts required");
-  assert.ok(!options.build || !options.images, "--build cannot use arbitrary image overrides");
-  assert.ok(!options.buildRef || options.build && /^[a-f0-9]{7,40}$/i.test(options.buildRef), "--build-ref requires --build and a local commit hash");
   assert.ok(["defaults", "matched"].includes(options.profile), "unknown native configuration variant");
   assert.ok(options.profile === "matched" || !seen.has("--django-deployment") && !seen.has("--spring-deployment"),
     "Explicit native deployment options require the matched profile");
@@ -54,6 +52,7 @@ export function parseArgs(args) {
 
 export async function run(args) {
   const options = parseArgs(args);
+  assert.ok(options.build && options.measure, "the remote runner requires fresh builds and measurement");
   // registry imports legacy inventory; legacy environment filters must not change this group.
   const saved = Object.fromEntries(["BENCH_APPS", "BENCH_TIER", "BENCH_EDGE"].map((key) => [key, process.env[key]]));
   for (const key of Object.keys(saved)) delete process.env[key];
@@ -62,14 +61,10 @@ export async function run(args) {
   finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
   const inventory = registry.selectedApps("mixed-production");
   const { createPlan } = mixed;
-  const { answeredFunctionalRequest, combine, emptyCapture, functionalFindings, oracle, sha256, sleep, timingExclusion } = capturesAPI;
+  const { answeredFunctionalRequest, checkCell, combine, emptyCapture, nativeObservation, functionalFindings, oracle, sha256, sleep, timingExclusion } = capturesAPI;
   options.apps ??= [...inventory];
   assert.ok(options.apps.every((app) => inventory.includes(app)), "app outside selected mixed-production inventory");
   const here = dirname(fileURLToPath(import.meta.url)), repo = resolve(here, "../..");
-  const images = options.images ? JSON.parse(readFileSync(resolve(options.images), "utf8")) : {};
-  const readbacks = options.readbacks ? JSON.parse(readFileSync(resolve(options.readbacks), "utf8")) : {};
-  for (const mapping of [images, readbacks]) assert.ok(mapping && !Array.isArray(mapping) && Object.keys(mapping).every((app) => inventory.includes(app)), "mapping outside inventory");
-  for (const path of Object.values(readbacks)) assert.ok(typeof path === "string" && /^\/(?!\/)[^?#\\\s]+$/.test(path), "readback must be a public local path without tokens");
   const folder = join(here, "results", options.round);
   mkdirSync(dirname(folder), { recursive: true }); mkdirSync(folder);
   const runId = `mixed-${options.round}-${randomBytes(4).toString("hex")}`, network = `${runId}-net`;
@@ -80,20 +75,28 @@ export async function run(args) {
   const summary = { schema: "mixed-native-run/v1", group: "mixed-production", inventory, definition: registry.definition("mixed-production"),
     contractSha256: registry.contractSha256("mixed-production"), retainedFamilies: registry.retainedFamilies, round: options.round, runId, options,
     startedAt: new Date().toISOString(), complete: false, functionalPassed: false, readyForLoad: false, timing: null, timingBlocked: true,
-    scope: options.measure
-      ? "Native functional captures followed by equal-plan windows for answering adapters; no saturation/capacity or concurrent-workstation comparison claim."
-      : "Native deterministic functional captures only; no production qualification, load, CPU, browser readiness or performance baseline claim.",
+    scope: "Native functional captures followed by equal-plan windows for answering adapters; no saturation/capacity or concurrent-workstation comparison claim.",
     host: { hostname: hostname(), platform: platform(), release: release(), node: process.version }, provenance: {}, tools: {}, failures: [], cleanupFailures: [],
     apps: Object.fromEntries(inventory.map((app) => [app, { selected: options.apps.includes(app), sources: {}, cells: plan.requests.map((request) => ({ requestId: request.id,
       category: request.category, source: request.source, locale: request.locale, variant: request.variant, outcome: "not-run", status: 0, passed: false,
       error: null, gaps: [options.apps.includes(app) ? "execution-not-reached" : "development-subset-not-selected"] })) }])) };
   const save = () => { writeFileSync(join(folder, "summary.json.tmp"), JSON.stringify(summary, null, 2)); renameSync(join(folder, "summary.json.tmp"), join(folder, "summary.json")); };
-  const execution = createExecutionEvidence({ folder, summary, docker });
+  const execution = createExecutionEvidence({ summary, docker });
   writeFileSync(join(folder, "plan.json"), JSON.stringify(plan, null, 2));
   writeFixture(join(folder, "marketplace.json"), JSON.stringify(records));
   summary.provenance.fixtureSha256 = sha256(readFileSync(join(folder, "marketplace.json")));
   summary.provenance.harnessFiles = Object.fromEntries(["build-context.mjs", "capture.mjs", "native.mjs", "snapshot.mjs", "source-audit.mjs", "upstream.mjs", "worker.mjs", "run.mjs"].map((file) => [file, sha256(readFileSync(join(here, file)))]));
-  const inspect = async (name) => JSON.parse(await docker(["inspect", name], { cleanup: true }))[0];
+  const inspect = async (name) => {
+    const participant = summary.participants[name];
+    const [info] = JSON.parse(await docker(["inspect", participant.id], { cleanup: true }));
+    assert.equal(info.Id, participant.id);
+    assert.equal(info.Image, participant.imageId);
+    if (info.State.Running) {
+      participant.observedStart ??= info.State.StartedAt;
+      assert.equal(info.State.StartedAt, participant.observedStart);
+    }
+    return info;
+  };
   const own = (args, name) => execution.own(name, args);
   const remove = async (name) => {
     const observed = await execution.remove(name), context = executionContext(name, summary);
@@ -128,25 +131,19 @@ export async function run(args) {
       return JSON.parse(await docker(["image", "inspect", tag]))[0];
     }
   };
+  let buildRoot;
   save();
   try {
     summary.provenance.commit = await io.command("git", ["rev-parse", "HEAD"]);
     summary.provenance.dirty = await io.command("git", ["status", "--porcelain"]);
     summary.provenance.sharedFiles = Object.fromEntries(["bench/workloads/mixed.mjs", "bench/workloads/registry.mjs", "bench/json-api/contract.mjs", "bench/marketplace/check.mjs", "bench/marketplace/records.mjs", "bench/marketplace/labels.json"].map((file) => [file, sha256(readFileSync(join(repo, file)))]));
-    let buildRoot = repo;
-    const nativeSource = summary.provenance.nativeSource = { kind: "checkout", commit: summary.provenance.commit,
-      dirty: summary.provenance.dirty.length > 0 };
-    if (options.build) {
-      nativeSource.kind = "git-archive";
-      nativeSource.commit = await io.command("git", ["rev-parse", "--verify", `${options.buildRef ?? summary.provenance.commit}^{commit}`]);
-      nativeSource.tree = await io.command("git", ["rev-parse", `${nativeSource.commit}^{tree}`]);
-      nativeSource.dirty = false;
-      const extracted = await extractNativeSource(io, folder, nativeSource.commit);
-      buildRoot = extracted.root;
-      nativeSource.archiveSha256 = extracted.archiveSha256;
-    }
+    assert.equal(summary.provenance.dirty, "", "measurement needs a clean checkout");
+    const nativeSource = summary.provenance.nativeSource = { kind: "git-archive", commit: summary.provenance.commit, dirty: false };
+    const extracted = await extractNativeSource(io, folder, nativeSource.commit);
+    buildRoot = extracted.root;
+    nativeSource.archiveSha256 = extracted.archiveSha256;
     const mount = executionMountArgs(buildRoot, folder);
-    const harnessPaths = (await io.command("git", ["ls-tree", "-r", "--name-only", nativeSource.commit])).split(/\r?\n/).filter((p) => /\.(?:mjs|cjs|js|json)$/.test(p));
+    const harnessPaths = (await io.command("git", ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", nativeSource.commit])).split(/\r?\n/);
     summary.executionInputs = prepareExecutionInputs({ folder, buildRoot, repo, commit: nativeSource.commit, harnessPaths });
     summary.executionMounts = JSON.parse(readFileSync(join(folder, "execution/inputs.json"))).mounts;
     summary.tools.docker = await io.command("docker", ["version", "--format", "{{.Server.Version}}"]);
@@ -157,6 +154,7 @@ export async function run(args) {
     assert.ok(existsSync(join(repo, "node_modules", "@playwright", "test")), "install tooling dependencies or link main checkout dependencies");
     const networkId = await docker(["network", "create", "--label", `${label}=${runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${runId}`, network]); networkCreated = true;
     await execution.networkCreated(network, networkId);
+    const answered = new Set();
     const parts = Object.fromEntries(inventory.map((app) => [app, []]));
     for (const app of options.apps) {
       if (io.interrupted) throw new Error("run interrupted");
@@ -165,27 +163,26 @@ export async function run(args) {
       try {
         const paths = (await io.command("git", ["ls-tree", "-r", "--name-only", nativeSource.commit, "--", ...buildInputPaths(app)])).split(/\r?\n/).filter(Boolean);
         entry.buildInputs = sourceSnapshot(buildRoot, paths).sourceFiles;
-        const tag = options.build ? `${runId}-${app}` : images[app] ?? `cb-marketplace-${app}`;
-        if (options.build) {
-          const context = await nativeBuildContext(io, folder, nativeSource.commit, app, entry.buildInputs);
-          entry.contextArchiveSha256 = context.sha256;
-          builtImages.add(tag);
-          // Benchmark apps are excluded from the Rust workspace and require their existing
-          // ecosystem Dockerfiles, not a replacement Cargo build or ad hoc target volume.
-          await docker(["build", "--label", "agent.owner=codex", "--label", `agent.task=${runId}`,
-            "--label", `run.corten.marketplace.commit=${nativeSource.commit}`, "--label", `run.corten.marketplace.dirty=${nativeSource.dirty}`,
-            "--label", `run.corten.mixed-production.context=${context.sha256}`,
-            "--label", `run.corten.marketplace.profile=${options.profile}`,
-            ...(deployment ? ["--label", `run.corten.mixed-production.deployment=${deployment.deployment}`,
-              "--label", `run.corten.mixed-production.build-profile=${deployment.buildProfile}`] : []),
-            ...(!deployment?.dockerfile ? ["--build-arg", `PROFILE=${deployment?.buildProfile ?? options.profile}`] : []),
-            "-t", tag, "-f", deployment?.dockerfile ?? context.dockerfile, "-"], { timeout: 20 * 60 * 1000, file: join(folder, `${app}-build.log`), input: context.input });
-          if (!options.buildRef) {
-            assert.equal(await io.command("git", ["rev-parse", "HEAD"]), summary.provenance.commit, "checkout changed during build");
-            assert.equal(await io.command("git", ["status", "--porcelain"]), summary.provenance.dirty, "working tree changed during build");
-          }
-          assert.deepEqual(sourceSnapshot(buildRoot, paths).sourceFiles, entry.buildInputs, "native build inputs changed during build");
-        }
+        const tag = `${runId}-${app}`;
+        const context = app === "corten"
+          ? { input: readFileSync(join(folder, "build-source.tar")), sha256: nativeSource.archiveSha256, dockerfile: "bench/marketplace/corten/Dockerfile" }
+          : await nativeBuildContext(io, folder, nativeSource.commit, app, entry.buildInputs);
+        assert.equal(sha256(context.input), context.sha256);
+        entry.contextArchiveSha256 = context.sha256;
+        builtImages.add(tag);
+        // Benchmark apps are excluded from the Rust workspace and require their existing
+        // ecosystem Dockerfiles, not a replacement Cargo build or ad hoc target volume.
+        await docker(["build", "--label", "agent.owner=codex", "--label", `agent.task=${runId}`,
+          "--label", `run.corten.marketplace.commit=${nativeSource.commit}`, "--label", `run.corten.marketplace.dirty=${nativeSource.dirty}`,
+          "--label", `run.corten.mixed-production.context=${context.sha256}`,
+          "--label", `run.corten.marketplace.profile=${options.profile}`,
+          ...(deployment ? ["--label", `run.corten.mixed-production.deployment=${deployment.deployment}`,
+            "--label", `run.corten.mixed-production.build-profile=${deployment.buildProfile}`] : []),
+          ...(!deployment?.dockerfile ? ["--build-arg", `PROFILE=${deployment?.buildProfile ?? options.profile}`] : []),
+          "-t", tag, "-f", deployment?.dockerfile ?? context.dockerfile, "-"], { timeout: 20 * 60 * 1000, file: join(folder, `${app}-build.log`), input: context.input });
+        assert.equal(await io.command("git", ["rev-parse", "HEAD"]), summary.provenance.commit, "checkout changed during build");
+        assert.equal(await io.command("git", ["status", "--porcelain"]), summary.provenance.dirty, "working tree changed during build");
+        assert.deepEqual(sourceSnapshot(buildRoot, paths).sourceFiles, entry.buildInputs, "native build inputs changed during build");
         const image = JSON.parse(await docker(["image", "inspect", tag]))[0];
         verifyImageDeployment({ nativeDeployment: image.Config.Labels?.["run.corten.mixed-production.deployment"],
           buildProfile: image.Config.Labels?.["run.corten.mixed-production.build-profile"] }, deployment);
@@ -222,8 +219,8 @@ export async function run(args) {
             ...(options.profile === "matched" ? ["-e", "PROFILE=matched", "-e", `MAX_CONNECTIONS=${maxConnections}`] : ["-e", "PROFILE="]), entry.image.id], appName);
           stage = "app-readiness";
           await ready(appName, "/marketplace/en-US/item_1", sourceEntry.readiness, "app");
-          const config = { plan, records, app, source, base: `http://${appName}:8080`, upstream: `http://${upstreamName}:8080`, settings: options,
-            folder: `/out/${app}/${source}`, readbackPath: readbacks[app] ?? "/api/alerts" };
+          const config = { plan, app, source, base: `http://${appName}:8080`, upstream: `http://${upstreamName}:8080`, settings: options,
+            folder: `/out/${app}/${source}`, readbackPath: "/api/alerts" };
           config.base = "http://127.0.0.1:8080";
           writeFileSync(join(raw, "settings.json"), JSON.stringify(config, null, 2));
           stage = "worker-create";
@@ -233,31 +230,45 @@ export async function run(args) {
           stage = "worker-capture";
           await startWorker({ timeout: Math.min(20 * 60 * 1000, operationCount * (options.requestTimeoutMs * 5 + options.cleanupMs + 1000) + 20000) });
           stage = "worker-artifacts";
-          const result = JSON.parse(readFileSync(join(raw, "capture.json"), "utf8"));
-          assert.equal(result.cells.length, operationCount, "partial worker capture");
-          parts[app].push({ ...result, source }); Object.assign(sourceEntry, { complete: true, capture: `${app}/${source}/capture.json` });
-          for (const cell of result.cells) Object.assign(entry.cells.find((c) => c.requestId === cell.requestId), cell);
+          assert.deepEqual(JSON.parse(readFileSync(join(raw, "settings.json"))), config);
+          sourceEntry.complete = true;
         } catch (error) {
           fail(app, source, `native-source-${stage}-failed`, participantSetupCause(error));
           sourceEntry.failedStage = stage;
-          for (const cell of entry.cells.filter((c) => c.source === source)) cell.gaps = [`native-source-${stage}-failed-or-missing-capture`];
-          // Recover every incrementally saved attempted row after worker timeout/crash.
-          const capture = emptyCapture(plan, app);
+        } finally {
+          const capture = emptyCapture(plan, app), workerComplete = sourceEntry.complete;
           for (const request of plan.requests.filter((r) => r.source === source)) {
-            const path = join(raw, `${request.id}.json`);
-            if (!existsSync(path)) continue;
-            const saved = JSON.parse(readFileSync(path, "utf8")); capture.results[request.index] = saved.row;
-            Object.assign(entry.cells.find((c) => c.requestId === request.id), { outcome: saved.row.outcome, status: saved.row.status, passed: false, error: saved.check?.error ?? null,
-              gaps: [...saved.evidence.gaps, "source-capture-incomplete"] });
+            const cell = entry.cells[request.index];
+            if (!workerComplete && stage !== "worker-capture") {
+              cell.gaps = [`native-source-${stage}-failed-or-missing-capture`];
+              continue;
+            }
+            try {
+              const value = nativeObservation(JSON.parse(readFileSync(join(raw, `${request.id}.json`))), request, folder, cell);
+              const { row, evidence } = value;
+              if (answeredFunctionalRequest(value, request)) answered.add(app);
+              capture.results[request.index] = row;
+              if (value.incomplete) {
+                Object.assign(cell, { outcome: row.outcome, error: value.check.error, gaps: [] });
+                sourceEntry.complete = false;
+                continue;
+              }
+              const check = checkCell(plan, capture, records, request);
+              Object.assign(cell, { outcome: row.outcome, status: row.status, ...check,
+                passed: workerComplete && check.passed && !evidence.gaps.length,
+                gaps: !workerComplete && check.passed ? [...evidence.gaps, "source-capture-incomplete"] : evidence.gaps });
+            } catch {
+              cell.gaps = [`native-source-${stage}-failed-or-missing-capture`];
+              if (sourceEntry.complete) fail(app, source, "native-source-worker-artifacts-failed");
+              sourceEntry.complete = false;
+            }
           }
           parts[app].push({ capture, source });
-        } finally {
-          try {
-            const info = await inspect(appName);
-            entry.sources[source] ??= { complete: false };
-            entry.sources[source].container = { imageId: info.Image, startedAt: info.State.StartedAt, running: info.State.Running, exitCode: info.State.ExitCode, oomKilled: info.State.OOMKilled, restartCount: info.RestartCount };
-          } catch { /* Failed creates have no container state. */ }
-          for (const name of [workerName, appName, upstreamName]) try { await remove(name); } catch { summary.cleanupFailures.push({ name }); }
+          for (const name of [workerName, appName, upstreamName]) try { await remove(name); }
+          catch {
+            if (summary.participants[name]?.removed) fail(app, source, "native-source-participant-failed");
+            else summary.cleanupFailures.push({ name });
+          }
           save();
         }
       }
@@ -265,37 +276,28 @@ export async function run(args) {
     for (const app of inventory) {
       const capture = combine(plan, app, parts[app]);
       summary.apps[app].oracle = oracle(plan, capture, records);
-      writeFileSync(join(folder, `${app}-capture.json`), JSON.stringify(capture, null, 2));
     }
     summary.functionalFindings = Object.fromEntries(options.apps.map((app) => [app, functionalFindings(plan, summary.apps[app].cells)])
       .filter(([, cells]) => cells.length));
     summary.complete = inventory.every((app) => summary.apps[app].sources.fixture?.complete && summary.apps[app].sources.api?.complete);
-    summary.functionalPassed = summary.complete && inventory.every((app) => {
+    summary.functionalPassed = summary.complete && !summary.failures.length && !summary.cleanupFailures.length && inventory.every((app) => {
       const { oracle, sources } = summary.apps[app];
-      return oracle.valid && oracle.result.functionalPassed && Object.values(sources).every(({ container }) =>
+      return summary.apps[app].cells.every((cell) => cell.passed) && oracle.valid && oracle.result.functionalPassed && Object.values(sources).every(({ container }) =>
         container?.running && container.exitCode === 0 && !container.oomKilled && container.restartCount === 0);
     });
-    if (!options.measure) {
-      summary.timingBlockReason = "functional-only run: request --measure for production observations";
-    } else {
-      summary.timingExcluded = Object.fromEntries(options.apps.map((app) => [app, timingExclusion(summary.apps[app],
-        plan.requests.some((request) => {
-          const path = join(folder, app, request.source, `${request.id}.json`);
-          return existsSync(path) && answeredFunctionalRequest(JSON.parse(readFileSync(path, "utf8")), request);
-        }))]).filter(([, reason]) => reason));
-      const timingApps = inventory.filter((app) => options.apps.includes(app) && !Object.hasOwn(summary.timingExcluded, app));
-      if (!timingApps.length) summary.timingBlockReason = "no selected adapter built, started and answered";
-      else try {
-        const { measureNativeGroup } = await import("./measure.mjs");
-        summary.timing = await measureNativeGroup({ summary, options, timingApps, folder, repo, nativeBuildRoot: buildRoot, runId, network, nodeImage, browserImage, plan, records, token, readbacks,
-          docker, io, own, remove, inspect, ready, save });
-        summary.readyForLoad = summary.timing.calibratedApps.length > 0;
-        summary.timingBlocked = summary.timing.timedApps.length === 0;
-        summary.timingBlockReason = summary.timingBlocked ? "no adapter completed its steady windows" : null;
-      } catch {
-        summary.timingBlockReason = "native measurement setup/execution failed";
-        fail(null, null, "native-measurement-setup-or-execution-failed");
-      }
+    summary.timingExcluded = Object.fromEntries(options.apps.map((app) => [app, timingExclusion(summary.apps[app], answered.has(app))]).filter(([, reason]) => reason));
+    const timingApps = inventory.filter((app) => options.apps.includes(app) && !Object.hasOwn(summary.timingExcluded, app));
+    if (!timingApps.length) summary.timingBlockReason = "no selected adapter built, started and answered";
+    else try {
+      const { measureNativeGroup } = await import("./measure.mjs");
+      summary.timing = await measureNativeGroup({ summary, options, timingApps, folder, repo, nativeBuildRoot: buildRoot, runId, network, nodeImage, browserImage, plan, records, token,
+        docker, io, own, remove, inspect, ready, save });
+      summary.readyForLoad = summary.timing.calibratedApps.length > 0;
+      summary.timingBlocked = summary.timing.timedApps.length === 0;
+      summary.timingBlockReason = summary.timingBlocked ? "no adapter completed its steady windows" : null;
+    } catch {
+      summary.timingBlockReason = "native measurement setup/execution failed";
+      fail(null, null, "native-measurement-setup-or-execution-failed");
     }
   } catch { fail(null, null, "suite-setup-or-execution-failed"); }
   finally {
@@ -306,18 +308,19 @@ export async function run(args) {
     for (const tag of builtImages) try {
       await execution.removeImage(tag);
     } catch { summary.cleanupFailures.push({ image: tag }); }
-    if (summary.executionInputs) try { finalizeExecutionInputs({ folder, repo }); } catch { summary.cleanupFailures.push({ stage: "execution-inputs-final" }); }
+    if (summary.executionInputs) try { finalizeExecutionInputs({ folder, repo, buildRoot, input: summary.executionInputs, fixtureSha256: summary.provenance.fixtureSha256 }); } catch { summary.cleanupFailures.push({ stage: "execution-inputs-final" }); }
     try { await execution.seal(); } catch { summary.cleanupFailures.push({ stage: "execution-evidence-seal" }); }
-    // On Linux, containers may own measurement directories even when the local runner is not root.
-    if (summary.timing && (process.platform !== "linux" || process.getuid() === 0)) try { packTimingEvidence(folder); }
-    catch { summary.cleanupFailures.push({ stage: "timing-evidence-pack" }); }
-    if (summary.timing && summary.cleanupFailures.length) summary.timing.comparisonEligible = false;
-    summary.finishedAt = new Date().toISOString(); save();
-    if (summary.timing) try { checkNativeEvidenceStorage(folder); } catch {
-      summary.cleanupFailures.push({ stage: "timing-evidence-budget" });
-      summary.timing.comparisonEligible = false; save();
-    }
+    summary.finishedAt = new Date().toISOString();
+    const result = summary.timing;
+    if (result) try {
+      checkNativeEvidenceStorage(folder);
+      result.comparisonEligible = !io.interrupted && !summary.cleanupFailures.length && summary.functionalPassed === true && !summary.failures.length && result.complete && result.calibrated
+        && result.timedApps.length === summary.inventory.length && options.passes >= 3 && Object.values(result.cpus).every((role) => role.cpuset !== null)
+        && result.timedApps.every((app) => summary.apps[app].cells.every((cell) => cell.passed && !cell.gaps.length)
+          && Object.values(result.cells[app]).every((c) => c.passes.every((p) => p.metrics.eligible)));
+    } catch { summary.cleanupFailures.push({ stage: "timing-evidence-budget" }); }
     io.dispose();
+    save();
   }
   console.log(`saved ${folder}; ${formatResult(summary)}`);
   if (summary.timing?.connectionFloodResistance) console.log(summary.timing.connectionFloodResistance);

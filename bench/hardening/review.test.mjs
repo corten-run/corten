@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer } from "node:http";
-import { qualification } from "../marketplace/feature-contract.mjs";
-import { qualificationProbes } from "../marketplace/qualification-fixture.mjs";
+import { boundedQualification } from "./qualification.mjs";
+import { boundedQualificationProbes } from "../marketplace/qualification-fixture.mjs";
 import { nativeControls, assessNative } from "./native.mjs";
 import { trackedNetworkCreate, removeOwnedNetwork, requireSourceControl, failureKind, terminalRecovery, observeTerminalHealth, collectTerminalHealth } from "./lifecycle.mjs";
 
 test("completed native baseline HTTP failures remain target-functional, broken transport remains apparatus-invalid", async () => {
-  const q = qualification(qualificationProbes(), "fixture"), live = q.probes.live.path;
+  const q = boundedQualification(boundedQualificationProbes("fixture"), "fixture"), live = q.probes.live.path;
   let mode = "healthy";
   const app = createServer((req, res) => {
     if (req.headers.host === "unrecognized.invalid") { res.writeHead(421); return res.end(); }

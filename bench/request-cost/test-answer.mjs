@@ -22,6 +22,7 @@ export function answer(name, native = false) {
     const body = String(i + 1);
     return Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${body.length}\r\ncontent-type: ${type}\r\ndate: -\r\n\r\n${body}`);
   }));
+  if (name === "idle-feed-own") return Buffer.from("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\ndate: -\r\n\r\nD\r\nretry: 1000\n\n\r\n");
   if (replyAfterFin) return Buffer.from(`HTTP/1.1 200 OK\r\ncontent-length: ${Buffer.byteLength(String(body))}\r\ncontent-type: ${type}\r\ndate: -\r\n\r\n${body}`);
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
   const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;

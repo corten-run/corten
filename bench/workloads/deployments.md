@@ -85,8 +85,7 @@ The machine-readable inventory is authoritative for each app/group mapping. Exam
 | Other selected server apps | their existing release Dockerfile, framework server, native workers and middleware references | A production profile string is not a capability receipt. |
 | Client-heavy apps | `bench/client-heavy/build.mjs` native production builder and `run.mjs` journey/static host | Native source is `bench/client-heavy/apps`; Corten uses `bench/browser/gen/src/bin/client.{rs,js}`, not historical `apps/state`. No application-server performance or isolated ranking is claimed. |
 
-Live selection follows the new dispatched native inventory, not `bench/live/apps.mjs`'s
-historical transport images. Each concrete live manifest includes its own Dockerfile,
+Live selection follows the native inventory. Each concrete live manifest includes its own Dockerfile,
 server/client source, native transport, middleware and bounded reader topology. Corten's
 native Feed/subscribe/keyed-view manifest uses the root-context `Dockerfile.parity`
 (`/app/server`, `LIVE_PARITY=1`) and requires explicit `native-feed` profile for the entire
@@ -101,8 +100,7 @@ measurement eligibility or certification.
 Client-heavy manifests reference the current driver, builder, observer, native app inputs,
 dependency manifests and the Rust/JavaScript client generator. The driver's required round
 and effective options are recorded separately. The static host is its ephemeral loopback
-`serve()` implementation. The historical `bench/browser/build.mjs` and `serve.mjs` are not
-the dispatched build or host for this group.
+`serve()` implementation.
 
 For fullstack-derived groups, the Express/Bun native lane supplies
 `bench/deployments/express-bun/Dockerfile`, root build context, `pins.json` build arguments

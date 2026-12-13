@@ -20,8 +20,8 @@ import * as release from "./release.mjs";
 import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
 import { cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
-import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
-import { discardPlan } from "./abandoned-upload.mjs";
+import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResets, resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
@@ -124,6 +124,10 @@ function printed(file, measured, page = 4_096, native = false) {
   const reset = turnover === "reset" ? { resetReads: connections } : scenario?.bodyReset ? { resetReads: { case: of.case, port, ...resetPlan(port), connections: WARM + of.requests } } : {};
   const offer = scenario?.stalledOffer ? { offerReads: { case: of.case, port, requestBytes: scenario.request(port).length,
     replies: 16, connections: WARM + of.requests, offers: { warm: WARM, counted: of.requests } } } : {};
+  const feed = scenario?.configuration === "idle-feed" ? { feedClose: {
+    case: of.case, port, requestBytes: scenario.request(port).length, sequence: FEED_CLOSE_SEQUENCE,
+    connections: WARM + of.requests, released: { warm: WARM, counted: of.requests },
+  } } : {};
   const refusal = scenario?.parkedFin ? { refusalClose: {
     case: of.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: connections,
   } } : {};
@@ -132,7 +136,11 @@ function printed(file, measured, page = 4_096, native = false) {
     const others = turnover ? 100_243 : 243;
     const windows = counts.map((each) => {
       const instructions = each * of.requests;
-      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving: instructions - others, watchFrees, watchProfiles }), ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
+      const serving = scenario?.discardUpload ? instructions + 500_000 : instructions - others;
+      const sample = (n) => ({ polls: n * 6, armed: n, fired: n, serving, instructions });
+      const task = discard.discardReads && { discardReads: { ...discard.discardReads,
+        sequence: DISCARD_SEQUENCE, warm: sample(WARM), counted: sample(of.requests) } };
+      return { instructions, seconds: turnover ? 2.2 : 0.9, others, threads: 1, ...(turnover && { serving, watchFrees, watchProfiles }), ...post, ...refusal, ...feed, ...fin, ...task, ...drain, ...reset, ...offer };
     });
     return JSON.stringify({ ...of, counts, median: median(counts), windows }) + "\n";
   }
@@ -144,7 +152,7 @@ function printed(file, measured, page = 4_096, native = false) {
       others: { allocations: 0, frees: otherFrees },
       ...(turnover && { watchFrees, watchProfiles, pace: { batch: 160, pauseMs: 1250 } }),
     };
-    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer }) + "\n";
+    return JSON.stringify({ ...of, allocations, frees, calls: { free: frees, malloc: allocations }, ...split, ...post, ...refusal, ...feed, ...fin, ...discard, ...drain, ...reset, ...offer }) + "\n";
   }
   const grown = /** @type {number} */ (measured) * page;
   // Resident memory is whole pages, so the reading before is one too, in either page size.
@@ -477,7 +485,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 105 slots \(83 distinct configurations\)/);
+  assert.match(found.markdown, /all 106 slots \(84 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -924,7 +932,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   const all = readings();
   assert.equal(all.length, CASES + DEEPS + CASES + READINGS * RUNS);
   assert.equal(RUNS, 3);
-  for (const name of ["media", "media-stream", "json", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "switch", "switch-own", "close", "close-own"]) {
+  for (const name of ["media", "media-stream", "json", "rebuilt-json", "screen-json", "post-chunked", "post-chunked-own", "get-10", "get-10-own", "get-log", "get-10-log-own", "idle-feed-own", "switch", "switch-own", "close", "close-own"]) {
     assert.deepEqual(all.filter(({ expect }) => expect.case === name).map(({ file, expect }) => [file, expect.kind, expect.depth, expect.requests]), [
       [`count-${name}.json`, "instructions", 1, 1000],
       [`allocations-${name}.json`, "allocations", 1, 1000],
@@ -1067,6 +1075,23 @@ for (const name of ["quiet-timeout-own", "quiet-timeout-10-own", "half-close-rep
   }
 });
 
+test("every idle feed window requires the parked FIN and one release per connection in each dump", () => {
+  for (const file of ["count-idle-feed-own.json", "allocations-idle-feed-own.json"]) {
+    const run = JSON.parse(printed(file, file.startsWith("count") ? [40_000, 40_001, 40_000] : [30_000, 30_000]));
+    assert.ok(figure(JSON.stringify(run), expect[file]));
+    const last = (run.windows ?? [run]).at(-1);
+    const proof = last.feedClose;
+    assert.equal(proof.sequence, "idle-feed-fin/v1");
+    for (const wrong of [undefined, { ...proof, case: "close-own" }, { ...proof, port: 80 },
+      { ...proof, sequence: "held-fin/v1" }, { ...proof, connections: 1239 }, { ...proof, requestBytes: 0 },
+      { ...proof, released: undefined }, { ...proof, released: { warm: 239, counted: 1001 } },
+      { ...proof, released: { warm: 240, counted: 999 } }]) {
+      last.feedClose = wrong;
+      assert.equal(figure(JSON.stringify(run), expect[file]), null);
+    }
+  }
+});
+
 test("every retained abandoned-upload count binds the cap and staged reads for the entire window", () => {
   const name = "abandoned-upload-cap-own";
   for (const [file, measured] of [[`count-${name}.json`, [20_000, 20_000, 20_002]], [`allocations-${name}.json`, [16_000, 16_000]]]) {
@@ -1081,6 +1106,40 @@ test("every retained abandoned-upload count binds the cap and staged reads for t
       assert.equal(figure(JSON.stringify(run), expect[file]), null, file + ": incomplete or unbound");
     }
   }
+});
+
+test("each upload instruction count needs the new task scope, not a prior whole-thread count", () => {
+  const file = "count-abandoned-upload-cap-own.json";
+  const run = JSON.parse(printed(file, [20_000, 20_000, 20_002]));
+  for (const window of run.windows) {
+    const receipt = window.discardReads;
+    const { warm, counted } = receipt;
+    for (const wrong of [{ sequence: undefined }, { sequence: "other" }, { warm: undefined }, { counted: undefined },
+      { warm: { ...warm, polls: warm.polls + 1 } }, { warm: { ...warm, armed: 0 } },
+      { counted: { ...counted, fired: 0 } }, { counted: { ...counted, serving: counted.serving - 1 } },
+      { counted: { ...counted, instructions: counted.instructions + 1 } }]) {
+      window.discardReads = { ...receipt, ...wrong };
+      assert.equal(figure(JSON.stringify(run), expect[file]), null);
+    }
+    window.discardReads = receipt;
+  }
+  const first = run.windows[0];
+  first.instructions = first.serving + first.others;
+  run.counts[0] = Math.round(first.instructions / run.requests);
+  run.median = median(run.counts);
+  assert.equal(figure(JSON.stringify(run), expect[file]), null);
+});
+
+test("the upload task still fails over +0.5% on the new base", (t) => {
+  const name = "abandoned-upload-cap-own";
+  const { base, head } = builds(t, (before, after) => {
+    before.count[name] = [20_000, 20_000, 20_000];
+    after.count[name] = [20_101, 20_101, 20_101];
+  });
+  const result = compare(base, head, { description: counting });
+  assert.equal(result.status, 1);
+  assert.match(result.markdown, /task only; thread totals for context/);
+  assert.match(verdict(result.markdown), /abandoned-upload-cap-own` runs 101 more instructions/);
 });
 
 test("every retained closing-drain reading witnesses its exact queued pipeline on the entire window", () => {

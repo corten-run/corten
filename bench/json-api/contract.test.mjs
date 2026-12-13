@@ -109,7 +109,7 @@ test("producer provenance cannot omit or change the app socket policy at the sam
 test("the previously readable unmarked scheduled runner keeps its stock receipt shape", () => {
   const producer = producerProvenance(scheduledProducerSchema);
   delete producer.appUpstreamSockets;
-  delete producer.sources["contract.mjs"];
+  for (const name of ["contract.mjs", "upstream.mjs", "check.mjs", "../catalog/upstream-workers.mjs"]) delete producer.sources[name];
   const previous = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
   producer.sources["run.mjs"] = previous;
   producer.sources["phase.mjs"] = "3cb7f04e8aede863040db6940c5f94df98149aaa673d2a1b113fc0644cd9ef78";

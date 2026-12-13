@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { inspectJson, recheckSavedPhases, renderJson } from './report.mjs';
-import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema } from './contract.mjs';
+import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema, upstreamObservationTailMs } from './contract.mjs';
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -13,7 +13,7 @@ import { readFixedStreamSync } from './fixed-stream.mjs';
 import { loadResourceCaptureSchema } from './load-resource-proof.mjs';
 import { writer, reader } from './artifacts.mjs';
 import { deriveTimedObservation, timedCaseProjection } from './timed-outcomes.mjs';
-import { replayTimedRun, verifyAggregates } from './evidence.mjs';
+import { joinWorkers, replayTimedRun, verifyAggregates } from './evidence.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 test('production v2 dispatch retains missing matrix cells instead of rejecting the schema', () => {
@@ -27,7 +27,7 @@ test('production v2 dispatch retains missing matrix cells instead of rejecting t
   }
 });
 
-test('marked scheduled production replay requires app sysctls in cold and each timed bookend', async (t) => {
+test('scheduled replay requires app sysctls, both upstream workers and per-process headroom', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'json-scheduled-socket-replay-'));
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
   const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
@@ -47,8 +47,107 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   for (const [label, runtime] of receipts) assert.deepEqual(runtime.configuration.sysctls, expected, label.join('/'));
   const out = replay(run);
   assert.ok(out.window);
+  const previous = out.window.lastWorkers;
+  const next = structuredClone(previous);
+  next.control.workers[0].identity.pid += 10;
+  assert.throws(() => joinWorkers(previous, next), /worker changed between cases/);
+  assert.throws(() => joinWorkers(previous, { ...previous, samples: out.window.firstWorkers.samples }), /counters reset/);
   assert.deepEqual(Object.keys(out.phases), ['fixed', 'sat64', 'sat256']);
   assert.ok(Object.values(out.phases).every(p => p.observationComplete && p.targetOutcome === 'passed'));
+  const api = f.load(run.phases.sat64.raw);
+  const derive = raw => deriveProductionPhase(raw, run.identity, 'sat64', f.summary.options, f.summary.tools, context);
+  api.samples.upstream[0].cpu = 120;
+  assert.equal(derive(api).observationComplete, true, 'two workers can use more than one core');
+  // The second pair precedes a tick at +1570 ms merged with its 230 ms tail.
+  for (const pair of [[620, 1150], [360, 830]]) {
+    const delayed = structuredClone(api);
+    const ticks = delayed.processes[1].samples;
+    const stop = delayed.command.clock.finishedAt + upstreamObservationTailMs;
+    delayed.after.at = stop + 10;
+    delayed.settledAt = stop + 20;
+    for (const [i, afterExit] of [...pair, upstreamObservationTailMs].entries()) {
+      const row = ticks.at(i - 3), at = delayed.command.clock.finishedAt + afterExit;
+      for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + (at - row.wallMs) * 1e6);
+      row.wallMs = at;
+    }
+    assert.ok(stop - ticks.at(-2).wallMs >= 250, 'Catalog must retain the second delayed tick');
+    assert.equal(derive(delayed).observationComplete, true);
+  }
+  for (const change of [
+    r => { r.samples.upstream[0].cpu = 160; },
+    r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },
+    r => { r.counters.upstream.after = r.counters.upstream.before + r.clock.k6DurationMs * 1600; },
+    r => { // 370 ms of CPU in as little as 410 ms between reads, not 500 ms.
+      const rows = r.processes[1].samples;
+      rows[2].endNs = String(Number(rows[2].beginNs) + 90000000);
+      for (const row of rows.slice(3)) row.cpuUsec = rows[2].cpuUsec + 370000;
+    },
+    ...[0, 1, 2].map(i => r => {
+      const rows = r.processes[i].samples;
+      for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000; // 85% for 500 ms, then idle
+    }),
+    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 3900 * r.clock.k6DurationMs * 800); },
+  ]) {
+    const busy = structuredClone(api); change(busy);
+    assert.match(derive(busy).incompleteReasons.join(','), /lacks-observed-headroom/);
+  }
+  for (const change of [
+    r => r.processes.pop(), r => r.processes[1].samples.shift(),
+    r => { for (const row of r.processes[1].samples) row.cpuUsec = 100; },
+    r => { for (const row of r.processes[1].samples.slice(0, -1)) row.cpuUsec = 100; },
+    r => { // Only the first tick after startup differs from the later flat readings.
+      const rows = r.processes[1].samples;
+      for (const row of rows.slice(2)) row.cpuUsec = rows[1].cpuUsec + 1;
+    },
+    r => { for (const row of r.processes[1].samples) row.cpuUsec = row.wallMs <= r.command.clock.finishedAt ? 100 : 101; },
+    r => { // First advance is at 2600 ms, indistinguishable from an update after exit.
+      const rows = r.processes[1].samples;
+      for (const row of rows.slice(5, 8)) {
+        row.wallMs += 100;
+        for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + 100000000);
+      }
+      for (const row of rows) row.cpuUsec = row.wallMs < r.command.clock.finishedAt ? 100 : 101;
+    },
+    r => { // Still a valid 300 ms last interval, but 100 ms short of the observation tail.
+      const row = r.processes[1].samples.at(-1);
+      row.wallMs -= 100;
+      for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) - 100000000);
+    },
+    r => r.processes[2].samples.splice(-2, 1), // terminal sample alone could hide an in-load peak
+    r => { // Removing the busy tick would turn 85% then idle into an apparent 42.5%.
+      const rows = r.processes[1].samples;
+      for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000;
+      rows.splice(3, 1);
+    },
+    r => { r.processes[2].identity.pid++; },
+    r => { r.after.upstreamControl.workers[1].requests.synthetic = 1; },
+    r => { r.settledControl.workers[0].completed[200]--; },
+    r => { r.before.participants.upstream.configuration.command.pop(); },
+  ]) {
+    const bad = structuredClone(api); change(bad);
+    assert.throws(() => derive(bad));
+  }
+  const borrowed = structuredClone(api);
+  borrowed.after.upstreamControl.workers[0].completed[200]--;
+  borrowed.after.upstreamControl.workers[1].completed[200] = 1;
+  assert.match(derive(borrowed).incompleteReasons.join(','), /upstream-not-observed/);
+  const changed = structuredClone(run), shifted = f.load(changed.phases.fixed.raw);
+  for (const control of [shifted.before.upstreamControl, shifted.after.upstreamControl, shifted.settledControl]) {
+    control.epoch++;
+    for (const w of control.workers) w.epoch++;
+  }
+  changed.phases.fixed.raw = f.put(shifted);
+  assert.throws(() => replay(changed), /upstream workers changed between phases/);
+  for (const field of ['cpuUsec', 'beginNs']) {
+    const pass = structuredClone(run), reset = f.load(pass.phases.fixed.raw);
+    const samples = reset.processes[1].samples, origin = Number(samples[0][field]);
+    for (const s of samples) {
+      if (field === 'cpuUsec') s.cpuUsec -= origin;
+      else { s.beginNs = String(Number(s.beginNs) - origin); s.endNs = String(Number(s.endNs) - origin); }
+    }
+    pass.phases.fixed.raw = f.put(reset);
+    assert.throws(() => replay(pass), /upstream process counters reset or windows overlap/);
+  }
   const report = inspectJson(f.summary, { load: f.load, commit });
   assert.deepEqual(report.warnings, []);
   assert.equal(report.attemptComplete, true);
