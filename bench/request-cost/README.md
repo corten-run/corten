@@ -88,6 +88,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
 | `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF; over HTTP/1.1, a build that probes a FIN ([Choice 78](../../docs/design.md#choice-own-http1)) sends one `100 Continue` before it, which the kit accepts on either build |
 | `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
+| `idle-feed-own` | `idle-feed`, Corten's native HTTP/1 connection | HTTP/1.1 `GET /feed`, then FIN after the opening chunk of an idle subscription | Chunked `200 text/event-stream`, exactly one `retry: 1000` frame and clean EOF without a terminating chunk |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
 | `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
@@ -154,8 +155,8 @@ captures with their original kit.
 **Historical switchable comparisons.** The probe explicitly selects the connection, regardless of
 the app default: every case without `-own` runs on hyper. All but `get-handed-own`,
 `reset-own`, `unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
-`abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own` and
-`stalled-offer-own` repeat requests on hyper, so that a change to Corten's own HTTP/1.1 connection
+`abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own`, `stalled-offer-own`
+and `idle-feed-own` repeat requests on hyper, so that a change to Corten's own HTTP/1.1 connection
 ([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
@@ -627,6 +628,25 @@ connection must arm the quiet timer, and only the timed-out connections may call
 writer. The count includes the EOF notification, handler yield and turnover;
 it does not measure latency or the quiet bound's cost in isolation.
 
+The idle feed uses a real [subscription](../../docs/guide/live-data.md#rows-feeds) at the
+current cursor of an empty feed. There is no replay or publisher. Only the native connection
+has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v1`), the client
+waits for the accepted socket's first read to return would-block before sending the request.
+It reads the entire opening chunk before sending FIN. At both boundaries, after the missed
+read and after the successful write, it waits through one ready reactor turn until the
+next blocking poll entry. The serving thread's syscall log must show both waits returning
+one event each, the whole request in one read, one write, then EOF and close on that socket
+before the next accept. The answer-only capture checks the wire without the reactor waits.
+An extra event, a keep-alive comment, a chunk terminator or a reset is not the expected answer.
+
+The handler checks that no previous reader or guard remains. In each warm and counted
+serving-thread dump the kit requires one call to the probe's `feed_released` per connection
+from the guard held by `Feed::live_with`, including the last connection. Each figure includes
+accept, subscription, the opening frame, teardown, the guard checks and the clock's cleanup.
+It is not the cost of dropping the stream alone. This adds three depth-one instruction
+windows and one paced allocation window, not a pipeline or idle-memory reading. A build that
+keeps the feed open past the capture deadline supplies no comparable teardown figure.
+
 The abandoned upload declares 32 KiB, waits for an exact HTTP/1.1 `100 Continue`, then sends one
 byte. The handler reads only that byte, drops the upload and stays pending. The driver waits
 for that read before sending the remaining 24 KiB. In counted windows the live syscall trace
@@ -1044,9 +1064,8 @@ and otherwise says in its summary that it counted nothing, and passes
 (`scripts/benchmark-scope.mjs`, by the diff of the pull request's merge against the base). A
 scope step that says neither fails the job. The Catalog-only policy is in
 `scripts/catalog-scope.mjs`; this job neither loads it nor counts for a change confined to it.
-The probe is built from the first two crates
-alone; the feed's are there because a request for a feed runs them, though no case here does,
-so a change to them alone reads the same on both builds. The probe is a workspace of its own
+The probe enables `feed` on both builds for `idle-feed-own`, so it uses all four crates.
+Read older counts with their original probe and feature set. The probe is a workspace of its own
 with its own release profile, so a profile or a `[patch]` changed in the root's `Cargo.toml`
 selects the job and is not what either probe is built with: such a change is measured, by the
 fourth kind of item 2.1's list. The root's `.cargo` configuration is in neither build and
