@@ -474,7 +474,9 @@ try {
   const zstd = await fetch(`${base}/items/item_5`, { headers: { "accept-encoding": "zstd" } });
   check("pages are compressed with zstd when the client accepts it", zstd.headers.get("content-encoding") === "zstd" && /accept-encoding/.test(zstd.headers.get("vary") ?? ""));
   const br = await fetch(`${base}/items/item_5`, { headers: { "accept-encoding": "gzip, br" } });
-  check("pages fall back to brotli", br.headers.get("content-encoding") === "br" && (await br.text()).includes("Card Name 5"));
+  check("pages fall back to gzip, which takes a tie with brotli", br.headers.get("content-encoding") === "gzip" && (await br.text()).includes("Card Name 5"));
+  const brFirst = await fetch(`${base}/items/item_5`, { headers: { "accept-encoding": "gzip;q=0.9, br" } });
+  check("a client that ranks brotli higher gets brotli", brFirst.headers.get("content-encoding") === "br" && (await brFirst.text()).includes("Card Name 5"));
   for (const weight of ["nan", "inf", "1.5", "-0", "1.0001", "0.1234", ""]) {
     const response = await fetch(`${base}/items/item_5`, {
       headers: { "accept-language": `en;q=${weight}, fr;q=0.5`, "accept-encoding": `zstd;q=${weight}, gzip;q=0.001` },

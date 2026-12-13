@@ -443,7 +443,8 @@ Smallest first, each pull request reviewable and readable alone.
       [#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)
       extends that list, with `compress`, to any `Accept-Encoding`: the stages negotiate the
       offer once and the planned writer sends the winning coding beside the compiled fields,
-      using the ordinary buffered size threshold and encoder. The connection classes each name
+      using the ordinary buffered size threshold, encoder and length-settled tie of gzip and
+      brotli ([Choice 82](design.md#choice-request-gzip-first)). The connection classes each name
       as that list does while it reads the head, so a name outside it declines the read, and an
       admitted head goes on to its values, before the plan reads a field.
       This is not the "compiled API header maps" variant measured at
