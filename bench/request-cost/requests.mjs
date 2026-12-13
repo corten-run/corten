@@ -74,6 +74,11 @@ const firefoxRead = (accept, encoding, priority, more = []) => (port) => get("/r
   `Priority: ${priority}`,
   ...more,
 ])(port);
+// Node 24.22.1 `fetch`'s fields; `more` follows them.
+const nodeRead = (more = []) => get("/read/7", [
+  "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
+  "Accept-Encoding: gzip, deflate", ...more,
+]);
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
@@ -236,16 +241,16 @@ const off = {
   "json-read-nginx": { ...jsonRead, request: get("/read/7", [
     "X-Forwarded-For: 192.0.2.7", "User-Agent: curl/8.23.0", "Accept: */*",
   ]) },
-  "json-read-node": { ...jsonRead, request: get("/read/7", [
-    "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
-    "Accept-Encoding: gzip, deflate",
-  ]) },
+  "json-read-node": { ...jsonRead, request: nodeRead() },
   "json-read-browser": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0") },
   "json-read-corten": { ...jsonRead, request: firefoxRead("application/json", browserEncoding, "u=4") },
   "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
   // The browser head with its coding offer, then a credential the plan declines: every admitted
   // name is read before the last one sends the read to the ordinary stages.
   "json-read-browser-cookie": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0", ["Cookie: probe=1"]) },
+  // Node's head with its coding offer, then a bearer token, as an authenticated app's `fetch`
+  // sends it: a credential the plan declines, after every admitted name.
+  "json-read-node-auth": { ...jsonRead, request: nodeRead(["Authorization: Bearer probe"]) },
   // curl's fields, then one outside the admitted list: the plan reads them all and declines last.
   "json-read-api-key": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"]) },
   // The wire test's wide head: fifteen admitted names after `Host`, more than a staged answer's

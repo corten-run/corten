@@ -429,7 +429,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "json-read-host": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}\r\n`],
     "json-read-curl": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
     "json-read-nginx": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
-    "json-read-node": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}Connection: keep-alive\r\nAccept: */*\r\nAccept-Language: *\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAccept-Encoding: gzip, deflate\r\n\r\n`],
+    ...Object.fromEntries([["node", ""], ["node-auth", "Authorization: Bearer probe\r\n"]].map(([client, more]) => [`json-read-${client}`, ["json-read",
+      `GET /read/7 HTTP/1.1\r\n${host}Connection: keep-alive\r\nAccept: */*\r\nAccept-Language: *\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAccept-Encoding: gzip, deflate\r\n${more}\r\n`]])),
     ...Object.fromEntries([
       ["browser", "*/*", "gzip, deflate, br, zstd", "u=0", ""],
       ["corten", "application/json", "gzip, deflate, br, zstd", "u=4", ""],
