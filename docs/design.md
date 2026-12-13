@@ -2646,22 +2646,28 @@ rules something out.
     the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
     JSON failures are the stages'. A body the handler never reads is left to the connection as
     after the stages. An admitted write is written with the plan's compiled fields, as a planned
-    read is; a write the plan declines takes the ordinary stages, which may still defer the
-    scope's fixed API policy lines under the separate gate below
+    read is, and those carry the scope's same policy lines, so it is never deferred; a write the
+    plan declines takes the ordinary stages, which may still defer the scope's fixed API policy
+    lines under the separate gate below, from the same router dispatch
     (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
 
-    Counted by Request Cost's `json-write` rows (callgrind medians a request, against a base
-    that already defers the API policy below): an admitted write went from 15,880 to 12,495
-    instructions with no `Origin`, from 18,019 to 14,695 with a same-origin one, and from 16,441
-    to 13,089 with a session cookie, which is now admitted; a refused cross-site write went from
-    20,892 to 20,458. A write the plan declines pays for the admission check and the planned
-    stages' entry. Curl's fields followed by `X-Api-Key`, which the scan declines on its last
-    name, went from 18,066 to 18,222 (+156, +0.86%): over the counted budget, so the change is not
-    counted as free on that path. A browser's fetch, which declines on its coding offer before
-    the scan, went from 25,619 to 25,685 (+66, +0.26%). Sending a write-only path's declined
-    write through the ordinary stages instance instead, which asks the plan without negotiating
-    a coding first, took the late decline to 18,242 and the browser fetch to 26,224, so it was not
-    kept. It claims no cycle, time or throughput change on any path.
+    Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
+    base that already carries the deferred API policy below): an admitted write went from 15,813
+    to 12,532 instructions with no `Origin`, from 17,954 to 14,734 with a same-origin one, and
+    from 16,375 to 13,128 with a session cookie, which is now admitted, each with 10 allocations
+    instead of 15; a refused cross-site write went from 20,947 to 20,498. A write the plan
+    declines pays for the admission check and the planned stages' entry. Curl's fields followed
+    by `X-Api-Key`, which the scan declines on its last name, went from 18,005 to 18,161 (+156,
+    +0.87%): over the counted budget, so the change is not counted as free on that path. A
+    browser's fetch, which declines on its coding offer before the scan, went from 25,698 to
+    25,765 (+67, +0.26%). Sending a write-only path's declined write through the ordinary stages
+    instance instead, which asks the plan without negotiating a coding first, took the late
+    decline to 18,242 and the browser fetch to 26,224 in a local count on an earlier head (from
+    18,066 and 25,619 on its base), so it was not kept. It claims no cycle, time or throughput
+    change on any path. A handler neither plan can bind compiles neither planned future: each
+    binding hangs on a constant of the handler's own (`Handler::BINDS_READ`,
+    `Handler::BINDS_WRITE`). Without that, every handler compiled a planned write, and the
+    release build of the crate's tests no longer fit the hosted runner's memory.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
@@ -2893,8 +2899,8 @@ rules something out.
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
-    `ReadPlans::for_scope` (the ordinary stages a declined planned read takes) and `Wire::of`
-    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
     through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
@@ -3662,7 +3668,10 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the planned JSON write with credentials, after main's deferred API
+    Last checked: 2026-12-13, the planned JSON write composed with the deferred policy in the
+    original body box: the six `json-write` rows in hosted Request Cost at `1079d5e7ad` against
+    `59cc97f7df` and `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write with credentials, after main's deferred API
     policy: `planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler`,
     `planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies`,
     `planned_json_write_or_its_stages_write_the_scope_s_policy`, and the six `json-write` Request
