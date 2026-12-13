@@ -1,10 +1,10 @@
 # hardening
 
-Measured commit: `d3053ab76bf9c493b4275f8283052487fa230dbf`
+Measured commit: `12de6b2574ff49873b0ce25ebfdee0931e84972d`
 
 Host: `c-8` (sfo2)
 
-Started (UTC): 2026-12-12T05:00:01Z
+Started (UTC): 2026-12-13T05:03:22Z
 
 Runner exit: 0
 
