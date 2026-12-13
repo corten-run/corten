@@ -6891,6 +6891,7 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("priority", "Priority"),
     ("purpose", "Purpose"),
     ("corten", "Corten"),
+    ("expect", "Expect"),
 ];
 
 /// The request Corten's connection makes of `head`, a whole head, scanned as the connection
