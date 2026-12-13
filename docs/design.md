@@ -8202,6 +8202,12 @@ rules something out.
     spelling. A truncated cap between steps needs no change either. The handler
     and the widget's endpoint calculation always use the original bound.
 
+    A range hint cannot control how the browser writes a step. With the same
+    cap, `min=-0.001000000000000008` and `step=2e-18`, the only intervening
+    fixed hint at this precision is `-0.001000000000000001`. All three engines
+    can still rewrite `-0.001000000000000002` as `-0.001` on Arrow Up. The input
+    now reports range overflow rather than submitting that forbidden step.
+
     **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
     `min`, `max`, `step` and prefill, including the native limitations above. Without
     script a number input still has its own arrows and validation. With script, do
@@ -8249,7 +8255,8 @@ rules something out.
 
     Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
     Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
-    negative and rounded caps, the last step on a fine grid, adjacent points
+    direct submissions at a negative step's upper rounding boundary, negative
+    and rounded caps, the last step on a fine grid, adjacent points
     that read as one float, integers near the safe-integer limit, and the
     browser's own number input without script;
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
