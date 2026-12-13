@@ -808,6 +808,7 @@ fn count_uses(nodes: &[Node], names: &[&str], uses: &mut [usize]) {
 struct Prop {
     field: TokenStream,
     value: TokenStream,
+    handler: bool,
     takes_scope: bool,
 }
 
@@ -1716,7 +1717,7 @@ impl Cursor {
                     let takes_scope = passes_keyword(expr.clone(), "scope");
                     let expr =
                         keywords(expr, &q("::corten::script::ev::Event", &[]), &q("::corten::script::el::HTMLElement", &[]));
-                    props.push(Prop { field: TokenTree::Ident(field).into(), value: q("&(__A0)", &[expr]), takes_scope });
+                    props.push(Prop { field: TokenTree::Ident(field).into(), value: expr, handler: true, takes_scope });
                 }
                 Some(TokenTree::Ident(_)) if component => {
                     let Some(TokenTree::Ident(prop)) = self.next() else { unreachable!() };
@@ -1731,7 +1732,7 @@ impl Cursor {
                     } else {
                         q("true", &[])
                     };
-                    props.push(Prop { field: TokenTree::Ident(field).into(), value, takes_scope: false });
+                    props.push(Prop { field: TokenTree::Ident(field).into(), value, handler: false, takes_scope: false });
                 }
                 Some(TokenTree::Ident(_)) => {
                     let start = self.i;
@@ -2784,11 +2785,28 @@ impl Gen {
     /// `Path { prop: value, .., children }`: a component built from its tag.
     fn component(&mut self, path: &TokenStream, props: &[Prop], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
         let mut fields = TokenStream::new();
-        for Prop { field, value, takes_scope } in props {
+        for Prop { field, value, handler, takes_scope } in props {
             // Only a view's own closure has something to borrow from: the props of the one
             // component a view is (`moving`) are evaluated where the view is written.
             let value = if moving { value.clone() } else { borrowing(value) };
-            let value = if *takes_scope { self.binding(value) } else { value };
+            // Preserve Rust's temporary lifetime extension for a lone tag:
+            // its Handler prop borrows the call until the component renders.
+            let value = if *handler && *takes_scope && self.facts.is_none() {
+                q(
+                    "&{
+                        let __binding = __A0;
+                        ::corten::view::__private::delegated(::corten::script::__private::binding(&__binding));
+                        __binding
+                    }",
+                    &[value],
+                )
+            } else if *handler && self.facts.is_some() {
+                self.binding(q("&(__A0)", &[value]))
+            } else if *handler {
+                q("&(__A0)", &[value])
+            } else {
+                value
+            };
             fields.extend(q("__A0: __A1,", &[field.clone(), value]));
         }
         if let Some(children) = children {

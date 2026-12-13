@@ -212,7 +212,7 @@ impl Module {
         items: TokenStream,
     ) -> TokenStream {
         let own = home.is_some();
-        let proof = if home.is_some() { q("__Owner", &[]) } else { q("::corten::view::__private::Local", &[]) };
+        let proof = if home.is_some() { q("__Owner", &[]) } else { q("::corten::view::__private::NeedsLocalRoot", &[]) };
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
             Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),

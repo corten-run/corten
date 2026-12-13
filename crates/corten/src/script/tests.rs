@@ -585,6 +585,37 @@ mod handler_roots {
     }
 
     #[test]
+    fn a_fixed_script_owner_can_pass_its_handler_through_a_lone_component_tag() {
+        #[component]
+        fn Field<'a>(on_pick: crate::script::Handler<'a>) -> impl Render {
+            html! { <button on:click={on_pick}></button> }
+        }
+        #[component(js = super::Tally)]
+        fn Borrower() -> impl Render {
+            markup! { <Field on:pick={(js::bump)(scope)} /> }
+        }
+        assert_eq!(Borrower {}.to_html(), "<button data-on='click:tally.bump($c/tally)/tally'></button>");
+    }
+
+    #[test]
+    fn the_returned_binding_not_the_receiver_supplies_the_root() {
+        trait Instead {
+            fn instead<B>(self, binding: B) -> B;
+        }
+        impl<T> Instead for T {
+            fn instead<B>(self, binding: B) -> B {
+                binding
+            }
+        }
+
+        #[component(js = super::Tally)]
+        fn Chain() -> impl Render {
+            html! { <button on:x-y={js::bump(target).instead(shared::run(scope))}></button> }
+        }
+        assert_eq!(Chain {}.to_html(), r#"<button data-scope="chain" data-on='x-y:shared.run($c)'></button>"#);
+    }
+
+    #[test]
     fn compound_names_classify_roots_and_owners_like_click() {
         // Use the same component names in every expansion so only the event bytes can differ.
         macro_rules! render {

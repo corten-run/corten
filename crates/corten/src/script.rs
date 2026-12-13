@@ -336,10 +336,10 @@
 //!
 //! #[component(js = CartLine)]
 //! fn Stock() -> impl Render {
+//!     let _ = stringify!(on:document:keydown={js::remove(scope)});
 //!     #[component(js)]
 //!     fn StockGrid() -> impl Render {
-//!         let grid = refs();
-//!         html! { <div ref={grid} on:x-y={js::clear(scope)}></div> }
+//!         html! { <div on:x-y={js::clear(scope)}></div> }
 //!     }
 //!     html! { <StockGrid /> }
 //! }
@@ -413,7 +413,7 @@
 //!
 //! ```compile_fail,E0308
 //! use corten::prelude::*;
-//! corten::script::script!(mod shared = "cart_line.js");
+//! corten::script::script!(mod shared = "script/shared.js");
 //! #[component(js)]
 //! fn CartLine() -> impl Render {
 //!     let line = refs();
@@ -421,7 +421,7 @@
 //! }
 //! #[component(js = CartLine)]
 //! fn ChosenPart(borrow: bool) -> impl Render {
-//!     let run: fn(_) -> _ = if borrow { js::remove } else { shared::remove };
+//!     let run: fn(_) -> _ = if borrow { js::remove } else { shared::run };
 //!     html! { <button on:sl-change={run(scope)}></button><span></span> }
 //! }
 //! ChosenPart { borrow: false }.to_html();
@@ -3993,7 +3993,7 @@ pub mod __private {
         }
     }
     impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
-        type Scope = roots::Local;
+        type Scope = roots::NeedsLocalRoot;
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };

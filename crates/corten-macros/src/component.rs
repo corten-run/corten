@@ -401,7 +401,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             q("::core::option::Option::None", &[]),
             Some(&scope_name),
             if scoped {
-                q("pub type __Owner = (); pub type __InRootedPart = ::corten::view::__private::Local;", &[])
+                q("pub type __Owner = (); pub type __InRootedPart = ::corten::view::__private::NeedsLocalRoot;", &[])
             } else {
                 q(
                     "pub struct __Owner; pub type __InRootedPart = __Owner;

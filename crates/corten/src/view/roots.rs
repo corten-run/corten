@@ -47,8 +47,8 @@ impl<L: Roots, R: Roots> Roots for (L, R) {
 
 // A shared call takes its scope from the component building the markup. A script with
 // an unconditional home (refs or keep) has nothing left for a containing view to prove.
-pub struct Local;
-impl Roots for Local {
+pub struct NeedsLocalRoot;
+impl Roots for NeedsLocalRoot {
     const LOCAL: bool = true;
 }
 
@@ -60,7 +60,7 @@ pub trait Arguments {
 impl Arguments for () {
     type Home<H: Roots> = ();
 }
-impl Arguments for Local {
+impl Arguments for NeedsLocalRoot {
     type Home<H: Roots> = H;
 }
 impl<L: Arguments, R: Arguments> Arguments for (L, R) {
