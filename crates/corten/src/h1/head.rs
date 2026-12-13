@@ -819,7 +819,7 @@ pub(crate) fn write(
         // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
-    let policy = policy.filter(|_| sent == status);
+    let mut policy = policy.filter(|_| sent == status);
     let status = sent;
     out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
@@ -844,20 +844,11 @@ pub(crate) fn write(
             out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
         };
     }
-    // The sole field a deferred response could bring was its Content-Type; every field a
-    // later stage added (Cache-Control first, then Vary) follows the scope's policy.
-    let mut fields = headers.iter();
-    if let Some(policy) = policy {
-        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
-            let (_, kind) = fields.next().expect("first field was Content-Type");
-            out.extend_from_slice(b"content-type: ");
-            out.extend_from_slice(kind.as_bytes());
-            out.extend_from_slice(b"\r\n");
-        }
-        out.extend_from_slice(policy.as_bytes());
-    }
+    // A deferred policy goes where the stages put theirs: just before `Cache-Control`, which
+    // they add after it (`cache::settle`). Every field the answer brought comes before it and
+    // every field a later stage added (an `ETag`, a new `Vary`) after it.
     // Like drain, iter visits each name's values together, in the map's order.
-    for (name, value) in fields {
+    for (name, value) in headers.iter() {
         if joined.is_some_and(|joined| joined != name) {
             end_joined!();
             joined = None;
@@ -999,7 +990,12 @@ pub(crate) fn write(
             header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
             header::REFERRER_POLICY => b"referrer-policy: ",
             header::X_FRAME_OPTIONS => b"x-frame-options: ",
-            header::CACHE_CONTROL => b"cache-control: ",
+            header::CACHE_CONTROL => {
+                if let Some(policy) = policy.take() {
+                    out.extend_from_slice(policy.as_bytes());
+                }
+                b"cache-control: "
+            }
             header::VARY => b"vary: ",
             _ => {
                 out.extend_from_slice(name.as_str().as_bytes());
@@ -1012,6 +1008,10 @@ pub(crate) fn write(
     }
     if joined.is_some() {
         end_joined!();
+    }
+    // An answer without `Cache-Control` (none the stages defer for) still gets its policy.
+    if let Some(policy) = policy {
+        out.extend_from_slice(policy.as_bytes());
     }
     headers.clear();
     if !wrote_len {

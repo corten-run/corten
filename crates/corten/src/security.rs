@@ -1364,6 +1364,15 @@ impl DeferredPolicy {
 #[derive(Clone)]
 pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 
+/// What the native writer of one scope's answers may write from bytes compiled at startup: an
+/// API's fixed policy lines ([`Wire::of`]), or the lines a page scope gives a document
+/// ([`Wire::document`]).
+#[derive(Clone)]
+pub(crate) enum Deferral {
+    Api(Wire),
+    Document(PolicyIndex),
+}
+
 impl Wire {
     pub(crate) fn of(lines: &Lines, policies: &mut WirePolicies) -> Option<Self> {
         let mut wire = Vec::new();
@@ -1391,6 +1400,40 @@ impl Wire {
             wire.extend_from_slice(b"\r\n");
         }
         None
+    }
+
+    /// The lines [`Applied::headers`] and [`Applied::document`] give a page scope's document
+    /// ([`Applied::defer_document`] says which), compiled in their order. They are what those two
+    /// give such an answer under `csp`, made once here, not a second list of them. `None` where
+    /// one of them is a line the writer does not take from compiled bytes.
+    pub(crate) fn document(applied: &Applied, csp: &Csp, policies: &mut WirePolicies) -> Option<PolicyIndex> {
+        let mut res = crate::page::html_response(StatusCode::OK, String::new(), None, HeaderValue::from_static(crate::page::VARY));
+        res.headers_mut().insert(crate::page::SHELL_HEADER, HeaderValue::from_static("0"));
+        let own = res.headers().len();
+        applied.headers(&mut res, Some(&NonceSlot::default()), csp, true);
+        applied.document(&mut res, csp, false);
+        let mut wire = Vec::new();
+        for (name, value) in res.headers().iter().skip(own) {
+            if !matches!(
+                *name,
+                header::CONTENT_SECURITY_POLICY
+                    | header::CONTENT_SECURITY_POLICY_REPORT_ONLY
+                    | header::X_CONTENT_TYPE_OPTIONS
+                    | header::REFERRER_POLICY
+                    | header::X_FRAME_OPTIONS
+                    | header::STRICT_TRANSPORT_SECURITY
+            ) && name != PERMISSIONS_POLICY
+                && name != REPORTING_ENDPOINTS
+                && name.as_str() != "cross-origin-opener-policy"
+            {
+                return None;
+            }
+            wire.extend_from_slice(name.as_str().as_bytes());
+            wire.extend_from_slice(b": ");
+            wire.extend_from_slice(value.as_bytes());
+            wire.extend_from_slice(b"\r\n");
+        }
+        (!wire.is_empty()).then(|| policies.push(wire))
     }
 }
 
@@ -1662,6 +1705,42 @@ impl Applied {
         if caller {
             res.extensions_mut().insert(crate::cache::Personal);
         }
+        true
+    }
+
+    /// Hands a page scope's document its compiled lines ([`Wire::document`]) for the native
+    /// writer, in place of [`Applied::headers`] and [`Applied::document`], where those would
+    /// give it exactly those lines in the same place: an HTML answer whose header map holds only
+    /// its type, `Vary`, `Content-Language` and the shell key, on a request that took no nonce,
+    /// with no style block, no cache mark and no relayed upstream, and a plain whole buffered body
+    /// ([`crate::body::Body::defer_policy`]). Every line of those is one the two stages give no
+    /// thought to, and the writer puts the compiled lines before `Cache-Control`, which
+    /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when not.
+    #[inline(never)]
+    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
+        if nonce.is_none_or(|slot| slot.taken().is_some()) {
+            return false;
+        }
+        let mut document = false;
+        for (name, value) in res.headers() {
+            match *name {
+                header::CONTENT_TYPE if html(value.as_bytes()) => document = true,
+                header::VARY | header::CONTENT_LANGUAGE => {}
+                _ if name == crate::page::SHELL_HEADER => {}
+                _ => return false,
+            }
+        }
+        let extensions = res.extensions();
+        if !document
+            || extensions.get::<StyleBlock>().is_some()
+            || extensions.get::<crate::answer::Relayed>().is_some()
+            || crate::cache::Typed::marked(res)
+            || !res.body_mut().defer_policy(run)
+        {
+            return false;
+        }
+        #[cfg(any(debug_assertions, test))]
+        res.extensions_mut().insert(PolicyOwed(run));
         true
     }
 
