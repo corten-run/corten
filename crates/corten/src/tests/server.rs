@@ -5712,8 +5712,9 @@ async fn how_late_a_deadlines_answer_is() {
 }
 
 /// A request's extension map that its extractors give back is kept for the next request read on
-/// the thread, empty: the values it held are dropped as it is given back. One that holds more
-/// than a few entries is not kept, and neither is one whose value panics as it is dropped.
+/// the thread, empty: the values it held are dropped as it is given back. One that holds seven
+/// entries is kept and one that holds eight is not; neither is one whose value panics as it is
+/// dropped, nor an empty one, which leaves the spare kept before it in place.
 #[test]
 fn a_given_back_extension_map_comes_back_empty() {
     use crate::h1::head::{give_back_extensions, spare_extensions, KEPT_EXTENSIONS};
@@ -5738,20 +5739,49 @@ fn a_given_back_extension_map_comes_back_empty() {
     let spare = spare_extensions();
     assert!(spare.is_empty() && spare.get::<Mark>().is_none());
     assert_eq!(kept(), before + 1);
-    let mut many = spare;
+    // Seven entries, as many as the table a map grows to at its fourth holds, are kept; eight are
+    // not.
+    let mut seven = spare;
+    seven.insert(Mark(held.clone()));
+    seven.insert(1u8);
+    seven.insert(1u16);
+    seven.insert(1u32);
+    seven.insert(1u64);
+    seven.insert(1u128);
+    seven.insert(1i8);
+    give_back_extensions(seven);
+    assert_eq!((kept(), Arc::strong_count(&held)), (before + 2, 1), "kept, and its values dropped");
+    let mut many = spare_extensions();
+    assert!(many.is_empty());
     many.insert(Mark(held.clone()));
     many.insert(1u8);
     many.insert(1u16);
     many.insert(1u32);
+    many.insert(1u64);
+    many.insert(1u128);
+    many.insert(1i8);
+    many.insert(1i16);
     give_back_extensions(many);
-    assert_eq!((kept(), Arc::strong_count(&held)), (before + 1, 1), "not kept, and dropped");
+    assert_eq!((kept(), Arc::strong_count(&held)), (before + 2, 1), "not kept, and dropped");
     assert!(spare_extensions().is_empty());
+    // An empty map given back, with no table or with one, does not take the place of the spare
+    // that was kept before it.
+    let mut kept_one = spare_extensions();
+    kept_one.insert(1u8);
+    give_back_extensions(kept_one);
+    assert_eq!(kept(), before + 3);
+    give_back_extensions(http::Extensions::new());
+    let mut emptied = http::Extensions::new();
+    emptied.insert(1u8);
+    emptied.remove::<u8>();
+    give_back_extensions(emptied);
+    assert_eq!(kept(), before + 3, "the spare kept before them stays");
     let mut panics = http::Extensions::new();
     panics.insert(Mark(held.clone()));
     panics.insert(PanicsAsDropped);
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| give_back_extensions(panics))).is_err());
     // Whether its other value is dropped depends on the order the map drops them in.
-    assert_eq!(kept(), before + 1, "not kept");
+    assert_eq!(kept(), before + 3, "not kept");
     let next = spare_extensions();
     assert!(next.is_empty() && next.get::<Mark>().is_none());
 }

@@ -513,13 +513,21 @@ pub(crate) fn spare_extensions() -> http::Extensions {
     SPARE_EXTENSIONS.try_with(std::cell::Cell::take).unwrap_or_default()
 }
 
+/// The most entries a request's extension map may hold as it is given back and be kept: as many
+/// as a table of eight buckets holds, which a map grows to at its fourth entry. A staged page's
+/// map holds three (its signal, nonce slot and matched route), and the connection's information,
+/// an extractor's value or a middleware's is a fourth or a fifth.
+const KEPT_ENTRIES: usize = 7;
+
 /// Gives back a request's extension map once nothing reads it, emptied, for the next request read
-/// on this thread. Only a map that holds one to three entries as it is given back is kept: that
-/// bounds its entries then, not its table's room, so a map whose extractors put more values in
-/// and took them out again keeps its larger table on the thread from one request to the next.
+/// on this thread. Only a map that holds one to [`KEPT_ENTRIES`] entries as it is given back is
+/// kept: that bounds its entries then, not its table's room, so a map whose extractors put more
+/// values in and took them out again keeps its larger table on the thread from one request to
+/// the next. An empty one is not kept either: it may have no table, and it would take the place
+/// of a spare that has one.
 #[inline]
 pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
-    if extensions.is_empty() || extensions.len() > 3 {
+    if extensions.is_empty() || extensions.len() > KEPT_ENTRIES {
         return;
     }
     extensions.clear();
