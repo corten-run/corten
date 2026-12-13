@@ -437,6 +437,7 @@ impl<T: Numeric> Stepped for T {}
 
 trait Float: Numeric + std::fmt::LowerExp {
     const DIGITS: u32;
+    fn subnormal(self) -> bool;
     fn previous(self) -> Self;
     fn write_value(self, out: &mut String);
 }
@@ -622,6 +623,9 @@ macro_rules! float {
     ($($t:ty),*) => {$(
         impl Float for $t {
             const DIGITS: u32 = <$t>::DIGITS;
+            fn subnormal(self) -> bool {
+                self.is_subnormal()
+            }
             fn previous(self) -> Self {
                 self.next_down()
             }
@@ -1049,10 +1053,11 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<
     let mut last = high - remainder;
     // The next point above a cap can read as that very float. Only test it
     // when the shortest cap is no finer than the grid and a grid unit
-    // could fit in its rounding interval.
+    // could fit in its rounding interval. Subnormal spacing is absolute,
+    // not relative to the cap: let the typed read decide there.
     let may_round = remainder != 0
         && cap.exponent >= exponent
-        && (stride - remainder) as u128 <= high.unsigned_abs() / 10_u128.pow(T::DIGITS);
+        && (bounds.max.subnormal() || (stride - remainder) as u128 <= high.unsigned_abs() / 10_u128.pow(T::DIGITS));
     if let Some(next) = last.checked_add(stride).filter(|&n| may_round && n <= limit) {
         if read(next, exponent) == Some(bounds.max) {
             last = next;
@@ -1271,6 +1276,7 @@ mod tests {
     fn the_widget_only_adds_a_decimal_endpoint_to_the_native_float_attributes() {
         for (min, max, step, last) in [
             (0.25, 0.9, 0.5, "75e-2"),
+            (0.0, 4.4e-323, 5e-324, "45e-324"),
             (0.0, 1e-9, 2.9e-18, "9999999994e-19"),
             (0.0, 2.0000000000000005e-18, 1.0000000000000003e-18, "20000000000000006e-34"),
             (0.0, 2e-18, 1.0000000000000003e-18, "10000000000000003e-34"),

@@ -56,13 +56,7 @@ export function equal(a, b) {
   return x.digits * 10n ** BigInt(x.exponent - e) === y.digits * 10n ** BigInt(y.exponent - e);
 }
 
-// The expected decimal and its typed reading are different assertions: a
-// rounded string can read as the same float without being the requested step.
-async function move(page, grid, draft, key, expected, repeat = false, route = "number-grid") {
-  const url = base + "/" + route + "/" + grid;
-  await page.goto(url);
-  const input = field(page);
-  await input.fill(draft);
+async function press(input, key, repeat = false) {
   const events = await input.evaluateHandle(i => {
     const trace = [];
     for (const type of ["input", "change"]) i.addEventListener(type, () => trace.push(type));
@@ -73,6 +67,17 @@ async function move(page, grid, draft, key, expected, repeat = false, route = "n
   if (repeat) await input.press(key);
   const fired = await events.jsonValue();
   await events.dispose();
+  return { value, fired };
+}
+
+// The expected decimal and its typed reading are different assertions: a
+// rounded string can read as the same float without being the requested step.
+async function move(page, grid, draft, key, expected, repeat = false, route = "number-grid") {
+  const url = base + "/" + route + "/" + grid;
+  await page.goto(url);
+  const input = field(page);
+  await input.fill(draft);
+  const { value, fired } = await press(input, key, repeat);
   const label = grid + " " + key + " from " + draft.slice(0, 42);
   const stayed = draft === expected;
   check(label + " selects " + expected,
@@ -134,6 +139,7 @@ export async function numberGridSweep(browser) {
 }
 
 async function regressions(page) {
+  const subnormal = "0/4.4e-323/5e-324";
   const fine = "0/1e-9/2.9e-18";
   const near = "0/2.0000000000000005e-18/1.0000000000000003e-18";
   const below = "0/2e-18/1.0000000000000003e-18";
@@ -143,6 +149,8 @@ async function regressions(page) {
   const high = "1000/1006.45/0.10000000000000002";
   for (const key of ["End", "PageUp"]) {
     for (const [grid, draft, expected] of [
+      [subnormal, "0", "4.5e-323"],
+      [subnormal, "4.5e-323", "4.5e-323"],
       ["0.25/0.9/0.5", "0.25", "0.75"],
       [fine, "0.0000000009999999936", "9.999999994e-10"],
       [fine, "9.999999994e-10", "9.999999994e-10"],
@@ -187,7 +195,7 @@ async function regressions(page) {
   for (const [key, expected] of [["ArrowDown", "9007199254740990"], ["PageDown", "9007199254740981"]]) {
     await move(page, "0/9007199254740991/1", "9007199254740990.5", key, expected, false, "integer-grid");
   }
-  for (const [grid, bad] of [[near, "2.000000000000001e-18"], [near, "2e-18"], [below, "2.0000000000000005e-18"],
+  for (const [grid, bad] of [[subnormal, "5e-323"], [near, "2.000000000000001e-18"], [near, "2e-18"], [below, "2.0000000000000005e-18"],
     [fine, "1e-9"], [fine, "9.999999993e-10"], [further, "9.999999994e-9"], [negative, "-0.001"]]) {
     check(grid + " still rejects " + bad, (await post(page, base + "/number-grid/" + grid, bad)).status() === 422);
   }
@@ -212,6 +220,14 @@ async function edits(page) {
     await input.inputValue() === "0.0000000009999999995" && await input.evaluate((i, [min, max, step]) =>
       i.min === min && i.max === max && i.step === step, hints));
   await input.press("End");
+  check("A cancelled reset keeps the selected point valid and leaves its hints alone", await input.evaluate(async i => {
+    const { value, min, max, step } = i;
+    if (!i.validity.valid) return false;
+    i.form.addEventListener("reset", e => e.preventDefault(), { once: true });
+    i.form.reset();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return i.validity.valid && i.value === value && i.min === min && i.max === max && i.step === step;
+  }));
   await input.evaluate(i => i.form.reset());
   await page.waitForFunction(([min, max, step]) => {
     const i = document.querySelector("input");
@@ -237,6 +253,24 @@ async function edits(page) {
     }, condition);
     check(condition + " prevents edits", result[0] === "0" && result[1] === 0);
   }
+  await input.press("End");
+  // The changed grid has no server endpoint. Allow its new last point only
+  // if the native input accepts it with the app's actual hints.
+  const expected = await input.evaluate((i, [min, , step]) => {
+    i.max = "5e-10";
+    const ref = i.cloneNode();
+    Object.assign(ref, { min, step, value: "0.0000000004999999997" });
+    return ref.validity.valid ? ref.value : i.value;
+  }, hints);
+  const after = await press(input, "ArrowDown");
+  check("An app's new maximum supersedes the endpoint and survives stepping",
+    equal(after.value, expected) && await input.evaluate((i, step) => i.max === "5e-10" && i.step === step, hints[2]), after.value);
+  await page.goto(url);
+  await input.press("End");
+  await input.evaluate(i => { i.step = "1e-10"; i.min = "1e-10"; });
+  await input.fill("3e-10");
+  check("Editing does not undo an app's replacement step or minimum",
+    await input.evaluate(i => i.step === "1e-10" && i.min === "1e-10"));
   await page.goto(base + "/number-grid/0/1e-16/1.0000000000000003e-18");
   for (const expected of ["1.0000000000000003e-18", "2.0000000000000006e-18", "3.0000000000000009e-18"]) {
     await input.press("ArrowUp");
@@ -254,20 +288,31 @@ async function edits(page) {
 async function singles(page) {
   const url = base + "/number-prefills";
   await page.goto(url);
+  const stored = async () => {
+    const form = await page.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
+    const response = await page.request.post(url, { headers: { origin: base }, form });
+    return response.status() === 200;
+  };
   for (const [label, draft, key, expected] of [
     ["Gauge", "1000000", "ArrowUp", "1000000.105"],
+    ["Gauge", "1000000.09374999999", "ArrowUp", "1000000.105"],
     ["Positive maximum, widget", "", "End", "1000000.45"],
+    ["Positive maximum, widget", "1000000.46874999999", "End", "1000000.46874999999"],
+    ["Positive maximum, widget", "1000000.40625000001", "End", "1000000.40625000001"],
+    ["Positive maximum, widget", "1000000.40625", "End", "1000000.45"],
     ["Negative maximum, widget", "", "End", "-1000000.55"],
+    ["Negative maximum, widget", "-1000000.59374999999", "End", "-1000000.59374999999"],
+    ["Negative maximum, widget", "-1000000.53125000001", "End", "-1000000.53125000001"],
   ]) {
     const input = page.getByLabel(label, { exact: true });
     await input.fill(draft);
-    await input.press(key);
-    const value = await input.inputValue();
-    check(label + " selects the exact decimal for the stored float", equal(value, expected), value);
+    const stayed = draft === expected;
+    if (stayed) check(draft + " already posts as the stored f32", await stored());
+    const { value, fired } = await press(input, key);
+    check(label + " " + key + " from " + draft + " selects the stored f32 without false events",
+      (stayed ? value === draft : equal(value, expected)) && fired.join() === (stayed ? "" : "input,change") &&
+      await stored(), JSON.stringify({ value, fired }));
   }
-  const form = await page.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
-  const response = await page.request.post(url, { headers: { origin: base }, form });
-  check("The typed handler reads all three selections as the stored f32 values", response.status() === 200);
 }
 
 // The same rule applies before, on and after the old 64-point cutoff.

@@ -50,8 +50,9 @@ browser's arithmetic. This also works on large integers and very fine grids:
 from zero to `1e-9` by `2.9e-18`, End selects `0.0000000009999999994`.
 Steps that read as the same float don't count as a change. If native validation
 would block a selection, the widget adjusts only the conflicting hints until
-you edit or reset the field. The handler always checks the submitted text
-with the original `Bounds`.
+you edit or reset the field. A cancelled reset keeps the selection. Restoring
+the hints leaves changes made by your app alone. The handler always checks
+the submitted text with the original `Bounds`.
 
 Without JavaScript the input keeps its native arrows and validation. Browsers
 can round a step or reject a decimal the handler would accept. A stored float

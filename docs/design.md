@@ -8198,7 +8198,8 @@ rules something out.
     maximum is its last step. For a float, add the last decimal point separately:
     align the displayed digits, floor the cap at the grid scale, then subtract
     the remainder of the distance from the minimum modulo the step. Keep the
-    next point if it rounds back to the cap. Limit the distance and result by
+    next point if it rounds back to the cap. For a subnormal cap, test that
+    reading directly: spacing no longer shrinks with magnitude. Limit the distance and result by
     the handler's checked `i128` reconstruction, not by the size of the cap.
     At that limit, if rounding makes the distance overflow on readback, use
     the preceding float to bound the last step. A distant cap must not disable
@@ -8206,10 +8207,13 @@ rules something out.
 
     The script scales decimal strings to integers. A snap counts as the first
     step. For floats, skip neighbors that read as the current typed value, then
-    count the remaining nine steps for a page. Compare integer drafts without
-    rounding. At a limit keep the draft and send no event. Native validation can
+    count the remaining nine steps for a page. If converting a draft to binary64
+    lands on a binary32 midpoint, use the original digits to choose the side:
+    rounding twice can skip an `f32` step or invent a change. Compare integer
+    drafts without rounding. At a limit keep the draft and send no event. Native validation can
     still block a selected point or an equivalent endpoint spelling. Relax only
-    the conflicting hints for that selection and restore them on edit or reset.
+    the conflicting hints for that selection. Undo only overrides the app has
+    not changed, on edit or a reset that was not cancelled.
     Never rewrite a submission. The handler still checks the original bounds.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with

@@ -23,13 +23,14 @@ const field = inputs => inputs.entries().next().value ?? [undefined, false];
 export function connect(decrease, inputs, increase, signal) {
   const [input] = field(inputs);
   if (!input) return;
-  original.set(input, { min: input.min, max: input.max, step: input.step });
+  original.set(input, hints(input));
   sync(decrease, inputs, increase);
   // `reset` comes before the form puts its values back.
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", () => setTimeout(() => {
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", event => setTimeout(() => {
+      if (event.defaultPrevented) return;
       restore(input);
       sync(decrease, inputs, increase);
     }), { signal });
@@ -86,7 +87,7 @@ export function click(event, button, inputs, by) {
 /** @param {KeyboardEvent} event @param {Map<HTMLInputElement, boolean>} inputs */
 export function key(event, inputs) {
   const [input] = field(inputs);
-  if (!input || event.defaultPrevented || locked(input)) return;
+  if (!input || event.defaultPrevented) return;
   let by;
   switch (event.key) {
     case "ArrowUp": by = 1; break;
@@ -97,6 +98,7 @@ export function key(event, inputs) {
     case "End": by = Infinity; break;
     default: return;
   }
+  if (!editable(input)) return;
   event.preventDefault();
   step(input, by);
 }
@@ -104,25 +106,32 @@ export function key(event, inputs) {
 /** @typedef {{min: string, max: string, step: string}} Hints */
 /** @type {WeakMap<HTMLInputElement, Hints>} */
 const original = new WeakMap();
-/** @type {WeakMap<HTMLInputElement, Hints & {value: string}>} */
+/** @type {WeakMap<HTMLInputElement, {value: string, before: Hints, after: Hints}>} */
 const selected = new WeakMap();
 
-/** Restore native validation on the next edit or reset. Only a widget-selected
- * point can use the exception, never the next manually entered value.
+const names = /** @type {const} */ (["min", "max", "step"]);
+/** @param {HTMLInputElement} input */
+const hints = input => ({ min: input.min, max: input.max, step: input.step });
+/** @param {Hints} a @param {Hints} b */
+const matches = (a, b) => names.every(name => a[name] === b[name]);
+
+/** Only undo overrides the widget made and the app hasn't since changed.
  * @param {HTMLInputElement} input */
 function restore(input) {
-  const hints = selected.get(input);
-  if (hints) {
-    selected.delete(input);
-    input.min = hints.min;
-    input.max = hints.max;
-    input.step = hints.step;
+  const saved = selected.get(input);
+  if (!saved) return;
+  selected.delete(input);
+  for (const name of names) {
+    if (saved.before[name] !== saved.after[name] && input[name] === saved.after[name]) input[name] = saved.before[name];
   }
 }
 
 /** @param {HTMLInputElement} input */
-function locked(input) {
-  return input.matches(":disabled") || input.readOnly || (selected.get(input) ?? input).step === "any";
+function editable(input) {
+  const saved = selected.get(input);
+  if (saved && (saved.value !== input.value || !matches(input, saved.after))) restore(input);
+  const attrs = selected.get(input)?.before ?? input;
+  if (!input.matches(":disabled") && !input.readOnly && attrs.step !== "any") return attrs;
 }
 
 /**
@@ -131,20 +140,20 @@ function locked(input) {
 export function sync(decrease, inputs, increase) {
   const [input] = field(inputs);
   if (!input) return;
-  if (selected.get(input)?.value !== input.value) restore(input);
-  const grid = locked(input) ? undefined : decimalGrid(input);
+  const grid = decimalGrid(input);
   decrease.disabled = !grid || target(grid, -1) === undefined;
   increase.disabled = !grid || target(grid, 1) === undefined;
 }
 
 /** @param {HTMLInputElement} input */
 function decimalGrid(input) {
-  if (input.validity.badInput) return;
-  const { min, max, step } = selected.get(input) ?? input;
+  const attrs = editable(input);
+  if (!attrs || input.validity.badInput) return;
+  const { min, max, step } = attrs;
   const drawn = original.get(input);
   // A page can change the native attributes. Never reuse an endpoint
   // computed for a different grid.
-  const bound = drawn && drawn.min === min && drawn.max === max && drawn.step === step;
+  const bound = drawn && matches(attrs, drawn);
   const end = bound ? input.dataset.gridLast : undefined;
   const places = Math.max(0, scale(min), scale(step));
   if (places > 324) return;
@@ -153,8 +162,28 @@ function decimalGrid(input) {
   const draft = position(input.value || "0", places);
   if (lo === undefined || hi === undefined || hi < lo || !stride || stride < 0n || !draft) return;
   const last = hi - (hi - lo) % stride;
-  const read = input.hasAttribute("data-grid-f32") ? (/** @type {string} */ s) => Math.fround(Number(s)) : Number;
+  const read = input.hasAttribute("data-grid-f32") ? binary32 : Number;
   return { lo, last, stride, places, read, draft, value: input.value, float: end !== undefined, bound };
+}
+
+/** A decimal can round to a binary32 midpoint in binary64. Only there
+ * can a second rounding disagree with the handler's direct f32 read.
+ * @param {string} text */
+function binary32(text) {
+  const n = Number(text);
+  const rounded = Math.fround(n);
+  if (n === rounded || Math.abs(n) >= 2 ** 128) return rounded;
+  // Reflect the rounded value through n. At a midpoint the reflection
+  // is itself a float (use the next power of two for overflow).
+  const other = 2 * n - (Number.isFinite(rounded) ? rounded : Math.sign(n) * 2 ** 128);
+  if (Math.fround(other) !== other) return rounded;
+  // Even the midpoint between zero and the smallest subnormal is an
+  // integer in units of 2^-150. Compare at 150 decimal places, keeping
+  // any further nonzero digits. Exact ties keep ties-to-even.
+  const middle = BigInt(n * 2 ** 150) * 5n ** 150n;
+  const p = position(text, 150);
+  if (!p || (p.floor === middle && !p.fraction)) return rounded;
+  return (p.floor < middle) === (other < n) ? other : rounded;
 }
 
 /** @typedef {NonNullable<ReturnType<typeof decimalGrid>>} Grid */
@@ -201,7 +230,6 @@ function target({ lo, last, stride, places, read, draft, value, float }, by) {
 
 /** @param {HTMLInputElement} input @param {number} by */
 function step(input, by) {
-  if (locked(input)) return false;
   const grid = decimalGrid(input);
   if (!grid) return false;
   const value = target(grid, by);
@@ -230,10 +258,11 @@ function step(input, by) {
 function allow(input, value) {
   const { stepMismatch, rangeOverflow, rangeUnderflow } = input.validity;
   if (!stepMismatch && !rangeOverflow && !rangeUnderflow) return;
-  selected.set(input, { min: input.min, max: input.max, step: input.step, value });
+  const before = hints(input);
   if (rangeOverflow) input.max = value;
   if (rangeUnderflow) input.min = value;
   if (input.validity.stepMismatch) input.step = "any";
+  selected.set(input, { value, before, after: hints(input) });
 }
 
 const decimal = /^(-?)(\d*)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
