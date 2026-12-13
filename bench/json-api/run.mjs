@@ -230,7 +230,7 @@ export async function run(args) {
             // exit can identify a target failure. Other errors remain harness failures.
             const negative = { ...JSON.parse(readFileSync(`${spec.resultPath}.failure.json`, "utf8")), exit: checkerFailure.exit, clock: checkerFailure.clock };
             checked.failure = write(`${path}/functional-failure.json`, negative);
-            evidence.verifyFunctionalFailure(negative, loadArtifact(checked.raw).events, expected, c.payloads[profile.payload].records());
+            evidence.verifyFunctionalFailure(negative, loadArtifact(checked.raw).events, expected, c.payloads[profile.payload].records(), { workers: true });
             evidence.verifyFunctionalLiveness(loadArtifact(checked.raw), negative);
             verifiedFunctionalFailure = true;
           } else {

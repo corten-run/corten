@@ -61,6 +61,17 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
       const events = structuredClone(raw.events); change(events.find((e) => e.kind === "control" && e.method === "GET"));
       assert.throws(() => verifyFunctionalFailure(failure, events, checked.identity, records), /upstream/);
     }
+    const verify = () => verifyFunctionalFailure(failure, raw.events, checked.identity, records, { workers: true });
+    assert.throws(verify, /upstream worker/);
+    const requests = counter.sweepEnd.upstreamReads;
+    counter.sweepEnd.upstreamControl = { coordinator: { role: "coordinator" }, requests, status,
+      workers: [{ identity: { role: "worker-1" }, requests, status, completed: { 200: 8 }, aborted: 0 },
+        { identity: { role: "worker-2" }, requests: {}, status, completed: {}, aborted: 0 }] };
+    assert.equal(verify(), true);
+    const [first, second] = counter.sweepEnd.upstreamControl.workers;
+    first.completed[200]--;
+    second.completed[200] = 1;
+    assert.throws(verify, /upstream worker/);
   } else {
     assert.ok(report.warnings.some((w) => w.includes("upstream")));
     delete s.timingDisposition; // The runner only declares the functional gate for a verified violation.

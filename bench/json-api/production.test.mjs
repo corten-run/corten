@@ -13,7 +13,7 @@ import { readFixedStreamSync } from './fixed-stream.mjs';
 import { loadResourceCaptureSchema } from './load-resource-proof.mjs';
 import { writer, reader } from './artifacts.mjs';
 import { deriveTimedObservation, timedCaseProjection } from './timed-outcomes.mjs';
-import { replayTimedRun, verifyAggregates } from './evidence.mjs';
+import { joinWorkers, replayTimedRun, verifyAggregates } from './evidence.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 test('production v2 dispatch retains missing matrix cells instead of rejecting the schema', () => {
@@ -47,6 +47,11 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   for (const [label, runtime] of receipts) assert.deepEqual(runtime.configuration.sysctls, expected, label.join('/'));
   const out = replay(run);
   assert.ok(out.window);
+  const previous = out.window.lastWorkers;
+  const next = structuredClone(previous);
+  next.control.workers[0].identity.pid += 10;
+  assert.throws(() => joinWorkers(previous, next), /worker changed between cases/);
+  assert.throws(() => joinWorkers(previous, { ...previous, samples: out.window.firstWorkers.samples }), /counters reset/);
   assert.deepEqual(Object.keys(out.phases), ['fixed', 'sat64', 'sat256']);
   assert.ok(Object.values(out.phases).every(p => p.observationComplete && p.targetOutcome === 'passed'));
   const api = f.load(run.phases.sat64.raw);
@@ -68,7 +73,12 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   }
   for (const change of [
     r => r.processes.pop(), r => r.processes[1].samples.shift(),
-    r => r.processes[2].samples.splice(3, 2), // terminal sample alone could hide an in-load peak
+    r => r.processes[2].samples.splice(-2, 1), // terminal sample alone could hide an in-load peak
+    r => { // Removing the busy tick would turn 85% then idle into an apparent 42.5%.
+      const rows = r.processes[1].samples;
+      for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000;
+      rows.splice(3, 1);
+    },
     r => { r.processes[2].identity.pid++; },
     r => { r.after.upstreamControl.workers[1].requests.synthetic = 1; },
     r => { r.settledControl.workers[0].completed[200]--; },

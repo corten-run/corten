@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { verifyRecordAttempt, verifyCheckerExit, verifyAttemptWindow } from "../catalog/record-attempt.mjs";
-import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
 import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
@@ -11,7 +11,7 @@ export function verifyFunctional(functional, events, profile, records) {
   return functionalVerifier(profile, records)(functional, events);
 }
 
-export function verifyFunctionalFailure(failure, events, expected, records, { historical = false } = {}) {
+export function verifyFunctionalFailure(failure, events, expected, records, { historical = false, workers = false } = {}) {
   assert.deepEqual(failure.identity, expected, "wrong failed checker identity");
   verifyCheckerExit(failure.exit);
   const p = payloads[expected.payload], attempt = failure.attempt;
@@ -41,6 +41,11 @@ export function verifyFunctionalFailure(failure, events, expected, records, { hi
     if (!historical || counter.sweepEnd !== undefined) {
       assert.deepEqual(counter.sweepEnd?.upstreamReads, control.requests, "failed API sweep: upstream read boundary differs or is missing");
       assert.ok(successfulUpstream(counter.sweepEnd.upstreamResponses, control.requests), "failed API sweep: not every upstream read finished with 200");
+      if (workers) {
+        const end = counter.sweepEnd.upstreamControl;
+        assert.ok(end && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
+          && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
+      }
     }
   }
   if (expected.source === "api") reset(events.at(-1));
@@ -197,6 +202,23 @@ export function readTimedPhase(saved, phase, load) {
   return { raw, stream: phase === "fixed" ? load.stream?.(raw.eventStream) : undefined };
 }
 
+// The same pair serves every case of a payload. Cold reads can advance counts
+// between cases; fixture cases do not start a new CPU observation.
+export function joinWorkers(previous, next) {
+  if (!previous) return;
+  const a = previous.control, b = next.control;
+  assert.ok(a.epoch === b.epoch && isDeepStrictEqual(a.coordinator, b.coordinator), "upstream coordinator changed");
+  for (const [i, worker] of b.workers.entries()) {
+    assert.ok(isDeepStrictEqual(worker.identity, a.workers[i].identity), "upstream worker changed between cases");
+    upstreamReadDelta({ before: a.workers[i].requests, after: worker.requests });
+  }
+  if (previous.samples && next.samples) for (const [i, row] of next.samples.entries()) {
+    const last = previous.samples[i];
+    assert.ok(row.cpuUsec >= last.cpuUsec && BigInt(row.beginNs) >= BigInt(last.endNs),
+      "upstream process counters reset or windows overlap");
+  }
+}
+
 export function replayTimedRun(run, expected, options, load, tools, context, { prefix = false, collectMetricMismatch = false } = {}) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
   same(run.identity, expected, "wrong v2 timing identity");
@@ -207,7 +229,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   const cold = load(run.cold.raw);
   same(verifyCold(cold, expected, options, context), run.cold.result, "v2 cold differs from raw");
   const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
-  let timedUpstreamLife, metricMismatch, previousControl, previousProcesses;
+  let timedUpstreamLife, metricMismatch, firstWorkers, lastWorkers;
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
   for (const phase of ["warmup", ...phases]) {
     const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
@@ -223,16 +245,16 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       assert.ok(!loadIds.has(raw.before?.participants?.load?.containerId), "load container reused across phases");
       loadIds.add(raw.before?.participants?.load?.containerId);
       same(raw.upstreamReads?.before, previousReads, "cross-phase upstream reads/contamination");
-      if (previousControl) same(raw.before.upstreamControl, previousControl, "upstream workers changed between phases");
+      if (lastWorkers) same(raw.before.upstreamControl, lastWorkers.control, "upstream workers changed between phases");
       assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
       const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
-      if (context.workers && expected.source === "api") {
-        if (previousProcesses) for (const [i, process] of raw.processes.entries()) {
-          const last = previousProcesses[i].samples.at(-1), next = process.samples[0];
-          assert.ok(next.cpuUsec >= last.cpuUsec && BigInt(next.beginNs) >= BigInt(last.endNs),
-            "upstream process counters reset or windows overlap between phases");
-        }
-        previousProcesses = raw.processes;
+      if (context.workers) {
+        const boundary = (control, index) => ({ control,
+          samples: expected.source === "api" ? raw.processes.map(p => p.samples.at(index)) : undefined });
+        const before = boundary(raw.before.upstreamControl, 0);
+        firstWorkers ??= before;
+        joinWorkers(lastWorkers, before);
+        lastWorkers = boundary(raw.settledControl, -1);
       }
       timedUpstreamLife = raw.after.liveness.upstream;
       if (!isDeepStrictEqual(saved.metrics, derived)) {
@@ -246,7 +268,6 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       }
       if (phase !== "warmup") observations[phase] = derived;
       previousReads = raw.upstreamReads.after; previousEnd = raw.settledAt;
-      if (context.workers) previousControl = raw.settledControl;
       priorTailUnobserved ||= derived.counts.timeout > 0;
     } catch (error) { if (prefix) break; throw error; }
   }
@@ -257,5 +278,5 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
     && Number.isSafeInteger(tail.afterStopAt) && tail.afterStopAt >= tail.beforeStopAt, "missing/invalid app cleanup read window");
   assert.ok(tail.afterStopAt <= Date.parse(context.runFinishedAt), "teardown outside terminal run clock");
   return { pass: run.pass, phases: observations, metricMismatch, window: { appId, startedAt: Date.parse(cold.result.containerStartedAt), finishedAt: tail.afterStopAt,
-    upstreamLife: timedUpstreamLife, readsBefore: cold.upstreamReads.before, readsAfter: tail.after } };
+    firstWorkers, lastWorkers, upstreamLife: timedUpstreamLife, readsBefore: cold.upstreamReads.before, readsAfter: tail.after } };
 }

@@ -135,7 +135,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
           priorTailUnobserved, io: {
             write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + (scheduled ? 820 : 20),
             workers() {
-              return ids.map(identity => ({ identity, samples: [0, 1000, 2100, 2600, 3100, 3400].map(ms => ({
+              return ids.map(identity => ({ identity, samples: [0, 500, 1000, 1500, 2000, 2500, 3000, 3400].map(ms => ({
                 beginNs: String((offset + ms) * 1e6), endNs: String((offset + ms) * 1e6 + 1000),
                 wallMs: synthetic.command.clock.startedAt + ms, cpuUsec: (offset + ms) * 10,
               })) }));

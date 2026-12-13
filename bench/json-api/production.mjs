@@ -141,7 +141,10 @@ function processPeaks(raw, identities, start, end) {
       assert.ok(elapsed >= 0n && elapsed <= 100000000n, "invalid upstream sample duration");
       if (prior) {
         const ms = Number(begin - BigInt(prior.beginNs)) / 1e6, wall = row.wallMs - prior.wallMs;
-        assert.ok(ms > 0 && ms <= 2000 && wall >= 0 && wall <= 2000 && Math.abs(ms - wall) < 100
+        // A missing 500 ms tick must not average a busy interval with its neighbour.
+        // Only the post-load terminal interval may include a merged short tail.
+        const terminal = row === samples.at(-1);
+        assert.ok(ms >= (terminal ? 200 : 450) && ms <= (terminal ? 950 : 750) && wall >= 0 && Math.abs(ms - wall) < 100
           && begin >= BigInt(prior.endNs) && row.cpuUsec >= prior.cpuUsec, "upstream CPU counter reversed or gap");
         peak = Math.max(peak, (row.cpuUsec - prior.cpuUsec) / (ms * 10));
       }

@@ -6,7 +6,7 @@ import { dirname, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { reader } from "./artifacts.mjs";
-import { functionalVerifier, readTimedPhase, replayTimedRun, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
+import { functionalVerifier, joinWorkers, readTimedPhase, replayTimedRun, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { verifyK6Provenance } from "../load-tool.mjs";
 import { isDeepStrictEqual } from "node:util";
@@ -194,7 +194,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
         if (checked.failure !== undefined) {
           assert.equal(checked.functional, undefined, "contradictory positive/negative check");
           const failure = load(checked.failure);
-          verifyFunctionalFailure(failure, raw.events, expected, fixtures[profile.payload], { historical: !timed });
+          verifyFunctionalFailure(failure, raw.events, expected, fixtures[profile.payload], { historical: !timed, workers: context.workers });
           verifyFunctionalLiveness(raw, failure);
           assert.ok(failure.clock.startedAt >= Date.parse(summary.startedAt) && failure.clock.finishedAt <= Date.parse(summary.finishedAt), "checker outside native run");
           assert.ok(Object.values(raw.liveness).every((s) => Date.parse(s.startedAt) >= Date.parse(summary.startedAt)), "participant started before native run");
@@ -281,13 +281,17 @@ function inspectReport(summary, { load, commit, verifySource }) {
   }
   const negative = Object.values(apps).some((rows) => Object.values(rows).some((r) => r.functionalComplete && !r.functional));
   if (replayTiming) check("executed matrix continuity", () => {
-    const seen = new Set(), tails = {}, upstreamLives = {}; let previousEnd = Date.parse(summary.startedAt);
+    const seen = new Set(), tails = {}, upstreamLives = {}, workers = {}; let previousEnd = Date.parse(summary.startedAt);
     for (const item of timingPlan(summary.options, summary.group.contractSha256)) {
       const window = execution.get(`${item.app}/${item.profile.key}/${item.pass}`), payload = item.profile.payload;
       assert.ok(window && window.startedAt >= previousEnd && window.finishedAt >= window.startedAt, "missing/overlapping/reordered native timing cell");
       assert.ok(!seen.has(window.appId), "native app reused across timing passes/cases"); seen.add(window.appId);
       assert.ok(isDeepStrictEqual(window.readsBefore, tails[payload] ?? {}), "cross-case upstream reads/contamination");
       if (upstreamLives[payload]) assert.ok(isDeepStrictEqual(window.upstreamLife, upstreamLives[payload]), "upstream replaced/restarted between timing cases");
+      if (window.firstWorkers) {
+        joinWorkers(workers[payload], window.firstWorkers);
+        workers[payload] = { control: window.lastWorkers.control, samples: window.lastWorkers.samples ?? workers[payload]?.samples };
+      }
       upstreamLives[payload] = window.upstreamLife; tails[payload] = window.readsAfter; previousEnd = window.finishedAt;
     }
     const terminal = load(summary.readTail);
