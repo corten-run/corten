@@ -8,10 +8,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { observationSlackSeconds } from "../catalog/upstream-workers.mjs";
-import { descriptor, loadTimeoutSlackMs, parseArgs, payloads, upstreamObservationTailMs, upstreamObserveRequestMs } from "./contract.mjs";
+import { commandStopGraceMs, descriptor, loadTimeoutSlackMs, parseArgs, payloads, upstreamObservationTailMs, upstreamObserveRequestMs } from "./contract.mjs";
 import { captureJson, readUpstreamSnapshot } from "./check.mjs";
 import { verifyFunctional } from "./evidence.mjs";
-import { stopGraceMs } from "./process.mjs";
 
 async function startUpstream(t, p) {
   const dir = mkdtempSync(join(tmpdir(), "json-workers-")), fixture = join(dir, "records.json");
@@ -76,7 +75,7 @@ test("a k6 timeout and its stop end before the workers' own observation deadline
   // covers Windows' taskkill wait). The runner then waits for the delayed ticks and asks the
   // workers to end, bounded by its request timeout. Otherwise the deadline kills the shared
   // upstream, and every later cell of that payload fails.
-  const latestEndMs = loadTimeoutSlackMs + 2 * stopGraceMs + upstreamObservationTailMs + upstreamObserveRequestMs;
+  const latestEndMs = loadTimeoutSlackMs + 2 * commandStopGraceMs + upstreamObservationTailMs + upstreamObserveRequestMs;
   assert.ok(observationSlackSeconds * 1000 > latestEndMs, `${observationSlackSeconds} s deadline before a ${latestEndMs} ms end`);
   // The longest load the runner accepts still fits the workers' 700-sample bound at 500 ms.
   assert.throws(() => parseArgs(["j1", "--group", "json-api", "--duration", "301"]), /--duration must be 1\.\.300/);

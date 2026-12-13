@@ -1,10 +1,7 @@
 import { spawn } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
-// A stopped command settles at most this long after its stop, even if its pipes stay open.
-export const stopGraceMs = 5000;
-
-export function commands(cwd, { spawnClient = spawn, pipeGrace = stopGraceMs } = {}) {
+export function commands(cwd, { spawnClient = spawn, pipeGrace = 5000 } = {}) {
   const children = new Map(), terminations = new Map(); let interrupted = false;
   const signalHandle = (child, signal, report) => {
     try { child.kill(signal); } catch (error) { report(error); }

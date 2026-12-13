@@ -262,8 +262,9 @@ export const upstreamTickMaxMs = 750;
 export const upstreamObservationTailMs = 2 * upstreamTickMaxMs + 250 + 50;
 // k6 is stopped this long after its configured duration. The request that ends the workers'
 // observation is bounded too. Both, with the runner's stop grace, end before the workers'
-// own observation deadline (upstream-workers.test.mjs checks the order).
+// own observation deadline (upstream.test.mjs checks the order).
 export const loadTimeoutSlackMs = 25000;
+export const commandStopGraceMs = 5000;
 export const upstreamObserveRequestMs = 5000;
 // Node's cluster gives each worker whole connections, so one worker can serve most reads.
 export const upstreamWorkerCount = 2;
