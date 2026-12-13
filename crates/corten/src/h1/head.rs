@@ -323,10 +323,7 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
             *names |= OUT;
             header::TRANSFER_ENCODING
         }
-        b"cookie" | b"Cookie" => {
-            *names |= OUT;
-            header::COOKIE
-        }
+        b"cookie" | b"Cookie" => header::COOKIE,
         b"referer" | b"Referer" => header::REFERER,
         b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => {
             *names |= OUT;

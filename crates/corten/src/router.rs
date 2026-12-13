@@ -1099,7 +1099,7 @@ where
 
     // A coding the stages would choose declines the write before its fields are read: the write
     // plan never compresses. The connection's note of the names is a read's (`PlannedRead::names`),
-    // which declines a write's own framing and credentials, so the write reads its fields itself.
+    // which declines a write's own framing and `Origin`, so the write reads its fields itself.
     fn planned(&self, req: &Request, _: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
         match (!coded).then(|| self.plan.admits(req)).flatten() {
             Some(true) => Ok(&self.planned),

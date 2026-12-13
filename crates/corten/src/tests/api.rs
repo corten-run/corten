@@ -23,9 +23,20 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
     let public = app().router();
     let router = app().build_router(true);
-    // Inspect the returned bodies themselves: a public router must never defer fields.
-    for method in ["GET", "HEAD"] {
-        let make = || request(method).body(Body::empty()).unwrap();
+    // Inspect the returned bodies themselves: a public router must never defer fields. The plan
+    // answers a request with credentials with the same fields as one without: a buffered answer
+    // with no `Cache` mark goes out alike to every caller and to none.
+    let credentials: &[&[(&str, &str)]] =
+        &[&[], &[("cookie", "a=b")], &[("authorization", "Bearer abc")], &[("cookie", "a=b"), ("authorization", "Bearer abc")]];
+    let mut anonymous = None;
+    for (method, credential) in ["GET", "HEAD"].into_iter().flat_map(|method| credentials.iter().map(move |sent| (method, *sent))) {
+        let make = || {
+            let mut req = request(method);
+            for (name, value) in credential {
+                req = req.header(*name, *value);
+            }
+            req.body(Body::empty()).unwrap()
+        };
         let eager = public.clone().oneshot(make()).await.unwrap();
         assert!(eager.body().read_fields().is_none());
         let mut expected = Vec::new();
@@ -35,8 +46,12 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             expected.extend_from_slice(value.as_bytes());
             expected.extend_from_slice(b"\r\n");
         }
+        if credential.is_empty() {
+            anonymous = Some(expected.clone());
+        }
+        assert_eq!(Some(&expected), anonymous.as_ref(), "{credential:?}: the stages answer every caller alike");
         let native = router.clone().oneshot(make()).await.unwrap();
-        assert_eq!(native.body().read_fields().unwrap().bytes(), expected);
+        assert_eq!(native.body().read_fields().expect("planned").bytes(), expected, "{method} {credential:?}");
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
@@ -45,15 +60,15 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    // The credentials, origin, conditions and range every plan declines. A request given to the
-    // router itself has no note from a connection, so the plan reads its names and declines each.
-    // Without compression a coding offer declines it too; with it, the plan answers the offer.
+    // The proxy's credentials, origin, conditions and range every plan declines. A request given
+    // to the router itself has no note from a connection, so the plan reads its names and
+    // declines each. Without compression a coding offer declines it too; with it, the plan
+    // answers the offer.
     let date = "Wed, 11 Dec 2024 00:00:00 GMT";
     #[cfg_attr(feature = "compress", allow(unused_mut))]
     let mut declined = vec![
-        ("authorization", "Bearer abc"),
-        ("cookie", "a=b"),
         ("proxy-authorization", "Basic YTpi"),
+        ("x-api-key", "probe"),
         ("origin", "http://localhost"),
         ("if-match", "*"),
         ("if-none-match", "*"),
@@ -77,7 +92,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     #[cfg(feature = "compress")]
     {
         let req = |offer: Option<&'static str>| {
-            let mut req = request("GET").header("cookie", "a=b");
+            let mut req = request("GET").header("x-api-key", "probe");
             if let Some(offer) = offer {
                 req = req.header("accept-encoding", offer);
             }
@@ -86,7 +101,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         let plain = router.clone().oneshot(req(None)).await.unwrap();
         assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
         let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
-        assert!(got.body().read_fields().is_none(), "the cookie declines the plan");
+        assert!(got.body().read_fields().is_none(), "the key declines the plan");
         assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
         let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
         eager_map(&expected);
