@@ -3052,7 +3052,7 @@ const fn less(a: &str, b: &str) -> bool {
 struct Scopes {
     /// The nearest root in the output, for refs and handler qualification.
     rendering: __private::Owner,
-    /// The caller while evaluating a child expression, otherwise the rendering component.
+    /// The owner of the view building markup, which may differ from the nearest root.
     building: __private::Owner,
 }
 
@@ -3454,35 +3454,28 @@ pub mod __private {
     }
 
     /// The macro supplies a promoted constant. A snapshot, including the absence of an
-    /// owner, takes one non-null pointer in a child closure rather than a full string slice.
+    /// owner, takes one non-null pointer rather than a full string slice.
     pub type Owner = &'static Option<&'static str>;
 
     #[inline]
-    pub fn markup_scope() -> Owner {
+    pub(crate) fn markup_scope() -> Owner {
         SCOPES.get().building
     }
 
-    pub struct Building(Owner);
-
-    impl Drop for Building {
-        #[inline]
-        fn drop(&mut self) {
-            SCOPES.set(Scopes { building: self.0, ..SCOPES.get() });
-        }
-    }
-
-    impl Building {
-        /// Consume the guard after the argument is evaluated, before rendering the result.
-        #[inline]
-        pub fn value<T: ?Sized>(self, value: &T) -> &T {
-            value
-        }
-    }
-
+    /// Restore only the construction context. Refs and relative handler addresses still
+    /// resolve against the nearest root in the output.
     #[inline]
-    pub fn building(owner: Owner) -> Building {
+    pub(crate) fn with_markup_scope(owner: Owner, draw: impl FnOnce()) {
+        struct Restore(Owner);
+        impl Drop for Restore {
+            #[inline]
+            fn drop(&mut self) {
+                SCOPES.set(Scopes { building: self.0, ..SCOPES.get() });
+            }
+        }
         let previous = SCOPES.replace(Scopes { building: owner, ..SCOPES.get() });
-        Building(previous.building)
+        let _restore = Restore(previous.building);
+        draw();
     }
 
     impl<A: Args> Bind for Call<A> {
@@ -3770,8 +3763,8 @@ pub mod __private {
 
     impl ScopeKw {
         #[inline]
-        pub const fn new(owner: Option<&'static str>) -> Self {
-            Self(owner)
+        pub fn capture() -> Self {
+            Self(*markup_scope())
         }
     }
 

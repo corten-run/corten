@@ -866,12 +866,29 @@ pub trait Render {
     }
 }
 
+/// The view and its owner travel together. Even an absent owner must replace the
+/// caller's while the view runs, including for factories that build another view.
+struct Deferred<F>(Cell<Option<(crate::script::__private::Owner, F)>>);
+
+impl<F> Deferred<F> {
+    #[inline]
+    fn new(render: F) -> Self {
+        Self(Cell::new(Some((crate::script::__private::markup_scope(), render))))
+    }
+
+    #[inline]
+    fn draw(&self, draw: impl FnOnce(F)) {
+        let (owner, render) = self.0.take().expect("a view from html! renders once; call the function that builds it again");
+        crate::script::__private::with_markup_scope(owner, || draw(render));
+    }
+}
+
 /// A view from `html!`: markup that renders when it is used, once. It owns what it captured
 /// (references are copied in), so markup can move and match those values freely, except a view
 /// lent to a prop or a call inside another (`action={&html! { .. }}`, `{f(&html! { .. })}`), which
 /// borrows from the view around it; build the view again to render it again.
 pub struct Html<F> {
-    render: Cell<Option<F>>,
+    render: Deferred<F>,
     /// The size this `html!` call last rendered to on its own, so the next string it renders into
     /// is allocated once at the right size.
     size: &'static AtomicUsize,
@@ -882,12 +899,12 @@ static NO_SIZE: AtomicUsize = AtomicUsize::new(0);
 impl<F> Html<F> {
     /// Used by `html!`, which gives every call site its own `size`.
     pub fn new(size: &'static AtomicUsize, render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size }
+        Html { render: Deferred::new(render), size }
     }
 
     /// Markup that only ever renders into its parent's string (a component's children).
     pub fn child(render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size: &NO_SIZE }
+        Html { render: Deferred::new(render), size: &NO_SIZE }
     }
 }
 
@@ -895,12 +912,9 @@ impl<F> Html<F> {
 impl<F: FnOnce(&mut String) -> S, S> Render for Html<F> {
     #[inline]
     fn render(&self, out: &mut String) {
-        match self.render.take() {
-            Some(render) => {
-                render(out);
-            }
-            None => panic!("a view from html! renders once; call the function that builds it again"),
-        }
+        self.render.draw(|render| {
+            render(out);
+        });
     }
 
     fn to_html(&self) -> String {
@@ -1101,7 +1115,7 @@ impl<T: Document + ?Sized> Document for &T {
 
 /// A document view from `html!` (see [`Document`]).
 pub struct DocHtml<F> {
-    render: Cell<Option<F>>,
+    render: Deferred<F>,
     size: &'static AtomicUsize,
     shell: u64,
 }
@@ -1110,7 +1124,7 @@ impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
     /// Used by `html!`, which gives every call site its own `size`, and `shell`, a hash of where
     /// the call site is: which layout rendered the page.
     pub fn new(size: &'static AtomicUsize, shell: u64, render: F) -> Self {
-        DocHtml { render: Cell::new(Some(render)), size, shell }
+        DocHtml { render: Deferred::new(render), size, shell }
     }
 }
 
@@ -1139,10 +1153,7 @@ impl<F: FnOnce(&mut String, Part)> Document for DocHtml<F> {
     #[inline]
     fn render_part(&self, out: &mut String, part: Part) {
         SHELL.set(self.shell);
-        match self.render.take() {
-            Some(render) => render(out, part),
-            None => panic!("a view from html! renders once; call the function that builds it again"),
-        }
+        self.render.draw(|render| render(out, part));
     }
 }
 
@@ -2774,7 +2785,7 @@ pub mod __private {
     /// component is a [`super::Document`] (a layout), so the view is one too, [`IsPatch`] when it
     /// is a [`super::Patch`], so the view is one too, and [`IsView`] otherwise.
     pub struct One<F> {
-        render: std::cell::Cell<Option<F>>,
+        render: super::Deferred<F>,
         size: &'static std::sync::atomic::AtomicUsize,
     }
 
@@ -2795,22 +2806,16 @@ pub mod __private {
         /// Used by `html!`, which gives every call site its own `size`.
         #[inline]
         pub fn new(size: &'static std::sync::atomic::AtomicUsize, render: F) -> Self {
-            One { render: std::cell::Cell::new(Some(render)), size }
-        }
-
-        #[inline]
-        fn take(&self) -> F {
-            match self.render.take() {
-                Some(render) => render,
-                None => panic!("a view from html! renders once; call the function that builds it again"),
-            }
+            One { render: super::Deferred::new(render), size }
         }
     }
 
     impl<F: FnOnce(&mut String, Option<super::Part>) -> K, K> Render for One<F> {
         #[inline]
         fn render(&self, out: &mut String) {
-            (self.take())(out, None);
+            self.render.draw(|render| {
+                render(out, None);
+            });
         }
 
         fn to_html(&self) -> String {
@@ -2825,7 +2830,9 @@ pub mod __private {
     impl<F: FnOnce(&mut String, Option<super::Part>) -> IsDoc> super::Document for One<F> {
         #[inline]
         fn render_part(&self, out: &mut String, part: super::Part) {
-            (self.take())(out, Some(part));
+            self.render.draw(|render| {
+                render(out, Some(part));
+            });
         }
     }
 

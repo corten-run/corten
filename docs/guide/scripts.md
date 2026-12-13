@@ -400,17 +400,20 @@ can see its HTML context, so a ref cannot silently move out of that root. Nestin
 component, expression or `raw` is not checked; nor is table foster parenting. Keep the rendered
 tree inside its root ([views](views.md)).
 
-When markup built in a component is passed as `impl Render` and rendered under a different
-component's scope, a shared handler's `scope` names the component that built the markup.
-This includes markup a macro, function or closure builds in the children you pass to a
-component. In `<Pane>{button()}</Pane>`, a shared handler in the markup returned by
-`button()` gets the caller's root, not `Pane`'s. Returning a view built earlier does not
-change its owner: the caller's scope applies while evaluating the child expression,
-not while rendering the value it returns. The handler finds the nearest ancestor
-root of that name, so nested copies of the same component still resolve to the nearest
-copy. Markup built outside any active scope uses the scope where it
-renders. A component script with its own scope, including one called from a part, still uses
-its declared owner.
+A view keeps the component scope in which it was built. That scope belongs to the view's
+shared handlers and to any markup it builds later, including in a loop or a branch.
+Rendering the view under another root or with `req.rendered` does not change its owner.
+A view built outside any component scope has no owner: its shared handlers use the
+nearest root where they render.
+
+For example, if `Outside` builds `<Pane>{button()}</Pane>`, the button's shared handler
+gets `Outside`'s root, just as if you wrote the button inline. This holds even if
+`button()` returns a view that builds the button later. If the expression returns a
+view already built in `First`, that view's handlers and deferred markup belong to
+`First`. A scoped component such as `Pane` still builds its own markup in its own scope.
+The handler finds the nearest ancestor root of the owner's name, so nested copies of the
+same component resolve to the nearest copy. A component script with its own scope,
+including one called from a part, still uses its declared owner.
 
 ## Handlers as props
 

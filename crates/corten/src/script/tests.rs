@@ -517,24 +517,9 @@ fn children_build_markup_in_the_callers_scope() {
     );
 }
 
-#[test]
-fn a_child_with_only_local_expressions_fits_in_the_same_space_as_static_children() {
-    #[component]
-    fn Pane(children: impl Render) -> impl Render {
-        html! { <section>{children}</section> }
-    }
+mod deferred_scope {
+    use super::*;
 
-    let text = html! { <Pane>"Items"</Pane> };
-    let rows = html! {
-        <Pane>
-            for n in 0..120u32 { <p>{n} {n * 7}</p> }
-        </Pane>
-    };
-    assert_eq!(std::mem::size_of_val(&rows.children), std::mem::size_of_val(&text.children));
-}
-
-#[test]
-fn returning_a_prebuilt_view_from_a_child_does_not_adopt_its_deferred_expressions() {
     fn button() -> impl Render {
         html! { <button on:click={shared::run(scope)}></button> }
     }
@@ -554,26 +539,132 @@ fn returning_a_prebuilt_view_from_a_child_does_not_adopt_its_deferred_expression
         html! { <section ref={p}>{children}</section> }
     }
 
-    #[component]
-    fn Outside(prebuilt: impl Render) -> impl Render {
-        let a = refs();
-        let get = move || prebuilt;
-        html! { <article ref={a}><Pane>{get()}</Pane></article> }
+    async fn request(render: fn(&Req) -> String) -> String {
+        use crate::router::{get, Table};
+        let routes = Table::new().route("/", get(move |req: Req| async move { render(&req) }));
+        let answer = App::new(Routes::from(routes)).test().get(&crate::Local::parse("/").unwrap()).await;
+        assert_eq!(answer.status(), 200);
+        answer.text().to_owned()
     }
 
-    #[component]
-    fn First() -> impl Render {
-        let f = refs();
-        let prebuilt = pair();
-        html! { <main ref={f}><Outside prebuilt={prebuilt} /></main> }
+    #[tokio::test]
+    async fn returning_or_rendering_a_prebuilt_view_keeps_its_owner_including_no_owner() {
+        #[component]
+        fn Outside(prebuilt: impl Render) -> impl Render {
+            let a = refs();
+            let get = move || prebuilt;
+            html! { <article ref={a}><Pane>{get()}</Pane></article> }
+        }
+
+        #[component]
+        fn Through<'a>(req: &'a Req, prebuilt: impl Render) -> impl Render {
+            let a = refs();
+            html! { <article ref={a}><Pane>{req.rendered(prebuilt)}</Pane></article> }
+        }
+
+        #[component]
+        fn First<'a>(req: &'a Req) -> impl Render {
+            let f = refs();
+            let direct = pair();
+            let rendered = pair();
+            html! {
+                <main ref={f}>
+                    <Outside prebuilt={direct} />
+                    <Through req={req} prebuilt={rendered} />
+                </main>
+            }
+        }
+
+        let page = request(|req| {
+            let direct = Outside { prebuilt: pair() };
+            let rendered = Through { req, prebuilt: pair() };
+            html! { {direct} {rendered} <First req={req} /> }.to_html()
+        })
+        .await;
+        let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+        let first = r#"<button data-on='click:shared.run($c/first)'></button>"#;
+        let pairs: Vec<_> = page.split("<aside>").skip(1).map(|s| s.split_once("</aside>").unwrap().0).collect();
+        assert_eq!(pairs, [receiver.repeat(2), receiver.repeat(2), first.repeat(2), first.repeat(2)], "{page}");
     }
 
-    let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
-    let first = r#"<button data-on='click:shared.run($c/first)'></button>"#;
-    let outside = Outside { prebuilt: pair() }.to_html();
-    assert!(outside.contains(&format!("<aside>{receiver}{receiver}</aside>")), "{outside}");
-    let nested = First {}.to_html();
-    assert!(nested.contains(&format!("<aside>{first}{receiver}</aside>")), "{nested}");
+    #[test]
+    fn laziness_and_control_flow_do_not_change_the_childrens_owner() {
+        fn lazy() -> impl Render {
+            html! { <div>{button()}</div> }
+        }
+
+        #[component]
+        fn Port(value: impl Render) -> impl Render {
+            html! { <div>{value}</div> }
+        }
+
+        #[component]
+        fn Outside() -> impl Render {
+            let a = refs();
+            let factory = || html! { <div>{button()}</div> };
+            html! {
+                <article ref={a}>
+                    <Pane>
+                        {lazy()} {factory()} {pair()}
+                        let b = button();
+                        {b}
+                        if let Some(b) = Some(button()) { {b} }
+                        match Some(button()) {
+                            Some(b) => { {b} }
+                            None => {}
+                        }
+                        for b in (0..2).map(|_| button()) { {b} }
+                        <Port value={button()} />
+                    </Pane>
+                </article>
+            }
+        }
+
+        let page = Outside {}.to_html();
+        assert_eq!(page.matches("<button").count(), 10, "{page}");
+        assert_eq!(page.matches("shared.run($c/outside)").count(), 10, "{page}");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn request_cost_items_layout_and_children_sizes() {
+        // Match Layout and items in bench/request-cost/probe. Compare with the measured
+        // sizes, not another view that can grow by the same amount.
+        #[component]
+        fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+            html! {
+                <!DOCTYPE html>
+                <html lang={req.lang()}>
+                    <head>
+                        <meta charset="utf-8">
+                        <title>{title}</title>
+                        <Corten />
+                    </head>
+                    <body><main>{children}</main></body>
+                </html>
+            }
+        }
+
+        let sizes = request(|req| {
+            let page = html! {
+                <Layout req={req} title="Items">
+                    <h1>"Items"</h1>
+                    <table>
+                        for n in 0..120u32 {
+                            <tr>
+                                <td>{n}</td>
+                                <td>"A row of the page, about as long as a row of a listing is"</td>
+                                <td>{n * 7}</td>
+                            </tr>
+                        }
+                    </table>
+                </Layout>
+            };
+            format!("{} {}", std::mem::size_of_val(&page), std::mem::size_of_val(&page.children))
+        })
+        .await;
+        assert_eq!(sizes, "40 16");
+    }
 }
 
 mod handler_roots {
