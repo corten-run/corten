@@ -2780,6 +2780,38 @@ pub mod __private {
         view.render(out)
     }
 
+    /// Literal markup needs the one-shot check but no construction scope.
+    pub struct Literal<F> {
+        render: std::cell::Cell<Option<F>>,
+        size: &'static std::sync::atomic::AtomicUsize,
+    }
+
+    impl<F> Literal<F> {
+        pub fn new(size: &'static std::sync::atomic::AtomicUsize, render: F) -> Self {
+            Self { render: std::cell::Cell::new(Some(render)), size }
+        }
+
+        pub fn child(render: F) -> Self {
+            Self::new(&super::NO_SIZE, render)
+        }
+    }
+
+    impl<F: FnOnce(&mut String) -> S, S> Render for Literal<F> {
+        #[inline]
+        fn render(&self, out: &mut String) {
+            let render = self.render.take().expect("a view from html! renders once; call the function that builds it again");
+            render(out);
+        }
+
+        fn to_html(&self) -> String {
+            use std::sync::atomic::Ordering;
+            let mut out = String::with_capacity(self.size.load(Ordering::Relaxed).max(256));
+            self.render(&mut out);
+            self.size.store(out.len() + out.len() / 8, Ordering::Relaxed);
+            out
+        }
+    }
+
     /// A single component's props are already built. Run its body with the same
     /// construction scope as a component following a `let`, without deferring the props.
     pub struct Built<T>(pub T, pub crate::script::__private::Owner);
