@@ -83,6 +83,10 @@ async function move(page, grid, draft, key, expected, repeat = false, route = "n
   check(label + " selects " + expected,
     (stayed ? value === draft : equal(value, expected)) && value === await input.inputValue() &&
     fired.join() === (stayed ? "" : "input,change"), JSON.stringify({ value, fired }));
+  await submit(page, url, input, label, value, expected);
+}
+
+async function submit(page, url, input, label, value, expected) {
   if (!await input.evaluate(i => i.form.checkValidity())) {
     check(label + " reaches native submission", false, value);
     return;
@@ -128,6 +132,7 @@ export async function numberGridSweep(browser) {
     }
     await regressions(js);
     await edits(js);
+    await resetThenStep(js);
     await singles(js);
     await walk(js);
     await aliases(js);
@@ -282,6 +287,42 @@ async function edits(page) {
   const refused = await page.goto(base + "/number-grid/1e-100/1/1");
   check("Gallery refuses an unverifiable prefill before offering the form",
     refused?.status() === 400 && await page.getByRole("button", {name: "Submit"}).count() === 0);
+}
+
+async function resetThenStep(page) {
+  const url = base + "/number-grid/0/1e-9/2.9e-18";
+  const input = field(page);
+  const expected = "0.0000000009999999994";
+  for (const action of ["Increase", "End", "End again"]) {
+    await page.goto(url);
+    // A new selection can have the same text as the one the reset replaced.
+    if (action === "End again") await input.press("End");
+    const label = "Reset immediately followed by " + action;
+    const fired = await input.evaluate(async (i, action) => {
+      const events = [];
+      for (const type of ["input", "change"]) i.addEventListener(type, () => events.push(type));
+      i.defaultValue = "0.0000000009999999965";
+      i.form.reset();
+      if (action === "Increase") i.form.querySelector("[data-ref=increase]").click();
+      else i.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return events;
+    }, action);
+    const value = await input.inputValue();
+    check(label + " keeps the new endpoint and sends one edit",
+      value === expected && fired.join() === "input,change" && await page.getByRole("button", { name: "Raise grid value" }).isDisabled(),
+      JSON.stringify({ value, fired }));
+    await submit(page, url, input, label, value, expected);
+  }
+  await page.goto(url);
+  const step = await input.getAttribute("step");
+  await input.press("End");
+  check("Reset to the same text without another step restores the native step", await input.evaluate(async (i, step) => {
+    i.defaultValue = i.value;
+    i.form.reset();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return i.value === i.defaultValue && i.step === step;
+  }, step));
 }
 
 // The prefill handler also checks the original binary32 bits for each field.

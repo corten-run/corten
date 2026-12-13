@@ -29,11 +29,15 @@ export function connect(decrease, inputs, increase, signal) {
   const form = input.form;
   if (form) {
     const add = form.addEventListener;
-    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", event => setTimeout(() => {
-      if (event.defaultPrevented) return;
-      restore(input);
-      sync(decrease, inputs, increase);
-    }), { signal });
+    (typeof add === "function" ? add : EventTarget.prototype.addEventListener).call(form, "reset", event => {
+      // A step after reset() can select even the same value again before the timer runs.
+      const selection = selected.get(input);
+      setTimeout(() => {
+        if (event.defaultPrevented) return;
+        if (selection && selected.get(input) === selection) restore(input);
+        sync(decrease, inputs, increase);
+      });
+    }, { signal });
   }
   const s = held();
   /** @param {Event} event */
@@ -98,9 +102,10 @@ export function key(event, inputs) {
     case "End": by = Infinity; break;
     default: return;
   }
-  if (!editable(input)) return;
+  const attrs = editable(input);
+  if (!attrs) return;
   event.preventDefault();
-  step(input, by);
+  step(input, by, attrs);
 }
 
 /** @typedef {{min: string, max: string, step: string}} Hints */
@@ -145,9 +150,8 @@ export function sync(decrease, inputs, increase) {
   increase.disabled = !grid || target(grid, 1) === undefined;
 }
 
-/** @param {HTMLInputElement} input */
-function decimalGrid(input) {
-  const attrs = editable(input);
+/** @param {HTMLInputElement} input @param {Hints} [attrs] */
+function decimalGrid(input, attrs = editable(input)) {
   if (!attrs || input.validity.badInput) return;
   const { min, max, step } = attrs;
   const drawn = original.get(input);
@@ -228,9 +232,9 @@ function target({ lo, last, stride, places, read, draft, value, float }, by) {
   return point(result, places);
 }
 
-/** @param {HTMLInputElement} input @param {number} by */
-function step(input, by) {
-  const grid = decimalGrid(input);
+/** @param {HTMLInputElement} input @param {number} by @param {Hints} [attrs] */
+function step(input, by, attrs) {
+  const grid = decimalGrid(input, attrs);
   if (!grid) return false;
   const value = target(grid, by);
   if (value === undefined) {
