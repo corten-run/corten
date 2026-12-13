@@ -1458,23 +1458,46 @@ pub mod __private {
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
+    const PLANNED_BODY: crate::handler::PlannedBody = crate::handler::PlannedBody(true);
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
-        let kind = req.headers().get(header::CONTENT_TYPE);
-        // The content type every client sends compared whole first, so most bodies skip the parse.
-        if !kind.is_some_and(|kind| kind.as_bytes() == crate::api::JSON.as_bytes() || kind.to_str().is_ok_and(is_json)) {
-            return Err(BodyRejection::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Expected request with `Content-Type: application/json`",
-            ));
-        }
+        json_body(req.headers().get(header::CONTENT_TYPE))?;
         let bytes = crate::extract::whole(req.into_body(), limit).await?;
-        if let Some(value) = std::str::from_utf8(&bytes).ok().and_then(read::fast) {
-            return Ok(Json(value));
-        }
-        from_bytes(&bytes).map(Json)
+        parse_body(&bytes)
     }
+
+    /// The same reader with the scope's limit given by the planned write: the type is checked
+    /// before any of the body is read, and the body is read whole up to the limit as above.
+    async fn __from_planned(
+        headers: &http::HeaderMap,
+        body: crate::body::Body,
+        limit: usize,
+        _: &S,
+    ) -> Result<Self, BodyRejection> {
+        json_body(headers.get(header::CONTENT_TYPE))?;
+        let bytes = crate::extract::whole(body, limit).await?;
+        parse_body(&bytes)
+    }
+}
+
+/// `Json`'s 415 for a body that does not say it is JSON.
+#[inline(always)]
+fn json_body(kind: Option<&HeaderValue>) -> Result<(), BodyRejection> {
+    // The content type every client sends compared whole first, so most bodies skip the parse.
+    if !kind.is_some_and(|kind| kind.as_bytes() == crate::api::JSON.as_bytes() || kind.to_str().is_ok_and(is_json)) {
+        return Err(BodyRejection::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Expected request with `Content-Type: application/json`"));
+    }
+    Ok(())
+}
+
+/// A whole body read as `T`: Corten's reader, or serde_json where it gives up.
+#[inline(always)]
+fn parse_body<T: FromJson>(bytes: &[u8]) -> Result<Json<T>, BodyRejection> {
+    if let Some(value) = std::str::from_utf8(bytes).ok().and_then(read::fast) {
+        return Ok(Json(value));
+    }
+    from_bytes(bytes).map(Json)
 }
 
 /// Whether a `Content-Type` value is JSON, read as axum 0.8.9 read it with mime 0.3.17's grammar

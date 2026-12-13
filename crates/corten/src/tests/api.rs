@@ -1679,3 +1679,197 @@ paths! { ApiAdmin = "/api/admin" }
 fn an_area_under_an_api_prefix_fails_at_startup() {
     let _ = App::new(Routes::new()).api::<ApiRoot>(|api| api).area::<ApiAdmin>(|admin| admin).router();
 }
+
+/// A JSON write whose handler counts each run before anything else: the side effect a refused
+/// write must never reach. `0` then waits past the deadline and `1` panics.
+#[cfg(feature = "json")]
+pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, policy: crate::security::Policy) -> App {
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    App::new(Routes::new()).dev(false).policy(policy).api::<ApiRoot>(|api| {
+        api.deadline(Duration::from_millis(300)).body_limit(16).route::<Write>(crate::route::post(
+            move |crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match at.id {
+                    0 => std::future::pending().await,
+                    1 => panic!("write failed"),
+                    id => crate::Json(i64::from(id) + n),
+                }
+            },
+        ))
+    })
+}
+
+/// The write plan admits a write only past the stages' host and same-origin checks. A write either
+/// refuses never reaches the plan or the handler, on any target form or policy, and is answered by
+/// the stages as before; an admitted one runs the handler once, as the stages do.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let policy = |hsts: bool| {
+        let policy = crate::security::Policy::new().host("localhost").host("shop.example").allow_origin("https://partner.example");
+        if hsts {
+            policy.hsts()
+        } else {
+            policy
+        }
+    };
+    let local = "/api/write/7";
+    let absolute = "http://localhost/api/write/7";
+    // Target, Host, fields, whether each policy admits it (without and with `hsts`).
+    let cases: &[(&str, &str, &[(&str, &str)], [bool; 2])] = &[
+        (local, "localhost", &[], [true; 2]),
+        (absolute, "localhost", &[], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost")], [true; 2]),
+        (absolute, "localhost", &[("origin", "http://localhost")], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin")], [true; 2]),
+        (local, "localhost", &[("sec-fetch-site", "none")], [true; 2]),
+        (local, "localhost", &[("origin", "https://partner.example")], [true; 2]),
+        (local, "localhost", &[("origin", "https://partner.example"), ("sec-fetch-site", "cross-site")], [true; 2]),
+        // A plain-http page on the app's own name writes only when the app is not HTTPS only.
+        ("/api/write/7", "shop.example", &[("origin", "http://shop.example")], [true, false]),
+        ("/api/write/7", "shop.example", &[("origin", "https://shop.example")], [true; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test")], [false; 2]),
+        (absolute, "localhost", &[("origin", "https://elsewhere.test")], [false; 2]),
+        (local, "localhost", &[("origin", "null")], [false; 2]),
+        (local, "localhost", &[("origin", "http://localhost:8080")], [false; 2]),
+        (local, "localhost", &[("origin", "capacitor://localhost")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "cross-site")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "same-site"), ("origin", "http://localhost")], [false; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        // The target's authority is the one both checks read, not the Host line.
+        ("http://elsewhere.test/api/write/7", "localhost", &[], [false; 2]),
+        ("http://localhost/api/write/7", "elsewhere.test", &[("origin", "http://elsewhere.test")], [false; 2]),
+        (local, "elsewhere.test", &[], [false; 2]),
+    ];
+    for hsts in [false, true] {
+        let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let native = planned_write_app(planned.clone(), policy(hsts)).build_router(true);
+        let public = planned_write_app(staged.clone(), policy(hsts)).router();
+        for (target, host, fields, admitted) in cases {
+            let admitted = admitted[usize::from(hsts)];
+            let label = format!("hsts {hsts}: {target} for {host} with {fields:?}");
+            let request = || {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(*target)
+                    .header(header::HOST, *host)
+                    .header(header::CONTENT_TYPE, "application/json");
+                for (name, value) in *fields {
+                    req = req.header(*name, *value);
+                }
+                req.body(Body::from("20")).unwrap()
+            };
+            let before = (planned.load(SeqCst), staged.load(SeqCst));
+            let plans = crate::app::PLANNED_WRITE_RUNS.get();
+            let got = native.clone().oneshot(request()).await.unwrap();
+            let plans = crate::app::PLANNED_WRITE_RUNS.get() - plans;
+            let expected = public.clone().oneshot(request()).await.unwrap();
+            let ran = (planned.load(SeqCst) - before.0, staged.load(SeqCst) - before.1);
+            assert_eq!(got.status(), expected.status(), "{label}");
+            // The plan cannot answer a cookie's write; the stages decide it as before.
+            let personal = fields.iter().any(|(name, _)| *name == "cookie");
+            assert_eq!(got.body().read_fields().is_some(), admitted && !personal, "{label}");
+            assert_eq!(plans, usize::from(admitted && !personal), "{label}: a refused write reached the plan");
+            if admitted {
+                assert_eq!(got.status(), StatusCode::OK, "{label}");
+                assert_eq!(ran, (1, 1), "{label}");
+            } else {
+                assert!(got.status().is_client_error(), "{label}: {}", got.status());
+                assert_eq!(ran, (0, 0), "{label}: the handler ran for a refused write");
+                assert_eq!(got.headers(), expected.headers(), "{label}");
+            }
+            if fields.iter().any(|(name, value)| *name == "origin" && value.contains("elsewhere")) && host == &"localhost" {
+                assert_eq!(got.status(), StatusCode::FORBIDDEN, "{label}");
+            }
+            let (got, expected) =
+                (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+            assert_eq!(got, expected, "{label}");
+            if admitted {
+                assert_eq!(&got[..], b"27", "{label}");
+            }
+        }
+    }
+}
+
+/// Only a `POST` whose last reader is Corten's own `Json<T>` and whose others read the URL alone
+/// takes the write plan, and only in a scope the read plan could serve, in an app that counts no
+/// writes against kept answers.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_declines_other_readers_and_scopes() {
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    // A route that may keep its answer makes the app count writes against kept answers.
+    let kept = || Table::new().route("/kept", get(|| async { Public::new(Duration::from_secs(60), "text") }));
+    assert!(kept().keeps(), "the control keeps answers");
+    let post = || crate::route::post(|crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+        crate::Json(i64::from(at.id) + n)
+    });
+    let base = || App::new(Routes::new()).dev(false);
+    let planned = base().api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true);
+    let request = || {
+        Request::builder()
+            .method("POST")
+            .uri("/api/write/7")
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("20"))
+            .unwrap()
+    };
+    assert!(planned.oneshot(request()).await.unwrap().body().read_fields().is_some(), "the positive control");
+    let routers = [
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|_: Signal, crate::Json(n): crate::Json<i64>| async move { crate::Json(n) }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|_: crate::http::HeaderMap, crate::Json(n): crate::Json<i64>| async move {
+                    crate::Json(n)
+                }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|r: Result<crate::Json<i64>, crate::extract::BodyRejection>| async move {
+                    crate::Json(r.map_or(0, |crate::Json(n)| n))
+                }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| api.route::<Write>(crate::route::post(|_: crate::http::Bytes| async { crate::Json(27_i64) })))
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|crate::Json(n): crate::Json<i64>| async move {
+                    Ok::<_, crate::Error>(crate::Json(n))
+                }))
+            })
+            .build_router(true),
+        base().api::<ApiRoot>(|api| api.route::<Write>(post()).middleware(Step("api", false))).build_router(true),
+        base().api::<ApiRoot>(|api| api.allow_origin("https://partner.example").route::<Write>(post())).build_router(true),
+        base().dev(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        base().access_log(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        // Only the stages count a write.
+        App::new(Routes::from(kept()))
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<Write>(post()))
+            .build_router(true),
+        base().api::<ApiRoot>(|api| api.route::<Write>(post())).router(),
+    ];
+    for (at, router) in routers.into_iter().enumerate() {
+        let res = router.oneshot(request()).await.unwrap();
+        assert!(res.status().is_success(), "router {at}: {}", res.status());
+        assert!(res.body().read_fields().is_none(), "router {at} took the write plan");
+    }
+}

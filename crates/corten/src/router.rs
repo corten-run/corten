@@ -66,6 +66,12 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
         None
     }
 
+    /// The same for a `POST` whose last argument is Corten's buffered JSON body.
+    #[cfg(feature = "json")]
+    fn bind_write(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
+        None
+    }
+
     fn action_patches(&self) -> bool {
         false
     }
@@ -125,6 +131,25 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
                 let bound = bound.clone();
                 Box::pin(async move {
                     bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                }) as Answering
+            },
+        }))
+    }
+
+    #[cfg(feature = "json")]
+    fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_write(H::WRITE)?;
+        let bound = Arc::new((self.clone(), plan.clone()));
+        Some(Arc::new(WriteMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            planned: move |req| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound
+                        .1
+                        .run(req, |req, fields, limit| bound.0.handler.clone().write(req, bound.0.state.clone(), fields, limit))
+                        .await
                 }) as Answering
             },
         }))
@@ -992,6 +1017,13 @@ fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> 
             any = true;
         }
     }
+    #[cfg(feature = "json")]
+    if let Some(route) = &mut slots[POST] {
+        if let Some(planned) = route.clone().bind_write(plans) {
+            *route = planned;
+            any = true;
+        }
+    }
     any
 }
 
@@ -1002,6 +1034,30 @@ struct ReadMethod<F> {
 }
 
 impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMethod<F> {
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
+    }
+
+    fn planned(&self, req: &Request, offered: bool) -> Result<&ReadWriter, Option<&Route>> {
+        if !offered && self.plan.accepts(req) {
+            Ok(&self.planned)
+        } else {
+            Err(Some(&self.ordinary))
+        }
+    }
+}
+
+/// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, or it
+/// takes the stages with the ordinary handler, which refuse it there.
+#[cfg(feature = "json")]
+struct WriteMethod<F> {
+    plan: Arc<crate::app::PlannedWrite>,
+    planned: F,
+    ordinary: Route,
+}
+
+#[cfg(feature = "json")]
+impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for WriteMethod<F> {
     fn call(&self, req: Request) -> Answering {
         self.ordinary.call(req)
     }

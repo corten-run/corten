@@ -3664,12 +3664,12 @@ pub struct ReadOutput(Response<ReadFields>);
 
 impl ReadOutput {
     #[inline(never)]
-    fn prepare(req: &mut Request, fields: ReadFields) -> Self {
+    pub(crate) fn prepare(request: &mut http::HeaderMap, fields: ReadFields) -> Self {
         let mut output = Self(Response::new(fields));
         // The connection decodes its next request in this map. Keep no more room than a staged
         // answer's own map starts with: a larger decoded map goes with the request.
         let headers = output.0.headers_mut();
-        std::mem::swap(req.headers_mut(), headers);
+        std::mem::swap(request, headers);
         if headers.capacity() > crate::response::APP_HEADERS {
             Self::shed(headers);
         } else {
@@ -3736,11 +3736,14 @@ impl ReadFields {
     }
 }
 
-/// The read plans offered to the methods in one scope, used only at startup.
+/// The read plans offered to the methods in one scope, and the JSON write plan where the app
+/// counts no writes, used only at startup.
 #[derive(Clone)]
 pub(crate) struct ReadPlans {
     #[cfg(feature = "json")]
     json: Arc<PlannedRead>,
+    #[cfg(feature = "json")]
+    write: Option<Arc<PlannedWrite>>,
     text: Arc<PlannedRead>,
     pub(crate) stages: Arc<dyn crate::router::Stages>,
 }
@@ -3752,9 +3755,15 @@ impl ReadPlans {
             return None;
         }
         let plan = |content_type| PlannedRead::new(layer, scope, content_type);
+        #[cfg(feature = "json")]
+        let json = plan(crate::api::JSON)?;
         Some(Self {
+            // A write is counted against the answers the app keeps (`kept::Answers::writing`),
+            // which only the stages do.
             #[cfg(feature = "json")]
-            json: plan(crate::api::JSON)?,
+            write: layer.shared.kept.is_none().then(|| Arc::new(PlannedWrite::new(&layer.policy, json.clone()))),
+            #[cfg(feature = "json")]
+            json,
             text: plan(crate::response::TEXT)?,
             stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()) }),
         })
@@ -3767,6 +3776,15 @@ impl ReadPlans {
             #[cfg(feature = "json")]
             Read::Json => Some(&self.json),
             Read::Text => Some(&self.text),
+        }
+    }
+
+    /// The write plan for a handler whose answer is `kind`: buffered JSON alone.
+    #[cfg(feature = "json")]
+    pub(crate) fn for_write(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedWrite>> {
+        match kind {
+            crate::answer::sealed::Read::Json => self.write.as_ref(),
+            _ => None,
         }
     }
 }
@@ -3908,7 +3926,7 @@ impl PlannedRead {
         // The same deadline still polls the handler, which is dropped on cancellation.
         // A URL-only reader needs none of the admitted fields. Give their storage, up to a staged
         // answer's room, back to the connection in the reply instead of allocating another map.
-        let output = ReadOutput::prepare(&mut req, self.fields.clone());
+        let output = ReadOutput::prepare(req.headers_mut(), self.fields.clone());
         let target = page::RequestTarget::of(&req);
         let mut held = Some(req);
         let res = page::run(
@@ -3921,6 +3939,111 @@ impl PlannedRead {
         .await;
         if res.status() != http::StatusCode::OK {
             return (self.failure)(res).await;
+        }
+        debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
+        res
+    }
+}
+
+/// A `POST` whose arguments are URL readers and Corten's buffered `Json<T>` body, answered with
+/// buffered JSON: the planned JSON read's fixed fields, deadline and failures, admitted only past
+/// the host check and the same-origin check the stages make for every write. A request either
+/// check refuses, or with a field off the list, takes the stages, which refuse it as they refuse
+/// every such write, so the handler never runs for it.
+#[cfg(feature = "json")]
+pub(crate) struct PlannedWrite {
+    read: Arc<PlannedRead>,
+    /// The other origins `Policy::allow_origin` lets write, as the stages compare them.
+    allowed: Box<[String]>,
+    /// The app is served over HTTPS only (`Policy::hsts`).
+    hsts: bool,
+}
+
+#[cfg(all(test, feature = "json"))]
+std::thread_local! {
+    /// Requests the write plan took, failures included: none for a write the stages refuse.
+    pub(crate) static PLANNED_WRITE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "json")]
+impl PlannedWrite {
+    fn new(policy: &crate::security::Applied, read: Arc<PlannedRead>) -> Self {
+        Self { read, allowed: policy.allowed_origins().into(), hsts: policy.sends_hsts() }
+    }
+
+    #[inline(always)]
+    pub(crate) fn accepts(&self, req: &Request) -> bool {
+        let headers = req.headers();
+        *req.method() == http::Method::POST
+            && req.version() == http::Version::HTTP_11
+            && Self::accepts_fields(headers)
+            // The ordinary host check also rejects repeated Host lines.
+            && headers.contains_key(header::HOST)
+            && self.read.host.asked(req) == crate::security::Asked::Here
+            // The stages' same-origin check (`Applied::refuse`), with the same origins, before any
+            // of the app's code runs. A refused write takes the stages and their 403.
+            && crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
+    }
+
+    /// The read's closed list, and the fields a JSON write brings: its type and framing, which
+    /// the native parser has already checked and the body reader reads, and `Origin`, which the
+    /// same-origin check reads. `Cookie` and `Authorization` make the answer personal; `Expect`,
+    /// `Upgrade` and every name off the list take the stages.
+    #[inline(always)]
+    fn accepts_fields(headers: &http::HeaderMap) -> bool {
+        let (mut encoding, mut accept, mut connection) = (false, false, false);
+        for name in headers.keys() {
+            match *name {
+                header::HOST
+                | header::CONTENT_TYPE
+                | header::CONTENT_LENGTH
+                | header::TRANSFER_ENCODING
+                | header::ORIGIN
+                | header::USER_AGENT
+                | header::ACCEPT_LANGUAGE
+                | header::CACHE_CONTROL
+                | header::PRAGMA
+                | header::REFERER => {}
+                header::ACCEPT_ENCODING => encoding = true,
+                header::ACCEPT => accept = true,
+                header::CONNECTION => connection = true,
+                header::COOKIE | header::AUTHORIZATION => return false,
+                _ if PlannedRead::accepts_other(name) => {}
+                _ => return false,
+            }
+        }
+        !(encoding || accept || connection) || PlannedRead::accepts_valued(headers, encoding, accept, connection)
+    }
+
+    pub(crate) async fn run<F: Future<Output = Response>>(
+        &self,
+        req: Request,
+        handler: impl FnOnce(Request, ReadFields, usize) -> F,
+    ) -> Response {
+        #[cfg(test)]
+        PLANNED_WRITE_RUNS.set(PLANNED_WRITE_RUNS.get() + 1);
+        let read = &*self.read;
+        let deadline = read.scope.deadline;
+        if read.bounds {
+            crate::client::answering(deadline);
+        }
+        // No reader gets a signal: the URL readers take none, and the body reader is given the
+        // scope's limit, the one the stages put on the signal. The same deadline polls the
+        // handler and its read of the body, so a body that stops arriving is the stages' 408 and
+        // one read past its limit their 413; the handler is dropped on cancellation.
+        let (fields, limit) = (read.fields.clone(), read.scope.body_limit);
+        let target = page::RequestTarget::of(&req);
+        let mut held = Some(req);
+        let res = page::run(
+            Inbound(&mut held),
+            |req| page::within(move || handler(req.take(), fields, limit), deadline),
+            deadline,
+            None,
+            &target,
+        )
+        .await;
+        if res.status() != http::StatusCode::OK {
+            return (read.failure)(res).await;
         }
         debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
         res
