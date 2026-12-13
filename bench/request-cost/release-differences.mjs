@@ -170,7 +170,7 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
 }
 
 const DOCUMENTS = new Set(["page", "page-public", "page-browser", "page-browser-own", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
-const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "rebuilt-json", "screen-json",
+const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "json-compressed-own", "rebuilt-json", "screen-json",
   "close", "close-own", "switch", "switch-own", ...DOCUMENTS,
   ...Object.keys(cases).filter((name) => name.startsWith("static-"))]);
 

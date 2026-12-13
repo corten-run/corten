@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|planned-json|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -331,6 +331,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
+        Some("planned-json") => App::new(Routes::new()).api(planned_json::api),
         Some("planned-text") => App::new(Routes::new())
             .api::<url::Root>(|api| api.route::<PlannedBaseline>(corten::route::get(planned_baseline))),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
@@ -620,4 +621,26 @@ struct PlannedBaseline {
 /// The same query as the historical GET, but with no body reader.
 async fn planned_baseline(Params(at): Params<PlannedBaseline>) -> String {
     (at.a.unwrap_or(0) + at.b.unwrap_or(0)).to_string()
+}
+
+#[corten::routes(api = Root)]
+mod planned_json {
+    #[route("/")]
+    pub struct Root;
+
+    #[route("/json/50", get = crate::json_rows)]
+    pub struct Rows {
+        pub m: Option<u32>,
+    }
+}
+
+#[derive(ToJson)]
+struct JsonRow {
+    id: usize,
+    name: &'static str,
+    marker: u32,
+}
+
+async fn json_rows(Params(asked): Params<planned_json::Rows>) -> Json<[JsonRow; 50]> {
+    Json(std::array::from_fn(|id| JsonRow { id, name: "A row of the JSON listing", marker: asked.m.unwrap_or_default() }))
 }

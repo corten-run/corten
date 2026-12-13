@@ -105,8 +105,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
 | `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
+| `json-read-node-auth` | `json-read` API | The `json-read-node` head with `Authorization: Bearer probe` after its lines, as an authenticated app's `fetch` sends it: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
+| `json-read-node-apikey` | `json-read` API | The `json-read-node` head with `X-Api-Key: probe` after its lines, as an app that keys its API sends it: a name outside the plan's list, sent last, after the compression offer and every admitted name | Same |
 | `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
 | `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
+| `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
 | `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
 | `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `json-write`, `json-write-origin` | `json-read` API | `POST /read/sum/7`, `Params` and a `Json<u32>` body `20` in and `Json<u32>` out, with `Content-Type: application/json` and a fixed length, and no `Origin` or a same-origin page's `Origin`: the write plan, behind the host and same-origin checks | `application/json`, exactly `27` |
@@ -114,6 +117,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
 | `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
 | `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
+| `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed Brotli, `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
@@ -129,6 +133,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-encoded` | `api`, `HOSTS=*` | As `unstaged` to a name of 4,093 `a` and `%4a` and the port | `3` |
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
+| `unstaged-fields` | `api` | As `unstaged` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: two names the connection leaves to `http` to read | `3` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
@@ -240,11 +245,15 @@ window per build to the hosted job. Its depth-16 cases and idle workloads are un
 `--depth 16` run without `--cases` includes all three.
 
 The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
-route and never takes the plan. Each of the nine read heads and six write heads adds a capture, a depth-one instruction
+route and never takes the plan. Each of the twelve read heads and six write heads adds a capture, a depth-one instruction
 reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
-compression-offer rows are staged controls: the one-byte JSON body is below the compression
-threshold. The offer still reaches negotiation, but none of these rows measures encoding a
-compressed body.
+one-byte JSON body is below the compression threshold, so the compression-offer rows negotiate
+the offer but none of them measures encoding a compressed body (`json-compressed-own` does).
+`json-read-browser-cookie` is the browser head with `Cookie` after its offer, and
+`json-read-node-auth` and `json-read-node-apikey` Node's head with `Authorization` or
+`X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan
+declines the name outside its list without reading a field, and the ordinary stages take the
+read.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
