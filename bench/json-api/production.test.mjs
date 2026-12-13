@@ -58,18 +58,21 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   const derive = raw => deriveProductionPhase(raw, run.identity, 'sat64', f.summary.options, f.summary.tools, context);
   api.samples.upstream[0].cpu = 120;
   assert.equal(derive(api).observationComplete, true, 'two workers can use more than one core');
-  const delayed = structuredClone(api);
-  const ticks = delayed.processes[1].samples;
-  const stop = delayed.command.clock.finishedAt + upstreamObservationTailMs;
-  delayed.after.at = stop + 10;
-  delayed.settledAt = stop + 20;
-  for (const [i, afterExit] of [620, 1150, upstreamObservationTailMs].entries()) {
-    const row = ticks.at(i - 3), at = delayed.command.clock.finishedAt + afterExit;
-    for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + (at - row.wallMs) * 1e6);
-    row.wallMs = at;
+  // The second pair precedes a tick at +1570 ms merged with its 230 ms tail.
+  for (const pair of [[620, 1150], [360, 830]]) {
+    const delayed = structuredClone(api);
+    const ticks = delayed.processes[1].samples;
+    const stop = delayed.command.clock.finishedAt + upstreamObservationTailMs;
+    delayed.after.at = stop + 10;
+    delayed.settledAt = stop + 20;
+    for (const [i, afterExit] of [...pair, upstreamObservationTailMs].entries()) {
+      const row = ticks.at(i - 3), at = delayed.command.clock.finishedAt + afterExit;
+      for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + (at - row.wallMs) * 1e6);
+      row.wallMs = at;
+    }
+    assert.ok(stop - ticks.at(-2).wallMs >= 250, 'Catalog must retain the second delayed tick');
+    assert.equal(derive(delayed).observationComplete, true);
   }
-  assert.ok(stop - ticks.at(-2).wallMs >= 250, 'Catalog must retain the second delayed tick');
-  assert.equal(derive(delayed).observationComplete, true);
   for (const change of [
     r => { r.samples.upstream[0].cpu = 160; },
     r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },

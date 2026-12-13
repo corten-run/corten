@@ -156,7 +156,7 @@ function processPeaks(raw, identities, start, end) {
         // A missing 500 ms tick must not average a busy interval with its neighbour.
         // Only the post-load terminal interval may include a merged short tail.
         const terminal = row === samples.at(-1);
-        assert.ok(ms >= (terminal ? 200 : 450) && ms <= (terminal ? 950 : upstreamTickMaxMs) && wall >= 0 && Math.abs(ms - wall) < 100
+        assert.ok(ms >= (terminal ? 200 : 450) && ms <= upstreamTickMaxMs + (terminal ? 250 : 0) && wall >= 0 && Math.abs(ms - wall) < 100
           && begin >= BigInt(prior.endNs) && row.cpuUsec >= prior.cpuUsec, "upstream CPU counter reversed or gap");
         // Shortest possible interval between the two bracketed CPU reads.
         const shortestMs = Number(begin - BigInt(prior.endNs)) / 1e6;
