@@ -116,7 +116,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -124,7 +124,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -138,6 +138,21 @@ for (const [field, why] of [["Connection: close", /unexpected Connection: close/
     assert.match(String(recorded("reset-own", bytes).why), why);
   });
 }
+
+test("only a single opening SSE chunk, without the final chunk, is an idle feed capture", () => {
+  const name = "idle-feed-own";
+  const live = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\ndate: Sun, 13 Dec 2026 16:20:50 GMT\r\n\r\nD\r\nretry: 1000\n\n\r\n";
+  const saved = recorded(name, Buffer.from(live), undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  assert.ok(recorded(name, saved.bytes, undefined, { live: true }).why);
+  for (const wrong of [live.slice(0, -1), live + "0\r\n\r\n", live + "3\r\n:\n\n\r\n", live.replace("1000", "1001"),
+    live.replace("200 OK", "204 No Content"), live.replace("event-stream", "plain"), live.replace("chunked", "gzip"),
+    ...["content-length: 13", "content-encoding: gzip", "connection: close", "transfer-encoding: chunked",
+      "content-type: text/event-stream", "bad field: x"].map(line => live.replace("date:", line + "\r\ndate:"))]) {
+    assert.ok(recorded(name, Buffer.from(wrong)).why);
+  }
+});
 
 test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
   const name = "half-close-reply-own";
@@ -507,6 +522,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
+    "idle-feed-own": ["idle-feed", `GET /feed HTTP/1.1\r\n${host}\r\n`, "close", "own"],
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],

@@ -101,8 +101,7 @@ measurement eligibility or certification.
 Client-heavy manifests reference the current driver, builder, observer, native app inputs,
 dependency manifests and the Rust/JavaScript client generator. The driver's required round
 and effective options are recorded separately. The static host is its ephemeral loopback
-`serve()` implementation. The historical `bench/browser/build.mjs` and `serve.mjs` are not
-the dispatched build or host for this group.
+`serve()` implementation.
 
 For fullstack-derived groups, the Express/Bun native lane supplies
 `bench/deployments/express-bun/Dockerfile`, root build context, `pins.json` build arguments

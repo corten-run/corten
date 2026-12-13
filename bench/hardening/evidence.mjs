@@ -2,20 +2,16 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { constants, closeSync, fstatSync, statfsSync, openSync, readSync, writeSync, readFileSync, readdirSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { dirname, join, resolve, relative, isAbsolute, posix, win32 } from "node:path";
-import { appSourcePath, appSourceRows, validateBudget, phases } from "./plan.mjs";
-import { verifyContainerCommands, requireCommandAcknowledgement } from "./lifecycle.mjs";
+import { validateBudget, phases } from "./plan.mjs";
+import { verifyContainerCommands } from "./lifecycle.mjs";
 import { qualificationSettings, featureProfile } from "../marketplace/feature-contract.mjs";
 import { edgeOffset, nginxConf } from "../fullstack/edge.mjs";
-import { nativeBuildArchiveArgs } from "../mixed-production/build-context.mjs";
 import { cpuSetWithin, hardeningCpuGate, hardeningGateMs, hardeningRoleCpu } from "../workloads/native-cpus.mjs";
 
 export const edgePublicOrigin = "https://localhost:8080";
 export const proxyConfig = () => nginxConf([["target", { port: 8080 - edgeOffset, publicAuthority: new URL(edgePublicOrigin).host }]], 1);
 export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
-export const savedProofVersion = 2;
-const repository = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export function sourceGit(root, args, input) {
   return execFileSync("git", ["--no-replace-objects", "--no-lazy-fetch", "-c", "protocol.allow=never", ...args], {
     cwd: root, input, windowsHide: true, timeout: 60000, maxBuffer: 512 * 1024 ** 2, stdio: ["pipe", "pipe", "pipe"],
@@ -40,9 +36,8 @@ export function committedInputs(root, commit) {
   });
   assert.equal(at, batch.length); return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
-// Include every byte, including captures and nested manifests. Only this one
-// run-wide seal is excluded. Never follow links, devices or directory escapes.
-export function savedFiles(root, excluded = []) {
+// Check the source and dependency trees mounted in the checker, not the run output.
+export function savedFiles(root) {
   root = resolve(root); assert.ok(!root.replaceAll("\\", "/").startsWith("//"));
   for (let path = root;; path = dirname(path)) {
     const stat = lstatSync(path); assert.ok(stat.isDirectory() && !stat.isSymbolicLink());
@@ -60,7 +55,6 @@ export function savedFiles(root, excluded = []) {
       else {
         assert.ok(before.isFile() && before.nlink === 1 && before.size <= 512 * 1024 ** 2);
         total += before.size; assert.ok(total <= 4 * 1024 ** 3);
-        if (excluded.includes(path)) continue;
         const body = readFileSync(full), after = lstatSync(full);
         for (const k of ["dev", "ino", "size", "mtimeMs", "ctimeMs", "nlink"]) assert.equal(before[k], after[k]);
         files.push({ path, bytes: body.length, sha256: digest(body) });
@@ -273,7 +267,7 @@ export function snapshotDependencies(from, to) {
   }
 }
 
-export async function buildNativeImage(docker, { context, runId, commit, source, tag, files, log }) {
+export async function buildNativeImage(docker, { context, runId, commit, source, tag, log }) {
   assert.equal(digest(context.input), context.sha256);
   const labels = ["--label", `run.corten.hardening=${runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${runId}`];
   const args = ["build", ...labels, "--label", `run.corten.marketplace.commit=${commit}`, "--label", "run.corten.marketplace.dirty=false",
@@ -281,11 +275,16 @@ export async function buildNativeImage(docker, { context, runId, commit, source,
     "--label", `run.corten.hardening.context=${context.sha256}`, "--build-arg", `PROFILE=${qualificationSettings.nativeProfile}`,
     "-t", tag, "-f", context.dockerfile, "-"];
   const command = { args, inputSha256: context.sha256, inputBytes: context.input.length, startedAt: new Date().toISOString() };
+  const dockerfile = tag === `${runId}-corten` ? "bench/marketplace/corten/Dockerfile" : "Dockerfile";
+  assert.deepEqual([command.args[0], ...command.args.slice(-5)], ["build", "-t", tag, "-f", dockerfile, "-"], "wrong native build invocation");
   await docker(args, { input: context.input, settleOnInterrupt: true, timeout: 20 * 60 * 1000, file: log, receipt: command });
   Object.assign(command, { exitCode: 0, timedOut: false, interrupted: false, finishedAt: new Date().toISOString() });
   const image = JSON.parse(await docker(["image", "inspect", tag]))[0];
   assert.match(image.Id, /^sha256:[a-f0-9]{64}$/);
-  return { contextSha256: context.sha256, files, imageId: image.Id, image, command };
+  assert.equal(image.Config.Labels["run.corten.hardening.context"], context.sha256, "wrong build context");
+  assert.equal(image.Config.Labels["run.corten.hardening.source"], source, "wrong application source");
+  assert.equal(image.Config.Labels["run.corten.marketplace.commit"], commit, "wrong build commit");
+  return { contextSha256: context.sha256, imageId: image.Id, image, command };
 }
 export function verifyContainerLimit(info, limit) {
   const c = info.HostConfig; assert.ok(c);
@@ -536,7 +535,7 @@ export function verifyOwnedReceipts(receipts, summary, folder, preflight) {
   for (let i = 0; i < receipts.length; i++) {
     const r = receipts[i];
     if (preflight && (r.intent.cell !== preflight.key || !required.includes(r.intent.step))) continue;
-    assert.equal(r.index, i); assert.equal(r.schema, "native-hardening-container/v2");
+    assert.equal(r.index, receipts[0].index + i); assert.equal(r.schema, "native-hardening-container/v2");
     assert.ok(r.intent && ["create", "run"].includes(r.intent.operation));
     const before = r.created, end = r.terminal; if (!before || !end) missingProof("missing owned container lifetime");
     const cell = summary.cells.find((c) => c.key === r.intent.cell); assert.ok(cell);
@@ -622,75 +621,32 @@ export function verifyOwnedReceipts(receipts, summary, folder, preflight) {
       assert.equal(r.created.HostConfig.NetworkMode, network, "native worker namespace differs");
     }
   }
+  if (preflight && folder) {
+    const edge = preflight.failedStage === "edge-native-controls", prefix = edge ? "edge-" : "";
+    const raw = JSON.parse(readFileSync(join(folder, preflight.key, prefix + "native-controls.json")));
+    const qualification = JSON.parse(readFileSync(join(folder, preflight.key, prefix + "qualification.json")));
+    const base = edge ? "https://localhost:8080" : "http://127.0.0.1:8080";
+    const page = base + "/marketplace/en-US/item_1", record = base + "/api/marketplace/item_1";
+    const request = (row, url, method = "GET", host = new URL(url).host) => {
+      for (const [key, expected] of Object.entries({ url, method, host })) {
+        assert.equal(row[key], expected, `preflight request ${key} differs from its deployment`);
+      }
+    };
+    request(raw.host.allowed, page); request(raw.host.denied, page, "GET", "unrecognized.invalid");
+    request(raw.liveness.negative, base + "/__hardening_not_a_health_endpoint");
+    if (raw.liveness.path) request(raw.liveness.baseline, base + raw.liveness.path);
+    for (const { step, response } of raw.api?.responses ?? []) {
+      request(response, step === "live-503" ? base + raw.liveness.path : step.includes("page") ? page : record);
+    }
+    for (const { step, response } of raw.api?.controllers ?? [])
+      request(response, `http://${summary.runId}-cell-upstream:8080/__marketplace/control`, step.startsWith("count-") || step === "verify-reset" ? "GET" : "POST");
+    for (const row of qualification.probes.liveness) request(row, base + row.path);
+    const control = launches.get(preflight.key).find((r) => r.intent.step === (edge ? "edge-controls" : "native-controls"));
+    assert.deepEqual(JSON.parse(control.start.stdout), edge ? preflight.edgeAssessment : preflight.nativeAssessment, "owned control output differs");
+  }
   return launches;
 }
 
-export function verifyRunInputs(folder, summary) {
-  const input = JSON.parse(readFileSync(join(folder, "inputs.json"), "utf8"));
-  assert.equal(input.schema, "native-hardening-inputs/v1"); assert.equal(input.commit, summary.commit);
-  const files = committedInputs(repository, summary.commit); assert.deepEqual(input.files, files);
-  const contextFiles = (app) => files.filter((f) => app === "corten" || appSourcePath(app, f.path));
-  const body = (file) => readFileSync(join(folder, file));
-  for (const [app, build] of Object.entries(summary.builds ?? {})) {
-    assert.match(app, /^[a-z][a-z0-9-]*$/); assert.ok(summary.cells.some((c) => c.app === app));
-    const prefix = app === "corten" ? "" : `bench/fullstack/apps/${app}/`, expected = contextFiles(app);
-    const archive = sourceGit(repository, nativeBuildArchiveArgs(summary.commit, app));
-    assert.equal(build.contextSha256, digest(archive), "native build-context archive differs from committed inputs");
-    assert.equal(digest(body(`${app}-build-context.tar`)), build.contextSha256);
-    const actual = savedFiles(join(folder, `${app}-build-context`)).map(({ path, sha256 }) => ({ path: prefix + path, sha256 }));
-    assert.deepEqual(actual, expected.map(({ path, sha256 }) => ({ path, sha256 })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    assert.deepEqual(build.files, expected);
-    assert.match(build.imageId, /^sha256:[a-f0-9]{64}$/); assert.equal(build.image.Id, build.imageId);
-    assert.equal(build.image.Config.Labels["run.corten.hardening.context"], build.contextSha256);
-    assert.equal(build.image.Config.Labels["run.corten.marketplace.commit"], summary.commit);
-    const receipt = requireCommandAcknowledgement(build.command, ["timedOut", "interrupted", "inputSha256", "inputBytes"]);
-    assert.equal(receipt.exitCode, 0); assert.equal(receipt.timedOut, false); assert.equal(receipt.interrupted, false);
-    assert.equal(receipt.inputSha256, build.contextSha256); assert.equal(receipt.inputBytes, archive.length);
-    assert.ok(Date.parse(receipt.finishedAt) >= Date.parse(receipt.startedAt));
-    const dockerfile = app === "corten" ? "bench/marketplace/corten/Dockerfile" : "Dockerfile";
-    const labels = build.image.Config.Labels, expectedSource = digest(JSON.stringify(appSourceRows(app, files)));
-    assert.equal(labels["run.corten.hardening.source"], expectedSource);
-    assert.deepEqual(receipt.args, ["build", "--label", `run.corten.hardening=${summary.runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${summary.runId}`,
-      "--label", `run.corten.marketplace.commit=${summary.commit}`, "--label", "run.corten.marketplace.dirty=false", "--label", `run.corten.marketplace.profile=${featureProfile}`,
-      "--label", `run.corten.hardening.source=${expectedSource}`, "--label", `run.corten.hardening.context=${build.contextSha256}`,
-      "--build-arg", `PROFILE=${qualificationSettings.nativeProfile}`, "-t", `${summary.runId}-${app}`, "-f", dockerfile, "-"]);
-  }
-  // The root context is also the immutable mounted harness/input snapshot.
-  if (!summary.builds?.corten) missingProof("full source/harness build closure missing");
-  for (const phase of new Set(summary.cells.filter((cell) => cell.status === "observed").map((cell) => cell.phase)))
-    for (const path of phaseInputs(phase))
-      assert.ok(files.some((file) => file.path === path), `native hardening input is not in the committed source: ${path}`);
-  assert.deepEqual(savedFiles(join(folder, "dependencies")), input.dependencies);
-  const lock = JSON.parse(body("corten-build-context/package-lock.json"));
-  for (const name of ["@playwright/test", "playwright", "playwright-core"]) {
-    const pkg = JSON.parse(body(`dependencies/${name}/package.json`));
-    assert.equal(pkg.version, lock.packages[`node_modules/${name}`].version);
-  }
-  for (const cell of summary.cells.filter((c) => c.status === "observed")) if (!summary.builds[cell.app]) missingProof("native image build input closure missing");
-  return input;
-}
-export function artifacts(folder) {
-  const entries = [];
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name); assert.ok(!lstatSync(path).isSymbolicLink(), "artifact symlinks forbidden");
-      if (entry.isDirectory()) walk(path);
-      else if (!["manifest.json", "capture.json"].includes(entry.name)) {
-        const bytes = readFileSync(path); entries.push({ path: relative(folder, path).replaceAll("\\", "/"), bytes: bytes.length, sha256: digest(bytes) });
-      }
-    }
-  };
-  walk(folder); return entries.sort((a, b) => a.path.localeCompare(b.path));
-}
-export function verifyArtifacts(folder, manifest) {
-  assert.ok(Array.isArray(manifest) && manifest.length > 0);
-  for (const row of manifest) {
-    assert.ok(typeof row.path === "string" && !isAbsolute(row.path));
-    const rel = relative(resolve(folder), resolve(folder, row.path));
-    assert.ok(rel && !rel.startsWith("..") && !isAbsolute(rel), "artifact escaped result directory");
-  }
-  assert.deepEqual(artifacts(folder), manifest, "raw artifact missing, added or modified");
-}
 export function verifyParity(parity, source) {
   assert.equal(parity.workload, "marketplace-v2"); assert.equal(parity.source, source);
   assert.equal(parity.jsonRecords, 500); assert.equal(parity.pages, 264); assert.equal(parity.profiles.length, 12);

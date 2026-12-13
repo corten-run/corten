@@ -120,7 +120,6 @@ test("fresh default Mixed builds bind ASGI and WebFlux without selecting matched
   assert.throws(() => verifyImageDeployment({ nativeDeployment: spring.deployment, buildProfile: "matched-webflux" }, spring));
   for (const historical of [
     { profile: "defaults", build: true },
-    parseArgs([...args, "--build-ref", "2e2e6fd0fe"]),
     parseArgs(["w123", "--apps", "django,spring"]),
     parseArgs([...args, "--profile", "matched"]),
   ]) {

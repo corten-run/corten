@@ -6,7 +6,6 @@ import { request as http } from "node:http";
 import { request as https } from "node:https";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { validateQualification } from "../marketplace/feature-contract.mjs";
 import { validateBoundedQualification } from "./qualification.mjs";
 
 const hash = (body) => createHash("sha256").update(body).digest("hex");
@@ -46,8 +45,7 @@ const receipt = (row) => {
 
 export function assessNative(report, qualification, deployment = "direct") {
   assert.ok(["direct", "deployed-edge"].includes(deployment));
-  if (qualification.schema === "native-bounded-qualification/v1") validateBoundedQualification(qualification);
-  else validateQualification(qualification);
+  validateBoundedQualification(qualification);
   assert.equal(report.schema, "native-hardening-controls/v1"); assert.equal(report.source, qualification.source);
   const { host, liveness } = report;
   receipt(host.allowed); receipt(host.denied); receipt(liveness.negative);
@@ -60,7 +58,7 @@ export function assessNative(report, qualification, deployment = "direct") {
   const hostState = !healthy(host.allowed) ? "inconclusive" : host.denied.complete && !host.denied.error && !host.denied.timedOut && host.denied.status >= 400 && host.denied.status < 500 ? "observed"
     : healthy(host.denied) ? "missing" : "inconclusive";
   const expectedLive = qualification.probes.live?.path ?? null;
-  const discoveryErrors = !expectedLive && qualification.schema === "native-bounded-qualification/v1"
+  const discoveryErrors = !expectedLive
     ? qualification.probes.liveness.filter(row => row.status >= 500) : [];
   for (const { path, status } of discoveryErrors) targetFunctionalFailures.push({ control: "liveness-discovery", path, status });
   assert.equal(liveness.path, expectedLive);

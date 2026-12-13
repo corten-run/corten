@@ -9,7 +9,7 @@ import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.m
 import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 import { checkFinReplies, quietCalls, witnessedQuiet } from "./fin-reply.mjs";
 import { checkOfferWrites, offerCalls } from "./stalled-offer.mjs";
-import { checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
+import { checkFeedClose, followFeeds, checkPostReads, checkRefusalClose, checkSplitReads, followReads } from "./split-reads.mjs";
 import net from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,14 @@ const IDLE_FRAME = "IDLE_ALLOCATOR";
 // Clock::start caps its tick at 1 s, which the probe's default timeouts reach. Give the
 // clock and the connection task 250 ms extra so the tick can forget the last closed watch.
 const TURNOVER_SETTLE_MS = 1_250;
+
+/** The probe's non-inlined subscription guard witness, in the serving-thread dump.
+ * @param {string} profile */
+export function feedReleases(profile) {
+  let calls = 0;
+  for (const match of profile.matchAll(/^cfn=probe::feed_released(?:'\d+)?\r?\ncalls=([1-9]\d*)[ \t]/gm)) calls += Number(match[1]);
+  return calls;
+}
 const socketStats = promisify(execFile);
 const splitCuts = (/** @type {number} */ length) => [37, 2048, length - 2];
 
@@ -395,9 +403,10 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
 
 /** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix or a whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, headRead, firstRead, heldFin, resetRead, bodySteps } = {}) {
+ * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, feedSteps?: ReturnType<typeof followFeeds>, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, feedSteps, headRead, firstRead, heldFin, resetRead, bodySteps } = {}) {
   const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer } = /** @type {typeof cases[string]} */ (cases[name]);
+  const feed = cases[name]?.configuration === "idle-feed";
   const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
   const request = upload ? Buffer.alloc(0) : wire(port);
   const bounds = afterPost && postReadBounds(request);
@@ -406,7 +415,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
   for (let at = 0; at < count; at += 1) {
     if (pace && at > 0 && at % pace.batch === 0) await sleep(pace.pauseMs);
     const signal = deadline ?? AbortSignal.timeout(patience);
-    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal, allowHalfOpen: Boolean(heldFin) });
+    const socket = net.connect({ host: "127.0.0.1", port, noDelay: true, signal, allowHalfOpen: Boolean(heldFin || feed) });
     const gone = new Promise((resolve) => socket.once("close", resolve));
     try {
       if (cases[name]?.turnover === "reset") {
@@ -420,11 +429,31 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
         continue;
       }
-      if (bounds || heldFin || bodySteps) socket.on("error", () => {});
-      const stream = upload ? socket[Symbol.asyncIterator]() : undefined;
+      if (bounds || heldFin || bodySteps || feed) socket.on("error", () => {});
+      const stream = upload || feed ? socket[Symbol.asyncIterator]() : undefined;
       const chunks = [];
       let size = 0;
-      if (upload && stream) {
+      if (feed && stream) {
+        await feedSteps?.head(signal);
+        socket.write(request);
+        const frame = /** @type {string} */ (cases[name]?.body);
+        for (;;) {
+          const next = await stream.next();
+          if (next.done) throw new Error("feed ended before the opening chunk");
+          chunks.push(next.value);
+          size += next.value.length;
+          if (size > 64 * 1024) throw new Error("feed opening exceeds 64 KiB");
+          const bytes = Buffer.concat(chunks, size);
+          const head = bytes.indexOf("\r\n\r\n");
+          if (head < 0 || size < head + 4 + frame.length) continue;
+          const { why } = recorded(name, bytes, cases[name], { live: true });
+          if (why) throw new Error(why);
+          break;
+        }
+        await feedSteps?.waiting(signal, size);
+        if (socket.errored || socket.readableEnded || socket.destroyed) throw new Error("feed closed before FIN");
+        socket.end();
+      } else if (upload && stream) {
         if (bodySteps) await bodySteps.wait("head", signal);
         socket.write(upload.head);
         const continued = await expectContinue(stream);
@@ -463,6 +492,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       }
       if (await gone) throw new Error(`${name}: the probe connection did not close cleanly`);
       await heldFin?.drained(signal);
+      await feedSteps?.drained(signal);
       if (bodySteps) await bodySteps.wait("closed", signal);
       const answer = Buffer.concat(chunks, size);
       const { why, bytes: same } = check(name, answer);
@@ -510,7 +540,8 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const trace = join(directory, "syscalls");
   const headReset = turnover === "reset";
   let headResets = 0;
-  const traced = split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
+  const feed = configuration === "idle-feed";
+  const traced = feed || split || afterPost || parkedFin || headReset || fin || discardUpload || closingDrain || bodyReset || stalledOffer;
   if (traced) options.push("--trace-syscalls=yes", `--log-file=${trace}`);
   const byteFile = requestedBytes ? join(directory, "requested-bytes") : undefined;
   /** @type {(number[] | null)[] | undefined} */
@@ -539,7 +570,10 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const uploadPlan = discardUpload ? discardPlan(port) : undefined;
   /** @type {ReturnType<typeof followBodyResets> | undefined} */
   let bodySteps;
+  /** @type {ReturnType<typeof followFeeds> | undefined} */
+  let feedSteps;
   try {
+    if (feed) feedSteps = followFeeds(trace, request(port).length);
     bodySteps = bodyReset ? followBodyResets(trace, { ...resetPlan(port), connections: WARM + COUNTED }) : undefined;
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
       ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), headReset ? "reset" : watchClose) : undefined;
@@ -566,7 +600,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     const check = expected && ((caseName, answer) => recorded(caseName, answer, expected));
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
       connection ? send(connection, name, count, depth, reads, expected)
-        : sendEach(name, port, count, undefined, { check, pace, headRead, firstRead, heldFin, resetRead, bodySteps });
+        : sendEach(name, port, count, undefined, { check, pace, feedSteps, headRead, firstRead, heldFin, resetRead, bodySteps });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
@@ -581,11 +615,13 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     seconds = (performance.now() - began) / 1000;
     await connection?.finishAnswers();
   } finally {
+    feedSteps?.close();
     bodySteps?.close();
     reads?.close();
     await probe.stop();
   }
   let postReads, refusalClose;
+  let feedClose;
   let finReply;
   let discardReads;
   let drainReads;
@@ -598,6 +634,12 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     const lines = createInterface({ input: createReadStream(trace), crlfDelay: Infinity });
     if (afterPost) postReads = { case: name, port, ...await checkPostReads(lines, { ...postReadBounds(bytes), connections: WARM + COUNTED, heldFin: Boolean(watchClose) }) };
     else if (parkedFin) refusalClose = { case: name, port, ...await checkRefusalClose(lines, { end: bytes.length, connections: WARM + COUNTED }) };
+    else if (feed) {
+      const wire = await checkFeedClose(lines, bytes.length, WARM + COUNTED);
+      const released = { warm: feedReleases(read("callgrind.1-01")), counted: feedReleases(read("callgrind.2-01")) };
+      if (released.warm !== WARM || released.counted !== COUNTED) throw new Error("expected one feed release per connection");
+      feedClose = { case: name, port, ...wire, released };
+    }
     else if (fin) {
       const wire = await checkFinReplies(lines, { requestBytes: bytes.length, connections: WARM + COUNTED });
       const bound = { warm: quietCalls(read("callgrind.1-01")), counted: quietCalls(read("callgrind.2-01")) };
@@ -624,7 +666,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   alone(window, depth, Boolean(turnover));
   const watchProfiles = turnover ? { warm: otherProfiles(1).map(watchProfile), counted: rest.map(watchProfile) } : undefined;
   const watchFrees = watchProfiles && verifyWatchFrees(watchProfiles);
-  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
+  return { profile, otherProfiles: turnover || (allocations && name.startsWith("static-")) ? rest : [], ...window, ...(cuts && { cuts, answer }), watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads: headReset ? headResets : resetReads, offerReads };
 }
 
 /** @param {{ warm: ReturnType<typeof watchProfile>[], counted: ReturnType<typeof watchProfile>[] }} profiles */

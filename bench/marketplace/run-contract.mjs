@@ -3,8 +3,7 @@ import { aggregate as catalogAggregate, cpuSettings as catalogCpuSettings, parse
 import { allApps } from "../fullstack/inventory.mjs";
 import { spread } from "../fullstack/passes.mjs";
 import { statsInfrastructure } from "../catalog/stats.mjs";
-import { locales } from "./contract.mjs";
-import { groupApps } from "./groups.mjs";
+import { selectedApps } from "../workloads/registry.mjs";
 import { boundedQualificationSettings } from "./feature-contract.mjs";
 const labels = {
   nextjs: "Next.js (Pages Router, React SSR)",
@@ -31,138 +30,36 @@ export function appArgs({ name, source, image, network, cpus, fixtureDir, apiBas
 export const inventory = Object.fromEntries(Object.entries(allApps).filter(([, app]) => app.pages !== false)
   .map(([name, app]) => [name, { ...app, label: labels[name] ?? app.label }]));
 export { phases, sources, targets } from "../catalog/contract.mjs";
-// JSON is always locale-neutral. v6 rotates page locales within each load phase;
-// v3-v5 timed one whole phase per locale. Browser parity still covers every locale.
-// v3: a phase records what the app failed to serve (readOutcome) instead of failing the run.
-// v4: an app container that stops during a load phase is that app's recorded outcome
-// (run.stopped, appStop): the profile's later phases and passes do not run, so it can have fewer
-// than three passes, and each stage that lost a pass carries the stop (stageAggregate).
-// v5 adds named candidate cohorts and raw feature qualification before timing.
 export const resultSchema = "marketplace-results/v6";
-// The schemas report.mjs and compare.mjs read. A v3 summary is read as a v4 one with no stop
-// records: under v3 an app that stopped failed the round, so a valid v3 round has none, and its
-// aggregates lack only the stopped field. New rounds are written as v6; groupless v4
-// evidence retains its original full-inventory interpretation.
-export const v3Schema = "marketplace-results/v3";
-export const v4Schema = "marketplace-results/v4";
-export const v5Schema = "marketplace-results/v5";
-export const browserRowsSchema = "marketplace-results/v7";
-// A measured producer with this literal must retain a post-load runtime receipt.
-export const recordRuntimeObservations = true;
-// A measured producer with this literal must retain the HTTP-source app's socket settings.
-export const recordAppUpstreamSysctls = true;
-export const readableSchemas = [v3Schema, v4Schema, v5Schema, resultSchema, browserRowsSchema];
-const profiles = (pageLocales) => sources.flatMap((source) => [
-  ...pageLocales.map((locale) => ({ key: `${source}-${locale}-page`, source, locale, target: "page" })),
+export const timedProfiles = sources.flatMap((source) => [
+  { key: `${source}-rotating-page`, source, locale: "rotating", target: "page" },
   { key: `${source}-neutral-json`, source, locale: null, target: "json" },
 ]);
-export const timedProfiles = profiles(["rotating"]);
-const browserProfiles = [...timedProfiles, ...timedProfiles.map((p) => ({ ...p, key: p.key + "-browser", encoding: "browser" }))];
-const legacyProfiles = profiles(locales);
-export function timedProfilesFor(schema) {
-  assert.ok(readableSchemas.includes(schema), "unknown marketplace result schema");
-  if (schema === browserRowsSchema) return browserProfiles;
-  return schema === resultSchema ? timedProfiles : legacyProfiles;
-}
-export const profileEncoding = (profile) => profile.encoding ?? "identity";
-export function rawPassName(schema, profile, pass) {
-  const legacy = `p${pass}-${profile.locale ?? "neutral"}-${profile.target}`;
-  return schema === browserRowsSchema ? `${legacy}-${profileEncoding(profile)}` : legacy;
-}
-export function validateBrowserRowsOptions(options, v7) {
-  assert.ok(v7 ? options.browserRows === true && Object.hasOwn(options, "browserRows") : !Object.hasOwn(options, "browserRows"),
-    "browser rows require the true-only v7 marker");
-  if (v7) assert.ok(options.group === "localized-marketplace" && !Object.hasOwn(options, "part") && options.checkOnly === false,
-    "browser rows require the whole localized-marketplace group and load enabled");
-  if (v7) assert.equal(options.passes, 3, "browser rows require three passes");
-}
-export function roundIdentity(round) {
-  assert.match(round ?? "", /^[rw][1-9]\d*$/, "round must be rN (N >= 17), or wN for development");
-  const number = Number(round.slice(1));
-  assert.ok(Number.isSafeInteger(number) && (round[0] === "w" || number >= 17), "official marketplace-v2 rounds start at r17");
-  assert.equal(round, `${round[0]}${number}`, "round identity must be canonical, with no whitespace or padding");
-  return { kind: round[0] === "r" ? "official" : "development", number };
-}
-// A round split across droplets started together (#816) splits one named group (groups.mjs). Every
-// droplet runs Corten, the subject, so each candidate is compared with a Corten measured on its own
-// machine; the group's other candidates are dealt round-robin in the group's order, so each runs on
-// exactly one droplet. No other app is added: admission (feature-contract.mjs) decides, on each
-// droplet, which of its candidates are timed.
-export const splitSubject = "corten";
-// At most one candidate besides Corten per droplet.
-export const maxDroplets = (group) => groupApps(group).length - 1;
-/**
- * The candidates each droplet of a group's round split n ways qualifies and, if admitted, measures:
- * Corten on every droplet and each other candidate on exactly one, in the group's order.
- * @param {string} group a named group from groups.mjs
- * @param {number} n droplets, 2 to maxDroplets(group)
- * @returns {string[][]} one list per droplet, d1 first
- */
-export function splitApps(group, n) {
-  assert.ok(group !== undefined, "a split round splits a named group; pass --group");
-  const candidates = groupApps(group), max = maxDroplets(group);
-  assert.ok(Number.isSafeInteger(n) && n >= 2 && n <= max, `group ${group} splits across 2 to ${max} droplets`);
-  const shares = Array.from({ length: n }, () => new Set([splitSubject]));
-  candidates.filter((app) => app !== splitSubject).forEach((app, i) => shares[i % n].add(app));
-  return shares.map((share) => candidates.filter((app) => share.has(app)));
-}
-/**
- * One droplet's part of a split round, from run.mjs --part k/n or saved state: {index: k, of: n}.
- * splitApps checks n against the group.
- * @param {string | {index: number, of: number}} value
- */
-export function parsePart(value) {
-  const part = typeof value === "string" ? (() => {
-    assert.match(value, /^[1-9]\d*\/[1-9]\d*$/, "--part needs k/n, for example 2/3");
-    const [index, of] = value.split("/").map(Number);
-    return { index, of };
-  })() : value;
-  assert.deepEqual(Object.keys(part ?? {}).sort(), ["index", "of"], "a part is {index, of}");
-  assert.ok(Number.isSafeInteger(part.of) && part.of >= 2, "a split round has at least two droplets");
-  assert.ok(Number.isSafeInteger(part.index) && part.index >= 1 && part.index <= part.of, `part ${part.index} of ${part.of} does not exist`);
-  return { index: part.index, of: part.of };
-}
-// The name of a round's part: r17-d2, or the round itself when it is not split.
-export const partName = (round, part) => (part ? `${round}-d${part.index}` : round);
+
 export function parseArgs(args, inventory) {
-  const identity = roundIdentity(args[0]);
-  const rest = args.slice(1), at = rest.indexOf("--group");
-  const browserRows = rest.includes("--browser-rows");
-  if (browserRows) {
-    assert.equal(rest.filter((flag) => flag === "--browser-rows").length, 1, "duplicate option --browser-rows");
-    // Leave adjacent argument validation to the ordinary parser; the flag takes no value.
-    assert.ok(!["--group", "--part", "--apps", "--passes", "--duration", "--warmup", "--rate", "--startup-timeout"].includes(rest[rest.indexOf("--browser-rows") - 1]),
-      "--browser-rows is a standalone flag, not an option value");
-  }
-  let group;
+  const [round, ...rest] = args;
+  assert.match(round ?? "", /^w[1-9]\d*$/, "round must be wN");
+  assert.equal(round, `w${Number(round.slice(1))}`);
+  assert.ok(Number.isSafeInteger(Number(round.slice(1))));
+  const at = rest.indexOf("--group");
   if (at !== -1) {
-    group = rest[at + 1]; groupApps(group);
-    assert.ok(group && rest.lastIndexOf("--group") === at, "--group requires one named group");
+    assert.equal(rest[at + 1], "localized-marketplace");
+    assert.equal(rest.lastIndexOf("--group"), at, "duplicate --group");
     assert.ok(!rest.includes("--apps"), "--group cannot be combined with --apps");
     rest.splice(at, 2);
   }
-  // --part k/n measures one droplet's share of a split group round (#816); it sets the apps itself.
-  const pat = rest.indexOf("--part");
-  const part = pat === -1 ? null : parsePart(rest[pat + 1] ?? "");
-  if (part) {
-    rest.splice(pat, 2);
-    assert.ok(!rest.includes("--part"), "duplicate option --part");
-    assert.ok(group !== undefined, "--part splits a named group; pass --group");
-  }
-  if (browserRows) rest.splice(rest.indexOf("--browser-rows"), 1);
-  const options = catalogArgs([args[0].replace(/^[rw]/, "c"), ...rest], inventory);
-  if (group !== undefined) {
-    options.group = group; options.apps = part ? splitApps(group, part.of)[part.index - 1] : groupApps(group);
+  const options = catalogArgs(["c" + round.slice(1), ...rest], inventory);
+  assert.ok(!options.runtimeVersions, "unexpected --runtime-versions");
+  if (at !== -1) {
+    options.group = "localized-marketplace";
+    options.apps = selectedApps(options.group);
     assert.ok(options.apps.every((a) => Object.hasOwn(inventory, a)), "group adapter missing from inventory");
   }
-  if (identity.kind === "official") {
-    assert.deepEqual([...options.apps].sort(), (part ? splitApps(group, part.of)[part.index - 1] : groupApps(group)).sort(), "official rounds require the complete named group, or with --part its share; use wN for development");
-    assert.equal(options.passes, 3, "official rounds require three passes");
-    assert.equal(options.checkOnly, false, "use wN for check-only development");
+  if (!options.checkOnly) {
+    assert.equal(options.group, "localized-marketplace", "load requires --group localized-marketplace");
+    assert.equal(options.passes, 3, "load requires three passes");
   }
-  const parsed = { ...options, round: args[0], ...(part ? { part } : {}), ...(browserRows ? { browserRows: true } : {}) };
-  validateBrowserRowsOptions(parsed, browserRows);
-  return parsed;
+  return { ...options, round };
 }
 // A phase as measured, with what the app could not serve under its profile (#1128): requests
 // that failed (any answer but a 200) or timed out, and fixed-rate iterations k6 could not start,
@@ -264,11 +161,6 @@ export function appStop(state, pass, phase) {
 }
 // The stop that ended a profile's passes, or null. Only the last run of a profile can have one.
 export const profileStop = (runs) => runs.find((r) => r.stopped)?.stopped ?? null;
-// Whether stop a came before stop b: an earlier pass, or an earlier load phase in the same pass.
-export const stopsEarlier = (a, b) => a.pass < b.pass || (a.pass === b.pass && loadPhases.indexOf(a.phase) < loadPhases.indexOf(b.phase));
-// A profile's cold starts lost passes to its stop only when a later pass did not run: the
-// stopped pass's cold start was measured before its load. Then its cold numbers are not three passes.
-export const coldStop = (runs, asked) => (runs.length < asked ? profileStop(runs) : null);
 const rotate = (xs, offset) => xs.slice(offset % xs.length).concat(xs.slice(0, offset % xs.length));
 /**
  * The order a round measures in: each pass runs every profile for every app, the apps rotated
@@ -398,7 +290,7 @@ export async function afterPhase({ pass, phase, phaseStart }, errors, read, note
 }
 // A stage's aggregate over the passes that measured it. A stage the profile's stop kept a pass
 // from (the stopped phase and those after it in that pass, every phase of the passes after it)
-// carries the stop record: the report's mark and compare.mjs's outcome come from it.
+// carries the stop record: the report's mark comes from it.
 export function stageAggregate(runs, phase, asked) {
   const stop = profileStop(runs);
   const lost = stop && (stop.pass < asked || loadPhases.indexOf(phase) >= loadPhases.indexOf(stop.phase));
@@ -407,7 +299,7 @@ export function stageAggregate(runs, phase, asked) {
 // The single upstream's answers to record reads in a phase, from its counters before and after.
 // Any but a 200 is the harness failing the app, not the app's outcome, so the run fails on it.
 // A slow upstream answers 200s late; the report names it beside an outcome (busy upstream).
-export function upstreamErrors(before, after) {
+export function upstreamErrors(before, after, traffic) {
   for (const c of [before, after]) {
     assert.ok([200, 302, 503].includes(c?.status), "upstream control status missing");
     const totals = [];
@@ -428,6 +320,12 @@ export function upstreamErrors(before, after) {
   assert.equal(before.status, after.status, "upstream control status changed during observations");
   for (const field of ["answers", "requests"]) for (const key of new Set([...Object.keys(before[field]), ...Object.keys(after[field])])) {
     assert.ok((after[field][key] ?? 0) >= (before[field][key] ?? 0), "upstream counters moved backwards");
+  }
+  if (traffic) {
+    assert.equal(before.status, 200, "unhealthy upstream control status");
+    const reads = (after.answers[200] ?? 0) - (before.answers[200] ?? 0);
+    // Failed requests may also have reached the upstream.
+    assert.ok(reads >= traffic.requests - traffic.failed, "API reads do not cover successful requests");
   }
   const statuses = new Set([...Object.keys(before.answers), ...Object.keys(after.answers)]);
   const moved = Object.fromEntries([...statuses].map((s) => [s, (after.answers[s] ?? 0) - (before.answers[s] ?? 0)]));

@@ -24,7 +24,7 @@ const deployments = [
 }));
 
 export function selectDefaultDeployments(options) {
-  if (options.profile !== "defaults" || !options.build || options.buildRef) return;
+  if (options.profile !== "defaults" || !options.build) return;
   for (const { app, option, defaults } of deployments) {
     if (!options.apps || options.apps.includes(app)) options[option] = defaults.deployment;
   }
@@ -34,8 +34,8 @@ export function validateDeploymentOption(options) {
   for (const { app, option, matched } of deployments) {
     if (!Object.hasOwn(options, option)) continue;
     assert.ok(options[option] === matched.deployment
-      && (options.profile === "matched" || options.profile === "defaults" && !options.buildRef)
-      && options.build === true && !options.images && (!options.apps || options.apps.includes(app)),
+      && (options.profile === "matched" || options.profile === "defaults")
+      && options.build === true && (!options.apps || options.apps.includes(app)),
     `Native deployment requires a fresh build including ${app}`);
   }
 }

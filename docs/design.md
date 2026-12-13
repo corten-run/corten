@@ -3322,17 +3322,17 @@ rules something out.
     leaves the larger map with its request, so the next request is decoded into a new map, as
     after a staged answer: both paths take six allocations more than for curl's head. That count
     reproduced the other rows here within one instruction at the candidate and three at the base.
-    The `Host`-only control,
-    planned in both builds, took 9,625 instead of 9,602, and `text-planned` 9,999 instead of
-    9,976 (+23 each, +0.24%), for the inlined field scan's wider planned method and the check of
-    the decoded map's room; the scan is inlined into each planned handler's method, so every
-    planned route carries its own copy. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's
-    `read()` in that browser sent coding offers and stayed staged, taking 15 instructions more each (+0.08%,
-    +0.07%, +0.07%). The planned text route's Cookie fallback took 15,052 instead of 15,003
-    (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which the scan declines on its last
-    name, 16,189 instead of 16,111 (+78, +0.48%), with 13 allocations in both. At the previous
-    head `d1aa0da232`, counted the same way, the scan looked up `Accept`'s value before reaching
-    the declining name: that head took 16,379 (+1.66%) and the Cookie fallback 15,070 (+0.45%).
+    The `Host`-only control, planned in both builds, took 9,625 instead of 9,602, and
+    `text-planned` 9,999 instead of 9,976 (+23 each, +0.24%), for the inlined field scan's wider
+    planned method and the check of the decoded map's room; the scan is inlined into each planned
+    handler's method, so every planned route carries its own copy. Node 24.22.1 `fetch`, Firefox
+    159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed staged, taking
+    15 instructions more each (+0.08%, +0.07%, +0.07%). The planned text route's Cookie fallback
+    took 15,052 instead of 15,003 (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which
+    the scan declines on its last name, 16,189 instead of 16,111 (+78, +0.48%), with 13
+    allocations in both. At the previous head `d1aa0da232`, counted the same way, the scan looked
+    up `Accept`'s value before reaching the declining name: that head took 16,379 (+1.66%) and
+    the Cookie fallback 15,070 (+0.45%).
     Reading every name before any value took the late decline to 16,232, and inlining the scan
     into the planned method, which saved a call's registers, to the figure above. An earlier head
     took the Cookie fallback to 15,164 (+1.15%) in another build directory. `get`, `unstaged`,
@@ -8114,20 +8114,25 @@ rules something out.
     The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
     `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
     bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
-    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. An app serving
-    HttpArena's routes over plain HTTP and over TLS 1.3 through `serve_wrapped` (tokio-rustls
-    0.26.6, rustls 0.23 with ring, jemalloc 5.3.0 preloaded), held by keep-alive connections
-    that each send one `GET` every four seconds, read its cgroup's `memory.current` at 1,024 and
-    100,000 connections, two runs a build alternating: TLS 23,298 and 23,285 bytes a connection
-    before, 17,530 and 17,509 after, and plain 9,895 and 9,901 before, 9,638 and 9,630 after.
-    The kit (Callgrind 3.24.0, two sessions of three windows a build, each session's medians)
-    read the rows this Choice names 11 to 13 instructions a request higher one request at a time
-    in both sessions (`get` 14,791 to 14,803 and 14,791 to 14,802, `unstaged` 10,293 to 10,305,
-    `pipeline` 8,951 to 8,963, `text` 14,807 to 14,820, between 0.07% and 0.14%) and 1 or 2
-    higher at 16, inside the budget, a connection opened for one request 9 to 44 higher
-    (`close`, `switch` and `reset-own`, 0.174% at most), and a wrapped one about 370 lower
-    (`stalled-offer-own`). No allocation more in any of those rows, and allocator live bytes
-    over 5,000 idle connections the same values on both builds in all four idle readings.
+    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. The same test
+    serves through the free `serve_wrapped` and `serve_wrapped_with` too, by way of `run_wrapped`
+    and `run_wrapped_with`, called with a stop of the test's. Those readings came after the
+    evidence tag and are in
+    [#3223 Hold less memory for each idle connection](https://github.com/corten-run/corten/pull/3223)'s
+    description, not here. An app serving HttpArena's routes over plain HTTP and over TLS 1.3
+    through `serve_wrapped` (tokio-rustls 0.26.6, rustls 0.23 with ring, jemalloc 5.3.0
+    preloaded), held by keep-alive connections that each send one `GET` every four seconds, read
+    its cgroup's `memory.current` at 1,024 and 100,000 connections, two runs a build alternating:
+    TLS 23,298 and 23,285 bytes a connection before, 17,530 and 17,509 after, and plain 9,895 and
+    9,901 before, 9,638 and 9,630 after. The kit (Callgrind 3.24.0, two sessions of three windows
+    a build, each session's medians) read the rows this Choice names 11 to 13 instructions a
+    request higher one request at a time in both sessions (`get` 14,791 to 14,803 and 14,791 to
+    14,802, `unstaged` 10,293 to 10,305, `pipeline` 8,951 to 8,963, `text` 14,807 to 14,820,
+    between 0.07% and 0.14%) and 1 or 2 higher at 16, inside the budget, a connection opened for
+    one request 9 to 44 higher (`close`, `switch` and `reset-own`, 0.174% at most), and a wrapped
+    one about 370 lower (`stalled-offer-own`). No allocation more in any of those rows, and
+    allocator live bytes over 5,000 idle connections the same values on both builds in all four
+    idle readings.
 
 61. <a id="choice-access-logs"></a>**Access logging is an opt-in `App` switch, off in every app the template's included,
     and an event through the existing tracing subscriber after the response is finished.**
