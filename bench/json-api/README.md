@@ -205,7 +205,9 @@ each upstream 512 MiB. `JSON_API_APP_CPUS`, `JSON_API_LOAD_CPUS`, `JSON_API_API_
 pin disjoint CPU sets. Legacy tier/subset and catalog CPU selectors cannot change this group.
 The CPU sidecar reads cgroup v2 counters. Docker stats provide app and upstream
 CPU/memory samples. New load-generator samples read the live container's cgroup directly.
-Each payload's upstream is one Node process; its CPU limit does not imply parallelism.
+Each payload's upstream runs two fixed request workers and a coordinator in that
+container ([below](#fixed-upstream-workers)); `json-api-producer/v3` and older evidence used
+one Node process, whose CPU limit did not imply parallelism.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
 #### Opt-in c-16 load placement
@@ -230,8 +232,8 @@ fixed line naming the layout. An unmarked summary is the default placement, repl
 exactly as before; neither field is ever written without the selector.
 
 No headroom fence changes. The load bound remains below 80% of k6's quota per
-allocated core, which is 320% on the default and 960% on c-16. The single-process
-upstream bounds stay below 80% of one core, sampled and counted. The layout changes
+allocated core, which is 320% on the default and 960% on c-16. The upstream keeps its
+own bounds ([fixed upstream workers](#fixed-upstream-workers)). The layout changes
 apparatus placement for future runs only. It does not by itself resolve the separate
 upstream peak seen in the Corten API warmups, it is not a measured speedup, and
 timings across placements are not comparable. See [the remote runner](../REMOTE.md) for remote execution.
@@ -250,6 +252,94 @@ fence now requires below 1600%. Upstream bounds, rates, warmups and scenarios ar
 unchanged. Replay requires the exact marker and its CPU and generator records.
 This is apparatus calibration, not a qualified result or a speedup.
 The layout is selected by the native runner, not by host size alone.
+
+#### Fixed upstream workers
+
+[#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex](https://github.com/corten-run/corten/issues/3253)
+found the one Node process per payload at its 80%-of-one-core bound in timed passes
+for the fastest adapters. `json-api-producer/v4` runs each payload's upstream as
+`node --max-old-space-size=64 /bench/json-api/upstream-workers.mjs PAYLOAD 2`: two
+request workers and a coordinator, in the unchanged container (quota 2, 512 MiB,
+CPUs 2-3 when pinned). On Linux the coordinator accepts each connection and hands it
+to the workers in turn (Node cluster's round-robin); it serves no request. It is the
+catalog's fixed worker pool (`bench/catalog/upstream-workers.mjs`) with the JSON
+response observer added. There is no respawn: a lost worker stops the coordinator and
+its container, which the participant lifetimes already refuse.
+
+Each worker counts its own record reads and, through the preloaded observer, the record
+responses it finished by status and those it aborted. Record reads never cross IPC.
+A control GET freezes both workers, takes one snapshot from each, sums them and
+releases queued requests. The body carries the sums and each worker's receipt
+(epoch, status, configuration digest, reads, responses, and its process identity).
+A control POST (reset, override or status) applies one new epoch to both workers and
+resets both their read counters and their observers before either serves again.
+The runner saves the receipts beside every read observation. Replay requires two
+workers with distinct native process identities in one container cgroup, one epoch
+and status, and reads and finished responses exactly equal to the workers' sums.
+The same processes and epoch must hold before, after and once settled for every
+phase, and across the phases of a run. The one-read-per-request, completed-200 and
+failed-request bounds from [#2412 JSON API r135 cannot pass its native audit for upstream retries and response completion](https://github.com/corten-run/corten/issues/2412)
+apply to those sums unchanged. A second worker cannot hide a retry or an unfinished
+response: each is counted by the worker that served it.
+
+For HTTP-upstream phases the runner also starts and ends each process's own CPU
+sampling (POST `/__catalog/observe` or `/__marketplace/observe`), as the catalog does.
+Each process reads its cumulative `process.cpuUsage()` every 500 ms; replay requires
+samples bracketing the k6 container's lifetime, no gap over two seconds, and agreeing
+monotonic and wall clocks. Headroom then has three parts, each strictly below its bound:
+
+1. Every process's busiest sampled interval, the coordinator's included, below 80% of
+   one core, the most its JavaScript thread can use. An idle sibling cannot excuse a
+   busy worker.
+2. The container's Docker stats peak (and any busy row delivered after k6 exits)
+   below 160%, 80% of its two-core quota.
+3. The container's cgroup-counted average over k6's measured duration below 160%.
+
+The first bounds skew and single-thread saturation; the other two bound throttling by
+the quota. A phase that misses any of them is incomplete
+(`upstream-worker-lacks-observed-headroom`, `upstream-container-lacks-observed-headroom`
+or `counted-upstream-container-lacks-observed-headroom`), and a warmup that misses one
+fails as before. Fixture phases read no upstream and sample no process.
+
+The upstream keeps two CPUs in every layout. The app, load and probe budgets and pins
+are unchanged, and c-16 has no other free CPU without taking one from k6. See
+[the measurement](#upstream-worker-headroom-measurement) for why two workers suffice.
+
+Older evidence keeps its rules. `json-api-producer/v3` and `v2` receipts replay with
+the single-process command, the one-core bounds and the earlier bytes of the sources
+this producer changed. A measured commit that contains `upstream-workers.mjs` requires
+v4; its producer receipt adds that file's digest and the recorded worker apparatus.
+
+#### Upstream worker headroom measurement
+
+One pass of the HTTP-upstream cells for Corten, axum + Maud and ntex ran on a 32-vCPU
+dedicated-CPU cloud host (one thread per core) with the c-32 layout and
+`--pace-api-warmup`, at the producer's own commit. It was a diagnostic run, not a
+round: the other apps and the fixture cells were not timed, so it is incomplete by
+design. All twelve functional checks passed, and every one of the 24 timed phases
+rederived from its saved receipts as passed, with complete observations, no failed
+or dropped requests, and upstream reads equal to requests. Measured figures for each
+cell's phase with the highest upstream container peak (Corten's marketplace sat256 had
+the cell's highest process peak, 59.2%):
+
+| Cell | Successful rps | App counted | Busiest process peak | Container peak | Container counted |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Corten catalog sat64 | 18,905 | 99.9% | 72.2% | 113.2% | 85.6% |
+| Corten marketplace sat64 | 13,585 | 99.9% | 55.7% | 90.3% | 68.6% |
+| axum + Maud catalog sat256 | 16,516 | 99.9% | 64.1% | 93.6% | 75.1% |
+| axum + Maud marketplace sat64 | 9,813 | 100% | 45.4% | 63.8% | 50.1% |
+| ntex catalog sat64 | 16,611 | 99.9% | 64.4% | 104.0% | 79.6% |
+| ntex marketplace sat64 | 8,933 | 100% | 48.6% | 72.7% | 52.4% |
+
+Each app used its whole one-core budget while every upstream process stayed below
+80% of a core and the container below 160%, so the app, not the upstream, bounded
+those passes. One process would have had to carry the container's counted CPU, which
+was above 80% of one core for Corten's catalog sat64. The coordinator's peak was at
+most 4.0%. Two workers are the budget: they use the container's two-core quota, and
+the per-process bound is the one that sits closest (72.2% against 80% for Corten's
+catalog). A host with faster cores is expected to speed up the app and the upstream
+alike, so the measured ratio, not the absolute rate, is the margin. If a later run trips the
+worker bound, the fence reports it; it does not pass a saturated upstream.
 
 #### Load resource acquisition
 
@@ -467,8 +557,11 @@ stay below its memory budget, using cgroup-based observations in newer rounds. A
 Docker stats report observed memory, not an extra memory-cap gate; Docker OOM failures still refuse.
 Counted app CPU and, for API mode, upstream CPU stay mandatory. Observed generator peak CPU
 must be below 80% of its configured quota.
-The existing upstream is **one Node process**, not a worker pool: API attribution requires
-both sampled peak and counted average below 80% of one core. A busy upstream row received
+Under `json-api-producer/v4` the upstream is two fixed workers: API attribution requires
+every process's sampled peak below 80% of one core and the container's sampled peak and
+counted average below 160% ([fixed upstream workers](#fixed-upstream-workers)). Older
+evidence's upstream is **one Node process**, not a worker pool, and requires both its
+sampled peak and counted average below 80% of one core. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
 The standalone `headroom.mjs` reader shows that same bound while keeping its peak and
 estimates based on samples inside the k6 lifetime.

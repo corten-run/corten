@@ -1,0 +1,1 @@
+- The JSON API benchmark runs each HTTP upstream on two fixed request workers, summing their exact reads and checking every process and the container for CPU headroom, so the fastest adapters' timed passes can be verified. Older results keep their rules. [#3253](https://github.com/corten-run/corten/issues/3253).
