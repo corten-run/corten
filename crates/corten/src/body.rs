@@ -246,6 +246,10 @@ impl Whole<false, crate::app::ReadFields> {
 }
 
 impl Piece for Whole<false, crate::app::ReadFields> {
+    fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
+        Some(&mut self.get_mut().0)
+    }
+
     fn framing(&self) -> Framing<'_> {
         Framing::Planned(self)
     }

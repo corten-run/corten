@@ -3,7 +3,7 @@
 //! The head is read by `httparse`, the parser hyper reads requests with, with the settings hyper's
 //! server gives it (its defaults, at most 100 headers), and what it found is made into the same
 //! `http` types by the same constructors (`proto/h1/role.rs`, `Server::parse`, in hyper 1.12), or,
-//! for the names a browser usually sends, the same `HeaderName` taken by its bytes
+//! for the names a browser usually sends and `Expect`, the same `HeaderName` taken by its bytes
 //! ([`field_name`]). So what is refused is what hyper refuses, at the same byte: a folded header
 //! line, whitespace before a header's colon, a bare CR, NUL and other control bytes, a method that
 //! is not a token, a version that is not `HTTP/1.0` or `HTTP/1.1`, more than 100 headers, a target
@@ -58,6 +58,8 @@ use std::{
 
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
+
+use crate::app::PlannedRead;
 
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
@@ -170,6 +172,10 @@ pub(crate) struct Head {
     pub keep_alive: bool,
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
+    /// What a planned read makes of the field names, as `build` classed them while it read them
+    /// (`PlannedRead::names`, with `PlannedRead::READ` set): the connection notes it for its
+    /// service's call with the request (`super::Forget::note`), and only there.
+    pub(crate) names: u8,
 }
 
 impl Head {
@@ -287,10 +293,17 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// all, and with each word's first letter a capital, as a browser writes the others and a Go
 /// front end writes all. That spares `http` lowering each byte and, for the names it has no
 /// constant for, an allocation of their own; every other name and spelling is `http`'s to read,
-/// and to refuse. The [archived header-name observations] name who sends each spelling.
+/// and to refuse. The [archived header-name observations] name who sends each spelling. `Expect`,
+/// which a client that holds an upload's body back until it is told to send it adds (curl with
+/// the capital, a front end that lowers every name without), is taken by its bytes too, so that
+/// the class every plan gives it costs no more than its bytes' match.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
-fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
+fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
+    // A name a planned read declines (`PlannedRead::names`) is noted in `names` here, known from
+    // the bytes already matched; a name `http` reads is classed by that list itself, and `build`
+    // notes the names whose values the plan reads.
+    const OUT: u8 = PlannedRead::DECLINES;
     let taken = match name {
         b"host" | b"Host" => header::HOST,
         b"user-agent" | b"User-Agent" => header::USER_AGENT,
@@ -298,13 +311,31 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
         b"accept-language" | b"Accept-Language" => header::ACCEPT_LANGUAGE,
         b"accept-encoding" | b"Accept-Encoding" => header::ACCEPT_ENCODING,
         b"connection" | b"Connection" => header::CONNECTION,
-        b"content-length" | b"Content-Length" => header::CONTENT_LENGTH,
-        b"content-type" | b"Content-Type" => header::CONTENT_TYPE,
-        b"transfer-encoding" | b"Transfer-Encoding" => header::TRANSFER_ENCODING,
-        b"cookie" | b"Cookie" => header::COOKIE,
+        b"content-length" | b"Content-Length" => {
+            *names |= OUT;
+            header::CONTENT_LENGTH
+        }
+        b"content-type" | b"Content-Type" => {
+            *names |= OUT;
+            header::CONTENT_TYPE
+        }
+        b"transfer-encoding" | b"Transfer-Encoding" => {
+            *names |= OUT;
+            header::TRANSFER_ENCODING
+        }
+        b"cookie" | b"Cookie" => {
+            *names |= OUT;
+            header::COOKIE
+        }
         b"referer" | b"Referer" => header::REFERER,
-        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => header::UPGRADE_INSECURE_REQUESTS,
-        b"if-none-match" | b"If-None-Match" => header::IF_NONE_MATCH,
+        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => {
+            *names |= OUT;
+            header::UPGRADE_INSECURE_REQUESTS
+        }
+        b"if-none-match" | b"If-None-Match" => {
+            *names |= OUT;
+            header::IF_NONE_MATCH
+        }
         b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
         b"sec-fetch-mode" | b"Sec-Fetch-Mode" => const { HeaderName::from_static("sec-fetch-mode") },
         b"sec-fetch-dest" | b"Sec-Fetch-Dest" => const { HeaderName::from_static("sec-fetch-dest") },
@@ -313,12 +344,28 @@ fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
         b"sec-ch-ua-mobile" | b"Sec-Ch-Ua-Mobile" => const { HeaderName::from_static("sec-ch-ua-mobile") },
         b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => const { HeaderName::from_static("sec-ch-ua-platform") },
         b"priority" | b"Priority" => const { HeaderName::from_static("priority") },
-        b"purpose" | b"Purpose" => const { HeaderName::from_static("purpose") },
-        b"corten" | b"Corten" => const { HeaderName::from_static("corten") },
-        _ => return HeaderName::from_bytes(name).map_err(|_| Refusal::Bad),
+        b"purpose" | b"Purpose" => {
+            *names |= OUT;
+            const { HeaderName::from_static("purpose") }
+        }
+        b"corten" | b"Corten" => {
+            *names |= OUT;
+            const { HeaderName::from_static("corten") }
+        }
+        b"expect" | b"Expect" => {
+            *names |= OUT;
+            header::EXPECT
+        }
+        _ => {
+            let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
+            *names |= PlannedRead::names(&taken) & OUT;
+            return Ok(taken);
+        }
     };
-    // Every arm is the name `http` makes of the same bytes, which each debug test holds.
+    // Every arm is the name `http` makes of the same bytes, declined where the plan's list
+    // declines it, which each debug test holds.
     debug_assert_eq!(HeaderName::from_bytes(name).ok().as_ref(), Some(&taken), "{name:?}");
+    debug_assert!(PlannedRead::names(&taken) & OUT == 0 || *names & OUT != 0, "{name:?}");
     Ok(taken)
 }
 
@@ -351,8 +398,11 @@ pub(crate) fn build(
     let mut may_switch = method == Method::CONNECT;
     let mut length: Option<u64> = None;
     let (mut is_te, mut expects) = (false, false);
+    // What a planned read makes of the names, as each is read, so the plan need not read them
+    // again (`Head::names`, `super::names`).
+    let mut names = PlannedRead::READ;
     for &(name, name_end, value, value_end) in indices {
-        let name = field_name(&bytes[name..name_end])?;
+        let name = field_name(&bytes[name..name_end], &mut names)?;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
         let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
@@ -387,7 +437,11 @@ pub(crate) fn build(
                 }
                 length = Some(said);
             }
+            // The names whose values a planned read reads, as its list says.
+            header::ACCEPT => names |= PlannedRead::names(&header::ACCEPT),
+            header::ACCEPT_ENCODING => names |= PlannedRead::names(&header::ACCEPT_ENCODING),
             header::CONNECTION => {
+                names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
                 if closes || has_token(&value, "close") {
                     closes = true;
@@ -425,7 +479,7 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
 }
 
 #[cold]
@@ -705,20 +759,32 @@ impl Output<'_> {
         let headers = &mut self.parts.headers;
         let head_length = if self.asked.head {
             match headers.get(header::CONTENT_LENGTH) {
-                Some(value) if headers.len() == 1 && digits(value.as_bytes()).is_some() => Some(value),
+                Some(value) if digits(value.as_bytes()).is_some() => Some(value),
                 _ => return self.ordinary(fields, length),
             }
-        } else if headers.is_empty() {
-            None
         } else {
-            return self.ordinary(fields, length);
+            None
+        };
+        let coding = match headers.len().checked_sub(usize::from(head_length.is_some())) {
+            Some(0) => None,
+            Some(1) if cfg!(feature = "compress") => match headers.get(header::CONTENT_ENCODING) {
+                Some(value) => Some(value),
+                None => return self.ordinary(fields, length),
+            },
+            _ => return self.ordinary(fields, length),
         };
         let out = self.out;
         #[cfg(test)]
         PLANNED_WRITES.set(PLANNED_WRITES.get() + 1);
-        out.reserve(fields.bytes().len() + 100);
+        // The room the fixed lines took before, and 24 for the longest `content-encoding` line.
+        out.reserve(fields.bytes().len() + 124);
         out.extend_from_slice(b"HTTP/1.1 200 OK\r\n");
         out.extend_from_slice(fields.bytes());
+        if let Some(coding) = coding {
+            out.extend_from_slice(b"content-encoding: ");
+            out.extend_from_slice(coding.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
         if let Some(value) = head_length {
             out.extend_from_slice(b"content-length: ");
             out.extend_from_slice(value.as_bytes());
