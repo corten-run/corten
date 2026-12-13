@@ -171,14 +171,54 @@ function expected(grid, draft, key) {
   return draft && same(result) ? draft : spell(result, e);
 }
 
-async function negativeCap(bare, oracle, url, [min, max, step, last]) {
+// The upper rounding boundary of -0.002 is included (even significand).
+// Scale by the binary spacing first, then spell the half-unit as an exact
+// decimal. Averaging the two floats would round back to the endpoint.
+async function negativeSpellings(bare, widget, url, last, next, drawn) {
+  const point = Number(last);
+  const unit = Number(adjacent(point, -1n)) - point;
+  const places = 1 - Math.log2(unit);
+  const boundary = (2n * BigInt(point / unit) + 1n) * 5n ** BigInt(places);
+  const scaled = text => {
+    const {digits, exponent} = decimal(text);
+    return digits * 10n ** BigInt(exponent + places);
+  };
+  check("The widest native hint is strictly above the last step's rounding interval",
+    scaled(drawn) > boundary && scaled(drawn) + 10n ** BigInt(places - 18) === scaled(next), drawn);
+  for (const page of [bare, widget]) {
+    for (const text of ["-0.0019999999999999999", spell(boundary, -places)]) {
+      await page.goto(url);
+      const input = page.locator("input[type=number]");
+      await input.fill(text);
+      const label = (page === bare ? "Without" : "With") + " script, submit the spelling " + text;
+      if (!await input.evaluate(i => i.form.checkValidity())) {
+        check(label, false, "native validation blocked the POST");
+        continue;
+      }
+      const [reply] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+        page.waitForEvent("load"),
+        input.evaluate(i => i.form.requestSubmit()),
+      ]);
+      const sent = new URLSearchParams(reply.request().postData()).get("value");
+      check(label, sent === text && reply.status() === 200 && equal(await reply.text(), last),
+        sent + ", HTTP " + reply.status());
+    }
+  }
+  for (const value of [spell(boundary + 1n, -places), "-0.0015", drawn]) {
+    const reply = await bare.request.post(url, {headers: {origin: base}, form: {value}});
+    check("The handler rejects the off-grid spelling " + value, reply.status() === 422);
+  }
+}
+
+async function negativeCap(bare, oracle, widget, url, [min, max, step, last]) {
   const below = last === "-0.002";
   const prior = below ? "-0.003" : "-0.002";
   const next = below ? "-0.001" : "0";
   await Promise.all([bare.goto(url), oracle.goto(url)]);
   const field = bare.locator("input[type=number]");
   const drawn = await field.getAttribute("max");
-  check("Native maximum at " + max, drawn === (below ? last : max), drawn);
+  if (!below) check("Native maximum at " + max, drawn === max, drawn);
   // Script-disabled pages cannot run event listeners. Observe the same native
   // hints on an unenhanced input too, where listeners can record a false event.
   await oracle.evaluate(reference, [min, drawn, step, last, false]);
@@ -203,6 +243,7 @@ async function negativeCap(bare, oracle, url, [min, max, step, last]) {
   check("Without script, submit " + last + " but refuse " + next + " at " + max,
     sent === last && posted.status() === 200 && refused.status() === 422,
     sent + ", HTTP " + posted.status() + "/" + refused.status());
+  if (below) await negativeSpellings(bare, widget, url, last, next, drawn);
 }
 
 export async function nativeGridSweep(browser) {
@@ -228,7 +269,7 @@ export async function nativeGridSweep(browser) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
       const hints = [fixed(min), route === "integer-grid" ? last : fixed(max), step, last];
-      if (min === "-0.01") await negativeCap(bare, oracle, url, hints);
+      if (min === "-0.01") await negativeCap(bare, oracle, widget, url, hints);
       const starts = [min, max, ...drafts, ""].map(s => [s, ""]);
       starts.push([min, "ArrowRight"], [last, "ArrowLeft"]);
       await Promise.all([oracle.goto(url), widget.goto(url)]);
