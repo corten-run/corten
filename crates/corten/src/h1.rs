@@ -2701,9 +2701,8 @@ where
                     let mut answering = pin!(Some(answering));
                     let answer = poll_fn(|cx| {
                         let service = &mut service;
-                        let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| {
-                            R::policy(service, index)
-                        });
+                        let answer = conn
+                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service, index));
                         conn.waits(answer.is_pending());
                         answer
                     });

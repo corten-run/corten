@@ -3788,11 +3788,7 @@ impl ReadPlans {
             #[cfg(feature = "json")]
             json: plan(crate::api::JSON)?,
             text: plan(crate::response::TEXT)?,
-            stages: Arc::new(At::<S, true> {
-                layer: layer.clone(),
-                scope: Some(scope.clone()),
-                wire: wire.cloned(),
-            }),
+            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()), wire: wire.cloned() }),
         })
     }
 
