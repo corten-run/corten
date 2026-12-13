@@ -1035,6 +1035,8 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
 2. Not time or cycles, and not the kernel's work: see the table above.
 3. Not HTTP/2, TLS, or chunked or unknown-length HTTP answers: the client reads ordinary
    answers by `Content-Length`, including the sized stream, even when the request is chunked.
+   The one exception is `idle-feed-own`: it reads one complete opening SSE chunk, then clean
+   EOF after its own FIN. That is not general support for chunked answers.
    The switch reads the 101's head and
    post-upgrade bytes through EOF instead.
 4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
@@ -1191,7 +1193,9 @@ order, each checked against its request. An abandoned-upload capture keeps the e
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
 the complete saved bytes with the case oracle. The unsendable head capture also bypasses the
-length parser: it must exist and hold exactly zero bytes. Anything else is no figure or no answer, and a
+length parser: it must exist and hold exactly zero bytes. The `idle-feed-own` capture also
+bypasses it: it must hold exactly the opening SSE chunk and then clean EOF after the client's
+FIN. Anything else is no figure or no answer, and a
 reading with no figure on either build, a case either build
 gave no answer to, an idle reading not decided, and a base that did not build are each a case
 that cannot be counted. The
