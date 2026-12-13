@@ -129,6 +129,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `unstaged-fields` | `api` | As `unstaged` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: two names the connection leaves to `http` to read | `3` |
+| `unstaged-hsts`, `pipeline-hsts` | `api-hsts`: `api` with `Policy::hsts` | As `unstaged` and `pipeline` | As `unstaged` and `pipeline`, with one `Strict-Transport-Security: max-age=31536000; includeSubDomains` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
@@ -258,6 +259,16 @@ Paired pull request runs select the cookie answer from each measured commit's an
 pre-encoding build must still send the raw UTF-8 path. For a direct comparison of a pair saved by
 `job.sh`, give `compare.mjs` the `--source-commits` flag to use the saved commit records.
 Release comparisons record that exact wire difference instead of comparing its counts.
+Each case adds one capture, three depth-one instruction windows and one allocation window per
+build to the hosted job, with no added idle or hosted depth-16 runs.
+
+`unstaged-hsts` and `pipeline-hsts` count an unstaged route's answer in an app whose policy says
+`hsts`, which carries the policy's `Strict-Transport-Security` since
+[#3219 Send Strict-Transport-Security on unstaged answers and the floor's refusals](https://github.com/corten-run/corten/pull/3219).
+Each answer must carry that line once and no other value of it. Paired pull request runs select
+the answer without the line for a measured commit before that change, as they select the cookie
+answer, and release comparisons record the added line as that exact wire difference. The kit
+has no case for a refusal at an unstaged route's path without `hsts`, so it has none with it.
 Each case adds one capture, three depth-one instruction windows and one allocation window per
 build to the hosted job, with no added idle or hosted depth-16 runs.
 

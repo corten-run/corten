@@ -2898,7 +2898,14 @@ rules something out.
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
-    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. The pass leaves
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy.
+    Under `Policy::hsts` an unstaged route's lane (`route::Lane`) writes its three lines
+    (`nosniff`, `sandbox`, `Strict-Transport-Security`) the same way, from one block the router
+    compiles once for every lane: for a `GET` on that native server, and an answer that is a `200`,
+    holds nothing or one `Content-Type` before the lines, is not `NoStore` and has a plain whole
+    buffered body (`route::wired`). Every other answer, and every lane without `hsts`, has them
+    inserted as before. `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares
+    the lane's native bytes with deferral on and off in the same way. The pass leaves
     to the stages every answer they would treat differently (one with a header that is not its
     type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
@@ -3660,10 +3667,26 @@ rules something out.
     router and native writer disagree on their order or bytes, a later stage needs to read a
     deferred field, or the saved work no longer justifies the larger box on plain buffered
     answers that never defer.
+    Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
+    `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
+    comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
+    for it.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the head's names given to the guard that notes them, and `Expect`
+    Last checked: 2026-12-13, an unstaged lane's lines written as one block under `hsts`, at
+    `cd876c8e05` against `7e4dd13a63` (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1,
+    native HTTP/1.1, three windows of 1,000, two rounds in both orders, each window within 1 of
+    its round's median at depth one): `unstaged-hsts` 10,652 to 9,744 instructions a request and
+    `pipeline-hsts` 9,326 to 8,417, and 8,228 to 7,321 and 6,902 to 5,993 sixteen at a time.
+    `unstaged` and `pipeline` (without `hsts`) 10,316 to 10,317 and 8,995 to 8,996, `get`,
+    `text` and `unstaged-fields` within 2. Allocations a request the same in every case and
+    every captured answer the same byte for byte with `Date` masked. A first head that passed
+    the block to `laned` as a value (`8743ad34e8`) cost `unstaged`, `pipeline` and
+    `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
+    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
+    bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-13, the head's names given to the guard that notes them, and `Expect`
     taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
     instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
     Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
