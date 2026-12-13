@@ -461,7 +461,7 @@ async fn lane_answer(at: crate::Params<lane_wire_url::Kind<'_>>) -> crate::respo
     use crate::response::IntoResponse;
     let own = |name: &'static str, value: &'static str| ([(name, value)], "own").into_response();
     let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"a,b\n1,2\n"))]);
-    match at.kind {
+    match &*at.kind {
         "text" => "ok".into_response(),
         "long" => "long ".repeat(400).into_response(),
         "untyped" => crate::response::Response::new(Body::from(crate::http::Bytes::from_static(b"\x00\xff"))),
