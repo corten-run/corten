@@ -373,6 +373,102 @@ async fn planned_json_classifies_an_explicit_head_separately() {
 }
 
 #[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_readers_share_the_match_and_the_ordinary_refusals() {
+    #[derive(crate::Route)]
+    #[route("/api/show/{name}/{id}.txt")]
+    struct Show<'a> {
+        name: &'a str,
+        id: i32,
+        page: u16,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/files/{a}/{b}/{c}/{d}/{*rest}")]
+    struct Files<'a> {
+        a: u8,
+        b: u8,
+        c: u8,
+        d: u8,
+        rest: &'a str,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.route::<Show>(
+                crate::route::get(|a: Params<Show>, b: Params<Show>| async move {
+                    format!("{}:{}:{}", a.name, b.id, b.page)
+                })
+                .__merge(crate::route::head(|at: Params<Show>| async move { at.name.clone() })),
+            )
+            .route::<Files>(crate::route::get(|at: Params<Files>| async move {
+                format!("{}:{}:{}:{}:{}", at.a, at.b, at.c, at.d, at.rest)
+            }))
+        })
+    };
+    let (native, ordinary) = (app().build_router(true), app().router());
+    for (method, uri, status, body) in [
+        ("GET", "/api/show/a%2Fb/%2D7.txt?page=%32", 200, "a/b:-7:2"),
+        ("HEAD", "/api/show/a%2Fb/%2D7.txt?page=2", 200, ""),
+        ("GET", "/api/files/1/2/3/4/a//b%2Fc", 200, "1:2:3:4:a//b/c"),
+        ("GET", "/api/files/1/2/3/4/", 404, ""),
+        ("GET", "/api/show/a/7.xml?page=2", 404, ""),
+        ("GET", "/api/show/a/.txt?page=2", 404, ""),
+        ("GET", "/api/show/a/no.txt?page=2", 400, ""),
+        ("GET", "/api/show/%FF/7.txt?page=2", 400, ""),
+        ("GET", "/api/show/x/7.txt?page=bad", 400, ""),
+        ("GET", "/api/show/x/7.txt", 400, ""),
+    ] {
+        let req = || Request::builder().method(method).uri(uri).header("host", "localhost").body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = ordinary.clone().oneshot(req()).await.unwrap();
+        assert_eq!(got.status(), status, "{uri}");
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.body().read_fields().is_some(), status == 200, "{uri}");
+        if method == "HEAD" {
+            assert_eq!(got.headers()[http::header::CONTENT_LENGTH], "3");
+        }
+        let bytes = got.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, expected.into_body().collect().await.unwrap().to_bytes(), "{uri}");
+        if status == 200 {
+            assert_eq!(bytes, body, "{uri}");
+        } else {
+            assert!(!bytes.is_empty(), "{uri}");
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn an_app_reader_still_sees_the_match_and_can_change_the_query() {
+    #[derive(crate::Route)]
+    #[route("/api/seen/{id}")]
+    struct Seen {
+        id: u32,
+        page: u32,
+    }
+    struct Edit;
+    impl crate::extract::FromRequestParts<()> for Edit {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            let matched = parts.extensions.get::<crate::middleware::MatchedPath>().unwrap();
+            assert_eq!(matched.as_str(), "/api/seen/{id}");
+            parts.uri = "/api/seen/99?page=2".parse().unwrap();
+            Ok(Edit)
+        }
+    }
+    let router = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| {
+            api.route::<Seen>(crate::route::get(|_: Edit, at: Params<Seen>| async move { crate::Json(at.id + at.page) }))
+        })
+        .build_router(true);
+    let req = Request::builder().uri("/api/seen/7?page=1").header("host", "localhost").body(Body::empty()).unwrap();
+    let got = router.oneshot(req).await.unwrap();
+    assert!(got.body().read_fields().is_none());
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "9");
+}
+
+#[cfg(feature = "json")]
 pub(super) fn planned_read_app() -> App {
     #[derive(crate::Route)]
     #[route("/api/read/{id}")]
