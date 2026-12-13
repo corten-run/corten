@@ -464,9 +464,11 @@ For example, suppose `Pane` calls this callback inside its own root:
 ```
 
 The first `scope` names the caller's root. The button's `scope` names `Pane`'s
-root, just as it would if a helper function built the button there. Renaming
-`html!` does not change that rule. A macro that just forwards the first handler
-does not build a view, so it keeps the caller's root.
+root, just as it would if a helper function built the button there. Elsewhere in
+that view, `scope` is a plain name, as in any view. Renaming `html!` does not
+change that rule, because what decides is where `scope` is written. A handler
+written in the callback itself names the caller's root, even when another macro
+passes it into a view, whether that view puts it in an `on:` or a `let`.
 
 A handler passed as a prop is typed by the prop, not by the element the child puts it on: its
 `event` is an `Event` and its `target` an `HTMLElement`, whatever the `on:` name, so its JSDoc

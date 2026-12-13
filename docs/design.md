@@ -13858,8 +13858,10 @@ rules something out.
    [Choice 57](#choice-field-arguments)), `event`, `target`, `signal`, `scope` and values.
    A shared handler's `scope` belongs to the markup that binds it. A callback supplied
    as a handler prop can both bind a handler for the supplier and build a new view
-   for the component calling it. Only a new markup expansion binds the keyword again:
-   macro names cannot distinguish a renamed `html!` from a macro forwarding an expression
+   for the component calling it. A `scope` written inside that view's markup is the
+   view's; one written in the callback stays the supplier's, even when another macro
+   forwards it into the view. Where the word is written decides, since a macro's name
+   cannot tell a renamed `html!` from a macro forwarding an expression
    ([handlers as props](guide/scripts.md#handlers-as-props)).
    State that outlives an event is the DOM itself or `keep(init)`, the
    running handler's component's own. (Three exceptions: `CopyButton` copies an element outside
