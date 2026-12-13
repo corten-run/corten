@@ -1430,7 +1430,7 @@ impl<I: Id + ?Sized> AttrValue for InPage<'_, I> {
 
 pub use corten_macros::Id;
 
-impl<T: Id + ?Sized> Id for &T {
+impl<T: Id + roots::Referent + ?Sized> Id for &T {
     const NAME: &'static str = T::NAME;
     fn write_id(&self, out: &mut String) {
         (**self).write_id(out)
