@@ -4012,10 +4012,7 @@ impl PlannedWrite {
     fn accepts_fields(headers: &http::HeaderMap) -> bool {
         let (mut encoding, mut accept, mut connection) = (false, false, false);
         for name in headers.keys() {
-            // The names compare in order: the personal ones first, so the stages take a
-            // browser's write with its session after one comparison.
             match *name {
-                header::COOKIE | header::AUTHORIZATION => return false,
                 header::HOST
                 | header::CONTENT_TYPE
                 | header::CONTENT_LENGTH
@@ -4029,6 +4026,7 @@ impl PlannedWrite {
                 header::ACCEPT_ENCODING => encoding = true,
                 header::ACCEPT => accept = true,
                 header::CONNECTION => connection = true,
+                header::COOKIE | header::AUTHORIZATION => return false,
                 _ if PlannedRead::accepts_other(name) => {}
                 _ => return false,
             }
