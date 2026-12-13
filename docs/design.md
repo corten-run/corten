@@ -3623,7 +3623,7 @@ rules something out.
     instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
     Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
     HTTP/1.1, three windows of 1,000, two sessions in both orders) that head cost 48 more and
-    then 174 less than its base; its profile put 40 of it in the classing of `Expect`
+    then 174 less than its base. Its profile put 40 of it in the classing of `Expect`
     (`h1::head::build` 31, `StandardHeader::as_str` 6, the parse 2), and the rest in the
     runtime's timer and poll turns, which grow with how long a window of that case runs. Taking
     `Expect` by its bytes took that row 85 and 86 below its base in two sessions. The whole local
@@ -3633,7 +3633,7 @@ rules something out.
     `json-read-host` +29 (budget 48), `json-read-wide` -194, Node `fetch` 18,248 to 14,485, with
     every allocation count and idle reading equal to or below base's and all 104 answers matching
     byte for byte with `Date` masked. Giving the names in `Head` rather than setting the note in
-    `build` cost `get` 2 instructions; passing `build` the guard instead cost it 3. The byte
+    `build` cost `get` 2 instructions, and passing `build` the guard instead cost it 3. The byte
     sits in room `Head` had: it and the `Result` that `build` returns stay 232 bytes on x86-64
     Linux, as a struct without the byte measures there;
     2026-12-12, every name classed for the plan as the connection reads the head,
