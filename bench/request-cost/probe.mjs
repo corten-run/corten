@@ -434,6 +434,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
       const chunks = [];
       let size = 0;
       if (feed && stream) {
+        await feedSteps?.head(signal);
         socket.write(request);
         const frame = /** @type {string} */ (cases[name]?.body);
         for (;;) {

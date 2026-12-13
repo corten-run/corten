@@ -596,11 +596,14 @@ test("the discard trace binds the interim, separate first byte, cap and final re
 test("each idle feed waits after writing, reads FIN and closes before descriptor reuse", async () => {
   const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
   const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
-  const good = [accept, data, write(), park, wake, eof, close];
+  const blocked = read("[sync] --> Failure(0xb)");
+  const head = [accept, blocked, park, wake, park, wake, data];
+  const waiting = [...head, write(), park, wake, park];
+  const good = [...waiting, wake, eof, close];
   assert.deepEqual(await checkFeedClose([...good, ...good], 37, 2), { requestBytes: 37, connections: 2, sequence: "idle-feed-fin/v1" });
-  for (const bad of [good.slice(0, -1), [accept, data, park, wake, write(), eof, close],
-    [accept, data, write(), park, eof, wake, close], [accept, data, eof, write(), park, wake, close],
-    [accept, data, write(), park, wake, eof, write(), close], [accept, data, write(), park, wake, accept, eof, close],
+  for (const bad of [good.slice(0, -1), [accept, ...good.slice(6)], [...head, park, wake, write(), eof, close],
+    [...waiting, eof, wake, close], [...waiting, wake, blocked, eof, close], [...head, write(), park, wake, eof, close],
+    [...waiting, wake, eof, write(), close], [...waiting, wake, accept, eof, close],
     ...[data, write(), eof, close].map(line => good.map(row => row === line ? row.replace("( 4", "( 8") : row)),
     ...[read("[sync] --> Failure(0x68)"), read("[sync] --> Success(0x0)", 4, 0), data].map(row => [...good.slice(0, -2), row, close])]) {
     await assert.rejects(checkFeedClose([...good, ...bad], 37, 2), /idle feed/);
@@ -614,25 +617,24 @@ test("idle feed FIN waits for the entire opening chunk and the accepted socket's
   const dir = mkdtempSync(join(tmpdir(), "feed-trace-"));
   const path = join(dir, "log");
   writeFileSync(path, "");
-  const steps = followFeeds(path, 37);
   const name = "idle-feed-own";
   const bytes = answer(name).toString().replace("date: -", "date: Sun, 13 Dec 2026 16:20:50 GMT");
   const park = "SYSCALL[7,1](232) sys_epoll_wait ( 3, 0xabc, 1024, 12000 ) --> [async] ...";
   const wake = "SYSCALL[7,1](232) ... [async] --> Success(0x1)";
   let ended = false;
   const server = net.createServer({ allowHalfOpen: true }, socket => {
-    socket.once("data", () => socket.write(bytes.slice(0, -1)));
+    appendFileSync(path, [accept, read("[sync] --> Failure(0xb)"), park, wake, park, ""].join("\n"));
     socket.once("end", () => {
       ended = true;
       appendFileSync(path, [wake, eof, close, ""].join("\n"));
       socket.end();
     });
     socket.once("data", async () => {
+      socket.write(bytes.slice(0, -1));
       await sleep(20);
       assert.equal(ended, false);
       socket.write(bytes.slice(-1));
-      const n = cases[name].request(port).length;
-      appendFileSync(path, [accept, read("[sync] --> Success(" + n + ")"), write("[sync] --> Success(" + bytes.length + ")"), ""].join("\n"));
+      appendFileSync(path, [wake, read("[sync] --> Success(" + n + ")"), write("[sync] --> Success(" + bytes.length + ")"), park, wake, ""].join("\n"));
       await sleep(20);
       assert.equal(ended, false);
       appendFileSync(path, park + "\n");
@@ -642,6 +644,8 @@ test("idle feed FIN waits for the entire opening chunk and the accepted socket's
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = /** @type {net.AddressInfo} */ (server.address());
+  const n = cases[name].request(port).length;
+  const steps = followFeeds(path, n);
   assert.deepEqual(await sendEach(name, port, 1, 2000, { feedSteps: steps }), answer(name));
   assert.equal(ended, true);
 });

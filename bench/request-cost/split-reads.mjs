@@ -122,29 +122,31 @@ function followLines(path, consume) {
 /** Apply the same accepted-socket checks live and to the complete log.
  * @param {number} requestBytes */
 function feedTrace(requestBytes) {
-  let accepted = 0, received = 0, written = 0;
+  let accepted = 0, received = 0, written = 0, turns = 0;
   let close = /** @type {CloseRead} */ ({});
   const fail = () => { throw new Error("expected idle feed write, reactor wait, FIN and close on connection " + accepted); };
   const read = socketReads(() => {
     if (accepted && !close.closed) fail();
     accepted++;
-    received = written = 0;
+    received = written = turns = 0;
     close = {};
   }, {
     wrote(bytes) {
-      if (!bytes || received !== requestBytes || close.parked) fail();
-      written += bytes;
-      close.first = "waiting";
+      if (!bytes || received !== requestBytes || written) fail();
+      written = bytes;
+      close = { first: "waiting" };
+      turns = 0;
     },
     reading(asked, ok, result) {
-      if (!asked || close.eof || (!ok && result !== 11)) fail();
-      if (!ok) return;
-      if (result) {
-        if (written || result > asked || received + result > requestBytes) fail();
-      } else {
-        if (!waiting(close, true) || close.poll) fail();
+      if (!asked || close.eof) fail();
+      if (!close.first) {
+        if (ok || result !== 11) fail();
+        close.first = "waiting";
+      } else if (!ok || close.poll || turns !== 2) fail();
+      else if (written) {
+        if (result !== 0) fail();
         close.eof = true;
-      }
+      } else if (received || result > asked || result !== requestBytes) fail();
     },
     shutWrite() { if (!close.eof) fail(); },
     closed() {
@@ -157,12 +159,17 @@ function feedTrace(requestBytes) {
       // Accept resets the per-socket total, even when the descriptor is reused.
       const bytes = read(line);
       received += bytes;
+      const pending = close.poll;
       closePark(close, line);
+      if (!pending && close.poll && ++turns > 2) fail();
+      if (pending && !close.poll && !/--> Success\((?:0x)?1\)/.test(line)) fail();
       if (close.invalid) fail();
     },
     ready(/** @type {number} */ connection, /** @type {number} */ bytes, /** @type {boolean} */ drained) {
       if (accepted > connection || (!drained && accepted === connection && close.eof)) fail();
-      if (accepted !== connection || !(drained ? close.closed : close.poll)) return false;
+      // The first ready turn is the socket registration or the timer waker. Hold
+      // the request and FIN until the next non-zero-timeout wait is outstanding.
+      if (accepted !== connection || !(drained ? close.closed : close.poll && turns === 2)) return false;
       if (written !== bytes) fail();
       return true;
     },
@@ -185,8 +192,12 @@ export function followFeeds(path, requestBytes) {
     signal.throwIfAborted();
   }
   return {
-    waiting(/** @type {AbortSignal} */ signal, /** @type {number} */ size) {
+    head(/** @type {AbortSignal} */ signal) {
       connection++;
+      bytes = 0;
+      return wait(signal, false);
+    },
+    waiting(/** @type {AbortSignal} */ signal, /** @type {number} */ size) {
       bytes = size;
       return wait(signal, false);
     },
