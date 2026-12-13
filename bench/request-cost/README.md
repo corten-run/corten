@@ -112,7 +112,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
 | `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
 | `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
-| `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed Brotli, `Vary: accept-encoding`, exactly 50 decoded JSON rows |
+| `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed gzip (Brotli from a build before gzip took the tie, chosen as below), `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
 | `static-match-range`, `static-stale-range` | Same as `static-range` | The same range with a matching or stale strong If-Match | 206 with the same slice, or empty 412 with no-store; the file's strong tag is checked, not masked |
@@ -244,6 +244,12 @@ route and never takes the plan. Each of the twelve heads adds a capture, a depth
 reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
 one-byte JSON body is below the compression threshold, so the compression-offer rows negotiate
 the offer but none of them measures encoding a compressed body (`json-compressed-own` does).
+Its 2,791-byte body is gzip on a build with
+[#3226 Answer small per-request bodies with a Rust gzip coder before Brotli](https://github.com/corten-run/corten/pull/3226)
+and Brotli on one before it; paired pull request runs choose which from each measured commit's
+ancestry of the commit that made gzip take the tie, as for `cookie-path` below, so both builds are
+counted. No release has planned reads (v0.3.2 is the latest), so a release comparison never
+meets the Brotli answer.
 `json-read-browser-cookie` is the browser head with `Cookie` after its offer, and
 `json-read-node-auth` and `json-read-node-apikey` Node's head with `Authorization` or
 `X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan

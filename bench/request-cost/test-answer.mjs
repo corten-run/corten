@@ -26,7 +26,8 @@ export function answer(name, native = false) {
   const input = prefills[/** @type {keyof typeof prefills} */ (name)];
   const document = input ? `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Number field prefill</title></head><body><main><label>Amount${input}</label></main></body></html>` : page;
   const plain = typeof body === "string" ? body : document;
-  const sent = encoding === "br" ? zlib.brotliCompressSync(plain) : encoding === "zstd" ? zlib.zstdCompressSync(plain) : Buffer.from(plain);
+  const sent = encoding === "br" ? zlib.brotliCompressSync(plain) : encoding === "gzip" ? zlib.gzipSync(plain)
+    : encoding === "zstd" ? zlib.zstdCompressSync(plain) : Buffer.from(plain);
   const policy = name === "page-public" ? "cache-control: public, max-age=60\r\n" : turnover === "close" ? `${type ? `content-type: ${type}\r\n` : ""}connection: close\r\n` : type ? `content-type: ${type}\r\n` : keep10 ? "connection: keep-alive\r\n" : "";
   const opener = "cross-origin-opener-policy: same-origin\r\n";
   if (status === 304) return Buffer.from(`HTTP/1.1 304 Not Modified\r\netag: ${name.includes("zstd") ? "W/" : ""}"0f7aa279888e1555"\r\nvary: accept-encoding\r\ncache-control: no-cache\r\n${opener}date: -\r\n\r\n`);
