@@ -3737,7 +3737,18 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    Last checked: 2026-12-13, planned reads with credentials:
+    `planned_json_read_with_credentials_matches_the_layered_service_for_each_caller` (anonymous
+    traffic and two callers by cookie and by bearer token, with zones and HTTPS only or not, a
+    grant changed between requests, the URL's parse, a panic and the deadline, and a `Caller`,
+    `NoStore` and `Public` route on the stages, comparing `Cache-Control` and bodies), and the
+    Request Cost rows counted locally at `af5680556f` against `1e2b955ad9` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, three windows of 1,000, two rounds): `json-read-node-auth`
+    19,121 to 15,413, `json-read-browser-cookie` 21,610 to 18,011 and `text-planned-cookie`
+    14,031 to 10,859, each from 12 allocations to 7, and 24 other rows (`get`, `unstaged`,
+    `pipeline`, `json`, every other `json-read` and `json-write` row, `cookie-path`) within 2 of
+    base with their allocations unchanged, all 27 captured answers the same;
+    2026-12-13, the matched URL passed to the readers at `cc84d78348` against
     `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
     three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
     per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
