@@ -2631,20 +2631,29 @@ rules something out.
     declined read hands it to the ordinary stages, not through a second lookup; only the planned
     stages hold it, so the ordinary stages' future keeps its size. An admitted read takes the
     winning coding from it, and admission does not read the `Accept-Encoding` values again. A
-    request with `Host` alone negotiates nothing. When the offer names a supported coding, the
-    names are first compared by tag with `Cookie` alone, which a browser read sends by itself,
-    and one declines the read without the scan below, as the plan declined every such offer
-    before it took compressed reads; a request that offers no coding, as from curl, skips that
-    pass, and `Authorization` declines in the scan. Hashed lookups of `Cookie` and
-    `Authorization` cost an admitted Node `fetch` read about 250 instructions, and a tag pass
-    for both cost the declined browser read 30 more than one for `Cookie` (measured, below).
+    request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already sorts each
+    name by its tag as it reads the head, and it also notes there `Cookie`, `Authorization`,
+    `Proxy-Authorization`, `Origin`, `If-Match`, `If-None-Match`, `If-Modified-Since`,
+    `If-Unmodified-Since`, `If-Range` and `Range`, the names every plan declines. The arm that
+    finds one sets a thread-local note, which the connection clears once its call of the service
+    with that request returns, or when it refuses the head, and the planned stages read it first:
+    one test declines the read before any field is read, whatever coding it offers, as the plan
+    declined every such offer before it took compressed reads. A request no connection of
+    Corten's read finds no note, and the scan below still refuses those names. The trade is a
+    cost on every request the connection reads (`get` up 7 instructions, `unstaged` and
+    `pipeline` 8, measured, below) for a decline that does not grow with the head. A pass
+    comparing each name's tag with `Cookie`, run only for a supported coding offer, left a
+    bearer token to the scan, which read Node `fetch`'s every name first (`json-read-node-auth`
+    +202, +1.05%); carrying the note in the parsed head and setting it before every call cost
+    those requests 6 or 7 more than setting it in the arm; and hashed lookups of `Cookie` and
+    `Authorization` cost an admitted Node `fetch` read about 250 instructions.
     The field names are read next, once each in order, before the method and version, and the
     read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
     `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
     before any value lookup.
-    `Cookie`, `Authorization`, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are
-    refused on the standard name's tag without reading its spelling; `If-Match`,
+    In the scan, `Cookie`, `Authorization`, `Origin`, `If-None-Match`, `If-Modified-Since` and
+    `Range` are refused on the standard name's tag without reading its spelling; `If-Match`,
     `If-Unmodified-Since`, `If-Range` and other standard names off the list are refused as names
     outside it. The body carries the scope's compiled type,
     security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
@@ -3564,6 +3573,9 @@ rules something out.
     it too, with no change to the stages, and so does a change that shrinks a future by that
     much, which only lowers the measurement. Measure both profiles again before moving a
     measurement.
+    Move the note of the names every plan declines out of the head when planned reads come to
+    be served by a connection that does not write it, when a plan comes to admit one of those
+    names, or when the note costs `get` more than about 30 instructions (7 at `7c6c923374`).
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
@@ -3587,7 +3599,23 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the browser read declined after its coding offer, counted by the
+    Last checked: 2026-12-12, the names every plan declines noted as the connection reads the
+    head, counted by the new `json-read-node-auth` row (Node `fetch`'s head with a trailing
+    `Authorization`): at `7c6c923374` against `a09ef9220b`, `bench/request-cost` (Callgrind
+    3.24.0, rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted
+    the same way) took it from 19,165 to 19,177 instructions a request (+12, +0.06%), where the
+    `Cookie` pass took it to 19,367 (+202, +1.05%, at `9b601c59d3`), and the declined browser
+    read 21,654 to 21,672 (+18), both with 12 allocations. Every request the connection reads
+    paid 7 to 10 more (`get` 14,766 to 14,773, `unstaged` and `pipeline` +8, `page-browser`
+    +10), the planned rows without an offer rose by 27 to 70 (at most +0.43%, curl's head), the
+    Cookie fallback fell by 25 and the `X-Api-Key` decline rose by 8; Node `fetch` took 18,248 to
+    14,611, Firefox `fetch` 21,156 to 17,659 and `read()` 21,171 to 17,724 (12 allocations to
+    7), the identity head 17,984 to 17,840, and `json-compressed-own` 179,011 to 174,476 (19 to
+    14). All 18 captured answers matched byte for byte with `Date` masked. The planned read
+    layout test read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
+    40 for the body box payload in release, and `staged_page_future_sizes` 2,168 for the stage
+    and 760 for the handler's;
+    2026-12-12, the browser read declined after its coding offer, counted by the
     new `json-read-browser-cookie` row (the Firefox head with a trailing `Cookie`): at
     `18839765a9` against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
     native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same way) took it
