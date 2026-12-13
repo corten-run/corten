@@ -13588,7 +13588,9 @@ rules something out.
     bodies, start the coder's positions again at the edge of `u32::MAX`, and write a stored block
     after a coded one at every count of bits left waiting. On the four bodies above (4,190 to
     9,804 bytes) it took 5.7% (JSON) and 8.9% (item page) more CPU than libdeflate's at the same
-    bytes, and 32% to 38% less than the stock Brotli 1 writer.
+    bytes, and as a codec alone 32% to 38% less than the stock Brotli 1 writer, which is not the
+    path these bodies took before (`small_brotli`, not timed), so no gain in a request's CPU is
+    read from it.
 
     Sizes by length, against Brotli 1: the bodies of the sweep in
     [#1971 Compress a request's small body with gzip by libdeflate for a client without zstd](https://github.com/corten-run/corten/pull/1971)
@@ -13596,7 +13598,7 @@ rules something out.
     tree, and HttpArena's current 12,482-byte dataset in place of the 13,298-byte one it had), twelve
     bodies cut from 1 KB up, 161 in all, of which seven are counted twice: the item page's cuts
     from 1 KiB to 8 KiB are the same bytes as the long item page's, so 154 are distinct. Up to
-    16 KiB gzip was smaller on 106 of 110, by 0.5% to 10.1%, and
+    16 KiB gzip was smaller on 99 of 103 distinct bodies, by 0.5% to 10.1%, and
     larger on four, all cut from card-market's smoke fixture (8 to 16 KiB, by 2.8% to 11.6%). Past
     16 KiB it was larger on 23 of 51, by up to 30.5% (a body that repeats, as a list does, gains
     most from Brotli's longer window), and smaller on the rest, by up to 7.4%. Since its bytes are

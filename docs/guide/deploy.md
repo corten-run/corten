@@ -741,8 +741,8 @@ JSON API's, whose cycles were 13% lower.
 The starter enables `compress`: zstd, then gzip, then Brotli for responses compressed per request
 up to 16 KiB, and zstd, then Brotli, then gzip past it (a client that offers gzip and Brotli at the
 same weight gets gzip at level 1 for a body up to 16 KiB, which there was smaller than Brotli at
-quality 1 on 106 of the 110 bodies measured, and Brotli 1 for a longer one; a client that ranks one of them higher gets it;
-[Choice 82](../design.md#choice-request-gzip-first));
+quality 1 on 99 of the 103 distinct bodies measured, and Brotli 1 for a longer one; a client that
+ranks one of them higher gets it; [Choice 82](../design.md#choice-request-gzip-first));
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
 for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish

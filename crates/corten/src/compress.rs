@@ -8,12 +8,14 @@
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
 //! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. Corten's own gzip 1
-//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) was smaller than brotli 1 on 106 of
-//! 110 bodies measured up to 16 KiB, and on the bodies of 4 to 10 KB measured cheaper than brotli's stock writer (2,310
-//! bytes in 12.5 µs against 2,473 in 20.2 on a 9,804-byte item page, one thread's CPU time; the
-//! kept scratch below was not timed), and brotli's longer window wins on longer bodies that repeat
-//! (`docs/design.md#choice-request-gzip-first`). brotli's other fast levels cost more: 2 adds
-//! 1.22 million for 2,142 bytes, and 0 (with its window sized to the body) adds 745,000 for 2,492.
+//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) was smaller than brotli 1 on 99 of
+//! 103 distinct bodies measured up to 16 KiB. On the bodies of 4 to 10 KB the codec alone took
+//! less CPU than brotli's stock writer (2,310 bytes in 12.5 µs against 2,473 in 20.2 on a
+//! 9,804-byte item page, one thread's CPU time); the kept scratch below, which those bodies took
+//! before, was not timed, so no CPU gain on the request is claimed from it. brotli's longer window
+//! wins on longer bodies that repeat (`docs/design.md#choice-request-gzip-first`). brotli's other
+//! fast levels cost more: 2 adds 1.22 million for 2,142 bytes, and 0 (with its window sized to the
+//! body) adds 745,000 for 2,492.
 //! The runtime and [`crate::assets`] files never change, so they are compressed once, at brotli 11
 //! and gzip 9, the first time a client asks for them (in a background thread, so startup is not
 //! delayed; until then they go out as dynamic responses).
@@ -317,7 +319,10 @@ mod fast_gzip {
 
         /// An answer that fits in the space a thread keeps leaves that space kept, even when it
         /// grew past it while the answer was written: 60,000 bytes of noise and 20,000 of one
-        /// byte make two blocks, and the second block's room doubles the first's allocation.
+        /// byte make two blocks, and the second block's room doubles the first's allocation. That
+        /// doubling is std's `Vec` growth (`resize` reserves at least twice the old capacity), which
+        /// std does not promise: were it to grow only to the length asked for, this test would still
+        /// pass but would no longer grow the space past what is kept.
         #[test]
         fn an_answer_within_the_kept_space_keeps_it() {
             let mut next = noise(11);
@@ -746,8 +751,8 @@ impl Accepts {
 
     /// The coding for a body of `len` bytes compressed as it is sent: the highest q-value, then
     /// the server's order, zstd, gzip, brotli up to [`GZIP_FIRST_MAX`] (gzip 1 was smaller than
-    /// brotli 1 there on 106 of 110 bodies measured; see the module's doc), and zstd, brotli, gzip
-    /// past it.
+    /// brotli 1 there on 99 of 103 distinct bodies measured; see the module's doc), and zstd,
+    /// brotli, gzip past it.
     fn now(self, len: usize) -> Option<Coding> {
         if len <= GZIP_FIRST_MAX {
             self.best(&[Coding::Zstd, Coding::Gzip, Coding::Brotli])
