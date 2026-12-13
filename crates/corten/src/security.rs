@@ -1266,13 +1266,16 @@ fn names(line: &[u8], key: &[u8]) -> bool {
     false
 }
 
+/// The type Corten's own pages send ([`crate::page::html_response`]).
+const PAGE_TYPE: &[u8] = b"text/html; charset=utf-8";
+
 /// Whether a `Content-Type` is a document a browser may run scripts in: HTML, or any XML (XHTML,
 /// SVG, `text/xml`, a `+xml` type), which runs an XHTML `<script>` in it; the media type is
 /// compared without case (RFC 9110 8.3.1).
 #[inline]
 fn html(kind: &[u8]) -> bool {
     // What Corten's own pages send, compared first.
-    if kind == b"text/html; charset=utf-8" {
+    if kind == PAGE_TYPE {
         return true;
     }
     let essence = kind.split(|&b| b == b';').next().unwrap_or(b"").trim_ascii();
@@ -1371,6 +1374,24 @@ pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 pub(crate) enum Deferral {
     Api(Wire),
     Document(PolicyIndex),
+}
+
+impl Deferral {
+    #[inline]
+    pub(crate) fn api(&self) -> Option<&Wire> {
+        match self {
+            Deferral::Api(wire) => Some(wire),
+            Deferral::Document(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn document(&self) -> Option<PolicyIndex> {
+        match self {
+            Deferral::Document(run) => Some(*run),
+            Deferral::Api(_) => None,
+        }
+    }
 }
 
 impl Wire {
@@ -1710,31 +1731,26 @@ impl Applied {
 
     /// Hands a page scope's document its compiled lines ([`Wire::document`]) for the native
     /// writer, in place of [`Applied::headers`] and [`Applied::document`], where those would
-    /// give it exactly those lines in the same place: an HTML answer whose header map holds only
-    /// its type, `Vary`, `Content-Language` and the shell key, on a request that took no nonce,
-    /// with no style block, no cache mark and no relayed upstream, and a plain whole buffered body
-    /// ([`crate::body::Body::defer_policy`]). Every line of those is one the two stages give no
-    /// thought to, and the writer puts the compiled lines before `Cache-Control`, which
-    /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when not.
+    /// give it exactly those lines in the same place: a page's answer, its type first as
+    /// [`crate::page::html_response`] writes it and then only `Vary`, `Content-Language` and the
+    /// shell key, on a request that took no nonce, with no style block and no cache mark, and a
+    /// plain whole buffered body ([`crate::body::Body::defer_policy`]). Those two stages give
+    /// none of these lines a thought: they keep a relayed page's policy only where it brought one,
+    /// which such a map cannot hold. The writer puts the compiled lines before `Cache-Control`,
+    /// which [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched
+    /// when not. The cheapest refusals come first: JSON, then a kept or public page.
     #[inline(never)]
     pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
         if nonce.is_none_or(|slot| slot.taken().is_some()) {
             return false;
         }
-        let mut document = false;
-        for (name, value) in res.headers() {
-            match *name {
-                header::CONTENT_TYPE if html(value.as_bytes()) => document = true,
-                header::VARY | header::CONTENT_LANGUAGE => {}
-                _ if name == crate::page::SHELL_HEADER => {}
-                _ => return false,
-            }
+        let mut fields = res.headers().iter();
+        if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE) {
+            return false;
         }
-        let extensions = res.extensions();
-        if !document
-            || extensions.get::<StyleBlock>().is_some()
-            || extensions.get::<crate::answer::Relayed>().is_some()
-            || crate::cache::Typed::marked(res)
+        if crate::cache::Typed::marked(res)
+            || !fields.all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
+            || res.extensions().get::<StyleBlock>().is_some()
             || !res.body_mut().defer_policy(run)
         {
             return false;

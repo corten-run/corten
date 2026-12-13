@@ -846,9 +846,17 @@ pub(crate) fn write(
     }
     // A deferred policy goes where the stages put theirs: just before `Cache-Control`, which
     // they add after it (`cache::settle`). Every field the answer brought comes before it and
-    // every field a later stage added (an `ETag`, a new `Vary`) after it.
+    // every field a later stage added (an `ETag`, a new `Vary`) after it. Such an answer's
+    // first field is its Content-Type, written here without the search below.
+    let mut fields = headers.iter();
+    if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+        let (_, kind) = fields.next().expect("first field was Content-Type");
+        out.extend_from_slice(b"content-type: ");
+        out.extend_from_slice(kind.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
     // Like drain, iter visits each name's values together, in the map's order.
-    for (name, value) in headers.iter() {
+    for (name, value) in fields {
         if joined.is_some_and(|joined| joined != name) {
             end_joined!();
             joined = None;

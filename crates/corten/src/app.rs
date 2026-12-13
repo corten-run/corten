@@ -4605,11 +4605,13 @@ impl<S: Steps> Layer<S> {
         wire: Option<&crate::security::Deferral>,
     ) -> Secured {
         let req = pending.get();
+        // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
         let wire = wire.filter(|wire| {
             !accepts_coding
-                && match wire {
-                    crate::security::Deferral::Api(_) => matches!(*req.method(), http::Method::GET | http::Method::POST),
-                    crate::security::Deferral::Document(_) => *req.method() == http::Method::GET,
+                && match *req.method() {
+                    http::Method::GET => true,
+                    http::Method::POST => wire.api().is_some(),
+                    _ => false,
                 }
         });
         let headers = req.headers();
@@ -4779,16 +4781,16 @@ impl<S: Steps> Layer<S> {
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
-        let (api, document) = match wire {
-            Some(crate::security::Deferral::Api(api)) => (Some(api), None),
-            Some(crate::security::Deferral::Document(run)) => (None, Some(*run)),
-            None => (None, None),
-        };
-        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, api);
-        // A page's document can leave its scope's document lines to the native writer when no tag
-        // stage follows: a request that names no tag, so its answer is not replaced by a `304`.
-        let deferred =
-            !ready && has.is_none() && document.is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
+        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
+        // A page's document, to a request for one, can leave its scope's document lines to the
+        // native writer when no tag stage follows: a request that names no tag, so its answer is
+        // not replaced by a `304`.
+        let deferred = !ready
+            && has.is_none()
+            && mode == Mode::Document
+            && wire
+                .and_then(crate::security::Deferral::document)
+                .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
         if !ready && !deferred {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
