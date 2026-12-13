@@ -889,33 +889,37 @@ test("the syscall guard signals only a group it leads, on a Unix socket", { skip
   // directly: refusals must leave it alive, and only its own group is at risk.
   const run = spawn("python3", ["-I", "-c", `
 import os, signal, socket, subprocess, sys
+def pair():
+    held, peer = socket.socketpair()
+    held.settimeout(5)
+    return held, peer
 def guard(stdin, own):
     return subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=stdin,
-                            process_group=0 if own else None).wait(timeout=5)
+                            start_new_session=own).wait(timeout=5)
 assert os.getpgrp() == os.getpid()
 for own in (False, True):
     assert guard(subprocess.DEVNULL, own) == 1
     with socket.socket() as foreign:
         assert guard(foreign, own) == 1
 # Inherited group, end of the run: an unchecked guard kills this harness.
-held, peer = socket.socketpair()
+held, peer = pair()
 with peer:
     proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer)
 assert held.recv(1) == b""
 held.close()
 assert proc.wait(timeout=5) == 1
-held, peer = socket.socketpair()
+held, peer = pair()
 with held:
     with peer:
         proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer,
-                                process_group=0)
+                                start_new_session=True)
     assert held.recv(1) == b"r"
     held.sendall(b"d")
     assert proc.wait(timeout=5) == 0
-held, peer = socket.socketpair()
+held, peer = pair()
 with peer:
     proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer,
-                            process_group=0)
+                            start_new_session=True)
 assert held.recv(1) == b"r"
 held.close()
 assert proc.wait(timeout=5) == -signal.SIGKILL
