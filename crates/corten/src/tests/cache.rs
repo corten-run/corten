@@ -9965,7 +9965,8 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     }
 }
 
-#[cfg(all(feature = "compress-rust", feature = "json"))]
+// zstd: the coding a held value is compressed in per request, beside its stored brotli.
+#[cfg(all(feature = "compress", feature = "json"))]
 #[tokio::test]
 async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     use crate::compress::{finish, negotiate};

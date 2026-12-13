@@ -534,6 +534,8 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
     let eager =
         Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
             .await;
+    // zstd where the build has it; without it (`compress-rust` alone) an offered zstd is not read.
+    let with_zstd = |without| if cfg!(feature = "compress") { Some("zstd") } else { without };
     for (method, kind) in [("GET", "bytes"), ("HEAD", "bytes"), ("GET", "text"), ("HEAD", "text")] {
         for (size, offer, coding) in [
             (MIN_SIZE, "gzip", Some("gzip")),
@@ -544,11 +546,11 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
             (MIN_SIZE, "br;q=0.7, gzip;q=0.8", Some("gzip")),
             (MIN_SIZE, "br;q=bad, gzip;q=0.8", Some("gzip")),
             (MIN_SIZE, "br;q=1.001, gzip;q=0.8", Some("gzip")),
-            (MIN_SIZE, "gzip, deflate, br, zstd", Some("zstd")),
+            (MIN_SIZE, "gzip, deflate, br, zstd", with_zstd(Some("br"))),
             (MIN_SIZE, "gzip, deflate, br", Some("br")),
             (MIN_SIZE, "gzip, deflate", Some("gzip")),
             (MIN_SIZE, "br;q=0, gzip;q=0", None),
-            (MIN_SIZE, "zstd", Some("zstd")),
+            (MIN_SIZE, "zstd", with_zstd(None)),
             (MIN_SIZE, "identity", None),
             (MIN_SIZE, "*", None),
             (MIN_SIZE, "deflate", None),
@@ -581,6 +583,7 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
                 match coding {
                     Some("gzip") => flate2::read::GzDecoder::new(body).read_to_end(&mut decoded).unwrap(),
                     Some("br") => brotli::Decompressor::new(body, 4096).read_to_end(&mut decoded).unwrap(),
+                    #[cfg(feature = "compress")]
                     Some("zstd") => zstd::stream::read::Decoder::new(body).unwrap().read_to_end(&mut decoded).unwrap(),
                     _ => {
                         decoded.extend_from_slice(body);
@@ -614,7 +617,7 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
         // A browser's read: the offer among other admitted fields.
         (
             "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nConnection: keep-alive\r\nSec-Fetch-Mode: cors\r\nPriority: u=4\r\n\r\n",
-            "zstd",
+            with_zstd(Some("br")).unwrap(),
         ),
         // The writer adds the coding and the close beside the compiled fields, at the threshold.
         ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
