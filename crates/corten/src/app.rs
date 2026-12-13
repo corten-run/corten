@@ -969,17 +969,27 @@ pub(crate) trait TransportService: HttpService {
     const MAY_WAIT: bool;
     type Held: crate::h1::PendingHead;
 
+    fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
+
     fn abandon(&mut self, _: Option<&crate::watch::Watch>) {}
 }
 
 impl TransportService for Router {
     const MAY_WAIT: bool = false;
     type Held = ();
+
+    fn policy(&self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+        self.wire_policy(index)
+    }
 }
 
 impl<S: HttpService> TransportService for Standalone<S> {
     const MAY_WAIT: bool = true;
     type Held = crate::h1::HeldHead;
+
+    fn policy(&self, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+        unreachable!("standalone services never defer policy")
+    }
 
     #[cold]
     fn abandon(&mut self, watch: Option<&crate::watch::Watch>) {
@@ -3346,6 +3356,10 @@ impl<C: NativeService, T> crate::h1::Readiness<Self> for Informed<C, T> {
         C::watch(&service.connection)
     }
 
+    fn policy(service: &Self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+        C::policy(&service.connection, index)
+    }
+
     fn abandon(service: &mut Self) {
         C::abandon(&mut service.connection);
     }
@@ -3372,6 +3386,10 @@ impl<S: TransportService> crate::h1::Readiness<Self> for Connection<S> {
 
     fn watch(service: &Self) -> Option<&crate::watch::Watch> {
         service.watch.as_deref()
+    }
+
+    fn policy(service: &Self, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+        service.service.policy(index)
     }
 
     fn abandon(service: &mut Self) {
@@ -3763,7 +3781,7 @@ pub(crate) struct ReadPlans {
 }
 
 impl ReadPlans {
-    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> Option<Self> {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, wire: Option<&crate::security::Wire>) -> Option<Self> {
         let mount = scope.mount.as_ref()?;
         if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
             return None;
@@ -3779,11 +3797,7 @@ impl ReadPlans {
             #[cfg(feature = "json")]
             json,
             text: plan(crate::response::TEXT)?,
-            stages: Arc::new(At::<S, true> {
-                layer: layer.clone(),
-                scope: Some(scope.clone()),
-                wire: crate::security::Wire::of(&scope.lines),
-            }),
+            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()), wire: wire.cloned() }),
         })
     }
 
@@ -4243,10 +4257,11 @@ where
 /// route whose requests may be in another scope, with the one the request's path is in.
 fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
     let layer = Arc::new(layer);
-    let at = |scope: Option<&Arc<Scope>>| -> Arc<dyn crate::router::Stages> {
+    let mut policies = crate::security::WirePolicies::default();
+    let mut at = |scope: Option<&Arc<Scope>>| {
         let wire = scope
             .filter(|s| direct && s.mount.as_ref().is_some_and(|m| m.origins().is_empty()))
-            .and_then(|s| crate::security::Wire::of(&s.lines));
+            .and_then(|s| crate::security::Wire::of(&s.lines, &mut policies));
         Arc::new(At::<S, false> { layer: layer.clone(), scope: scope.cloned(), wire })
     };
     // One for each scope, which all its routes share.
@@ -4254,11 +4269,16 @@ fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direc
     let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| (scope, at(Some(scope)), direct.then(|| ReadPlans::for_scope(&layer, scope)).flatten()))
+        .map(|scope| {
+            let stages = at(Some(scope));
+            // A declined planned read and the ordinary stages share the same scope index.
+            let plan = direct.then(|| ReadPlans::for_scope(&layer, scope, stages.wire.as_ref())).flatten();
+            (scope, stages, plan)
+        })
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
-    let connect = connect.map(|route| (route, at(Some(&scopes.app))));
-    Router::new(table, connect, Some(at(None)), |path| {
+    let connect = connect.map(|route| (route, at(Some(&scopes.app)) as Arc<dyn crate::router::Stages>));
+    Router::new(table, connect, Some(at(None)), policies, |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));

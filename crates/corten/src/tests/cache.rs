@@ -3394,7 +3394,8 @@ async fn rebuilt_requests_follow_the_selected_handler() {
         }
     }
 
-    let probe = crate::Router::new(routes.clone(), None, Some(std::sync::Arc::new(CheckBareRequest)), |_| None);
+    let bare = std::sync::Arc::new(CheckBareRequest);
+    let probe = crate::Router::new(routes.clone(), None, Some(bare), Default::default(), |_| None);
     for uri in ["/plain", "/extractor"] {
         assert_eq!(fetch(&probe, "GET", uri, &[]).await.0, StatusCode::NO_CONTENT);
     }
