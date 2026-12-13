@@ -4727,7 +4727,8 @@ fn a_runtime_that_ends_drops_its_connections_timers() {
 /// A connection's first deadline to wait makes its own timer and leaves the connection none; the
 /// second makes its own too and has the connection make one; each deadline after them waits on
 /// that one, a second deadline in the same request on its own, and the connection has its timer
-/// back, set, when the deadline is dropped.
+/// back, set, when the deadline is dropped. The first deadline to take it sets it; the later ones
+/// leave it, set to fire before them.
 #[tokio::test(start_paused = true)]
 async fn a_deadline_waits_on_its_connections_timer_from_the_third_that_waits() {
     use crate::deadline::{Keeps, Timer};
@@ -4749,14 +4750,111 @@ async fn a_deadline_waits_on_its_connections_timer_from_the_third_that_waits() {
         assert!(conn.as_mut().poll(&mut cx).is_pending());
         assert_eq!(timers(), 1);
         assert!(conn.kept_until().is_some_and(|until| until > tokio::time::Instant::now() + limit), "made, not set yet");
+        let set = tokio::time::Instant::now() + Duration::from_secs(1) + limit;
         for _ in 0..3 {
             tokio::time::advance(Duration::from_secs(1)).await;
             assert!(conn.as_mut().poll(&mut cx).is_pending());
-            assert_eq!((timers(), conn.kept_until()), (1, Some(tokio::time::Instant::now() + limit)));
+            assert_eq!((timers(), conn.kept_until()), (1, Some(set)));
         }
     }
     assert_eq!(kept, [(false, false), (false, false), (true, false), (true, false), (true, false)]);
     assert_eq!(timers(), 0, "dropped with the connection");
+}
+
+/// A deadline on its connection's timer, which an earlier deadline set to fire before this one,
+/// is not late when the timer fires: the timer is set again, to this deadline, and fires then. A
+/// deadline that would end before the timer fires moves it earlier.
+#[tokio::test(start_paused = true)]
+async fn a_deadline_on_a_timer_set_for_an_earlier_one_waits_for_its_own_time() {
+    use crate::deadline::{Keeps, Timer};
+    use std::{cell::Cell, future::Future, pin::pin, task::Poll};
+    let limit = Duration::from_secs(30);
+    let polls = Cell::new(0);
+    let late = Cell::new(None);
+    let start = tokio::time::Instant::now();
+    {
+        // Each poll is a request whose deadline waits; the fifth is still waiting at the sixth
+        // poll and after, so it keeps its timer and is polled until it is late.
+        let mut fifth = Box::pin(Timer::Unset);
+        let mut conn = pin!(Keeps::new(std::future::poll_fn(|cx| {
+            polls.set(polls.get() + 1);
+            if polls.get() < 5 {
+                let mut timer = pin!(Timer::Unset);
+                assert!(timer.as_mut().poll(limit, cx).is_pending());
+            } else if late.get().is_none() && fifth.as_mut().poll(limit, cx).is_ready() {
+                late.set(Some(tokio::time::Instant::now()));
+            }
+            Poll::<()>::Pending
+        })));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for _ in 0..4 {
+            assert!(conn.as_mut().poll(&mut cx).is_pending());
+        }
+        // The third request set the timer, at `start`, to fire at `start + limit`.
+        assert_eq!(conn.kept_until(), Some(start + limit));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(conn.as_mut().poll(&mut cx).is_pending());
+        // The fifth took it at `start + 10 s`, set for the third: it fires 20 s from now.
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert!(conn.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(late.get(), None, "the timer fired for the third, not the fifth");
+        tokio::time::advance(Duration::from_secs(9)).await;
+        assert!(conn.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(late.get(), None);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(conn.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(late.get(), Some(start + Duration::from_secs(10) + limit));
+    }
+    // A later deadline that ends sooner moves the timer earlier and is late at its own time, not
+    // before; the next, which ends later, waits on the timer that fired for that one until its
+    // own time.
+    let short = Duration::from_secs(5);
+    let each = Cell::new(limit);
+    let kept = Cell::new(false);
+    let waiting = std::cell::RefCell::new(None::<std::pin::Pin<Box<Timer>>>);
+    let mut conn = pin!(Keeps::new(std::future::poll_fn(|cx| {
+        if !kept.get() {
+            let mut timer = pin!(Timer::Unset);
+            assert!(timer.as_mut().poll(each.get(), cx).is_pending());
+            return Poll::<()>::Pending;
+        }
+        let mut waiting = waiting.borrow_mut();
+        let timer = waiting.get_or_insert_with(|| Box::pin(Timer::Unset));
+        if timer.as_mut().poll(each.get(), cx).is_ready() {
+            assert!(timer.is_kept(), "waited on the connection's timer");
+            late.set(Some(tokio::time::Instant::now()));
+            *waiting = None;
+        }
+        Poll::Pending
+    })));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..3 {
+        assert!(conn.as_mut().poll(&mut cx).is_pending());
+    }
+    assert_eq!(conn.kept_until(), Some(tokio::time::Instant::now() + limit));
+    let (start, millisecond) = (tokio::time::Instant::now(), Duration::from_millis(1));
+    late.set(None);
+    each.set(short);
+    kept.set(true);
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    tokio::time::advance(short - millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), None, "not before its own time");
+    tokio::time::advance(millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), Some(start + short));
+    assert_eq!(conn.kept_until(), Some(start + short), "back, fired");
+    let start = tokio::time::Instant::now();
+    late.set(None);
+    each.set(limit);
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), None, "a timer that fired for an earlier deadline is set again");
+    tokio::time::advance(limit - millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), None);
+    tokio::time::advance(millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), Some(start + limit));
 }
 
 /// A connection one of whose deadlines has waited, polled again with no deadline waiting for the
@@ -5240,11 +5338,12 @@ async fn a_deadline_of_the_longest_duration_sets_the_connections_timer_30_years_
         for _ in 0..2 {
             assert!(conn.as_mut().poll(&mut cx).is_pending());
         }
-        // So that the time the third deadline sets is not the one the timer was made with.
+        // The timer was made 30 years off. The third deadline, a second later, ends after it, so
+        // it leaves the timer as it was made, to be set again if it ever fires.
+        let made = tokio::time::Instant::now() + Duration::from_secs(86400 * 365 * 30);
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(conn.as_mut().poll(&mut cx).is_pending());
-        let set = tokio::time::Instant::now() + Duration::from_secs(86400 * 365 * 30);
-        assert_eq!((timers(), conn.kept_until()), (1, Some(set)));
+        assert_eq!((timers(), conn.kept_until()), (1, Some(made)));
     }
     assert_eq!(kept, [false, false, true]);
 }
@@ -5293,6 +5392,110 @@ async fn a_kept_timer_wakes_what_polled_it_last() {
     }
     assert_eq!((conns.0.load(Relaxed), elsewhere.0.load(Relaxed)), (0, 1), "woken where it was polled last");
     assert!(moved.as_mut().poll(limit, &mut cx).is_ready());
+}
+
+/// A deadline on its connection's timer polled in its connection with one waker and then, before
+/// the timer fires, with another (the connection's task is polled through something that gives
+/// it a waker of its own each time) has the timer wake the second at its time, and not the first:
+/// a poll with a waker that does not wake what the timer holds registers it.
+#[tokio::test(start_paused = true)]
+async fn a_kept_timer_polled_with_another_waker_wakes_that_one() {
+    use crate::deadline::{Keeps, Timer};
+    use std::{
+        future::Future,
+        pin::pin,
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        task::{Context, Poll, Waker},
+    };
+    struct Woken(AtomicUsize);
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+    async fn settled() {
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+    }
+    let limit = Duration::from_secs(30);
+    let polls = std::cell::Cell::new(0);
+    let waiting = std::cell::RefCell::new(None::<std::pin::Pin<Box<Timer>>>);
+    let mut conn = pin!(Keeps::new(std::future::poll_fn(|cx| {
+        polls.set(polls.get() + 1);
+        if polls.get() < 3 {
+            let mut timer = pin!(Timer::Unset);
+            assert!(timer.as_mut().poll(limit, cx).is_pending());
+            return Poll::Pending;
+        }
+        let mut waiting = waiting.borrow_mut();
+        let timer = waiting.get_or_insert_with(|| Box::pin(Timer::Unset));
+        if timer.as_mut().poll(limit, cx).is_ready() {
+            return Poll::Ready(());
+        }
+        assert!(timer.is_kept(), "waits on the connection's timer");
+        Poll::Pending
+    })));
+    for _ in 0..2 {
+        assert!(conn.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+    }
+    let (first, second) = (Arc::new(Woken(AtomicUsize::new(0))), Arc::new(Woken(AtomicUsize::new(0))));
+    let (first_waker, second_waker) = (Waker::from(first.clone()), Waker::from(second.clone()));
+    assert!(conn.as_mut().poll(&mut Context::from_waker(&first_waker)).is_pending());
+    assert_eq!(conn.kept_until(), None, "the deadline has it");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(conn.as_mut().poll(&mut Context::from_waker(&second_waker)).is_pending());
+    let woken = || (first.0.load(Relaxed), second.0.load(Relaxed));
+    tokio::time::advance(limit - Duration::from_secs(1) - Duration::from_millis(2)).await;
+    settled().await;
+    assert_eq!(woken(), (0, 0), "not before its time");
+    tokio::time::advance(Duration::from_millis(4)).await;
+    settled().await;
+    assert_eq!(woken(), (0, 1), "the waker it was polled with last");
+    assert!(conn.as_mut().poll(&mut Context::from_waker(&second_waker)).is_ready());
+}
+
+/// A deadline that first polls its connection's timer once its task's budget is spent
+/// (`tokio::task::coop`), where tokio's timer returns pending without registering the waker, still
+/// fires at its time: that poll is not taken as one that registered the task's waker, so the
+/// task's next poll registers it.
+#[tokio::test(start_paused = true)]
+async fn a_deadline_first_polled_with_its_tasks_budget_spent_fires_at_its_time() {
+    use crate::deadline::{Keeps, Timer};
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    let limit = Duration::from_secs(30);
+    let start = tokio::time::Instant::now();
+    let conn = Keeps::new(async move {
+        // Two requests whose deadlines wait, each in a poll that ends pending: the connection
+        // makes its timer at the second.
+        for _ in 0..2 {
+            let mut timer = pin!(Timer::Unset);
+            poll_fn(|cx| {
+                assert!(timer.as_mut().poll(limit, cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            tokio::task::yield_now().await;
+        }
+        while tokio::task::coop::has_budget_remaining() {
+            tokio::task::coop::consume_budget().await;
+        }
+        let mut timer = pin!(Timer::Unset);
+        let mut first = true;
+        poll_fn(|cx| {
+            if std::mem::take(&mut first) {
+                assert!(!tokio::task::coop::has_budget_remaining(), "the task's budget is spent");
+                let polled = timer.as_mut().poll(limit, cx);
+                assert!(timer.is_kept() && polled.is_pending(), "on the connection's timer");
+                return polled;
+            }
+            timer.as_mut().poll(limit, cx)
+        })
+        .await;
+        tokio::time::Instant::now()
+    });
+    let fired = tokio::time::timeout(limit * 4, tokio::spawn(conn)).await.expect("the deadline fired").expect("no panic");
+    assert!(fired >= start + limit && fired <= start + limit + Duration::from_millis(1), "{:?} after", fired - start);
 }
 
 /// A connection's timer that is left set, with no deadline having it (the connection sits idle,

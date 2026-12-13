@@ -12114,8 +12114,25 @@ rules something out.
     deadline need not still be waiting when the poll returns). Until then those deadlines make
     their own, as before; where the connection's runtime has no clock the connection makes
     none, and its later deadlines go on trying to make their own. A deadline that borrows the
-    connection's timer sets it to its own time (`Sleep::reset`, a compare-and-swap with no lock
-    while the timer is still set and the new time is not earlier). When that deadline is
+    connection's timer leaves it set when it fires no later than the deadline's own time, and
+    otherwise sets it to that time (`Sleep::reset`); a fire before the deadline's own time sets
+    it again, to that time, so a connection whose requests follow one another resets it about
+    once a deadline's length rather than once a request. A deadline polled again by the waker it
+    registered, while the timer has not fired, does not register again. That stands on two
+    things tokio's `Sleep` does (read in tokio 1.54.1): a pending poll registers the waker it is
+    given only when the task has budget left (`tokio::task::coop`), since one made with the
+    budget spent returns pending before it reaches the wheel, so a deadline takes a poll as
+    registered only when `tokio::task::coop::has_budget_remaining` said so just before it
+    (that function is in tokio 1.47, the crate's minimum); and `Sleep::is_elapsed` is true once
+    the timer has left the wheel, which it does as it fires. Built with `tokio_unstable` and
+    tokio's `taskdump` feature, which Corten enables neither of, a poll made while a task dump is
+    being taken also returns pending without registering, and is not told apart: the deadline it
+    polled would skip its later polls with that waker and fire only at the first poll after its
+    time, which nothing may cause. The form without the budget check was measured on
+    `5b09a75a21` and on that commit with the `deadline.rs` `1bb0501bcf` has: 90 to 160 fewer user
+    instructions a request, 0.8 to 1.4%, by `perf stat` on one machine, for a handler that
+    sleeps 10 ms over 1,000 keep-alive connections (2026-12-12; no cycle run has read it, and
+    this Choice's other figures were not taken again). When that deadline is
     dropped, it returns the timer if its own connection is the one being polled and the
     thread's place for a timer is still there, without clearing it if it is still set;
     otherwise it drops the timer, and later deadlines cannot borrow it. A timer the connection
@@ -12310,12 +12327,16 @@ rules something out.
     4. A kept timer that is set, and that no deadline takes before its time is up, wakes the
        connection's task once, for nothing: after the connection's third request that waited, or
        a later one. A test on tokio's paused clock counts that wake under a deadline of 30 s:
-       none at 29.998 s, one at 30.002 s and no other in the 90 s after. And a timer
-       moved later stays where it was in the wheel until the driver reaches that time and puts
-       it where it now belongs, about once a connection for each deadline's length of time:
-       work moved to the timer driver, under its lock, not removed. Where requests that wait
+       none at 29.998 s, one at 30.002 s and no other in the 90 s after. Since the timer is
+       left set, a deadline waiting on it when it fires for an earlier one is woken then, once,
+       before its own time, and sets the timer again, which takes the wheel's lock (the timer
+       has left the wheel), about once a connection for each deadline's length of time; before
+       that, each deadline moved the timer later and the driver, reaching the old time, put it
+       where it then belonged, under the same lock and with no wake: work moved to the timer
+       driver, not removed. Where requests that wait
        are many to a deadline's length that is lost in what they save, and where they are few
-       it is not: one connection whose requests each wait 1 ms, 150 ms apart, costs 118 and 19
+       it is not (counted on the form before the timer was left set, and not counted again
+       since): one connection whose requests each wait 1 ms, 150 ms apart, costs 118 and 19
        fewer instructions a request than `main` under the default deadline (multi-threaded and
        single-threaded, one round), and under a deadline of 1 s, the driver waking 0.19 times a
        request more, 83 and 62 more than `main` (171 and 155 single-threaded). In the runs of
@@ -12652,9 +12673,13 @@ rules something out.
     number and only while that connection is being polled, so no thread holds one between polls
     and no connection gets another's; what a poll changed on the thread is put back when the
     poll ends, also by a panic, so a connection polled inside another's poll leaves the outer
-    one's timer in place; a deadline that takes the timer sets and polls it in the same call, so
-    its waker is registered before the timer can fire; and every path that is not the common one
-    is what every deadline did before); value (Fast, and proven fast: handlers that wait no
+    one's timer in place; a deadline that takes the timer polls it in the same call, setting it
+    first when it would fire after the deadline, so its waker is registered before the timer
+    can fire, and a poll it skips is one whose waker `Waker::will_wake` says the timer still
+    holds, from an earlier poll made with budget left, while `Sleep::is_elapsed` says it has not
+    fired; a fire before the deadline is
+    followed, in the same poll, by the timer set to the deadline and polled; and every path
+    that is not the common one is what every deadline did before); value (Fast, and proven fast: handlers that wait no
     longer queue on one lock, measured on this form where they queued and not shown where they
     do not; Verified, not assumed: the costs above are counted, the cost of a set timer in the
     server's time too, and what no cycle run has read is said where it stands, README Values).
@@ -12671,8 +12696,12 @@ rules something out.
     requests, a runtime with no timer of its own whose connections wait now and then; an app
     is found whose handlers serve requests on a runtime of their own under a server it shuts
     down first, which asks for the check cost 6 leaves out; a second build or host does not
-    show the gain measured on this form, or shows the larger one the earlier forms read; or a
-    run at tokio 1.47, or built without `tokio_unstable`, shows no gain where apps run.
+    show the gain measured on this form, or shows the larger one the earlier forms read; a
+    run at tokio 1.47, or built without `tokio_unstable`, shows no gain where apps run; or
+    tokio's `Sleep` changes either premise the skipped poll stands on (a pending poll made with
+    budget left registers its waker and one made without it registers none; `Sleep::is_elapsed`
+    is true once the timer has left the wheel), or returns pending without registering on
+    another path that apps build by default, which reopens the skipped poll.
 
     Last checked: 2026-11-24, requests a second, p99 and lateness on `be1192a7b`, `69663386e` and
     `4c6cdf4ad`, the thread pool's instructions on `be1192a7b` and on `69663386e` with the
@@ -12707,7 +12736,15 @@ rules something out.
     in `cbca34579` and `49e9a3a1f`, with `app.rs` differing in one line, of the request's
     layer; 2026-11-27, for cost 6, `Keeps::poll` and the inner-request shutdown test read on
     `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error; 2026-12-03, tokio 1.47.0,
-    the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`.
+    the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`;
+    2026-12-12, user instructions a request by `perf stat` on `5b09a75a21` with and without the
+    timer left set (not under a tag); 2026-12-13, tokio 1.54.1 read for `Sleep::is_elapsed` (the
+    timer is out of the wheel once it has fired), `Sleep::poll` (it returns pending before it
+    reaches the wheel when the task's budget is spent, and, under task dumps, while one is being
+    taken) and `tokio::task::coop::has_budget_remaining`, that function's page for tokio 1.47.0
+    read, and the paused-clock tests of a deadline after a longer and after a shorter one, of one
+    polled with a second waker, and of one first polled with its task's budget spent, each also
+    against the form it rules out.
 
 78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection serves both `App` and
     standalone `Server` services. It reads requests and their bodies, including on a kept
