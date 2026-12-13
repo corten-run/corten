@@ -10360,12 +10360,13 @@ rules something out.
     one-sided tail of single slow loads, and one such load in one invocation could decide a
     pair ([Why the least of three loads](../bench/fullstack/README.md#why-the-least-of-three-loads)).
     The least reads the core's level, so a change that only makes slow loads more frequent is
-    not seen in the bound: where the change's slow loads, `head` less `base`, exceed its A/A's
-    in the same run by more than 2.5 sqrt(pairs) loads, rounded up (14 at 30 pairs), the count
-    reports it with the verdict and goes to the maintainer, and a reading that would pass does
-    not pass on its own (estimated: 2.2% to 3.4% of 30-pair runs with no change, at every slow
-    share from 20% to 80%; a rise of 10 or 20 points from a 20% share is sent in 16% to 18% and
-    40% to 48% of runs, and from 60% up hardly more often than no change). The least also hides what neither the bound nor that count shows: a cost under 10%
+    not seen in the bound: where the change's slow loads, `head` less `base`, are more than
+    1.75 sqrt(pairs) loads, rounded up (10 at 30 pairs), the count reports it with the verdict
+    and goes to the maintainer, and a reading that would pass is not decided and does not pass
+    on its own; the A/A takes no part, as subtracting its difference only adds its spread
+    (estimated: 1.9% to 3.0% of 30-pair runs with no change, at every slow share from 20% to 80%;
+    a rise of 10 or 20 points from each target's own share, 20% `page` and 27.5% `json`, is
+    sent in 26% to 30% and 65% to 74% of runs, and from 60% up in no more than 5%). The least also hides what neither the bound nor that count shows: a cost under 10%
     of a load that only some loads carry, which it reads nearly whole only where the cost hits
     about three loads in four, and a wider spread of the core, which reads as faster, since the
     least of three sits about 0.85 standard deviations below their middle. The report gives
@@ -10507,12 +10508,13 @@ rules something out.
     half, while invocations read from a least more than 10% above their side's median least are
     12.9% of a run's (1% to 3% at a 20% to 30% share); and, by `margin.mjs` with seed 2150
     under
-    [`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin),
-    with no change the change's slow loads
-    exceed its A/A's by more than 2.5 sqrt(pairs), rounded up, in 2.2% to 3.4% of 30-pair runs
-    at every share from 20% to 80% (at most 4.0% from 16 to 100 pairs), and a rise of the slow
-    share by 10 or 20 points from 20% does so in 16% to 18% and 40% to 48% of them, from 50% in
-    8% and 10% to 13%; and +5% in half of the head's loads moves the bound +1.8% from the
+    [`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2),
+    resampled at 16, 30 and 100 pairs only, with no change the change's slow loads, `head` less
+    `base`, are more than 1.75 sqrt(pairs), rounded up, in 1.9% to 3.0% of 30-pair runs at
+    every share from 20% to 80% and at each target's own (at most 3.6% at 16 and 100 pairs), and
+    a rise of the slow share by 10 or 20 points does so at 30 pairs in 30% and 74% of them from
+    `page`'s own share (20%), 26% and 65% from `json`'s (27.5%), 29% and 75% from a set 20%,
+    and from 50% in about 10% and 14% to 19%; and +5% in half of the head's loads moves the bound +1.8% from the
     least, +3.4% from one load. Estimated from one host's loads, not measured on another
     host or share); measured (one A/A of the new reading,
     kit and image at `25cc2268ca`, on one c-16 host, a Xeon Platinum 8280: the image against
@@ -10521,7 +10523,8 @@ rules something out.
     (`json`); from each invocation's first load alone the same invocations resolved none, the
     largest +17.71% and +17.34%. Slow loads were 121 of 384 there, 5 of 128 invocations were
     read from a least more than 10% above their side's median least, neither target's change
-    had its slow loads rise past its A/A's by more than the margin, and an invocation took 40.1 s. Its `report.json`,
+    had more slow loads on its head than the margin (`page` -5, `json` -2, worked out from the
+    slow counts `aa.mjs` prints), and an invocation took 40.1 s. Its `report.json`,
     ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
     8168); value
     (Fast, and proven fast; Verified, not assumed, README Values).
@@ -10601,7 +10604,8 @@ rules something out.
     the count's A/A, read from the least of three loads, does not resolve on a target in more
     than one of any ten complete runs, or more than one in eight of a complete run's recorded
     invocations, its targets and sides together, are read from a least more than 10% above
-    their side's median least (estimated, from the 8168 host's loads: in 0.1% of runs where 40%
+    their side's median least (estimated, from the 8168 host's loads, for a 30-pair run of both
+    targets: in 0.1% of runs where 40%
     of loads are slow, 52% where half are, at which the least of three was estimated to leave
     0.6% to 1.2% of A/As unresolved, and every run at 60%), so the count needs more loads or
     another reading; or a
@@ -10629,7 +10633,10 @@ rules something out.
     [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
     commit `b6fd81792c`, and the rule's margin by `margin.mjs` (seed 2150) with its output under
     [`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin),
-    commit `577882cf39`. The fixed classes, sizing and
+    commit `577882cf39`, and after its re-review the same day the rule read from the change
+    alone, its margin by `margin.mjs` (seed 2150) with its output under
+    [`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2),
+    commit `ffa4b5e877`. The fixed classes, sizing and
     every other rule here are unchanged;
     2026-12-11, replayed 46 archived pilots and 24 complete archived gates
     without a new campaign. The inventory and replay script are under

@@ -23,7 +23,7 @@ const pairsOf = (changes) => changes.map((c, i) => ({ pair: i + 1, base: 100000,
 const of = (lo, hi) => compare(pairsOf(spread(lo, hi)));
 const running = Object.fromEntries(Object.values(COUNTS).map((e) => [e, 100]));
 const goodRow = (over = {}) => ({ requests: 5000, failed: 0, kernelPass: { requests: 5000, failed: 0 }, userPerRequest: 75000, kernelPerRequest: 26000, userCyclesPerRequest: 100000, kernelCyclesPerRequest: 60000, userL1iMissesPerRequest: 5000, perfRunningPct: { ...running }, perfDiagnostics: {}, ...over });
-const notDecided = { verdict: "not decided: the count's A/A does not resolve the default band, so the change is read as one inside the band, neither held nor cleared", decided: false, holds: false, clears: false, failed: false };
+const notDecided = { verdict: "not decided: the count's A/A does not resolve the default band, so the change is read as one inside the band, neither held nor cleared", decided: false, holds: false, clears: false, failed: false, maintainer: false };
 const aaFailed = "failed: the count's A/A has no bound, so the count does not pass until the maintainer decides";
 const changeFailed = "failed: the change's pairs have no bound, so the count does not pass until the maintainer decides";
 
@@ -272,9 +272,14 @@ test("a run reads each invocation from its least load, keeps all three rows with
     const side = { slow: 6, loads: 18, invocations: 6, slowInvocations: 0 };
     assert.deepEqual(targets.json.slow, { ab: { base: side, head: side }, aa: { base: side, head: side } });
     assert.match(md, /\| its A\/A \| 6 of 18 loads \(6 invocations\) \| 6 of 18 loads \(6 invocations\) \| 0 of 6 \| 0 of 6 \|/);
-    // Both comparisons' sides have as many slow loads, so the verdict stands as read.
-    assert.deepEqual([targets.json.slowSplit, targets.json.reading.maintainer], [{ change: 0, aa: 0, excess: 0, margin: 7, pairs: 6, referred: false }, undefined]);
-    assert.match(md, /Slow loads, `head` less `base`: the change \+0 loads, its A\/A \+0 loads, so the change's exceed its A\/A's by 0 against a margin of 7 at 6 pairs: not referred\./);
+    // The change's sides have as many slow loads, so the verdict stands as read.
+    assert.deepEqual([targets.json.slowSplit, targets.json.reading.maintainer], [{ change: 0, margin: 5, pairs: 6, referred: false }, false]);
+    assert.match(md, /The change's slow loads, `head` less `base`: \+0 loads, against a margin of 5 at 6 pairs: not more, so not referred\./);
+    // The run's slow invocations, every target and side together, against the one in eight of docs/design.md#choice-placement-runs.
+    const all = Object.values(targets).flatMap((t) => Object.values(t.slow).flatMap((c) => [c.base, c.head]));
+    const total = all.reduce((n, x) => n + x.invocations, 0);
+    assert.ok(total >= 24, String(total));
+    assert.match(md, new RegExp(`^Slow invocations, every target and side together: 0 of ${total} valid recorded invocations, not more than one in eight\\. More than one in eight in a complete run reopens`, "m"));
     assert.match(md, /the least of each invocation's 3 counted loads/);
     assert.match(md, /more than 10% above their own invocation's least/);
     const report = JSON.parse(readFileSync(join(s.results, "t1", "report.json"), "utf8"));
@@ -301,55 +306,68 @@ test("an invocation whose least is more than 10% above its side's median least i
   assert.equal(slowInvocations([100000, 100000, 101000, cycles(allSlow[leastLoad(allSlow)])]), 1);
 });
 
-test("the slow-load margin is 2.5 sqrt(pairs) loads rounded up, read in whole numbers", () => {
-  assert.deepEqual([5, 6, 16, 30, 100, 999].map(slowMargin), [6, 7, 10, 14, 25, 80]);
-  // 2.5 sqrt(n) is whole at n = 4 and 16: 5 and 10, not one more.
-  assert.deepEqual([slowMargin(4), slowMargin(16), slowMargin(36)], [5, 10, 15]);
+test("the slow-load margin is 1.75 sqrt(pairs) loads rounded up, read in whole numbers", () => {
+  assert.deepEqual([5, 6, 16, 30, 100, 999].map(slowMargin), [4, 5, 7, 10, 18, 56]);
+  // 1.75 sqrt(n) is whole at n = 16, 64 and 144: 7, 14 and 21, not one more.
+  assert.deepEqual([slowMargin(16), slowMargin(64), slowMargin(144)], [7, 14, 21]);
+  for (let n = 1; n <= 999; n++) {
+    const m = BigInt(slowMargin(n));
+    assert.ok(16n * m * m >= 49n * BigInt(n) && 16n * (m - 1n) * (m - 1n) < 49n * BigInt(n), String(n));
+  }
 });
 
-test("a change whose slow loads rise past its A/A's by more than the margin goes to the maintainer with its verdict, and a reading that would pass does not pass on its own", () => {
-  const side = (/** @type {number} */ slow) => ({ slow, loads: 90, invocations: 30 });
-  const slow = (/** @type {number[]} */ ab, /** @type {number[]} */ aa) => ({ ab: { base: side(ab[0]), head: side(ab[1]) }, aa: { base: side(aa[0]), head: side(aa[1]) } });
-  // At 30 pairs the margin is 14. The change's head 10 more slow loads than its base, the A/A's 5 fewer: 15 past it.
-  const sent = slowSplit(slow([20, 30], [25, 20]));
-  assert.deepEqual(sent, { change: 10, aa: -5, excess: 15, margin: 14, pairs: 30, referred: true });
-  // 14 past is not more than the margin; fewer slow loads on the change's head is not sent, however many.
-  assert.equal(slowSplit(slow([20, 30], [25, 21]))?.referred, false);
-  assert.equal(slowSplit(slow([40, 10], [25, 25]))?.referred, false);
-  // Read in loads, so only where all four sides read three loads an invocation, as many invocations each.
-  assert.equal(slowSplit({ ...slow([20, 30], [25, 20]), ab: { base: side(20), head: { slow: 30, loads: 87, invocations: 29 } } }), null);
-  assert.equal(slowSplit({ ab: { base: side(1), head: side(1) } }), null);
+test("a change whose own slow loads, head less base, are more than the margin goes to the maintainer with its verdict: a pass is not decided, a miss holds", () => {
+  const side = (/** @type {number} */ slow, n = 30) => ({ slow, loads: n * 3, invocations: n });
+  const slow = (/** @type {number[]} */ ab, /** @type {number[]} */ aa = [0, 40]) => ({ ab: { base: side(ab[0]), head: side(ab[1]) }, aa: { base: side(aa[0]), head: side(aa[1]) } });
+  // At 30 pairs the margin is 10: 11 more slow loads on the change's head is sent, whatever its A/A's.
+  const sent = slowSplit(slow([20, 31]), 30);
+  assert.deepEqual(sent, { change: 11, margin: 10, pairs: 30, referred: true });
+  assert.deepEqual(slowSplit(slow([20, 31], [40, 0]), 30), sent);
+  // 10 more is not more than the margin; fewer on the head is never sent, however many.
+  assert.equal(slowSplit(slow([20, 30]), 30)?.referred, false);
+  assert.equal(slowSplit(slow([60, 0], [40, 0]), 30)?.referred, false);
+  // Read in loads, so only where both of the change's sides read every recorded pair, three loads each.
+  assert.equal(slowSplit({ ...slow([20, 31]), ab: { base: side(20), head: { slow: 31, loads: 87, invocations: 29 } } }, 30), null);
+  assert.equal(slowSplit({ ab: { base: side(20, 29), head: side(31, 29) } }, 30), null);
+  assert.equal(slowSplit({ ab: { base: { slow: 20, loads: 89, invocations: 30 }, head: side(31) } }, 30), null);
+  assert.equal(slowSplit({ aa: { base: side(1), head: side(1) } }, 30), null);
+  assert.equal(slowSplit(slow([20, 31]), 0), null);
   const meets = reading(of(-0.05, -0.04), of(-0.01, 0.01));
   assert.equal(meets.clears, true);
   const referred = withSlowSplit(meets, sent);
-  assert.deepEqual([referred.clears, referred.holds, referred.decided, referred.maintainer], [false, false, true, true]);
-  assert.equal(referred.verdict, "meets +1%; its slow loads rose past its A/A's (`head` less `base`: the change +10 loads, its A/A -5 loads), by more than the margin of 14 at 30 pairs, so it goes to the maintainer and does not pass on its own");
-  // A miss still holds; one not past the margin leaves the reading as it was.
+  assert.deepEqual([referred.clears, referred.holds, referred.decided, referred.failed, referred.maintainer], [false, false, false, false, true]);
+  assert.equal(referred.verdict, "meets +1%; its slow loads, `head` less `base`, rose by 11, more than the margin of 10 at 30 pairs, so it goes to the maintainer and is not decided: it does not pass on its own");
+  // A miss still holds; a reading not decided or failed stays so; one not past the margin is left as it was.
   const miss = withSlowSplit(reading(of(0.06, 0.07), of(-0.01, 0.01)), sent);
-  assert.deepEqual([miss.holds, miss.maintainer], [true, true]);
-  assert.equal(withSlowSplit(meets, slowSplit(slow([20, 30], [25, 21]))), meets);
+  assert.deepEqual([miss.holds, miss.decided, miss.clears, miss.maintainer], [true, true, false, true]);
+  assert.match(miss.verdict, /^a miss; .*, so it goes to the maintainer, and the miss holds$/);
+  const inside = withSlowSplit(reading(of(-0.01, 0.03), of(-0.01, 0.01)), sent);
+  assert.deepEqual([inside.decided, inside.holds, inside.clears, inside.maintainer], [false, false, false, true]);
+  const broken = withSlowSplit(reading(compare([]), of(-0.01, 0.01)), sent);
+  assert.deepEqual([broken.failed, broken.clears, broken.maintainer], [true, false, true]);
+  assert.equal(withSlowSplit(meets, slowSplit(slow([20, 30]), 30)), meets);
   assert.equal(withSlowSplit(meets, null), meets);
 });
 
-test("a run whose change's head has slow loads past its A/A's by more than the margin reports it with the verdict, the slow invocations and the change read from the median load", async () => {
+test("a run whose change's head has more slow loads than its base by more than the margin reports it with the verdict, the slow invocations and the change read from the median load", async () => {
   const s = scratch();
   try {
     // The change's base: no load 10% above its least. Its head: the second load 20% and the third 30% above,
-    // so two slow loads an invocation, 12 in six pairs, where the A/A's sides have one each: 12 past, the margin at 6 pairs 7.
+    // so two slow loads an invocation, 12 in six pairs: 12 more on the change's head, the margin at 6 pairs 5.
     const at = (/** @type {number} */ level, /** @type {number[]} */ by, /** @type {number} */ load) => ({ userCyclesPerRequest: Math.round(level * by[load]) });
     const h = host(s.results, { row: (round, _image, _target, load) => (/-ab-\d+-head$/.test(round) ? at(106000, [1, 1.2, 1.3], load) : /-ab-\d+-base$/.test(round) ? at(100000, [1, 1.03, 1.05], load) : {}) });
     const { targets, md } = await runPairs(options(s, h));
     const t = targets.json;
     assert.deepEqual([t.slow.ab.head.slow, t.slow.ab.base.slow, t.slow.aa.head.slow, t.slow.aa.base.slow], [12, 0, 6, 6]);
-    assert.deepEqual(t.slowSplit, { change: 12, aa: 0, excess: 12, margin: 7, pairs: 6, referred: true });
+    assert.deepEqual(t.slowSplit, { change: 12, margin: 5, pairs: 6, referred: true });
     assert.equal(t.reading.maintainer, true);
-    assert.match(t.reading.verdict, /^a miss; its slow loads rose past its A\/A's \(`head` less `base`: the change \+12 loads, its A\/A \+0 loads\), by more than the margin of 7 at 6 pairs, so it goes to the maintainer/);
-    assert.match(md, /^## `json`: a miss; its slow loads rose past its A\/A's/m);
+    assert.equal(t.reading.verdict, "a miss; its slow loads, `head` less `base`, rose by 12, more than the margin of 5 at 6 pairs, so it goes to the maintainer, and the miss holds");
+    assert.match(md, /^## `json`: a miss; its slow loads, `head` less `base`, rose by 12/m);
     // Read from the median load the change is 6% x 1.2 / 1.03 - 1 = +23.5%; its A/A's about none.
     assert.ok(Math.abs(t.medianLoad.ab.change - (1.06 * 1.2) / 1.03 + 1) < 0.0005, String(t.medianLoad.ab.change));
     assert.ok(Math.abs(t.medianLoad.aa.change) < 0.005, String(t.medianLoad.aa.change));
     assert.equal(t.medianLoad.ab.pairs, 6);
-    assert.match(md, /Slow loads, `head` less `base`: the change \+12 loads, its A\/A \+0 loads, so the change's exceed its A\/A's by 12 against a margin of 7 at 6 pairs: the count goes to the maintainer\./);
+    assert.match(md, /The change's slow loads, `head` less `base`: \+12 loads, against a margin of 5 at 6 pairs: more, so the count goes to the maintainer\./);
     const report = JSON.parse(readFileSync(join(s.results, "t1", "report.json"), "utf8"));
     assert.equal(report.targets.json.slowSplit.referred, true);
     assert.equal(report.targets.json.slow.ab.head.slowInvocations, 0);
@@ -378,9 +396,9 @@ test("a change is read by the default band where its A/A's two bounds less +1% a
   const aa = of(-0.02, 0.02);
   assert.equal(resolution(aa), "resolved");
   assert.ok(inside(/** @type {number} */ (aa.bound)) && inside(/** @type {number} */ (aa.swappedBound)));
-  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: "a miss", decided: true, holds: true, clears: false, failed: false });
-  assert.deepEqual(reading(of(-0.08, -0.05), aa), { verdict: "meets +1%", decided: true, holds: false, clears: true, failed: false });
-  assert.deepEqual(reading(of(-0.01, 0.03), aa), { verdict: "inside the default band: not decided", decided: false, holds: false, clears: false, failed: false });
+  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: "a miss", decided: true, holds: true, clears: false, failed: false, maintainer: false });
+  assert.deepEqual(reading(of(-0.08, -0.05), aa), { verdict: "meets +1%", decided: true, holds: false, clears: true, failed: false, maintainer: false });
+  assert.deepEqual(reading(of(-0.01, 0.03), aa), { verdict: "inside the default band: not decided", decided: false, holds: false, clears: false, failed: false, maintainer: false });
   // The band's ends are inside.
   assert.ok(inside(BAND.high + MARGIN - 1e-12) && inside(BAND.low + MARGIN + 1e-12));
   assert.ok(!inside(BAND.high + MARGIN + 1e-9) && !inside(BAND.low + MARGIN - 1e-9));
@@ -402,8 +420,8 @@ test("an A/A or a change with a pair not valid, or too few pairs, has no bound: 
   const aa = compare(broken);
   assert.equal(aa.bound, null);
   assert.equal(resolution(aa), "no bound");
-  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: aaFailed, decided: false, holds: false, clears: false, failed: true });
-  assert.deepEqual(reading(compare(broken), of(-0.02, 0.02)), { verdict: changeFailed, decided: false, holds: false, clears: false, failed: true });
+  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: aaFailed, decided: false, holds: false, clears: false, failed: true, maintainer: true });
+  assert.deepEqual(reading(compare(broken), of(-0.02, 0.02)), { verdict: changeFailed, decided: false, holds: false, clears: false, failed: true, maintainer: true });
   assert.equal(resolution(compare(pairsOf(spread(-0.02, 0.02, 4)))), "no bound");
   // A string where a count should be is not a value.
   assert.equal(compare([{ pair: 1, base: "100000", head: 100000 }, ...pairsOf(spread(-0.02, 0.02, 9))]).bound, null);

@@ -2394,14 +2394,15 @@ invocations, how many of them were read from a least more than 10% above the sid
 least (all three of their loads slow, which the slow loads cannot count, as each load is read
 against its own invocation's least); each comparison's median per-pair change read from each
 invocation's median load instead of its least; and each pair not valid, named by its
-comparison, pair and side. Where the change's slow loads, `head` less `base`, exceed its A/A's
-by more than 2.5 times the square root of the recorded pairs, rounded up (10 loads at 16 pairs,
-14 at 30, 25 at 100), the report says so with the verdict and the count goes to the
-maintainer: a reading that would pass does not pass on its own, and a miss still holds
-([Why the least of three loads](#why-the-least-of-three-loads) gives how often that is
-estimated to happen). `report.json` keeps every load's counts, which load each invocation was
-read from, how many of its loads were slow, each side's slow invocations, the two comparisons'
-slow-load differences with their excess and margin, and the median-load changes.
+comparison, pair and side. It closes with the run's slow invocations, every target and side
+together, and whether they are more than one in eight. Where the change's slow loads, `head`
+less `base`, are more than 1.75 times the square root of the recorded pairs, rounded up (7 loads
+at 16 pairs, 10 at 30, 18 at 100), the report says so with the verdict and the count goes to the
+maintainer: a reading that would pass is not decided and does not pass on its own, and a miss
+still holds ([Why the least of three loads](#why-the-least-of-three-loads) gives how often that
+is estimated to happen). `report.json` keeps every load's counts, which load each invocation was
+read from, how many of its loads were slow, each side's slow invocations, the change's
+slow-load difference with its margin, and the median-load changes.
 
 The supported procedure needs, for the run's whole length, a resumed run included, a Docker
 host and network the run has to itself and a private checkout no one changes. The checks above
@@ -2537,25 +2538,33 @@ least of three no longer resolves the A/A in nearly half of runs. The report als
 side's slow invocations, those read from a least more than 10% above the side's median least:
 estimated at 1% to 3% of a run's invocations at a 20% to 30% share of slow loads and 12.9% at
 50%. [Design Choice 72](../../docs/design.md#choice-placement-runs) is reopened when more than
-one in eight of a complete run's recorded invocations are such: estimated to happen in 0.1% of
-runs at a 40% share, 52% at 50% and every run at 60%, where an A/A of either target does not
-resolve in 20% of runs.
+one in eight of a complete run's recorded invocations are such: estimated, for a 30-pair run of
+both targets, to happen in 0.1% of runs at a 40% share, 52% at 50% and every run at 60%, where an
+A/A of either target does not resolve in 20% of runs.
 
 A count does not pass on the least alone where its slow loads rise: where the change's slow
-loads, `head` less `base`, exceed its A/A's in the same run by more than 2.5 sqrt(pairs) loads,
-rounded up (14 at 30 pairs), the count goes to the maintainer with its verdict. A change with
-fewer slow loads on its head is not sent, as the least reads it whole. The margin is resampled
-from the same loads by `margin.mjs` under
-[`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin) (as
-`resample.mjs` draws them, seed 2150, 20,000 runs a cell; estimated, not measured): with no
-change, the excess passes it in 2.2% to 3.4% of 30-pair runs at every slow share from 20% to
-80% and at each target's own (2.4% to 3.6% at 16 pairs, 2.6% to 4.0% at 100), and 2.2 to 2.5
-times sqrt(pairs) is the least whole margin that keeps each of those cells at 5% or under. A
-change that raises the slow share and nothing else is sent at 30 pairs in 16% to 18% of runs for
-+10 points and 40% to 48% for +20 from a 20% share, 8% and 10% to 13% from 50%, and about as
-often as with no change from 60% up, where the slow-load count, read against each invocation's
-own least, barely moves (at 100 pairs, 43% to 49% and 88% to 94% from 20%). Without the margin,
-a split wider either way than the A/A's would send 46% to 49% of no-change runs.
+loads, `head` less `base`, are more than 1.75 sqrt(pairs) loads, rounded up (10 at 30 pairs),
+the count goes to the maintainer with its verdict. The A/A takes no part: with no change its
+difference centres on 0 as the change's does, so subtracting it only adds its spread. A change
+with fewer slow loads on its head is never sent, as the least reads it whole. The margin is
+resampled from the same loads by `margin.mjs` under
+[`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2)
+(as `resample.mjs` draws them, seed 2150, 20,000 runs a cell, at 16, 30 and 100 pairs only;
+estimated, not measured): with no change,
+the change's difference passes it in 1.9% to 3.0% of 30-pair runs at every slow share from 20%
+to 80% and at each target's own (2.1% to 3.5% at 16 pairs, 2.5% to 3.6% at 100), and 1.46 to
+1.75 times sqrt(pairs) is the least whole margin that keeps each of those cells at 5% or under,
+1.75 at 16 pairs. A change that raises the slow share and nothing else is sent at 30 pairs in
+30% of runs for +10 points and 74% for +20 from `page`'s own share (20%), 26% and 65% from
+`json`'s (27.5%), and 29% and 75% from a set 20%; about 10% and 14% to 19% from 50%; and no
+more than 5% from 60% up, where the slow-load count, read against each invocation's own least,
+barely moves. At 16 pairs it is 17% to 20% and 42% to 50% from the targets' own shares, at 100
+pairs 65.5% to 75.1% and 99.2% to 99.7%. The first margin, over the A/A's difference
+(`margin.mjs` under
+[`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin)),
+needed 14 loads at 30 pairs and sent 16% to 18% and 40% to 48% from the targets' own shares;
+and a split wider either way than the A/A's, with no margin, would send 46% to 49% of no-change
+runs.
 
 Two costs neither the bound nor the slow-load count shows. A cost under 10% of a load that only
 some loads carry: +5% in half of the head's loads moves the 30-pair bound by an estimated +1.8%
@@ -2582,11 +2591,10 @@ was +8.29% and +17.71% (`page`), +17.34% and +12.35% (`json`). Slow loads were 1
 loads of recorded invocations, 25% to 44% a side (12 to 21 of 48), on a host other than the
 one the estimates came from. The least does not remove every outlier: each comparison's
 smallest per-pair change was still -9.2% to -15.5%. Read with the report's later
-diagnostics (`aa.mjs` under the same tag), 5 of the 128 recorded invocations were slow
-invocations, no side more than one of its 16; neither target's change had its slow loads rise
-past its A/A's by more than the margin of 10 at 16 pairs (`page` -5 loads against +5, an
-excess of -10; `json` -2 against -9, an excess of 7), so neither would have gone to the
-maintainer on that; and read from each invocation's
+diagnostics, worked out from the slow counts `aa.mjs` under the same tag prints, 5 of the 128
+recorded invocations were slow invocations, no side more than one of its 16; neither target's
+change had more slow loads on its head than the margin of 7 at 16 pairs (`page` -5 loads,
+`json` -2), so neither would have gone to the maintainer on that; and read from each invocation's
 median load the per-pair changes' medians were -4.13% and +0.08% (`page`, change and A/A) and
 -1.44% and -0.39% (`json`). An invocation took 40.1 s (median of 136, from 39.9 to 40.3 s).
 The run's `report.json` and ledger are under that tag.
