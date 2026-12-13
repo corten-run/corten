@@ -13,9 +13,13 @@ use futures_util::{stream, StreamExt};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-/// How many zstd streams the budget holds: `compress.rs`'s `STREAM_BUDGET` (256 MiB) over
-/// `ZSTD_STREAM_BYTES` (480 KiB). A change to either changes this.
-const ZSTD_STREAMS: usize = (256 << 20) / (480 << 10);
+/// The coding each stream asks for: zstd where the build has it, gzip without it (`compress-rust`
+/// alone).
+const CODING: &str = if cfg!(feature = "compress") { "zstd" } else { "gzip" };
+
+/// How many of those streams the budget holds: `compress.rs`'s `STREAM_BUDGET` (256 MiB) over
+/// `ZSTD_STREAM_BYTES` (480 KiB) or `GZIP_STREAM_BYTES` (360 KiB). A change to any changes this.
+const STREAMS: usize = (256 << 20) / if cfg!(feature = "compress") { 480 << 10 } else { 360 << 10 };
 
 /// An event stream's first event, as each stream below starts. They are `Media::stream`s only
 /// for a stream that stays open, ends or fails as the test needs; an app's live data is a feed.
@@ -51,7 +55,7 @@ mod url {
 }
 
 async fn request(app: &Router, end: &str) -> Response<Body> {
-    let req = Request::get(format!("/{end}")).header(header::ACCEPT_ENCODING, "zstd").body(Body::empty()).unwrap();
+    let req = Request::get(format!("/{end}")).header(header::ACCEPT_ENCODING, CODING).body(Body::empty()).unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     res
@@ -59,7 +63,7 @@ async fn request(app: &Router, end: &str) -> Response<Body> {
 
 /// Whether the stream was given a coder, and so a share of the budget.
 fn coded(res: &Response<Body>) -> bool {
-    res.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v == "zstd")
+    res.headers().get(header::CONTENT_ENCODING).is_some_and(|v| v == CODING)
 }
 
 #[tokio::test]
@@ -68,12 +72,12 @@ async fn the_stream_budget_is_given_back_however_a_stream_ends() {
     // Streams left open fill the budget; the next goes out as it is. Bounded, so a budget that
     // stops counting fails here rather than holding streams until memory runs out.
     let mut open = Vec::new();
-    for n in 0..ZSTD_STREAMS {
+    for n in 0..STREAMS {
         let res = request(&app, "open").await;
-        assert!(coded(&res), "stream {n} of the {ZSTD_STREAMS} the budget holds");
+        assert!(coded(&res), "stream {n} of the {STREAMS} the budget holds");
         open.push(res);
     }
-    assert!(!coded(&request(&app, "open").await), "the budget holds no more than {ZSTD_STREAMS}");
+    assert!(!coded(&request(&app, "open").await), "the budget holds no more than {STREAMS}");
     // A client that goes away: its stream is dropped unread.
     open.pop();
     let res = request(&app, "open").await;
