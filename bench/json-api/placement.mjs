@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { verifyNativePartition } from "../workloads/native-cpus.mjs";
-import { cpuSettings, upstreamWorkerCount } from "./contract.mjs";
+import { cpuSettings } from "./contract.mjs";
 
 const jsonPlacement = (logicalCpus, loadQuota, loadPins) => Object.freeze({
   host: Object.freeze({ size: `c-${logicalCpus}` }),
@@ -42,41 +42,13 @@ export function placementCpus(env) {
   return cpus;
 }
 
-// CPU indices a cpuset names; cpuSettings has already checked its syntax and duplicates.
-const cpusetIndices = (cpuset) => cpuset.split(",").flatMap((part) => {
-  const [first, last = first] = part.split("-").map(Number);
-  return Array.from({ length: last - first + 1 }, (_, i) => first + i);
-});
-
-// Each fixed upstream worker needs a CPU of its own. Two workers sharing one CPU each sit
-// near 50% of a core, so they pass every per-process and container bound while the CPU is
-// saturated. Unpinned, the quota spreads over the host's CPUs, which must be enough; a
-// recorded result is checked by its pin alone. The runner and replay both call this.
-export function requireUpstreamWorkerCpus(api, logicalCpus) {
-  if (api.cpuset === null) {
-    if (logicalCpus === undefined) return;
-    assert.ok(Number.isSafeInteger(logicalCpus) && logicalCpus >= upstreamWorkerCount,
-      `the ${upstreamWorkerCount} upstream workers need at least ${upstreamWorkerCount} logical CPUs; this host has ${logicalCpus}`);
-  } else assert.ok(cpusetIndices(api.cpuset).length >= upstreamWorkerCount,
-    `JSON_API_API_CPUS must name at least ${upstreamWorkerCount} logical CPUs, one per upstream worker`);
-}
-
-// Runner side: refuses before any result folder or container exists. A pin must name CPUs
-// this host has, and an opt-in layout also refuses on a host with too few CPUs.
-// `hostCpus` counts every online CPU, not just the runner's own affinity: Docker pins
-// containers to host CPUs, so a valid pin may lie outside a restricted runner.
-export function runnerPlacement(env, logicalCpus, hostCpus = logicalCpus) {
+// Runner side: the opt-in refuses before any container starts on a host with too few CPUs.
+export function runnerPlacement(env, logicalCpus) {
   const cpus = placementCpus(env), loadLayout = env[layoutKey];
-  const minimum = loadLayout === undefined ? undefined : definition(loadLayout).logicalCpus;
-  if (minimum !== undefined) assert.ok(Number.isSafeInteger(logicalCpus) && logicalCpus >= minimum,
-    `${loadLayout} needs ${minimum} logical CPUs; this host has ${logicalCpus}`);
-  for (const role of roles) {
-    const cpuset = cpus[role].cpuset, key = `JSON_API_${role.toUpperCase()}_CPUS`;
-    if (cpuset !== null) assert.ok(Number.isSafeInteger(hostCpus) && Math.max(...cpusetIndices(cpuset)) < hostCpus,
-      `${key}=${cpuset} names a CPU this host does not have; it has ${hostCpus} logical CPUs`);
-  }
-  requireUpstreamWorkerCpus(cpus.api, logicalCpus);
   if (loadLayout === undefined) return { cpus };
+  const minimum = definition(loadLayout).logicalCpus;
+  assert.ok(Number.isSafeInteger(logicalCpus) && logicalCpus >= minimum,
+    `${loadLayout} needs ${minimum} logical CPUs; this host has ${logicalCpus}`);
   verifyNativePartition(Object.fromEntries(roles.map((role) => [role, cpus[role].cpuset])), roles, logicalCpus);
   return { loadLayout, cpus, generatorPlacement: generatorPlacement(cpus) };
 }
@@ -113,7 +85,6 @@ export function recordedPlacement(measurement) {
   }
   const expected = placementCpus(env);
   assert.ok(isDeepStrictEqual(cpus, expected), "recorded CPU quotas or placement differ from the recorded layout");
-  requireUpstreamWorkerCpus(expected.api);
   // The default never records the field, so its saved bytes do not change; the layout always does.
   if (loadLayout === undefined) assert.ok(!Object.hasOwn(measurement, "generatorPlacement"), "generator placement without a load layout");
   else assert.ok(isDeepStrictEqual(recorded, generatorPlacement(expected)), "recorded cold probe or load sampler placement differs from the recorded layout");

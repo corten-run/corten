@@ -11,7 +11,7 @@ small Corten app, the [probe](probe/src/main.rs), built against the commit being
 
 1. Instructions a request, counted by callgrind. Kept-connection cases count the serving
    thread's work. Turnover cases count all probe threads, including accepting and closing the
-   socket and the clock's cleanup.
+   socket and the clock's cleanup, except for the [upload cap's connection task](#how-a-number-is-read).
 2. Allocations a request: calls into the allocator, from the same callgrind profile.
 3. Memory idle connections hold: growth in allocator live bytes after one request, after three,
    or before any byte. The same run also reports resident growth; it does not decide the gate.
@@ -113,6 +113,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
 | `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
 | `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
+| `json-write`, `json-write-origin` | `json-read` API | `POST /read/sum/7`, `Params` and a `Json<u32>` body `20` in and `Json<u32>` out, with `Content-Type: application/json` and a fixed length, and no `Origin` or a same-origin page's `Origin`: the write plan, behind the host and same-origin checks | `application/json`, exactly `27` |
+| `json-write-cross-site` | `json-read` API | The same POST with another site's `Origin`, which the same-origin check refuses before any handler; the write plan answers it with the stages' refusal | 403 problem JSON |
+| `json-write-cookie` | `json-read` API | The same POST with a session `Cookie`, which neither reader can read: the write plan admits it | `application/json`, exactly `27` |
+| `json-write-api-key` | `json-read` API | The POST with curl's `User-Agent` and `Accept` before its type and length and `X-Api-Key: probe` after them: a name outside the plan's list that comes last, so the plan reads every field before it declines and takes the ordinary stages | Same |
+| `json-write-browser` | `json-read` API | A same-origin browser `fetch` POST in Firefox's field order with the read rows' Firefox 159 fields, `Origin`, a session `Cookie` and the offer `gzip, deflate, br, zstd`: the offer declines the plan before its admission is read, and the ordinary stages answer (the body is below the compression threshold) | Same |
 | `json-compressed-own` | `planned-json`, Corten's HTTP/1.1 connection | `GET /json/50?m=1` with only `Host` and `Accept-Encoding: gzip, br`, to a buffered `Json<T>` handler in an API scope | Length-framed Brotli, `Vary: accept-encoding`, exactly 50 decoded JSON rows |
 | `rebuilt-json` | `rebuilt` | `GET /rebuilt-json`: the same handler behind middleware that rebuilds both messages without extensions | `application/json`, exactly `42` |
 | `static-get`, `static-range` | `static`, real App embedded file, no encoding offer | GET a 3,520-byte VTT at an old version URL, whole or with `Range: bytes=157-1180` | 200 with the entire file or 206 with the exact slice and Content-Range |
@@ -241,7 +246,7 @@ window per build to the hosted job. Its depth-16 cases and idle workloads are un
 `--depth 16` run without `--cases` includes all three.
 
 The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
-route and never takes the plan. Each of the twelve heads adds a capture, a depth-one instruction
+route and never takes the plan. Each of the twelve read heads and six write heads adds a capture, a depth-one instruction
 reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
 one-byte JSON body is below the compression threshold, so the compression-offer rows negotiate
 the offer but none of them measures encoding a compressed body (`json-compressed-own` does).
@@ -324,8 +329,8 @@ discards for these runs. Callgrind counts the formatting, not the kernel's work 
 Covering this path does not waive [item 2.1's rule for a new system call](../../CONTRIBUTING.md#pull-requests).
 
 A request that ends its connection also makes work for Corten's clock: it holds a weak
-reference to the connection's watch and frees it on its next tick. The turnover figures
-include that work and the clock's allocator calls, not just the serving thread's work.
+reference to the connection's watch and frees it on its next tick. Except for the upload cap's
+instruction count, turnover figures include that work and the clock's allocator calls.
 [How a number is read](#how-a-number-is-read) explains how the kit checks the counts of
 matching cleanup calls on either side of the boundary, without identifying individual frees.
 
@@ -662,9 +667,32 @@ for that read before sending the remaining 24 KiB. In counted windows the live s
 sets this boundary; answer-only runs observe the socket's received bytes and empty receive queue
 with Linux `ss`. Replay checks the interim write, the isolated application byte, and exact
 discard in reads of at most 4 KiB before the first final write attempt on every accepted socket.
-No peer EOF may precede the final reply. This counts the discard cap's quiet failure and
-connection's turnover together, not either in isolation. There is no switch-off counterpart
-with this discard policy.
+No peer EOF may precede the final reply. There is no switch-off counterpart with this discard policy.
+
+For `abandoned-upload-cap-own` instructions only (`parked-upload-task/v2`), the driver holds
+the head until the accepted socket's first read returns would-block. The trace must show
+that wait, the whole head, the isolated byte and six 4 KiB reads with no other read before
+the reply. Each socket must send the `100 Continue` in one attempt that writes all of it, and
+the 503 in one more attempt: a split, short or retried send of either reply is different work
+and refuses the window. The real 4 ms send timeout still expires. In both dumps, require six
+polls per connection in aggregate, one timer arm and one final write per connection in
+aggregate. These totals are not a per-socket attribution. Every call that arms the timer or
+writes the last reply must be made by a function the profile places only inside the
+connection task's polls: the poll itself, or a function called only by such functions. A
+caller that anything outside the poll also calls is ambiguous. Each of those functions' inclusive
+cost must equal its own cost and what it calls, so a cost on that path is in the figure.
+Missing, ambiguous or unattributed profile evidence refuses the count. The wire and
+watch-free checks still apply.
+
+Count the inclusive instructions on the serving thread's one Tokio `task::raw::poll` edge
+for Corten's own connection. This includes reading, dispatch, discard, timer setup, handling
+expiry, writing the 503 and closing. It excludes accept, scheduler and timer-driver work
+outside those polls, and the clock thread. Wall time changes the number of reactor turns
+while waiting for the client and the timer; those turns are not work in the connection
+task. Raw thread totals remain visible for context. A change moving work across this
+boundary needs another measurement. The two builds use the same kit and the same +0.5%
+budget on the task median. Earlier whole-thread readings require their original kit and
+cannot measure a change against these. Answer captures and all-thread allocations are unchanged.
 
 The closing drain uses the same route as `close-own` with a train of pipelined requests behind
 the closing one. The queued bytes exceed the initial read but fit inside the drain's bound.
@@ -764,8 +792,9 @@ current-thread one, on the thread `main` starts on. The other is Corten's clock,
 once a second and ran 243 instructions a tick with one connection open. Callgrind runs with
 `--separate-threads=yes`, so each dump has a file per thread. The kit reads them all and reports
 what the threads other than thread 1 ran and how many they were. Kept-connection cases count
-thread 1 alone. Turnover cases add every thread's work to the count and show the split for
-each window. Besides the turnover sweep proof, the kit refuses a run in two cases:
+thread 1 alone. Turnover cases show the split for each window and, except for the upload
+cap's task-only figure above, add every thread's work to the count. Besides the turnover
+sweep proof, the kit refuses a run in two cases:
 
 1. The first thread ran less than one instruction a request: it did not serve them. The probe
    rebuilt on a multi-thread runtime with one worker is refused this way ("the probe's first
@@ -776,7 +805,7 @@ each window. Besides the turnover sweep proof, the kit refuses a run in two case
    a window under a second). The 300 allows a little more than the clock's measured 243; it is
    not measured again for each commit. Work within the allowance is reported but not counted.
    Without this check, work moved off the serving thread could look like a saving. Turnover
-   cases count that work, so this second refusal does not apply.
+   cases use the sweep proof instead, including the task-only row.
 
 The clock is also why a count is not callgrind's total at exit, nor the difference of two such
 totals (a run of 240 requests and one of 1,240), which is how this kit first read it. When the
@@ -837,8 +866,8 @@ specific close sequence rather than measuring the timing of arbitrary clients. S
 and post-body rows, answer capture, and the probe's code and deadlines are unchanged.
 See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).
 
-**Allocations.** The same dump, written without name compression. As for instructions, kept
-connections count only the serving thread and turnover cases count all probe threads, reporting
+**Allocations.** The same dump format, written without name compression. Kept
+connections count only the serving thread and all turnover cases count all probe threads, reporting
 the serving and other threads separately. Calls to `malloc`, `calloc`, `realloc`, the aligned
 forms and jemalloc's `mallocx` and `rallocx` are allocations, and calls to `free`, `sdallocx` and
 `dallocx` are frees; calls the allocator makes to itself are left out. A dump with fewer
@@ -1040,7 +1069,7 @@ earlier images the nine cases measured then counted up to 22 instructions fewer 
    The switch reads the 101's head and
    post-upgrade bytes through EOF instead.
 4. Not an app's runtime. The probe serves on one thread; the app `corten new` writes runs a
-   runtime of several. Even turnover counts, which include all probe threads, do not measure
+   runtime of several. Even the turnover counts that include all probe threads do not measure
    what those threads cost each other. Kept-connection counts exclude work on other threads
    and refuse it above the clock's allowance.
 5. Not memory under attack. Peak memory under a list of hostile clients needs those clients and

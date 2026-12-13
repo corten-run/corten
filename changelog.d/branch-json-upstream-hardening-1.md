@@ -1,2 +1,0 @@
-- The JSON API benchmark refuses an upstream pinned to fewer CPUs than its two workers, survives a k6 timeout, and checks each worker's receipt in functional and cold checks. Evidence from [#3274 Split JSON API upstream reads across two workers](https://github.com/corten-run/corten/pull/3274) no longer replays; nothing published uses it.
-  [#3284 Keep the JSON API's two upstream workers honest under narrow CPU pins, k6 timeouts and per-worker checks](https://github.com/corten-run/corten/pull/3284)

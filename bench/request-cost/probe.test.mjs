@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Connection, checkFileRepresentation, connect, feedReleases, send, sendEach, start } from "./probe.mjs";
-import { checkDiscardReads, expectContinue } from "./abandoned-upload.mjs";
+import { checkDiscardReads, discardTask, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains } from "./closing-drain.mjs";
 import { checkBodyResets, checkBodyResetTrace } from "./body-reset.mjs";
 import { resetDumpStart, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
@@ -552,6 +552,109 @@ test("a closing drain proves the direct kernel read after writing and shutting t
   ]) {
     assert.ok(why instanceof RegExp && Array.isArray(lines));
     await assert.rejects(checkClosingDrains(lines, plan), why);
+  }
+});
+
+test("the upload cap counts the inclusive connection polls, not elapsed reactor turns", () => {
+  const task = "tokio::runtime::task::raw::poll::<corten::deadline::Keeps<<corten::app::OwnConnection>::serve<T>>>";
+  const edge = `cfn=${task}`;
+  const run = "fn=<tokio::runtime::scheduler::current_thread::Context>::run_task";
+  const conn = "<corten::h1::Conn<Socket>>";
+  const timer = ["cfn=corten::h1::timer", "calls=2 0 ", "0 350"];
+  // The timer and the last write are made under the poll, as in a real serving profile.
+  const profileOf = (writer = 2000) => [
+    "thread: 1", "events: Ir", run, edge, "calls=12 0 ", `0 ${50101 + writer}`, "0 100",
+    "cfn=<tokio::runtime::time::Driver>::park_internal", "calls=11 0 ", "0 8400",
+    `fn=${task}`, "0 1000", "cfn=corten::h1::serve_with_readiness<T>", "calls=12 0 ", `0 ${49101 + writer}`,
+    "fn=corten::h1::serve_with_readiness<T>", "0 48751",
+    `cfn=${conn}::poll_quiet`, "calls=2 0 ", "0 350", `cfn=${conn}::unavailable`, "calls=2 0 ", `0 ${writer}`,
+    `fn=${conn}::poll_quiet`, ...timer,
+    `fn=${conn}::unavailable`, `cfn=${conn}::write_last`, "calls=2 0 ", `0 ${writer}`,
+    "fn=corten::h1::timer", "0 350", `fn=${conn}::write_last`, `0 ${writer}`,
+    "fn=<tokio::runtime::time::Driver>::park_internal", "0 8400", `totals: ${67900 + writer}`, "",
+  ].join("\n");
+  const profile = profileOf();
+  const sample = { instructions: 52101, serving: 69900, polls: 12, armed: 2, fired: 2 };
+  assert.deepEqual(discardTask(profile, 2), sample);
+  const slower = profile.replace("calls=11", "calls=16").replaceAll("8400", "12300").replace("69900", "73800");
+  assert.deepEqual(discardTask(slower, 2), { ...sample, serving: 73800 });
+  // A dearer last write, charged through every caller, raises the figure by its cost.
+  assert.deepEqual(discardTask(profileOf(2300), 2), { ...sample, instructions: 52401, serving: 70200 });
+  const writer = `fn=${conn}::write_last\n0 2000`;
+  for (const [before, after] of [
+    ["thread: 1", "thread: 2"], ["events: Ir", "events: Dr"], [edge, "cfn=other"],
+    [edge, edge + "\ncalls=12 0\n0 100\n" + edge], ["OwnConnection", "OtherConnection"],
+    ["calls=12", "calls=11"], ["calls=12", "calls=13"], ["cfn=corten::h1::timer\ncalls=2 ", "cfn=corten::h1::timer\ncalls=1 "],
+    [`cfn=${conn}::write_last`, `cfn=${conn}::write_other`], ["0 52101", "0 0"], ["0 52101", "0 70001"], ["0 52101", "0 52101 extra"],
+    // The writer costs more but its callers do not: the profile does not add up.
+    [writer, `fn=${conn}::write_last\n0 2300`],
+    // The last write, or the timer, made by the scheduler beside the poll.
+    [`fn=${conn}::unavailable\ncfn=${conn}::write_last\ncalls=2 0 \n0 2000`, `fn=${conn}::unavailable\n0 2000\n${run}\ncfn=${conn}::write_last\ncalls=2 0 \n0 2000`],
+    [`fn=${conn}::poll_quiet\n${timer.join("\n")}`, `fn=${conn}::poll_quiet\n0 350\n${run}\n${timer.join("\n")}`],
+    // A caller of the writer that the scheduler also calls.
+    [run, `${run}\ncfn=${conn}::unavailable\ncalls=1 0 \n0 10`],
+  ]) {
+    assert.ok(profile.includes(before), before);
+    assert.throws(() => discardTask(profile.replace(before, after), 2), /upload discard/, after);
+  }
+  // The shape of the earlier positive: the timer and writer are siblings of the poll, outside it.
+  const siblings = [
+    "thread: 1", "events: Ir", run, edge, "calls=12 0 ", "0 52101", "0 100", ...timer,
+    `cfn=${conn}::write_last`, "calls=2 0 ", "0 2000", `fn=${task}`, "0 52101",
+    "fn=corten::h1::timer", "0 350", `fn=${conn}::write_last`, "0 2000", "totals: 70000", "",
+  ].join("\n");
+  assert.throws(() => discardTask(siblings, 2), /outside the connection task's polls/);
+  assert.throws(() => discardTask(siblings.replace("0 2000\nfn=", "0 2300\nfn=").replace(`write_last\n0 2000`, `write_last\n0 2300`), 2), /outside the connection task's polls/);
+});
+
+test("only the staged discard requires would-block before each head and whole discard reads", async () => {
+  const plan = { head: 37, first: 1, tail: 4096, connections: 1 };
+  const miss = read("[sync] --> Failure(0xb)");
+  const whole = [accept, miss, data, write(`[sync] --> Success(${CONTINUE.length})`),
+    read("[sync] --> Success(1)"), read("[sync] --> Success(4096)"), write(), close];
+  assert.deepEqual(await checkDiscardReads([...whole, ...whole], { ...plan, connections: 2 }, true), { ...plan, connections: 2 });
+  for (const rows of [whole.toSpliced(1, 1), whole.toSpliced(1, 0, miss), whole.toSpliced(5, 0, miss),
+    whole.with(1, read("[sync] --> Failure(0xb)", 7)), whole.toSpliced(5, 1, read("[sync] --> Success(2048)"), read("[sync] --> Success(2048)", 4, 2048))]) {
+    await assert.rejects(checkDiscardReads(rows, plan, true), /wait for the head|unexpected staged read/);
+  }
+  await assert.rejects(checkDiscardReads([...whole, ...whole.toSpliced(1, 1)], { ...plan, connections: 2 }, true), /connection 2/);
+});
+
+test("the staged discard sends each reply once, without a split or a retried send", async () => {
+  const plan = { head: 37, first: 1, tail: 4096, connections: 1 };
+  const two = { ...plan, connections: 2 };
+  const whole = [accept, read("[sync] --> Failure(0xb)"), data, write(`[sync] --> Success(${CONTINUE.length})`),
+    read("[sync] --> Success(1)"), read("[sync] --> Success(4096)"), write("[sync] --> Success(0x91)"), close];
+  const splitInterim = whole.toSpliced(3, 1, write("[sync] --> Success(1)"), write(`[sync] --> Success(${CONTINUE.length - 1})`));
+  const splitFinal = whole.toSpliced(6, 1, write("[sync] --> Success(0x1)"), write("[sync] --> Success(0x90)"));
+  const retriedInterim = whole.toSpliced(3, 0, write("[sync] --> Failure(0xb)"));
+  const retriedFinal = whole.toSpliced(6, 0, write("[sync] --> Failure(0xb)"));
+  for (const [rows, why] of [[splitInterim, /interim reply in more than one attempt/], [retriedInterim, /interim reply in more than one attempt/],
+    [splitFinal, /final reply in more than one attempt/], [retriedFinal, /final reply in more than one attempt/]]) {
+    assert.ok(Array.isArray(rows) && why instanceof RegExp);
+    await assert.rejects(checkDiscardReads(rows, plan, true), why);
+    // One socket of a window that sends the other in one piece still refuses the window.
+    await assert.rejects(checkDiscardReads([...whole, ...rows], two, true), /on connection 2/);
+    // Outside the staged instruction window, how a reply was sent is not checked.
+    const unstaged = rows.toSpliced(1, 1);
+    assert.deepEqual(await checkDiscardReads(unstaged, plan), plan);
+  }
+  assert.deepEqual(await checkDiscardReads([...whole, ...whole], two, true), two);
+});
+
+test("the live upload holds each head for its accepted socket's first would-block read", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "discard-reads-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "trace");
+  const miss = read("[sync] --> Failure(0xb)");
+  writeFileSync(path, [accept, miss, data, close, accept, read("[sync] --> Failure(0xb)", 7), ""].join("\n"));
+  const live = followReads(path, true, "upload");
+  try {
+    await assert.rejects(live.beforeHead(2, AbortSignal.timeout(25)), /aborted/);
+    appendFileSync(path, miss + "\n");
+    await live.beforeHead(2, AbortSignal.timeout(500));
+  } finally {
+    live.close();
   }
 });
 

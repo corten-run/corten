@@ -1,6 +1,6 @@
 // Image observations, not an app's declared deployment or a timed sample.
 // Only normalized version fields are saved, never paths, warnings, or Docker errors.
-import { runtimeEngine, runtimeImageId, runtimeReceiptSchema, validRuntimeObservation, verifyRuntimeReceipt } from "./apparatus.mjs";
+import { runtimeEngine, runtimeImageId, validRuntimeObservation } from "./apparatus.mjs";
 const triplet = /^(\d{1,4}\.\d{1,4}\.\d{1,4})$/;
 const simple = (engine, argv, prefix = "") => ({
   argv,
@@ -69,17 +69,6 @@ const elixir = {
 };
 const probes = { node, dotnet, python, php, elixir, ruby: simple("ruby", ["ruby", "-e", "puts RUBY_VERSION"]), java: jvm };
 const unavailable = (reason) => ({ status: "unavailable", reason });
-
-export async function collectRuntimeReceipt(summary, runImage) {
-  const rows = [];
-  for (const app of summary.group.apps) {
-    const image = summary.apps[app].imageId;
-    rows.push([app, { imageId: image, observation: await observeRuntime((probe) => runImage(app, probe), { app, image }) }]);
-  }
-  const receipt = { schema: runtimeReceiptSchema, commit: summary.commit, apps: Object.fromEntries(rows) };
-  verifyRuntimeReceipt(receipt, summary);
-  return receipt;
-}
 
 export async function observeRuntime(runImage, { app, image }) {
   const probe = probes[runtimeEngine(app)];

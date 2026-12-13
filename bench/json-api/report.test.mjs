@@ -1,25 +1,29 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { reader, writer } from "./artifacts.mjs";
-import { descriptor, k6Image, nodeImage, scheduledProducerMarker, sha256 } from "./contract.mjs";
+import { descriptor, k6Image, nodeImage, payloads, runtimeContext, verifyRuntime } from "./contract.mjs";
+import { verifyFunctionalFailure, verifyFunctionalLiveness, verifyFunctional } from "./evidence.mjs";
+import { deriveProductionPhase } from "./production.mjs";
+import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
 import { inspectJson, renderJson } from "./report.mjs";
-import { result, failedResult } from "./test-fixtures.mjs";
 
-test("strict JSON inspection refuses the retired roster before reading evidence", () => {
-  const group = descriptor("b0015ffc90e28f85823f1e7a392e8ed5a97f2f2a6e56cf6c9287934589325fb9");
-  assert.equal(group.apps.length, 9);
-  assert.throws(() => inspectJson({ group }, { commit: "a".repeat(40), load: assert.fail }), /this checkout's roster/);
+const folder = mkdtempSync(join(tmpdir(), "json-report-"));
+test.after(() => { assert.equal(dirname(folder), join(tmpdir(), ".")); rmSync(folder, { recursive: true, force: true }); });
+const base = await productionFixture(folder), key = descriptor().cases[0].key, api = descriptor().cases[1].key;
+const copy = () => structuredClone(base.summary);
+test("a different roster cannot be reported", () => {
+  const summary = copy();
+  summary.group.apps.pop();
+  assert.throws(() => inspectJson(summary), /selection differs/);
 });
 
 test("a complete negative raw attempt retains all selected apps but no gated comparison", () => {
   for (const profile of descriptor().cases) {
-    const f = failedResult("corten", profile), report = inspectJson(f.summary, { load: f.load });
+    const f = gateFunctionalFixture({ ...base, summary: copy() }, "corten", profile), report = inspectJson(f.summary);
     assert.equal(report.baseline, false); assert.equal(report.attemptComplete, true, report.warnings.join("\n"));
     assert.equal(report.functionalAttemptComplete, true);
     assert.deepEqual(report.outcomes, descriptor().apps.map((app) => ({ app, outcome: app === "corten" ? "failed" : "passed" })));
@@ -29,65 +33,37 @@ test("a complete negative raw attempt retains all selected apps but no gated com
   }
 });
 
-test("retained positive timing cannot override a replayed negative or its global gate", () => {
-  const f = result(), failed = failedResult(), key = descriptor().cases[0].key;
-  const checked = f.summary.apps.corten.checks[key], negative = failed.summary.apps.corten.checks[key];
-  delete checked.functional; checked.failure = f.put(failed.load(negative.failure)); checked.raw = f.put(failed.load(negative.raw));
-  f.summary.cleanup = f.put({ runId: f.summary.runId, containers: [], networks: [] });
-  const report = inspectJson(f.summary, { load: f.load });
-  assert.equal(report.baseline, false); assert.equal(report.attemptComplete, false);
-  assert.ok(report.warnings.some((w) => w.includes("global timing disposition differs")));
+test("a functional failure gates every timing", () => {
+  const summary = copy(), checked = summary.apps.corten.checks[key];
+  delete checked.functional;
+  checked.failure = true;
+  summary.timingDisposition = "gated-functional";
+  assert.equal(inspectJson(summary).attemptComplete, false);
+  assert.deepEqual(inspectJson(summary).comparisonEligibleApps, []);
 });
 
-test("negative evidence cannot waive raw completeness, identity, CPU, cleanup or the global timing gate", () => {
-  for (const mutate of [
-    (f) => { delete f.summary.tools.k6; },
-    (f) => { delete f.summary.toolExecutions.k6; },
-    (f, c) => { c.functional = {}; },
-    (f, c) => { const v = f.load(c.failure); delete v.attempt.requests[0].response; c.failure = f.put(v); },
-    (f, c) => { const v = f.load(c.failure); v.exit.expired = true; c.failure = f.put(v); },
-    (f, c) => { const v = f.load(c.failure); v.exit.code = 137; c.failure = f.put(v); },
-    (f, c) => { const v = f.load(c.failure); v.identity.commit = "b".repeat(40); c.failure = f.put(v); },
-    (f, c) => { const v = f.load(c.failure); v.clock.finishedAt = Date.parse(f.summary.finishedAt) + 1; c.failure = f.put(v); },
-    (f, c) => { const v = f.load(c.failure); v.attempt.requests[0].path = "/wrong"; c.failure = f.put(v); },
-    (f, c) => { const v = f.load(c.raw); v.events.pop(); c.raw = f.put(v); },
-    (f, c) => { const v = f.load(c.raw); v.runtime.quota++; c.raw = f.put(v); },
-    (f, c) => { const v = f.load(c.raw); delete v.liveness; c.raw = f.put(v); },
-    (f, c) => { const v = f.load(c.raw); v.liveness.app.oomKilled = true; c.raw = f.put(v); },
-    (f, c) => { const v = f.load(c.raw); v.liveness.upstream.running = false; c.raw = f.put(v); },
-    (f, c) => { const v = f.load(c.raw); v.liveness.app.restartCount = 1; c.raw = f.put(v); },
-    (f) => { f.summary.cleanup = f.put({ runId: f.summary.runId, containers: ["leftover"], networks: [] }); },
-    (f) => { delete f.summary.cleanup; },
-    (f) => { f.summary.failures.push({ stage: "harness" }); },
-    (f) => { f.summary.cleanupFailures.push({ resource: "container" }); },
-    (f) => { f.summary.commitAfter = "b".repeat(40); },
-    (f) => { f.summary.apps.gin.runs[key].push({ pass: 1 }); },
-    (f) => { f.summary.apps.gin.aggregates[key] = { fixed: {} }; },
-    (f) => { delete f.summary.apps.gin; },
-    (f) => { delete f.summary.timingDisposition; },
-    (f) => { f.summary.complete = true; },
-    (f, c) => {
-      const v = f.load(c.failure), raw = f.load(c.raw), records = JSON.parse(f.artifacts.get(f.summary.fixtures["catalog-v1"].path));
-      for (const r of v.attempt.requests) {
-        r.response = { status: 200, type: "application/json", body: JSON.stringify(records[r.id]) };
-        Object.assign(raw.events.find((e) => e.kind === "application" && e.path === r.path), r.response);
-      }
-      c.failure = f.put(v); c.raw = f.put(raw);
-    },
+test("a failed check still requires complete responses, healthy participants and the expected identity", () => {
+  const profile = descriptor().cases[0], f = gateFunctionalFixture({ ...base, summary: copy() }, "corten", profile);
+  const c = f.summary.apps.corten.checks[key];
+  const verify = (failure, raw) => {
+    verifyRuntime(raw.runtime, c.identity, runtimeContext(f.summary, profile));
+    verifyFunctionalLiveness(raw, failure);
+    verifyFunctionalFailure(failure, raw.events, c.identity, payloads[profile.payload].records());
+  };
+  verify(f.load(f.failure), f.load(c.raw));
+  for (const change of [
+    v => delete v.attempt.requests[0].response, v => v.exit.expired = true, v => v.exit.code = 137,
+    v => v.identity.commit = "b".repeat(40), v => v.attempt.requests[0].path = "/wrong",
+    (_, r) => r.events.pop(), (_, r) => r.runtime.quota++, (_, r) => delete r.liveness,
+    (_, r) => r.liveness.app.oomKilled = true, (_, r) => r.liveness.upstream.running = false,
+    (_, r) => r.liveness.app.restartCount = 1,
   ]) {
-    const f = failedResult(), checked = f.summary.apps.corten.checks[key]; mutate(f, checked);
-    const report = inspectJson(f.summary, { load: f.load });
-    assert.equal(report.attemptComplete, false, mutate.toString()); assert.equal(report.baseline, false);
+    const failure = f.load(f.failure), raw = f.load(c.raw);
+    change(failure, raw);
+    assert.throws(() => verify(failure, raw));
   }
-  const f = result(); f.summary.timingDisposition = "gated-functional";
-  for (const entry of Object.values(f.summary.apps)) for (const p of f.summary.group.cases) { entry.runs[p.key] = []; entry.aggregates[p.key] = {}; }
-  f.summary.complete = false; f.summary.checksPassed = false; f.summary.cleanup = f.put({ runId: f.summary.runId, containers: [], networks: [] });
-  assert.equal(inspectJson(f.summary, { load: f.load }).attemptComplete, false, "a declarative gate without a replayed violation is not complete");
 });
-
-const base = result(), key = descriptor().cases[0].key, api = descriptor().cases[1].key;
-const copy = () => structuredClone(base.summary);
-const inspect = (s) => inspectJson(s, { load: base.load });
+const inspect = inspectJson;
 
 test("complete JSON baseline requires all 40 functional and raw timing cells without an audit bundle", () => {
   const report = inspect(copy()); assert.equal(report.baseline, true, report.warnings.join("\n"));
@@ -95,6 +71,60 @@ test("complete JSON baseline requires all 40 functional and raw timing cells wit
   assert.ok(Object.values(report.apps).every((rows) => Object.keys(rows).length === 4 && Object.values(rows).every((r) => r.complete)));
   const markdown = renderJson(report); assert.match(markdown, /aspnet-aot/); assert.match(markdown, /catalog-v1/); assert.match(markdown, /marketplace-v2/);
   assert.match(markdown, /Functional checks do not prove native serialization/);
+});
+
+test("a claimed pass at the load CPU bound invalidates the entire comparison", () => {
+  const s = copy();
+  s.apps.corten.runs[key][0].phases.sat64.metrics.apparatus.load.cpuMaxPctUpper = s.measurement.cpus.load.quota * 80;
+  const report = inspect(s);
+  assert.equal(report.baseline, false);
+  assert.deepEqual(report.comparisonEligibleApps, []);
+  assert.equal(report.apps.corten[key].passes, 0);
+});
+
+test("an app fault cannot hide a shared load fault, and idle upstream workers cannot qualify", () => {
+  for (const change of [
+    m => { m.samples = 0; m.apparatus.load.memMaxBytes = 2 ** 31; },
+    m => { for (const u of [m.upstream, m.apparatus.upstream]) u.processes[1].counted = 0; },
+    m => { for (const u of [m.upstream, m.apparatus.upstream]) u.processes[1].peak = 0; },
+  ]) {
+    const s = copy(); change(s.apps.corten.runs[api][0].phases.sat64.metrics);
+    const report = inspect(s);
+    assert.deepEqual(report.comparisonEligibleApps, []);
+    assert.equal(report.apps.corten[api].passes, 0);
+  }
+});
+
+test("missing samples, at-limit generator memory and counted upstream saturation are not verified passes", () => {
+  for (const change of [
+    m => { m.samples = 0; }, m => { m.apparatus.load.samples = 0; },
+    m => { m.apparatus.load.memMaxBytes = 2 ** 31; },
+    m => { m.upstream.cpuUsec = Math.ceil(160 * 10000 * m.requests / m.rps); },
+  ]) {
+    const s = copy();
+    change(s.apps.corten.runs[api][0].phases.sat64.metrics);
+    const report = inspect(s);
+    assert.equal(report.baseline, false);
+    assert.equal(report.apps.corten[api].passes, 0);
+  }
+});
+test("missing workers or contradictory upstream headroom invalidate all peers", () => {
+  for (const change of [
+    u => { u.processes[1].peak = 80; }, u => { u.processes.pop(); },
+    u => { u.processes[2].role = "worker-1"; }, u => { u.cpuAvgPct = -1; },
+  ]) {
+    const s = copy();
+    change(s.apps.corten.runs[api][0].phases.sat64.metrics.upstream);
+    assert.deepEqual(inspect(s).comparisonEligibleApps, []);
+  }
+});
+
+test("CPU averages must be nonnegative and no higher than their peaks", () => {
+  for (const value of [-1, 5000]) {
+    const s = copy();
+    s.apps.corten.runs[key][0].phases.sat64.metrics.cpuAvgPct = value;
+    assert.equal(inspect(s).baseline, false);
+  }
 });
 
 test("JSON timing requires retained executable provenance, never today's identity for old data", () => {
@@ -183,18 +213,17 @@ test("missing/corrupted/extra fixed and efficiency aggregates or individual runs
 test("raw checker observations and load summaries are required and identity-bound", () => {
   for (const [kind, mutate] of [
     ["check", (raw) => { raw.events.pop(); }], ["check", (raw) => { raw.events[1] = raw.events[0]; }],
-    ["check", (raw) => { raw.identity.app = "aspnet-aot"; }],
-    ["load", (raw) => { raw.identity.source = "fixture"; }], ["load", (raw) => { raw.k6.metrics.checks.values.fails = 1; }],
+    ["load", (raw) => { raw.identity.source = "fixture"; }], ["load", (raw) => { raw.k6.root_group.checks["JSON status 200"].fails = 1; }],
     ["load", (raw) => { raw.upstreamReads.after = {}; }], ["load", (raw) => { raw.samples.app = []; }],
     ["load", (raw) => { raw.counters.app.after = raw.counters.app.before; }], ["load", (raw) => { raw.config.mode = "fixed"; }],
   ]) {
     const s = copy(), checked = s.apps.corten.checks[api], run = s.apps.corten.runs[api][0];
     const ref = kind === "check" ? checked.raw : run.phases.sat64.raw;
-    const raw = base.load(ref); mutate(raw); const changed = base.put(raw);
-    if (kind === "check") checked.raw = changed; else run.phases.sat64.raw = changed;
-    assert.equal(inspect(s).baseline, false);
+    const raw = base.load(ref); mutate(raw);
+    const p = s.group.cases[1];
+    assert.throws(() => kind === "check" ? verifyFunctional(checked.functional, raw.events, p, payloads[p.payload].records())
+      : deriveProductionPhase(raw, run.identity, "sat64", s.options, s.tools, runtimeContext(s, p)));
   }
-  const s = copy(); s.apps.corten.checks[key].raw.sha256 = "0".repeat(64); assert.equal(inspect(s).baseline, false);
 });
 
 test("read-only incomplete report preserves every selected member and labels partial evidence", () => {
@@ -206,65 +235,16 @@ test("read-only incomplete report preserves every selected member and labels par
   assert.match(markdown, /INCOMPLETE: not a baseline/); assert.match(markdown, /unverified partial/); assert.match(markdown, /pending/);
 });
 
-test("rehashing raw fixture reads, runtime budgets or phase clocks cannot bypass strict report replay", () => {
-  for (const [kind, mutate] of [
-    ["check", (raw) => { raw.events.at(-1).body = JSON.stringify({ requests: { record_1: 501 } }); }],
-    ["check", (raw) => { raw.runtime.configuration.env.PROFILE = "matched"; }],
-    ["check", (raw) => { raw.runtime.configuration.mounts.push({ type: "bind", source: "/unrelated", destination: "/app", writable: true }); }],
-    ["load", (raw) => { delete raw.clock; }],
-    ["load", (raw) => { raw.upstreamReads.after = { record_1: 1 }; }],
-    ["load", (raw) => { delete raw.participants.load; }],
-    ["load", (raw) => { raw.participants.upstream.memoryBytes *= 2; }],
-  ]) {
-    const s = copy(), checked = s.apps.corten.checks[key], phase = s.apps.corten.runs[key][0].phases.fixed;
-    const raw = base.load(kind === "check" ? checked.raw : phase.raw); mutate(raw);
-    const ref = base.put(raw); if (kind === "check") checked.raw = ref; else phase.raw = ref;
-    assert.equal(inspect(s).baseline, false);
-  }
-});
-
-test("portable report reads hash-bound artifacts, rejects unsafe paths and strictly fails incomplete evidence", () => {
-  const folder = mkdtempSync(join(tmpdir(), "json-api-report-")), here = dirname(fileURLToPath(import.meta.url));
-  try {
-    const noHooks = join(folder, "empty-hooks"); mkdirSync(noHooks);
-    const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-      "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${noHooks}`, ...args], {
-      cwd: folder, env: fixtureGitEnv(), timeout: 5000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
-    git("init", "-q");
-    git("commit", "--allow-empty", "-qm", "legacy benchmark source");
-    const commit = git("rev-parse", "HEAD"), legacy = result([], { commit });
-    for (const [path, bytes] of legacy.artifacts) writeFileSync(join(folder, path), bytes);
-    const file = join(folder, "summary.json"); writeFileSync(file, JSON.stringify(legacy.summary));
-    const run = (cwd = folder, expectedCommit = commit) => {
-      const child = spawnSync(process.execPath, [join(here, "report.mjs"), file, "--require-complete", "--commit", expectedCommit],
-        { cwd, encoding: "utf8", windowsHide: true, timeout: 15000 });
-      assert.ifError(child.error);
-      assert.equal(child.signal, null, `report child terminated by ${child.signal}: ${child.stderr}`);
-      return child;
-    };
-    const good = run(); assert.equal(good.status, 0, good.stderr); assert.match(good.stdout, /COMPLETE/);
-    // Full-matrix rejection mutations are replayed above. The CLI also needs to
-    // handle genuinely partial evidence without a second full successful replay.
-    const s = structuredClone(legacy.summary); s.dirtyAfter = true; s.apps = {}; writeFileSync(file, JSON.stringify(s));
-    const partial = run(); assert.equal(partial.status, 1, partial.stderr);
-    assert.match(partial.stdout, /INCOMPLETE: not a baseline/);
-    assert.match(partial.stdout, /provenance: tree dirty after run/);
-    assert.ok(descriptor().apps.every((app) => partial.stdout.includes(`| ${app} |`)), "partial CLI report retains every selected app");
-    const nested = dirname(join(folder, scheduledProducerMarker));
-    mkdirSync(nested, { recursive: true }); writeFileSync(join(folder, scheduledProducerMarker), "scheduled producer\n");
-    git("add", "--", scheduledProducerMarker); git("commit", "-qm", "scheduled benchmark source");
-    const current = git("rev-parse", "HEAD"), claimed = result([], { commit: current });
-    for (const [path, bytes] of claimed.artifacts) writeFileSync(join(folder, path), bytes);
-    writeFileSync(file, JSON.stringify(claimed.summary));
-    const downgraded = run(nested, current);
-    assert.equal(downgraded.status, 1, "the nested CLI cannot qualify the wrong producer");
-    assert.ok(downgraded.stdout.includes("differs from the measured commit policy"), "strict producer refusal is reported");
-    writeFileSync(file, JSON.stringify(s));
-    const load = reader(folder);
-    for (const path of ["../summary.json", "a/../../summary.json", "D:/secret", "a\\b.json", "/absolute"]) assert.throws(() => load({ path, sha256: "0".repeat(64) }));
-    mkdirSync(join(folder, "nested")); const put = writer(folder), ref = put("nested/test.json", { ok: true });
-    assert.deepEqual(load(ref), { ok: true }); writeFileSync(join(folder, ref.path), "{}"); assert.throws(() => load(ref), /digest/);
-    assert.equal(sha256(readFileSync(file)), sha256(JSON.stringify(s)), "report is read-only");
-  } finally { assert.equal(dirname(folder), join(tmpdir(), ".")); rmSync(folder, { recursive: true, force: true }); }
+test("the reporter takes a summary and refuses incomplete or wrong-commit baselines", () => {
+  const file = join(folder, "summary.json"), s = copy();
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL("./report.mjs", import.meta.url)), file, "--require-complete", ...args], { encoding: "utf8" });
+  writeFileSync(file, JSON.stringify(s));
+  const positive = run("--commit", s.commit);
+  assert.equal(positive.status, 0, positive.stderr || positive.stdout.slice(-500));
+  assert.equal(run("--commit", "f".repeat(40)).status, 1);
+  delete s.apps.corten.runs[key][0].phases.fixed;
+  writeFileSync(file, JSON.stringify(s));
+  const failed = run();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /INCOMPLETE/);
 });

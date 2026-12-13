@@ -2,21 +2,15 @@
 import { gzipSync, gunzipSync } from "node:zlib";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fixtureWorkerIds, gateFunctional, result, runtimeInfo, workerControl } from "./test-fixtures.mjs";
+import { gateFunctional, result, runtimeInfo } from "./test-fixtures.mjs";
 import { fixedFixture } from "./fixed-test-fixtures.mjs";
 import { capturePhase } from "./phase.mjs";
 import { producerProvenance } from "./production.mjs";
-import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, sha256, payloads } from "./contract.mjs";
+import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, sha256, payloads } from "./contract.mjs";
 import { timedCaseProjection } from "./timed-outcomes.mjs";
 import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { executeMatrix } from "./matrix.mjs";
-import { reader } from "./artifacts.mjs";
 import { loadResourceCaptureSchema } from "./load-resource-proof.mjs";
-
-const completedReads = (reads) => {
-  const n = Object.values(reads).reduce((a, b) => a + b, 0);
-  return n ? { 200: n } : {};
-};
 
 // Retain exact independent path bytes, compressed ONLY inside the test store.
 // get() returns original JSON bytes. No production reader or raw stream is compressed.
@@ -58,31 +52,16 @@ export function phaseFixture(phase, responses = ["ok", "ok", "ok"], offset = 0, 
 // `fault` makes one phase's native command time out as process.mjs reports it, saved as
 // run.mjs saves it. `cells` limits timing to "app/key" cells so multi-pass controls stay small.
 // `loadCpu(stage, { app, profile, pass })` sets sampled k6 CPU; by default every sample is 10.
-export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false, scheduled = false } = {}) {
+export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false } = {}) {
   const f = result(["--duration", "1", "--warmup", "1", "--rate", "3"], { artifacts: new ByteStore(), commit, ...(placement ? { placement } : {}) }), s = f.summary;
-  s.schema = timedSchema; s.producer = producerProvenance(scheduled ? scheduledProducerSchema : undefined); s.options.passes = passes;
+  s.schema = timedSchema; s.producer = producerProvenance(); s.options.passes = passes;
   if (paceApiWarmup) s.options.paceApiWarmup = true;
   s.finishedAt = "2026-11-18T00:00:00Z";
   const { timingPlan } = await import("./contract.mjs"); s.timingPlan = timingPlan(s.options);
   f.load.stream = (ref) => readFixedStreamSync(join(folder, ref.path), ref.receipt);
-  f.load.bytes = reader(folder).bytes;
-  const appInfo = (expected, context) => {
-    const info = runtimeInfo(expected, context);
-    if (scheduled && expected.source === "api")
-      info.HostConfig.Sysctls = { "net.ipv4.ip_local_port_range": "1024 65535", "net.ipv4.tcp_tw_reuse": "1" };
-    return info;
-  };
   const captured = [], upstreamCounters = Object.fromEntries(s.group.payloads.map(p => [p, {}])); let sequence = 0;
   for (const entry of Object.values(s.apps)) {
     entry.projections = Object.fromEntries(s.group.cases.map((p) => [p.key, timedCaseProjection([], passes)]));
-    for (const p of s.group.cases) {
-      if (scheduled) {
-        const checked = entry.checks[p.key], raw = f.load(checked.raw), context = runtimeContext(s, p);
-        raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
-        raw.participants.upstream = participantReceipt(runtimeInfo(checked.identity, context, "upstream"), checked.identity, context, "upstream");
-        checked.raw = f.put(raw);
-      }
-    }
   }
   const originals = new Map(Object.entries(s.apps).flatMap(([app, entry]) => s.group.cases.map((p) => [`${app}/${p.key}`, entry.runs[p.key][0].cold])));
   for (const entry of Object.values(s.apps)) for (const p of s.group.cases) { entry.runs[p.key] = []; entry.aggregates[p.key] = {}; }
@@ -95,21 +74,16 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       const cold = structuredClone(originals.get(`${app}/${profile.key}`));
       cold.result.containerStartedAt = new Date(epoch + baseOffset - 2200).toISOString(); cold.result.first200At = new Date(epoch + baseOffset - 2000).toISOString();
       const coldRaw = f.load(cold.raw); coldRaw.identity = expected; coldRaw.result = cold.result;
-      if (scheduled) {
-        const info = appInfo(expected, context); info.Id = appId;
+        const info = runtimeInfo(expected, context); info.Id = appId;
         coldRaw.runtime = runtimeReceipt(info, expected, context);
-      } else coldRaw.runtime.containerId = appId;
       const coldCtx = { ...context, cold: true }, coldUpstream = runtimeInfo(expected, coldCtx, "upstream");
       coldUpstream.Id = upId; coldRaw.participants.upstream = participantReceipt(coldUpstream, expected, coldCtx, "upstream");
       coldRaw.upstreamLife = { containerId: upId, startedAt: s.startedAt, finishedAt: "0001-01-01T00:00:00Z",
         status: "running", running: true, oomKilled: false, dead: false, paused: false, restarting: false, restartCount: 0, exitCode: 0, error: "" };
       const before = structuredClone(upstreamCounters[profile.payload]), after = structuredClone(before), first = payloads[profile.payload].first;
       if (profile.source === "api") after[first] = (after[first] ?? 0) + 1;
-      coldRaw.upstreamReads = { before, after };
-      if (scheduled) coldRaw.upstreamControl = Object.fromEntries(Object.entries(coldRaw.upstreamReads)
-        .map(([at, requests]) => [at, workerControl({ epoch: 1, requests, completed: completedReads(requests) })]));
-      cold.raw = f.put(coldRaw);
-      const run = { pass, identity: expected, complete: false, phases: {}, cold };
+      coldRaw.upstreamReads = { before, after }; cold.raw = f.put(coldRaw);
+      const run = { pass, identity: expected, complete: false, phases: {}, cold: { ...cold, ...cold.result } };
       entry.runs[profile.key].push(run);
       let reads = structuredClone(coldRaw.upstreamReads.after), counter = 1000000, offset = baseOffset, priorTailUnobserved = false;
       try { for (const stage of ["warmup", ...phases]) {
@@ -117,24 +91,29 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         const negative = failure?.app === app && failure?.key === profile.key && failure?.pass === pass && failure?.phase === stage;
         const responses = negative ? failure.responses : undefined;
         const synthetic = phaseFixture(stage, responses, offset), config = loadConfig(s.options, stage, profile.source);
-        if (scheduled) synthetic.command.clock.finishedAt = synthetic.command.clock.startedAt + 2600;
+        synthetic.command.clock.finishedAt = synthetic.command.clock.startedAt + 2600;
         const path = `${app}/${profile.key}/p${pass}`; mkdirSync(join(folder, path), { recursive: true });
         const ctx = { ...context, load: config }, beforeReads = structuredClone(reads);
         const requests = synthetic.summary.metrics.http_reqs.count - (responses?.filter((r) => r === "timeout").length ?? 0);
         const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
-        const ids = fixtureWorkerIds;
+        const ids = ["coordinator", "worker-1", "worker-2"].map((role, i) => ({ role, pid: i + 1, native: true,
+          start: "123", boot: "a".repeat(36), cgroup: "0::/" }));
         const upstream = (reads) => {
-          const snapshot = { upstreamReads: reads, upstreamResponses: { status: 200, completed: completedReads(reads), aborted: 0 } };
-          if (scheduled) snapshot.upstreamControl = workerControl({ epoch: 1, requests: reads, completed: completedReads(reads) });
+          const n = Object.values(reads).reduce((a, b) => a + b, 0);
+          const snapshot = { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
+            const common = { epoch: 1, status: 200, configuration: sha256(JSON.stringify({ status: 200, override: null })) };
+            snapshot.upstreamControl = { ...common, coordinator: ids[0], requests: reads, workers: [
+              { ...common, identity: ids[1], requests: reads, ...snapshot.upstreamResponses },
+              { ...common, identity: ids[2], requests: {}, completed: {}, aborted: 0 }] };
           return snapshot;
         };
-        const infos = { app: appInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };
+        const infos = { app: runtimeInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };
         infos.app.Id = appId; infos.upstream.Id = upId;
         infos.load.Id = sha256(`${app}/${profile.key}/${pass}/${stage}`);
         let observed = 0, counted = 0, saved;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
           priorTailUnobserved, io: {
-            write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + (scheduled ? 1320 : 20),
+            write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 1320,
             workers() {
               return ids.map(identity => ({ identity, samples: [0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 3900].map(ms => ({
                 beginNs: String((offset + ms) * 1e6), endNs: String((offset + ms) * 1e6 + 1000),
@@ -154,8 +133,8 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
             },
             async copy(source, target) { writeFileSync(target, JSON.stringify(source.includes("summary") ? synthetic.summary : synthetic.clock)); },
             async counters() { const value = counter + counted++ * 100000; return Object.fromEntries((profile.source === "api" ? ["app", "upstream"] : ["app"]).map((r) => [r, value])); },
-            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage, { app, profile, pass }) : 10, mem: 8 }))])); } }; },
-            ...(scheduled ? { sampleLoad(id) {
+            sample() { return { async stop() { return Object.fromEntries(["app", "upstream"].map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: 10, mem: 8 }))])); } }; },
+            sampleLoad(id) {
               const start = synthetic.command.clock.startedAt, pid = 42;
               const participant = { pid, processObject: "1:2", startTicks: "1234", path: `/system.slice/docker-${id}.scope`,
                 mount: "36 27 0:29 / /sys/fs/cgroup rw - cgroup2 cgroup rw", groupObject: "3:4", populated: true };
@@ -164,12 +143,12 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
                   rows: [1050, 2050].map((monotonic, sequence) => {
                     const clock = { at: start + monotonic, monotonic };
                     return { sequence, begin: clock, end: clock, before: participant, after: participant,
-                      usageUsec: sequence * 100000, memoryCurrent: 9 * 2 ** 20, inactiveFile: 2 ** 20 };
+                      usageUsec: sequence * Math.round(loadCpu(stage, { app, profile, pass }) * 9990), memoryCurrent: 9 * 2 ** 20, inactiveFile: 2 ** 20 };
                   }) } };
               } };
-            } } : {}),
+            },
             async observe() {
-              const before = observed++ === 0, at = before ? synthetic.command.clock.startedAt - 10 : synthetic.command.clock.finishedAt + (scheduled ? 1310 : 10);
+              const before = observed++ === 0, at = before ? synthetic.command.clock.startedAt - 10 : synthetic.command.clock.finishedAt + 1310;
               const liveness = Object.fromEntries(Object.entries(infos).map(([role, info]) => [role, {
                 containerId: info.Id, startedAt: role === "load" ? before ? "0001-01-01T00:00:00Z" : new Date(synthetic.command.clock.startedAt).toISOString()
                   : role === "app" ? cold.result.containerStartedAt : s.startedAt,
@@ -184,9 +163,10 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
           if (error.phase) { if (stage === "warmup") run.warmup = error.phase; else run.phases[stage] = error.phase; }
           throw error;
         }
+        delete saved.observation;
         if (stage === "warmup") run.warmup = saved; else run.phases[stage] = saved;
         captured.push({ app, key: profile.key, pass, stage, code: synthetic.command.exit.code });
-        reads = afterReads; counter += 200000; offset += scheduled ? 4000 : 3000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
+        reads = afterReads; counter += 200000; offset += 4000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
       }
       run.complete = true;
       } catch (error) { run.failed = error.message; s.failures.push({ app, key: profile.key, stage: `timing pass ${pass}`, error: error.message }); }
@@ -200,7 +180,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       }
     },
   }, s.timingPlan);
-  s.cleanup = f.put({ runId: s.runId, containers: [], networks: [] });
+  s.cleanup = { runId: s.runId, containers: [], networks: [] };
   s.readTail = f.put({ at: Date.parse("2026-11-17T00:00:00Z") + sequence * 20000, reads: upstreamCounters });
   s.attemptComplete = s.failures.length === 0 && Object.values(s.apps).every((a) => s.group.cases.every((p) => a.runs[p.key].length === passes
     && a.runs[p.key].every((r) => r.complete && phases.every((stage) => r.phases[stage]?.metrics?.observationComplete))));

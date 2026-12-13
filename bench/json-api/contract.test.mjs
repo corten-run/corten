@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { definition, selectedApps } from "../workloads/registry.mjs";
-import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, summarizeResourceWindow, timedSchema, timingPlan, verifyRuntime } from "./contract.mjs";
+import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, summarizeResourceWindow, timingPlan, verifyRuntime } from "./contract.mjs";
 import { result, runtimeInfo } from "./test-fixtures.mjs";
 import { executeMatrix } from "./matrix.mjs";
 import { producerProvenance, verifyProducer } from "./production.mjs";
@@ -66,8 +66,7 @@ test("only HTTP-upstream app creation sets the same two socket overrides for eve
 });
 
 test("scheduled app inspect and replay require exactly the marked socket policy", () => {
-  const legacy = result().summary;
-  const summary = { ...legacy, schema: timedSchema, producer: { ...producerProvenance(scheduledProducerSchema), appUpstreamSockets: socketPolicy } };
+  const summary = result().summary;
   for (const profile of descriptor().cases) {
     const expected = summary.apps.corten.checks[profile.key].identity;
     const context = runtimeContext(summary, profile);
@@ -86,46 +85,18 @@ test("scheduled app inspect and replay require exactly the marked socket policy"
       assert.throws(() => runtimeReceipt({ ...info, HostConfig: { ...info.HostConfig, Sysctls: value } }, expected, context), /runtime.*sysctls/);
       assert.throws(() => verifyRuntime({ ...receipt, configuration: { ...receipt.configuration, sysctls: value } }, expected, context), /runtime.*sysctls/);
     }
-    const oldContext = runtimeContext(legacy, profile);
-    const oldReceipt = runtimeReceipt(runtimeInfo(expected, oldContext), expected, oldContext);
-    assert.ok(!Object.hasOwn(oldReceipt.configuration, "sysctls"));
-    verifyRuntime(oldReceipt, expected, oldContext);
   }
 });
 
 test("producer provenance cannot omit or change the app socket policy at the same scheduled source", () => {
   const producer = producerProvenance(scheduledProducerSchema);
   assert.equal(producer.appUpstreamSockets, socketPolicy);
-  assert.match(producer.sources["contract.mjs"], /^[0-9a-f]{64}$/);
+  assert.equal(producer.schema, scheduledProducerSchema);
   verifyProducer(producer);
   const { appUpstreamSockets, ...unmarked } = producer;
   assert.throws(() => verifyProducer(unmarked), /timed producer/);
   assert.throws(() => verifyProducer({ ...producer, appUpstreamSockets: "different" }), /timed producer/);
-  const legacy = producerProvenance();
-  assert.ok(!Object.hasOwn(legacy, "appUpstreamSockets") && !Object.hasOwn(legacy.sources, "contract.mjs"));
-  verifyProducer(legacy);
-});
-
-test("the previously readable unmarked scheduled runner keeps its stock receipt shape", () => {
-  const producer = producerProvenance(scheduledProducerSchema);
-  delete producer.appUpstreamSockets;
-  for (const name of ["contract.mjs", "upstream.mjs", "check.mjs", "../catalog/upstream-workers.mjs"]) delete producer.sources[name];
-  const previous = "51666369108b3e4db5c1d8e155ed0444334c25b9ecc297ffbfea194e6de7aca8";
-  producer.sources["run.mjs"] = previous;
-  producer.sources["phase.mjs"] = "3cb7f04e8aede863040db6940c5f94df98149aaa673d2a1b113fc0644cd9ef78";
-  producer.sources["load-resource-capture.mjs"] = "fd8a50fc8665b0d234c43d86607d0c403cd0fe156c007aaeb05c90c4f7dd0f30";
-  producer.sources["load-resource-proof.mjs"] = "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70";
-  verifyProducer(producer);
-  assert.throws(() => verifyProducer({ ...producer, sources: { ...producer.sources, "load-resource-capture.mjs": "a".repeat(64) } }), /timed producer/);
-  assert.throws(() => verifyProducer({ ...producer, sources: { ...producer.sources, "run.mjs": "a".repeat(64) } }), /timed producer/);
-  assert.throws(() => verifyProducer({ ...producer, appUpstreamSockets: socketPolicy }), /timed producer/);
-  const legacy = result().summary, profile = descriptor().cases.find((p) => p.source === "api");
-  const expected = legacy.apps.corten.checks[profile.key].identity;
-  const context = runtimeContext({ ...legacy, schema: timedSchema, producer }, profile);
-  const info = runtimeInfo(expected, context);
-  const receipt = runtimeReceipt(info, expected, context);
-  assert.ok(!Object.hasOwn(receipt.configuration, "sysctls"));
-  verifyRuntime(receipt, expected, context);
+  assert.throws(() => verifyProducer({ ...producer, schema: "json-api-producer/v2" }), /timed producer/);
 });
 
 test("timing plan covers every native app, payload and source without any HTML timing", () => {

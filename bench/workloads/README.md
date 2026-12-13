@@ -12,7 +12,7 @@ or remove Corten's features to manufacture parity.
 | JSON API (`json-api`) | ASP.NET Core, FastAPI, Express, Spring Boot | axum + Maud, Drogon, Gin + templ, ASP.NET Core Native AOT (JSON only), ntex | typed-complete-schema, numeric-json, tested-errors, fetch-parse-reserialize, no-output-cache |
 | Localized marketplace (`localized-marketplace`) | Next.js (Pages Router), ASP.NET Core, Django | Topcoat, Leptos, Gin + templ, Drogon | complete-marketplace, request-time-localization, filter-sort, valid-invalid-forms, js-and-no-js, bounded-production-http/v2 |
 | Mixed production traffic (`mixed-production`) | ASP.NET Core, Spring Boot, Django, Express, FastAPI | Topcoat, Gin + templ, Drogon | localized-reads, numeric-json, listings, accepted-rejected-writes, write-readback, slow-upstream, bounded-production-http/v2 |
-| Full-stack browser experience (`fullstack-browser`) | Next.js (Pages Router), Nuxt, React Router, Rails + Hotwire, Laravel + Livewire | SvelteKit, Astro, TanStack Start, Leptos | ssr, native-navigation, filter-sort, valid-invalid-forms, js-and-no-js, desktop-mobile, readiness-actions-bytes |
+| Full-stack browser experience (`fullstack-browser`) | Next.js (Pages Router), Nuxt, React Router, Rails + Hotwire, Laravel + Livewire | SvelteKit, Astro, TanStack Start, Leptos | localized-items, links, filter-sort-show-all, valid-invalid-forms, missing-item-404, js-and-no-js, desktop-mobile |
 | Client-heavy screens (`client-heavy`) | React, Vue | Solid, Svelte, Remix | equal-loaded-keyed-rows, dashboard-mutations, sort-filter-selection, no-operation-http, subscription-cleanup, final-dom |
 | Live delivery (`live-delivery`) | ASP.NET Core, Express, Phoenix, Rails + Hotwire | Gin + templ, Drogon, Leptos | equal-initial-state, ordered-visible-events, native-transport, bounded-slow-client, browser-correctness, cleanup |
 | Recoverable live application (`recoverable-live`) | Phoenix, Rails + Hotwire, Laravel + Livewire, ASP.NET Core | Leptos, Topcoat | equal-initial-state, disconnect, gap-detection, replay-or-resnapshot, no-duplicate-effects, final-keyed-state, bounded-slow-client, cleanup |
@@ -215,18 +215,15 @@ failure. Earlier pressure-workload captures are historical and cannot fill these
 Run all shared contract checks with `npm run check:workloads`. None of these offline checks
 establishes build-time, instruction-count, browser-interactivity or load-test results.
 
-`browser.mjs` creates a fingerprinted native marketplace journey for every selected source,
-locale, device and JavaScript mode. It checks initial SSR, linked navigation, observable
-filter/sort/show-all work, accepted/rejected native forms and independent write readback.
-Native router data requests keep their actual transport paths; Livewire and Hotwire work
-cannot be replaced with a full-page controller response under their names. Page-scope cleanup
-and browser/environment observations remain requirements for a future native runner.
+[Fullstack Browser](../fullstack-browser/README.md) checks visible Marketplace journeys
+in Chromium with and without JavaScript. It reports functional outcomes, not request
+attribution, framework cleanup, or a timing comparison.
 
 `client.mjs` describes equal keyed rows and dashboard data with explicit fixture sizes and
 seed. Its oracle checks native selection, sorting/filtering, keyed mutations, dashboard
 updates, no operation-time HTTP and post-unmount resource cleanup. Reference-state helpers
-must not manufacture captured DOM or resource observations. Both new oracles always leave
-`readyForLoad` false and do not replace the retained historical browser/client measurements.
+must not manufacture captured DOM or resource observations. The client oracle leaves
+`readyForLoad` false and does not replace the retained historical browser/client measurements.
 
 `json-check.mjs` is a native HTTP correctness gate, not a load runner. `checkJsonApp` exercises
 every record against either the catalog or marketplace schema without requesting HTML or

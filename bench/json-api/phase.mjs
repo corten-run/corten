@@ -6,7 +6,7 @@ import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { finalizeLoadResourceCapture } from "./load-resource-capture.mjs";
 import { captureLimits, deriveProductionPhase } from "./production.mjs";
 import { timedPhaseSchema } from "./timed-outcomes.mjs";
-import { loadTimeoutSlackMs, sha256 } from "./contract.mjs";
+import { sha256 } from "./contract.mjs";
 
 function bounded(file, cap) {
   const fd = openSync(file, "r");
@@ -56,27 +56,23 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     writeFileSync(output, "", { flag: "wx" }); writeFileSync(log, "", { flag: "wx" });
     raw.before = await io.observe(); countersBefore = await io.counters();
     sampler = io.sample();
-    const workers = context.workers && expected.source === "api";
+    const workers = expected.source === "api";
     if (workers) await io.workers("begin");
     try {
       loadSampler = io.sampleLoad?.(raw.before.participants.load.containerId);
       raw.command = await io.execute({ observeExit: true, onExit: () => loadSampler?.requestStop?.(), stdoutFile: output, stderrFile: log,
         maxStdoutBytes: config.mode === "fixed" ? captureLimits.bytes : captureLimits.auxiliaryBytes, maxStderrBytes: captureLimits.stderrBytes,
-        timeout: config.seconds * 1000 + loadTimeoutSlackMs });
+        timeout: (config.seconds + 25) * 1000 });
     }
     catch (error) { failure = error; raw.command = { exit: error.exit ?? null, clock: error.clock ?? null, ioErrors: error.ioErrors ?? [error.message] }; }
-    // The attached command has already settled. End the workers' observation now, so their
-    // own deadline depends only on the command's timeout and stop grace, never on the counter
-    // reads or sampler drains below. Request sampler shutdown now too, but snapshot CPU before
-    // waiting for sampler terminal reads or pipe drains.
-    const ending = workers ? (async () => io.workers("end", raw.command.clock?.finishedAt))() : undefined;
-    ending?.catch(() => {}); // Awaited below; this only keeps an early rejection handled.
+    // The attached command has already settled. Request sampler shutdown now,
+    // but snapshot CPU before waiting for sampler terminal reads or pipe drains.
     const joining = joinSamplers();
     let countersAfter;
     try { countersAfter = await io.counters(); }
     finally {
       await joining;
-      if (workers) raw.processes = await ending;
+      if (workers) raw.processes = await io.workers("end", raw.command.clock?.finishedAt);
     }
     raw.after = await io.observe();
     if (loadResult && !loadResult.error) {
@@ -90,7 +86,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     const settled = await io.reads();
     raw.upstreamReads = { before: raw.before.upstreamReads, after: raw.after.upstreamReads, settled: settled.upstreamReads };
     raw.settledResponses = settled.upstreamResponses;
-    if (context.workers) raw.settledControl = settled.upstreamControl;
+    raw.settledControl = settled.upstreamControl;
     raw.settledAt = io.now ? io.now() : Date.now();
     const logBytes = bounded(log, captureLimits.stderrBytes), decode = (bytes) => new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
     raw.logs = decode(logBytes);
@@ -116,7 +112,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
       throw sampleFailure;
     }
     const metrics = deriveProductionPhase(raw, expected, stage, options, tools, context, { stream, priorTailUnobserved });
-    return { raw: io.write(`${prefix}.json`, raw), metrics };
+    return { raw: io.write(`${prefix}.json`, raw), metrics, observation: raw };
   } catch (error) {
     // A native command fault is the cause; a capture check it provoked (no closed
     // stdout count, an empty fixed stream) is kept after it, never in its place.

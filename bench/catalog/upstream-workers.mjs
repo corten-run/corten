@@ -6,14 +6,6 @@ import { randomUUID } from "node:crypto";
 
 const timeoutMs = 5000;
 const roles = ["coordinator", "worker-1", "worker-2"];
-// An observation still active this long after its requested length throws in every process,
-// so the upstream container exits. Both runners begin the observation just before the load
-// command and send its end as soon as that command settles; this must outlast the begin
-// request, the load timeout, the command's stop grace and the end request (each runner's test
-// checks the sum), or a load timeout would stop the shared upstream for every later cell.
-// The longest observation, 300 s plus this, still fits the sample bound at the tick below.
-export const observationSlackSeconds = 49, observationMaxSeconds = 300;
-export const observationTickMs = 500, observationSampleLimit = 700;
 function identity(role) {
   const native = process.platform === "linux";
   const raw = native ? readFileSync("/proc/self/stat", "utf8") : null;
@@ -25,16 +17,16 @@ function identity(role) {
 function recorder(id) {
   let samples = null, timer, deadline;
   const sample = () => {
-    if (samples.length >= observationSampleLimit) throw new Error("worker observation bound exceeded");
+    if (samples.length >= 700) throw new Error("worker observation bound exceeded");
     const beginNs = process.hrtime.bigint().toString(), cpu = process.cpuUsage();
     samples.push({ beginNs, endNs: process.hrtime.bigint().toString(), cpuUsec: cpu.user + cpu.system, wallMs: Date.now() });
   };
   const record = (command) => {
     if (command.op === "begin") {
       assert.equal(samples, null, "observation already active");
-      assert.ok(Number.isInteger(command.seconds) && command.seconds >= 1 && command.seconds <= observationMaxSeconds);
-      samples = []; sample(); timer = setInterval(sample, observationTickMs);
-      deadline = setTimeout(() => { throw new Error("worker observation deadline"); }, (command.seconds + observationSlackSeconds) * 1000);
+      assert.ok(Number.isInteger(command.seconds) && command.seconds >= 1 && command.seconds <= 300);
+      samples = []; sample(); timer = setInterval(sample, 500);
+      deadline = setTimeout(() => { throw new Error("worker observation deadline"); }, (command.seconds + 25) * 1000);
       return { identity: id };
     }
     if (command.op === "end") {

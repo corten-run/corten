@@ -23,7 +23,7 @@ import { counted } from "./probe.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
-import { discardPlan } from "./abandoned-upload.mjs";
+import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
@@ -1213,8 +1213,10 @@ function seedReadings(at) {
       case: expect.case, port, requestBytes: scenario.request(port).length, connections: WARM + expect.requests,
       bound: { warm: bound(WARM), counted: bound(expect.requests) },
     } } : {};
+    const task = (n) => ({ instructions, serving: instructions + 100_000, polls: 6 * n, armed: n, fired: n });
     const discard = scenario?.discardUpload ? { discardReads: {
       case: expect.case, port, ...discardPlan(port), connections: WARM + expect.requests,
+      ...(expect.kind === "instructions" && { sequence: DISCARD_SEQUENCE, warm: task(WARM), counted: task(expect.requests) }),
     } } : {};
     const drain = scenario?.closingDrain ? { drainReads: {
       case: expect.case, port, ...closingDrainPlan(port), connections: WARM + expect.requests,
@@ -1237,7 +1239,7 @@ function seedReadings(at) {
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...((turnover || expect.case.startsWith("static-")) && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees },
     }), ...(turnover && { ...sweep, pace: { batch: 160, pauseMs: 1250 } }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...witnesses,
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: scenario?.discardUpload ? task(expect.requests).serving : instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }
