@@ -158,6 +158,28 @@
 //! # }
 //! ```
 //!
+//! Even in markup built by a callback, `scope` is an `HTMLElement`, not the button
+//! that `enable` requires. Use `target` for the button.
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! use corten::html as markup;
+//!
+//! #[component]
+//! fn Pane<'a, V: Render>(on_go: &'a dyn Fn() -> V) -> impl Render {
+//!     html! { <section>{on_go()}</section> }
+//! }
+//!
+//! #[component(js)]
+//! fn CartLine() -> impl Render {
+//!     html! {
+//!         <li>
+//!             <Pane on:go={|| markup! { <button on:click={js::enable(scope)}></button> }} />
+//!         </li>
+//!     }
+//! }
+//! ```
+//!
 //! A part of a component (a sheet, a row, a field drawn by a function of its own) calls its
 //! owner's handlers with `#[component(js = Owner)]` (`js = path::to::Owner` from another module
 //! that can see it): `js` there is the owner's module, so the page loads the owner's one script,
@@ -1655,7 +1677,7 @@ pub struct Script {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __scope_kw {
-    ($binding:ident) => {
+    (scope, $binding:ident) => {
         $binding
     };
 }

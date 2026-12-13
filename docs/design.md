@@ -13855,7 +13855,13 @@ rules something out.
    [Limit 2](#limit-whole-element-patches).
 3. <a id="rule-handler-arguments"></a>A handler reaches the page only through its arguments: refs, form fields (a form's
    control by its `#[derive(Fields)]` name, found in the handler's form,
-   [Choice 57](#choice-field-arguments)), `event`, `target`, `signal`, `scope` and values. State that outlives an event is the DOM itself or `keep(init)`, the
+   [Choice 57](#choice-field-arguments)), `event`, `target`, `signal`, `scope` and values.
+   A shared handler's `scope` belongs to the markup that binds it. A callback supplied
+   as a handler prop can both bind a handler for the supplier and build a new view
+   for the component calling it. Only a new markup expansion binds the keyword again:
+   macro names cannot distinguish a renamed `html!` from a macro forwarding an expression
+   ([handlers as props](guide/scripts.md#handlers-as-props)).
+   State that outlives an event is the DOM itself or `keep(init)`, the
    running handler's component's own. (Three exceptions: `CopyButton` copies an element outside
    its component, which it is given as a typed `Id` value and finds by that id, since refs do
    not reach outside a component; `RelativeTime` keeps the page's relative times in its
