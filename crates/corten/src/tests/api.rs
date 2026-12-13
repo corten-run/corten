@@ -1723,7 +1723,8 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
     let local = "/api/write/7";
     let absolute = "http://localhost/api/write/7";
     // Target, Host, fields, whether each policy admits it (without and with `hsts`).
-    let cases: &[(&str, &str, &[(&str, &str)], [bool; 2])] = &[
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], [bool; 2]);
+    let cases: &[Case] = &[
         (local, "localhost", &[], [true; 2]),
         (absolute, "localhost", &[], [true; 2]),
         (local, "localhost", &[("origin", "http://localhost")], [true; 2]),
