@@ -6970,16 +6970,20 @@ fn a_head_says_whether_it_names_a_field_a_planned_read_declines() {
         "If-Range",
         "Range",
     ];
+    // The connection forgets the note once its service has the request; this test does here.
+    let noted = |head: &str| {
+        built(head).expect(head);
+        crate::h1::DECLINES.replace(false)
+    };
     for name in declined {
         for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
             let head = format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
-            assert!(built(&head).expect(&spelling).declines, "{spelling}");
+            assert!(noted(&head), "{spelling}");
         }
     }
     let others = ["X-Api-Key", "If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie"].map(str::to_owned);
     for name in usual_name_spellings().filter(|name| !declined.iter().any(|d| d.eq_ignore_ascii_case(name))).chain(others) {
-        let head = built(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).expect(&name);
-        assert!(!head.declines, "{name}");
+        assert!(!noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")), "{name}");
     }
 }
 

@@ -494,9 +494,9 @@ impl Inbox {
 }
 
 std::thread_local! {
-    /// While a connection of this thread calls its service with a request: whether the head
-    /// named a field a planned read declines ([`declined`]).
-    static DECLINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// From the head's read until its connection has called its service with the request, or
+    /// refused the head: whether the head named a field a planned read declines ([`declined`]).
+    pub(crate) static DECLINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether the request this thread's connection is calling its service with named a field a
@@ -892,17 +892,18 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
-            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body).map_err(|refusal| {
+            DECLINES.set(false);
+            refusal.after_taken_head(self.inbox.data())
+        })?;
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
             said.switches = false;
         }
-        let Head { parts, keep_alive, declines, .. } = head;
+        let Head { parts, keep_alive, .. } = head;
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
-        DECLINES.set(declines);
         let answering = if let Some(said) = body {
             service.call(self.request(parts, said, bytes.len()))
         } else {
