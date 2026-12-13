@@ -581,7 +581,8 @@ mod deferred_scope {
             html! {
                 {direct} {rendered}
                 <First req={req} />
-            }.to_html()
+            }
+            .to_html()
         })
         .await;
         let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
