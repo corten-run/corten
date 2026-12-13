@@ -576,8 +576,8 @@ fn float_bounds<T: Float, const WIDGET: bool>(
             out.push('"');
         }
         if may_truncate {
-            if let Some(last) = negative_native_max(grid) {
-                out.replace_range(hi, last.text());
+            if let Some(hint) = negative_native_max(grid) {
+                out.replace_range(hi, hint.text());
                 return None;
             }
         }
@@ -594,21 +594,27 @@ fn negative_native_max([min, max, step]: [Option<Decimal>; 3]) -> Option<Buf> {
     let places = exponent.unsigned_abs() as usize;
     let scale = NATIVE_SCALES[NATIVE_DECIMAL_PLACES.checked_sub(places)?];
     // The cap has discarded digits, so truncation is one unit above floor.
-    let truncated = cap.native_floor_at(-(NATIVE_DECIMAL_PLACES as i32))? + 1;
+    let native = -(NATIVE_DECIMAL_PLACES as i32);
+    let floor = cap.native_floor_at(native)?;
+    let truncated = floor + 1;
     if truncated % scale != 0 {
         return None;
     }
     let upper = truncated / scale;
     let from = from.native_floor_at(exponent)?;
     let gap = gap.native_floor_at(exponent)?;
-    // With a nonpositive upper step the preceding step also fits between
-    // the origin and zero. Do not round an origin or a stride to get here.
     if from <= -(NATIVE_DECIMAL_LIMIT as i64) || from >= upper || gap <= 0 || (upper - from) % gap != 0 {
         return None;
     }
-    let mut last = Buf { bytes: [0; 32], len: 0 };
-    Decimal { digits: i128::from(upper - gap), exponent }.write_fixed(&mut last).ok()?;
-    Some(last)
+    // Leave room for spellings that round back to the preceding step.
+    // The widest native max is one native unit below the forbidden step.
+    // If those steps are adjacent at native precision, no hint separates them.
+    if scale == 1 && gap == 1 {
+        return None;
+    }
+    let mut hint = Buf { bytes: [0; 32], len: 0 };
+    Decimal { digits: i128::from(floor), exponent: native }.write_fixed(&mut hint).ok()?;
+    Some(hint)
 }
 
 impl sealed::Sealed for f64 {
@@ -1335,13 +1341,13 @@ mod tests {
     fn native_arrows_cannot_reach_a_step_above_a_finer_negative_cap() {
         let point = -0.001_f64;
         for (min, cap, step, drawn, last, next) in [
-            (-0.01, point.next_down(), 0.001, "-0.002", "-0.002", "-0.001"),
+            (-0.01, point.next_down(), 0.001, "-0.001000000000000001", "-0.002", "-0.001"),
             (-0.01, point, 0.001, "-0.001", "-0.001", "0"),
             (-0.01, point.next_up(), 0.001, "-0.0009999999999999998", "-0.001", "0"),
             (-0.01, -0.001000000000000001, 0.001, "-0.001000000000000001", "-0.002", "-0.001"),
             (-0.01, point.next_down(), 0.002, "-0.0010000000000000002", "-0.002", "0"),
-            (-0.009, point.next_down(), 0.002, "-0.003", "-0.003", "-0.001"),
-            (-1.0, -1e-20, 0.25, "-0.25", "-0.25", "0"),
+            (-0.009, point.next_down(), 0.002, "-0.001000000000000001", "-0.003", "-0.001"),
+            (-1.0, -1e-20, 0.25, "-0.000000000000000001", "-0.25", "0"),
         ] {
             let bounds = Bounds::new(min, cap).step(step);
             let mut attrs = String::new();
@@ -1354,7 +1360,7 @@ mod tests {
 
         let point = -1e-12_f32;
         for (cap, drawn, last, next) in [
-            (point.next_down(), "-0.000000000002", "-2e-12", "-1e-12"),
+            (point.next_down(), "-0.000000000001000001", "-2e-12", "-1e-12"),
             (point.next_up(), "-0.0000000000009999999", "-1e-12", "0"),
         ] {
             let bounds = Bounds::new(-1e-11, cap).step(1e-12);
