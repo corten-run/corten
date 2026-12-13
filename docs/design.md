@@ -7690,10 +7690,10 @@ rules something out.
     state beside the connection's for as long as the connection lived, and `serve_wrapped`'s
     and `serve_wrapped_with`'s adapters, `async` blocks that awaited the step they captured, kept
     room for it twice; they map the step's output with a combinator now. `until_done` is an
-    `async` block rather than an `async fn`, which would move each argument into room of its own,
-    and keeps the drain's deadline in a scope that ends before a cut connection is counted, so a
-    plain connection's task is no larger than it was. What a held TLS 1.3 connection over
-    tokio-rustls takes is measured below.
+    `async` block rather than an `async fn`, which kept second copies of its arguments in room of
+    their own, and keeps the drain's deadline in a scope that ends before a cut connection is
+    counted, so a plain connection's task is smaller than it was. What a held TLS 1.3 connection
+    over tokio-rustls takes is measured below.
     No TLS library or new dependency belongs to Corten.
 
     Changing `serve_wrapped`'s return shape would break existing apps for a feature they do not
@@ -7813,29 +7813,33 @@ rules something out.
     process). Revisit when was
     restated that day as each change's own budget, by the maintainer's decision.
     2026-12-12, the connection task with the step in a scope of its own and the connection
-    awaited once, with the code as at `ed19c4ba63`, against the merge base `8ccb5e0ff6`, on
-    x86-64 Linux with rustc 1.100.1: the plain connection task the kit's probe spawns
-    (`-Zprint-type-sizes`, the release profile's optimization) took 1,248 bytes before and 1,168
-    after (1,288 with `until_done` an `async fn` keeping the drain's deadline across two awaits,
-    which cost a connection opened for one request about 125 instructions in copying it), and the
-    test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through the adapter
-    `serve_wrapped` puts on the step, read a task over a stream 1,184 bytes wider than TCP 1,184
-    larger than a plain one (2,400 against 1,216), where the adapters as `async` blocks read
-    1,792 larger (3,008). An app
-    serving HttpArena's routes over plain HTTP and over TLS 1.3 through `serve_wrapped`
-    (tokio-rustls 0.26.6, rustls 0.23 with ring, jemalloc preloaded), held by keep-alive
-    connections that each send one `GET` every four seconds, read its container's cgroup
-    `memory.current` at 1,024 and 100,000 connections, two runs a build alternating: TLS 23,240
-    and 23,241 bytes a connection before, 17,466 and 17,458 after, and plain 9,813 and 9,804
-    before, 9,546 and 9,550 after. The kit (Callgrind 3.24.0, two sessions of three windows a
-    build, each session's medians) read the rows this Choice names 11 to 13 instructions a
-    request higher one request at a time in both sessions (`get` 14,792 to 14,804, `unstaged`
-    10,294 to 10,305 and 10,293 to 10,306, `pipeline` 8,951 to 8,963, `text` 14,814 to 14,825
-    and 14,813 to 14,825, between 0.07% and 0.13%) and from 2 lower to 3 higher at 16, inside the
-    budget, a connection opened for one request from 14 lower to 31 higher (`close`, `switch` and
-    `reset-own`, 0.123% at most), and a wrapped one about 370 lower (`stalled-offer-own`). No
-    allocation more in any of those rows, and allocator live bytes over 5,000 idle connections
-    unchanged in all four idle readings.
+    awaited once, `ecd6e95b83` against the merge base `8ccb5e0ff6`, rustc 1.100.1 on x86-64
+    Linux, every reading in
+    [`evidence/held-connection-memory`](https://github.com/corten-run/corten/tree/evidence/held-connection-memory/held-connection-memory):
+    the plain connection task the kit's probe spawns (`-Zprint-type-sizes`, the release profile's
+    optimization) took 1,248 bytes before and 1,168 after. With `until_done` an `async fn`
+    (`8216da7071`) it took 1,288: `until_done` was 416 bytes, as it kept second copies of four of
+    its arguments (32 bytes) and the drain's deadline (`closing`, `until`, `by`, 88 bytes) in room
+    of their own, where the `async` block takes 296, and a connection opened for one request paid
+    124 instructions more in the `close` case, 84 in copying the task, 39 in polling the extra
+    layer and 11 in dropping it, less 9 in `serve_listener` (by function, two windows a build).
+    The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
+    `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
+    bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
+    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. An app serving
+    HttpArena's routes over plain HTTP and over TLS 1.3 through `serve_wrapped` (tokio-rustls
+    0.26.6, rustls 0.23 with ring, jemalloc 5.3.0 preloaded), held by keep-alive connections
+    that each send one `GET` every four seconds, read its cgroup's `memory.current` at 1,024 and
+    100,000 connections, two runs a build alternating: TLS 23,298 and 23,285 bytes a connection
+    before, 17,530 and 17,509 after, and plain 9,895 and 9,901 before, 9,638 and 9,630 after.
+    The kit (Callgrind 3.24.0, two sessions of three windows a build, each session's medians)
+    read the rows this Choice names 11 to 13 instructions a request higher one request at a time
+    in both sessions (`get` 14,791 to 14,803 and 14,791 to 14,802, `unstaged` 10,293 to 10,305,
+    `pipeline` 8,951 to 8,963, `text` 14,807 to 14,820, between 0.07% and 0.14%) and 1 or 2
+    higher at 16, inside the budget, a connection opened for one request 9 to 44 higher
+    (`close`, `switch` and `reset-own`, 0.174% at most), and a wrapped one about 370 lower
+    (`stalled-offer-own`). No allocation more in any of those rows, and allocator live bytes
+    over 5,000 idle connections the same values on both builds in all four idle readings.
 
 61. <a id="choice-access-logs"></a>**Access logging is an opt-in `App` switch, off in every app the template's included,
     and an event through the existing tracing subscriber after the response is finished.**
