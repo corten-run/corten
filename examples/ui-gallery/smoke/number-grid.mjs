@@ -293,24 +293,29 @@ async function resetThenStep(page) {
   const url = base + "/number-grid/0/1e-9/2.9e-18";
   const input = field(page);
   const expected = "0.0000000009999999994";
-  for (const action of ["Increase", "End", "End again"]) {
+  for (const [action, start] of [
+    ["Increase", "fresh"], ["End", "fresh"], ["End", "selected"],
+    ["End", "unchanged"], ["PageUp", "unchanged"], ["ArrowUp", "unchanged"],
+  ]) {
     await page.goto(url);
-    // A new selection can have the same text as the one the reset replaced.
-    if (action === "End again") await input.press("End");
-    const label = "Reset immediately followed by " + action;
-    const fired = await input.evaluate(async (i, action) => {
+    if (start !== "fresh") await input.press("End");
+    const unchanged = start === "unchanged";
+    const label = "Reset (" + start + ") immediately followed by " + action;
+    const fired = await input.evaluate(async (i, { action, unchanged }) => {
       const events = [];
       for (const type of ["input", "change"]) i.addEventListener(type, () => events.push(type));
-      i.defaultValue = "0.0000000009999999965";
+      // Exercise both moving back to the endpoint and reasserting it without an edit.
+      i.defaultValue = unchanged ? i.value : "0.0000000009999999965";
       i.form.reset();
       if (action === "Increase") i.form.querySelector("[data-ref=increase]").click();
-      else i.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+      else i.dispatchEvent(new KeyboardEvent("keydown", { key: action, bubbles: true, cancelable: true }));
       await new Promise(resolve => setTimeout(resolve, 0));
       return events;
-    }, action);
+    }, { action, unchanged });
     const value = await input.inputValue();
-    check(label + " keeps the new endpoint and sends one edit",
-      value === expected && fired.join() === "input,change" && await page.getByRole("button", { name: "Raise grid value" }).isDisabled(),
+    check(label + (unchanged ? " keeps the endpoint without edits" : " selects the endpoint with one edit"),
+      value === expected && fired.join() === (unchanged ? "" : "input,change") &&
+      await page.getByRole("button", { name: "Raise grid value" }).isDisabled(),
       JSON.stringify({ value, fired }));
     await submit(page, url, input, label, value, expected);
   }

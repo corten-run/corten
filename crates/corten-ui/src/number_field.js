@@ -240,7 +240,7 @@ function step(input, by, attrs) {
   if (value === undefined) {
     // An alternate spelling of a selected endpoint can itself be blocked.
     const endpoint = point(by > 0 ? grid.last : grid.lo, grid.places);
-    if (grid.float && input.value && grid.read(input.value) === grid.read(endpoint)) allow(input, input.value);
+    if (grid.float && input.value && grid.read(input.value) === grid.read(endpoint)) select(input, input.value);
     return false;
   }
   if (!grid.bound) {
@@ -248,18 +248,19 @@ function step(input, by, attrs) {
     probe.value = value;
     if (!probe.value || !probe.validity.valid) return false;
   }
-  restore(input);
-  input.value = value;
-  allow(input, value);
+  select(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
   return true;
 }
 
-/** Native arithmetic can reject even the exact decimal (especially when it
- * truncates the fixed step). Accommodate only this proved selection.
+/** Check each selection against the native hints, never a previous relaxation.
+ * Reasserting an endpoint after reset() makes a fresh selection without editing
+ * the draft. A pending reset can then undo only the old selection.
  * @param {HTMLInputElement} input @param {string} value */
-function allow(input, value) {
+function select(input, value) {
+  restore(input);
+  if (input.value !== value) input.value = value;
   const { stepMismatch, rangeOverflow, rangeUnderflow } = input.validity;
   if (!stepMismatch && !rangeOverflow && !rangeUnderflow) return;
   const before = hints(input);
