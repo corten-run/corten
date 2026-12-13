@@ -7003,6 +7003,7 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
         "Range",
         "X-Api-Key",
         "Forwarded",
+        "Expect",
     ];
     for name in declined {
         for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
@@ -7031,15 +7032,15 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
 async fn a_refused_or_answered_head_leaves_no_note_of_its_names() {
     let refused = "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nContent-Length: x\r\n\r\n";
     assert!(built(refused).is_err());
-    assert_eq!(crate::h1::NAMES.get(), 0);
+    assert_eq!(crate::h1::names(), 0);
     // The server's tasks run on this thread, which holds the note they would leave.
     let server = Served::start(App::new(routes()), true).await;
     let answer = server.closed(refused).await;
     assert_eq!(statuses(&answer), [400], "{answer}");
-    assert_eq!(crate::h1::NAMES.get(), 0);
+    assert_eq!(crate::h1::names(), 0);
     let answer = server.closed("GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nConnection: close\r\n\r\n").await;
     assert_eq!(statuses(&answer), [200], "{answer}");
-    assert_eq!(crate::h1::NAMES.get(), 0);
+    assert_eq!(crate::h1::names(), 0);
     server.stop().await;
 }
 
@@ -7057,7 +7058,7 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
         let server = Served::start(app, own).await;
         let near = ["Sec-CH-UA", "Sec-Fetch-Sit", "sec-fetch-sites"];
         // The framing names' values frame the request, not the app's lines: the test of the
-        // names that frame a request reads them in every spelling.
+        // names that frame a request reads them in each spelling skipped here.
         let framing =
             |spelling: &String| matches!(spelling.to_ascii_lowercase().as_str(), "content-length" | "transfer-encoding");
         for spelling in usual_name_spellings().filter(|spelling| !framing(spelling)).chain(near.map(str::to_owned)) {
@@ -7235,7 +7236,13 @@ fn a_browsers_head_is_made_into_the_request_it_was_before() {
 fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
     use crate::h1::head::Framing;
 
-    let spell = |name: &str| [name.to_owned(), name.to_ascii_uppercase(), name[..1].to_ascii_uppercase() + &name[1..]];
+    let capital = |word: &str| word[..1].to_ascii_uppercase() + &word[1..];
+    // Those the test of the names' spellings sends (`usual_name_spellings`), and a first capital.
+    let spell = |name: &str| {
+        let capitals = name.split('-').map(capital).collect::<Vec<_>>().join("-");
+        let mixed = name.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
+        [name.to_owned(), name.to_ascii_uppercase(), capital(name), capitals, mixed]
+    };
     for name in spell("content-length") {
         let mut body = None;
         built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut body).expect(&name);

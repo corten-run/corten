@@ -496,7 +496,7 @@ impl Inbox {
 std::thread_local! {
     /// While its connection calls its service with a request: what a planned read makes of the
     /// request's field names ([`names`]). Only [`Forget::note`] sets it.
-    pub(crate) static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// What a planned read makes of the field names of the request this thread's connection is
@@ -3008,6 +3008,7 @@ mod tests {
             }
 
             fn call(&mut self, _: http::Request<Body>) -> Self::Future {
+                // This assertion's panic unwinds as the service's does; their payloads tell them apart.
                 assert_eq!(NAMES.get(), crate::app::PlannedRead::READ, "noted for the call");
                 panic!("the service panics");
             }
@@ -3016,7 +3017,8 @@ mod tests {
         let mut conn = Conn::new(io, 64 * 1024, None, true);
         conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
-        assert!(unwound.is_err(), "the service's call unwound through the parse");
+        let unwound = unwound.err().expect("the service's call unwound through the parse");
+        assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted for the call");
         assert_eq!(NAMES.get(), 0);
     }
 
