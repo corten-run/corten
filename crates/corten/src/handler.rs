@@ -509,14 +509,17 @@ macro_rules! handlers {
                 handlers!(@read self, req, state, [$($ty),*], $last, answer => headers.convert(answer))
             }
 
-            async fn read(self, req: Request, _state: S, fields: crate::app::ReadOutput) -> Response {
-                // The plan admits only URL readers, with no middleware between matching and
-                // reading. Borrow the match once, without rebuilding a request for the last one.
-                let matched = req.extensions().get::<crate::router::MatchedPath>().expect("a planned method matched");
-                $(let $ty = handlers!(@url $ty, matched);)*
-                let $last = handlers!(@url $last, matched);
-                drop(req);
-                self($($ty,)* $last,).await.__planned_read(fields)
+            fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+                async move {
+                    // The plan admits only URL readers, with no middleware between matching and
+                    // reading. Borrow the match once, without rebuilding a request for the last one.
+                    let _state = state;
+                    let matched = req.extensions().get::<crate::router::MatchedPath>().expect("a planned method matched");
+                    $(let $ty = handlers!(@url $ty, matched);)*
+                    let $last = handlers!(@url $last, matched);
+                    drop(req);
+                    self($($ty,)* $last,).await.__planned_read(fields)
+                }
             }
         }
     };
