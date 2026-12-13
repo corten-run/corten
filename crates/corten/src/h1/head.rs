@@ -288,36 +288,46 @@ pub(crate) fn scan(bytes: &[u8], limit: usize, indices: &mut Vec<Indices>) -> Re
 /// and to refuse. The [archived header-name observations] name who sends each spelling.
 ///
 /// [archived header-name observations]: https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L14491-L14526
-fn field_name(name: &[u8]) -> Result<HeaderName, Refusal> {
-    let taken = match name {
-        b"host" | b"Host" => header::HOST,
-        b"user-agent" | b"User-Agent" => header::USER_AGENT,
-        b"accept" | b"Accept" => header::ACCEPT,
-        b"accept-language" | b"Accept-Language" => header::ACCEPT_LANGUAGE,
-        b"accept-encoding" | b"Accept-Encoding" => header::ACCEPT_ENCODING,
-        b"connection" | b"Connection" => header::CONNECTION,
-        b"content-length" | b"Content-Length" => header::CONTENT_LENGTH,
-        b"content-type" | b"Content-Type" => header::CONTENT_TYPE,
-        b"transfer-encoding" | b"Transfer-Encoding" => header::TRANSFER_ENCODING,
-        b"cookie" | b"Cookie" => header::COOKIE,
-        b"referer" | b"Referer" => header::REFERER,
-        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => header::UPGRADE_INSECURE_REQUESTS,
-        b"if-none-match" | b"If-None-Match" => header::IF_NONE_MATCH,
-        b"sec-fetch-site" | b"Sec-Fetch-Site" => const { HeaderName::from_static("sec-fetch-site") },
-        b"sec-fetch-mode" | b"Sec-Fetch-Mode" => const { HeaderName::from_static("sec-fetch-mode") },
-        b"sec-fetch-dest" | b"Sec-Fetch-Dest" => const { HeaderName::from_static("sec-fetch-dest") },
-        b"sec-fetch-user" | b"Sec-Fetch-User" => const { HeaderName::from_static("sec-fetch-user") },
-        b"sec-ch-ua" | b"Sec-Ch-Ua" => const { HeaderName::from_static("sec-ch-ua") },
-        b"sec-ch-ua-mobile" | b"Sec-Ch-Ua-Mobile" => const { HeaderName::from_static("sec-ch-ua-mobile") },
-        b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => const { HeaderName::from_static("sec-ch-ua-platform") },
-        b"priority" | b"Priority" => const { HeaderName::from_static("priority") },
-        b"purpose" | b"Purpose" => const { HeaderName::from_static("purpose") },
-        b"corten" | b"Corten" => const { HeaderName::from_static("corten") },
-        _ => return HeaderName::from_bytes(name).map_err(|_| Refusal::Bad),
+fn field_name(name: &[u8]) -> Result<(HeaderName, u8), Refusal> {
+    // Beside each name, what a planned read makes of it (`PlannedRead::names`), known here from
+    // the bytes already matched; a name `http` reads is classed by that list itself.
+    const IN: u8 = 0;
+    const OUT: u8 = PlannedRead::DECLINES;
+    let (taken, class) = match name {
+        b"host" | b"Host" => (header::HOST, IN),
+        b"user-agent" | b"User-Agent" => (header::USER_AGENT, IN),
+        b"accept" | b"Accept" => (header::ACCEPT, PlannedRead::names(&header::ACCEPT)),
+        b"accept-language" | b"Accept-Language" => (header::ACCEPT_LANGUAGE, IN),
+        b"accept-encoding" | b"Accept-Encoding" => (header::ACCEPT_ENCODING, PlannedRead::names(&header::ACCEPT_ENCODING)),
+        b"connection" | b"Connection" => (header::CONNECTION, PlannedRead::names(&header::CONNECTION)),
+        b"content-length" | b"Content-Length" => (header::CONTENT_LENGTH, OUT),
+        b"content-type" | b"Content-Type" => (header::CONTENT_TYPE, OUT),
+        b"transfer-encoding" | b"Transfer-Encoding" => (header::TRANSFER_ENCODING, OUT),
+        b"cookie" | b"Cookie" => (header::COOKIE, OUT),
+        b"referer" | b"Referer" => (header::REFERER, IN),
+        b"upgrade-insecure-requests" | b"Upgrade-Insecure-Requests" => (header::UPGRADE_INSECURE_REQUESTS, OUT),
+        b"if-none-match" | b"If-None-Match" => (header::IF_NONE_MATCH, OUT),
+        b"sec-fetch-site" | b"Sec-Fetch-Site" => (const { HeaderName::from_static("sec-fetch-site") }, IN),
+        b"sec-fetch-mode" | b"Sec-Fetch-Mode" => (const { HeaderName::from_static("sec-fetch-mode") }, IN),
+        b"sec-fetch-dest" | b"Sec-Fetch-Dest" => (const { HeaderName::from_static("sec-fetch-dest") }, IN),
+        b"sec-fetch-user" | b"Sec-Fetch-User" => (const { HeaderName::from_static("sec-fetch-user") }, IN),
+        b"sec-ch-ua" | b"Sec-Ch-Ua" => (const { HeaderName::from_static("sec-ch-ua") }, IN),
+        b"sec-ch-ua-mobile" | b"Sec-Ch-Ua-Mobile" => (const { HeaderName::from_static("sec-ch-ua-mobile") }, IN),
+        b"sec-ch-ua-platform" | b"Sec-Ch-Ua-Platform" => (const { HeaderName::from_static("sec-ch-ua-platform") }, IN),
+        b"priority" | b"Priority" => (const { HeaderName::from_static("priority") }, IN),
+        b"purpose" | b"Purpose" => (const { HeaderName::from_static("purpose") }, OUT),
+        b"corten" | b"Corten" => (const { HeaderName::from_static("corten") }, OUT),
+        _ => {
+            let taken = HeaderName::from_bytes(name).map_err(|_| Refusal::Bad)?;
+            let class = PlannedRead::names(&taken);
+            return Ok((taken, class));
+        }
     };
-    // Every arm is the name `http` makes of the same bytes, which each debug test holds.
+    // Every arm is the name `http` makes of the same bytes, as the plan's list classes it, which
+    // each debug test holds.
     debug_assert_eq!(HeaderName::from_bytes(name).ok().as_ref(), Some(&taken), "{name:?}");
-    Ok(taken)
+    debug_assert_eq!(PlannedRead::names(&taken), class, "{name:?}");
+    Ok((taken, class))
 }
 
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
@@ -352,18 +362,17 @@ pub(crate) fn build(
     // the last of those ended in `chunked`.
     let mut length: Option<u64> = None;
     let (mut is_te, mut is_te_chunked, mut expects) = (false, false, false);
-    // What a planned read makes of the names, told by the tag each already has as it is read, so
-    // the plan need not read them again (`super::names`). The arms here that take a name before
-    // the plan's list does add what the list says of it.
+    // What a planned read makes of the names, as each is read, so the plan need not read them
+    // again (`super::names`).
     let mut names = PlannedRead::READ;
     for &(name, name_end, value, value_end) in indices {
-        let name = field_name(&bytes[name..name_end])?;
+        let (name, class) = field_name(&bytes[name..name_end])?;
+        names |= class;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
         let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
         match name {
             header::TRANSFER_ENCODING => {
-                names |= PlannedRead::DECLINES;
                 if !http11 {
                     return Err(Refusal::Bad);
                 }
@@ -376,7 +385,6 @@ pub(crate) fn build(
                 is_te_chunked = ends_chunked(&value);
             }
             header::CONTENT_LENGTH => {
-                names |= PlannedRead::DECLINES;
                 // Behind a `Transfer-Encoding`, whatever it says.
                 if is_te {
                     return Err(both());
@@ -395,7 +403,6 @@ pub(crate) fn build(
                 length = Some(said);
             }
             header::CONNECTION => {
-                names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
                 if closes || has_token(&value, "close") {
                     closes = true;
@@ -404,15 +411,9 @@ pub(crate) fn build(
                     keep_alive = has_token(&value, "keep-alive");
                 }
             }
-            header::UPGRADE => {
-                names |= PlannedRead::DECLINES;
-                may_switch = true;
-            }
-            header::EXPECT => {
-                names |= PlannedRead::DECLINES;
-                expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue");
-            }
-            _ => names |= PlannedRead::names(&name),
+            header::UPGRADE => may_switch = true,
+            header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
+            _ => {}
         }
         headers.append(name, value);
     }

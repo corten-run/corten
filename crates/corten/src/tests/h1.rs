@@ -6964,9 +6964,8 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
 }
 
 /// A head's names are classed as the plan's own scan classes them, in any spelling, wherever
-/// they come, the names the connection takes in arms of its own (framing, `Connection`,
-/// `Upgrade`, `Expect`) included: the stages decline on a name outside the plan's list, and admit
-/// the rest, without the plan reading a name.
+/// they come, the names the connection takes by their bytes included: the stages decline on a
+/// name outside the plan's list, and admit the rest, without the plan reading a name.
 #[test]
 fn a_head_notes_its_names_as_a_planned_read_classes_them() {
     use crate::app::PlannedRead;
