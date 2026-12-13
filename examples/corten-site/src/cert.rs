@@ -163,20 +163,30 @@ pub const TRAILING: [(Workload, &str, Behind); 3] = [
         Workload::RecoverableLive,
         "In Recoverable Live, Leptos, Phoenix and ASP.NET recovered from a disconnect sooner than Corten's 30.2 ms (9.9, 18.1 and 25.7 ms). ASP.NET and Leptos had a lower p95 at each fan-out level, and so did Phoenix and Topcoat at one client (24.0 and 30.7 ms against Corten's 33.0), and Leptos's container was sampled holding less memory (8.2 MiB against 9.9).",
         &[
-            ("", "p95 ms (1 client)", &["phoenix", "aspnet", "leptos", "topcoat"]),
-            ("", "p95 ms (2 clients)", &["aspnet", "leptos"]),
-            ("", "p95 ms (4 clients)", &["aspnet", "leptos"]),
-            ("", "Current MiB", &["leptos"]),
-            ("", "Disconnect recovery ms", &["phoenix", "aspnet", "leptos"]),
+            (
+                "",
+                "p95 ms (1 client)",
+                "and so did Phoenix and Topcoat at one client",
+                &["phoenix", "aspnet", "leptos", "topcoat"],
+            ),
+            ("", "p95 ms (2 clients)", "ASP.NET and Leptos had a lower p95 at each fan-out level", &["aspnet", "leptos"]),
+            ("", "p95 ms (4 clients)", "ASP.NET and Leptos had a lower p95 at each fan-out level", &["aspnet", "leptos"]),
+            ("", "Current MiB", "Leptos's container was sampled holding less memory", &["leptos"]),
+            (
+                "",
+                "Disconnect recovery ms",
+                "Leptos, Phoenix and ASP.NET recovered from a disconnect sooner",
+                &["phoenix", "aspnet", "leptos"],
+            ),
         ],
     ),
     (
         Workload::LiveDelivery,
         "In Live Delivery, ASP.NET, Express and Gin had a lower p95 at two clients (25.9, 26.6 and 28.6 ms against Corten's 28.8), and Leptos and Gin at four (22.7 and 26.6 ms against 27.5), and Gin's container was sampled holding less memory (7.4 MiB against 9.2).",
         &[
-            ("", "p95 ms (2 clients)", &["aspnet", "express", "gin"]),
-            ("", "p95 ms (4 clients)", &["gin", "leptos"]),
-            ("", "Current MiB", &["gin"]),
+            ("", "p95 ms (2 clients)", "ASP.NET, Express and Gin had a lower p95 at two clients", &["aspnet", "express", "gin"]),
+            ("", "p95 ms (4 clients)", "and Leptos and Gin at four", &["gin", "leptos"]),
+            ("", "Current MiB", "Gin's container was sampled holding less memory", &["gin"]),
         ],
     ),
     (
@@ -186,20 +196,42 @@ pub const TRAILING: [(Workload, &str, Behind); 3] = [
             (
                 "Rotating pages (en-US/fr-FR/de-DE) / HTTP source / Cold start",
                 "Successful request ms",
+                "Topcoat, Leptos, Gin and Drogon answered a localized page over HTTP sooner",
                 &["topcoat", "leptos", "gin", "drogon"],
             ),
-            ("Locale-neutral JSON / Memory source / Cold start", "First 200 from container start ms", &["topcoat"]),
-            ("Locale-neutral JSON / Memory source / 64-user closed loop", "p95 ms", &["leptos"]),
-            ("Locale-neutral JSON / Memory source / 64-user closed loop", "p99 ms", &["leptos"]),
-            ("Locale-neutral JSON / HTTP source / Cold start", "First 200 from container start ms", &["topcoat", "gin"]),
-            ("Locale-neutral JSON / HTTP source / Cold start", "Successful request ms", &["drogon"]),
+            (
+                "Locale-neutral JSON / Memory source / Cold start",
+                "First 200 from container start ms",
+                "Topcoat's container gave its first JSON from memory sooner after it started",
+                &["topcoat"],
+            ),
+            (
+                "Locale-neutral JSON / Memory source / 64-user closed loop",
+                "p95 ms",
+                "Leptos's p95 and p99 for JSON from memory at 64 users were lower",
+                &["leptos"],
+            ),
+            (
+                "Locale-neutral JSON / Memory source / 64-user closed loop",
+                "p99 ms",
+                "Leptos's p95 and p99 for JSON from memory at 64 users were lower",
+                &["leptos"],
+            ),
+            (
+                "Locale-neutral JSON / HTTP source / Cold start",
+                "First 200 from container start ms",
+                "and Topcoat's and Gin's over HTTP",
+                &["topcoat", "gin"],
+            ),
+            ("Locale-neutral JSON / HTTP source / Cold start", "Successful request ms", "and Drogon JSON over HTTP", &["drogon"]),
         ],
     ),
 ];
 
 /// The columns of a report's tables in which another app did better than Corten: the table's
-/// `###` heading (empty for a table under none), the column, and those apps in the table's order.
-pub type Behind = &'static [(&'static str, &'static str, &'static [&'static str])];
+/// `###` heading (empty for a table under none), the column, the words of the certificate's
+/// sentence that say it, and those apps in the table's order.
+pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static [&'static str])];
 
 /// What the JSON API's run shows over its HTTP upstream: how many apps served more requests a
 /// second than Corten in each payload, the most of them, and Corten's.
@@ -759,9 +791,15 @@ mod tests {
         }
         // The header's runs are the groups': a commit and day each, and every group counted.
         assert_eq!(runs().iter().map(|run| run.2).sum::<usize>(), GROUPS.len());
-        // The run the JSON API's figures are kept from is a later one of the other groups'.
+        // The run the JSON API's figures are kept from is a later one of the other groups', and
+        // the README says that run is the one that did not verify the upstream's timing: a later
+        // republish without the JSON API fails here rather than being named as unverified.
         let (commit, date) = json_rerun().expect("a later run than the JSON API's");
         assert!(runs().iter().any(|run| (run.0, run.1) == (commit, date)));
+        assert!(
+            flat(README).contains(&format!("The {date} run at `{commit}` did not verify")),
+            "the README does not say the {date} run at {commit} did not verify the JSON API's upstream timing"
+        );
     }
 
     /// The numbers written in `text`, as written: `41,451`, `9.9`, the `95` of `p95`.
@@ -916,12 +954,14 @@ mod tests {
             let found = behind_corten(workload.report());
             let declared: Vec<(String, String, Vec<String>)> = behind
                 .iter()
-                .map(|(heading, column, apps)| {
+                .map(|(heading, column, _, apps)| {
                     (heading.to_string(), column.to_string(), apps.iter().map(|app| app.to_string()).collect())
                 })
                 .collect();
             assert_eq!(found, declared, "{}", workload.dir());
-            for (_, column, apps) in behind {
+            // Each column is said in its own words, and each app ahead in it is named.
+            for (_, column, words, apps) in behind {
+                assert!(said.contains(words), "{}: {column}: the sentence no longer says {words:?}", workload.dir());
                 for app in *apps {
                     assert!(said.contains(named(app)), "{}: {column}: {app} is not named", workload.dir());
                 }
@@ -1105,7 +1145,8 @@ mod tests {
 
     /// Who did better than Corten in the JSON API's run, where the certificate says so, worked
     /// out from its verified rows: over the HTTP upstream, the apps with more requests a second
-    /// and the most of them; from memory, a lower p95; over the upstream, less memory at the peak.
+    /// and the most of them; from memory, a lower p95 (and no lower peak memory); over the
+    /// upstream, less memory at the peak.
     #[test]
     fn where_the_json_api_trails_is_its_report() {
         let json = Workload::JsonApi.report();
@@ -1136,6 +1177,8 @@ mod tests {
         let (peak, p95) = (6, 7);
         assert_eq!(lower("catalog-v1 / fixture", p95), ["ntex"]);
         assert!(lower("marketplace-v2 / fixture", p95).is_empty());
+        assert!(lower("catalog-v1 / fixture", peak).is_empty());
+        assert!(lower("marketplace-v2 / fixture", peak).is_empty());
         assert_eq!(lower("catalog-v1 / api", peak), ["gin"]);
         assert_eq!(lower("marketplace-v2 / api", peak), ["drogon", "gin"]);
     }
