@@ -168,6 +168,10 @@ pub(crate) struct Head {
     pub keep_alive: bool,
     /// A possible protocol switch, and whether the client still expects 100 Continue.
     offer: Option<bool>,
+    /// What a planned read makes of the field names, as `build` classed them while it read them
+    /// (`PlannedRead::names`, with `PlannedRead::READ` set): the connection notes it for its
+    /// service's call with the request (`super::Forget::note`), and only there.
+    pub(crate) names: u8,
 }
 
 impl Head {
@@ -387,7 +391,7 @@ pub(crate) fn build(
     let mut length: Option<u64> = None;
     let (mut is_te, mut is_te_chunked, mut expects) = (false, false, false);
     // What a planned read makes of the names, as each is read, so the plan need not read them
-    // again (`super::names`).
+    // again (`Head::names`, `super::names`).
     let mut names = PlannedRead::READ;
     for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end], &mut names)?;
@@ -466,9 +470,7 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
-    // Only a head that makes a request: the connection clears it once its service has the request.
-    super::NAMES.set(names);
-    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
+    Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
 }
 
 #[cold]

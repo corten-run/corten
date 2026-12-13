@@ -6874,6 +6874,9 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("accept-language", "Accept-Language"),
     ("accept-encoding", "Accept-Encoding"),
     ("connection", "Connection"),
+    ("content-length", "Content-Length"),
+    ("content-type", "Content-Type"),
+    ("transfer-encoding", "Transfer-Encoding"),
     ("cookie", "Cookie"),
     ("referer", "Referer"),
     ("upgrade-insecure-requests", "Upgrade-Insecure-Requests"),
@@ -6917,6 +6920,17 @@ fn lines(headers: &::http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A value a head may give the name `name` in any spelling: the framing names need one they can
+/// frame a request with.
+fn usual_value(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "content-length" => "0",
+        "transfer-encoding" => "chunked",
+        "host" => "localhost",
+        _ => "v",
+    }
+}
+
 fn usual_name_spellings() -> impl Iterator<Item = String> {
     USUAL_NAMES.iter().flat_map(|(lower, capitals)| {
         let mixed = lower.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
@@ -6939,8 +6953,6 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "Cache-Control",
         "pragma",
         "if-modified-since",
-        "content-type",
-        "Content-Type",
         "Sec-Fetch-Sit",
         "sec-fetch-sites",
         "Sec-CH-UA",
@@ -6952,12 +6964,13 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "corten-page",
     ];
     for name in usual_name_spellings().chain(others.map(str::to_owned)) {
-        let head = built(&format!("GET / HTTP/1.1\r\n{name}: v\r\n\r\n")).expect(&name);
+        let sent = usual_value(&name);
+        let head = built(&format!("GET / HTTP/1.1\r\n{name}: {sent}\r\n\r\n")).expect(&name);
         let made = ::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
         let (got, value) = head.parts.headers.iter().next().expect(&name);
         assert_eq!(got, &made, "{name}");
         assert_eq!(got.as_str(), made.as_str(), "{name}");
-        assert_eq!(value, "v", "{name}");
+        assert_eq!(value, sent, "{name}");
         assert_eq!(head.parts.headers.get(&made), Some(value), "{name}");
         assert_eq!(head.parts.headers.len(), 1, "{name}");
     }
@@ -6971,8 +6984,8 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
     use crate::app::PlannedRead;
     let noted = |head: &str| {
         let made = built(head).expect(head);
-        // The connection forgets the note once its service has the request; this test does here.
-        let names = crate::h1::NAMES.replace(0);
+        // What the connection notes for its service's call with the request.
+        let names = made.names;
         assert_ne!(names & PlannedRead::READ, 0, "{head}");
         (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
     };
@@ -7002,12 +7015,7 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
     let admitted = ["Sec-Fetch-Mode", "sec-ch-ua-platform", "PRIORITY", "X-Forwarded-For", "Referer", "Pragma"];
     let others = ["If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie", "Sec-Fetch-Other"];
     for name in usual_name_spellings().chain(admitted.into_iter().chain(others).map(str::to_owned)) {
-        let value = match name.to_ascii_lowercase().as_str() {
-            "content-length" => "0",
-            "transfer-encoding" => "chunked",
-            "host" => "localhost",
-            _ => "v",
-        };
+        let value = usual_value(&name);
         let (names, scanned) = noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: {value}\r\n\r\n"));
         assert_eq!(names, scanned, "{name}");
     }

@@ -3845,6 +3845,9 @@ impl PlannedRead {
         (if names == 0 {
             headers.len() == 1 || Self::accepts_fields(headers)
         } else {
+            // The note is of this request's names: nothing between the head's read and here
+            // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
+            debug_assert_eq!(names, headers.keys().fold(Self::READ, |all, name| all | Self::names(name)));
             names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
         }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11

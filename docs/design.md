@@ -2635,14 +2635,20 @@ rules something out.
     each name as it reads the head, by the bytes of the spellings it takes itself and by the tag
     `http` gives the rest, and it classes the name there as the plan's one list does
     (`PlannedRead::names`): a name outside the list declines, and `Accept`, `Connection` and,
-    without `compress`, `Accept-Encoding` have values to read. It notes the classes, with a mark
-    that it read the head, in a thread-local that a guard clears once its call of the service
-    with that request returns or unwinds; a refused head notes nothing. The planned stages read
+    without `compress`, `Accept-Encoding` have values to read. The head's read gives the classes,
+    with a mark that it read the head, beside the request it made, and the connection notes them
+    in a thread-local only through the guard it holds for its call of the service with that
+    request, which clears the note once the call returns or unwinds; a refused head makes no
+    request and notes nothing. The planned stages read
     the note first: a name outside the list declines the read before the plan reads a field,
     whatever coding it offers and wherever the name comes, and an admitted head goes straight to
     its values. A request no connection of Corten's read finds no note, and the plan reads its
-    names itself, as below. The trade is a cost on every request the connection reads (`get`,
-    `unstaged` and `pipeline` up 14 instructions, measured, below), for a decline that
+    names itself, as below. The trade is a cost on every request the connection reads, which
+    grows with the names `http` reads for it rather than the connection by their bytes: at
+    `fb6b6c2579` the hosted count put it at 13 to 21 instructions on the rows whose heads have a
+    few lines (`get`, `unstaged` and `pipeline` 14), 29 to 31 with a browser's lines, 36 on
+    `post-absolute`, 43 on `reset-own` and `body-reset-own`, 63 on the four conditional range rows
+    and 100 on `switch`, for a decline that
     does not grow with the head and an admission that does not read the names twice
     (`json-read-wide`, sixteen admitted lines, 196 fewer). Noting only the ten names every plan
     declines left a trailing name outside the list, such as `X-Api-Key`, to the plan, which read
@@ -3582,7 +3588,12 @@ rules something out.
     Move the class of each name out of the head when planned reads come to be served by a
     connection that does not write it, or behind app layers, whose router can run after the
     connection has cleared the note; when plans come to admit different names, or a name's class
-    to depend on more than the name; or when the note costs `get` more than about 30 instructions
+    to depend on more than the name; when anything between the head's read and the planned stages
+    can change the request's fields, which the note stands on: it is of the fields as the
+    connection read them, and a layered router that runs synchronously inside the service's call
+    runs inside the note's window, so a layer that changed the fields first would be planned on
+    names the request no longer has (a debug build asserts the note against the fields in
+    `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
     (14 at `495e81b986`).
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no

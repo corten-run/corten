@@ -494,8 +494,8 @@ impl Inbox {
 }
 
 std::thread_local! {
-    /// From the head's read until its connection's call of its service with the request ends:
-    /// what a planned read makes of the head's field names ([`names`]).
+    /// While its connection calls its service with a request: what a planned read makes of the
+    /// request's field names ([`names`]). Only [`Forget::note`] sets it.
     pub(crate) static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
@@ -508,10 +508,19 @@ pub(crate) fn names() -> u8 {
     NAMES.get()
 }
 
-/// Clears [`NAMES`] when it is dropped: once the head is refused, or its service has been called
-/// with the request, whether the call returns or unwinds. A note left behind would admit another
-/// request's names.
+/// The note of a head's names ([`NAMES`]) for its service's call with the request: made only
+/// from the names [`head::build`] gives with the request it made (`Head::names`), so a refused
+/// head notes nothing, and cleared when it is dropped, once the call has returned or unwound. A
+/// note left behind would admit another request's names.
 struct Forget;
+
+impl Forget {
+    #[inline(always)]
+    fn note(names: u8) -> Forget {
+        NAMES.set(names);
+        Forget
+    }
+}
 
 impl Drop for Forget {
     #[inline(always)]
@@ -906,8 +915,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
             .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
-        // `build` notes the head's names only once it has made the request.
-        let _forget = Forget;
+        // Noted for the service's call with the request alone, until it returns or unwinds.
+        let _forget = Forget::note(head.names);
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -2981,6 +2990,34 @@ mod tests {
             tokio::time::advance(timeout + Duration::from_millis(1)).await;
             assert_eq!(conn.bound_wait(&mut cx, true).unwrap_err().kind(), io::ErrorKind::TimedOut);
         }
+    }
+
+    /// The note of a head's names lasts while the service is called with its request, and goes
+    /// when that call unwinds, as when it returns: a panicking service leaves no note behind to
+    /// admit the names of a request the thread serves next.
+    #[tokio::test]
+    async fn a_service_that_panics_leaves_no_note_of_the_names() {
+        struct Panics;
+        impl tower_service::Service<http::Request<Body>> for Panics {
+            type Response = ();
+            type Error = Infallible;
+            type Future = std::future::Ready<Result<(), Infallible>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
+                assert_eq!(NAMES.get(), crate::app::PlannedRead::READ, "noted for the call");
+                panic!("the service panics");
+            }
+        }
+        let (io, _client) = tokio::io::duplex(64);
+        let mut conn = Conn::new(io, 64 * 1024, None, true);
+        conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
+        assert!(unwound.is_err(), "the service's call unwound through the parse");
+        assert_eq!(NAMES.get(), 0);
     }
 
     #[test]
