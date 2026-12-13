@@ -4617,20 +4617,35 @@ pub(crate) struct Lane<const HSTS: bool> {
     pub(crate) json: Option<(Option<crate::api::ErrorShape>, bool)>,
     /// The route's path as written, for the log of a panic.
     pub(crate) written: &'static str,
+    /// Under `HSTS`, where Corten's own connection writes the app's answers with nothing between
+    /// (no layer, no access log, not `corten dev`): [`HSTS_LINES`] as one block of the router's
+    /// (`crate::security::WirePolicies::lines`), which a plain answer takes in place of inserting
+    /// them ([`wired`]). `None` otherwise.
+    pub(crate) wire: Option<crate::security::PolicyIndex>,
 }
+
+/// The lines [`unstaged_headers`] gives an answer in a lane under `hsts` that brings none of them,
+/// in its order.
+pub(crate) const HSTS_LINES: [(http::HeaderName, http::HeaderValue); 3] = [
+    (http::header::X_CONTENT_TYPE_OPTIONS, http::HeaderValue::from_static("nosniff")),
+    (http::header::CONTENT_SECURITY_POLICY, http::HeaderValue::from_static("sandbox")),
+    (http::header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS),
+];
 
 /// The lane of an unstaged route: one that adds `Strict-Transport-Security` when `hsts` (the app's
 /// policy says [`crate::security::Policy::hsts`]), and one that has no step for it when not.
+/// `wire` is the lane's block ([`Lane::wire`]), read only under `hsts`.
 pub(crate) fn lane(
     hosts: crate::security::HostCheck,
     json: Option<(Option<crate::api::ErrorShape>, bool)>,
     written: &'static str,
     hsts: bool,
+    wire: Option<crate::security::PolicyIndex>,
 ) -> std::sync::Arc<dyn crate::router::Stages> {
     if hsts {
-        std::sync::Arc::new(Lane::<true> { hosts, json, written })
+        std::sync::Arc::new(Lane::<true> { hosts, json, written, wire })
     } else {
-        std::sync::Arc::new(Lane::<false> { hosts, json, written })
+        std::sync::Arc::new(Lane::<false> { hosts, json, written, wire: None })
     }
 }
 
@@ -4641,13 +4656,22 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
         }
-        Box::pin(laned(self, route.call(req)))
+        // Only a `GET`'s or a `POST`'s answer reaches the writer with the body the block rides on:
+        // the router empties a `HEAD`'s and a `CONNECT`'s (`crate::router::Fix`), as the stages
+        // defer theirs (`crate::app`).
+        let wire = if HSTS { self.wire.filter(|_| matches!(*req.method(), http::Method::GET | http::Method::POST)) } else { None };
+        Box::pin(laned(self, route.call(req), wire))
     }
 }
 
 /// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
-/// panics, and under an API's prefix a failure as the API's JSON.
-async fn laned<F, const HSTS: bool>(lane: std::sync::Arc<Lane<HSTS>>, answering: F) -> crate::response::Response
+/// panics, and under an API's prefix a failure as the API's JSON; with `wire`, the lane's block
+/// in their place when the answer can take it ([`wired`]).
+async fn laned<F, const HSTS: bool>(
+    lane: std::sync::Arc<Lane<HSTS>>,
+    answering: F,
+    wire: Option<crate::security::PolicyIndex>,
+) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
 {
@@ -4669,13 +4693,35 @@ where
             "Internal Server Error",
         )))
     });
-    let res = unstaged_headers::<HSTS>(res);
+    let res = match wire.filter(|_| HSTS) {
+        Some(wire) => wired::<HSTS>(res, wire),
+        None => unstaged_headers::<HSTS>(res),
+    };
     match &lane.json {
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
             crate::api::json_failure(res, *dev, shape.as_ref())
         }
         _ => res,
     }
+}
+
+/// `res` with the lane's lines ([`HSTS_LINES`]) as `wire`, the block Corten's own connection
+/// writes right after the answer's `Content-Type`, when `res` is a `200` that brings at most that
+/// `Content-Type`, is not kept out of every cache, and has a whole body the block can ride on.
+/// Those are the answers whose bytes, in their order, are then the ones [`unstaged_headers`]
+/// gives, as the stages decide for their own block (`crate::security::Applied::ready`). Any other
+/// answer is given the lines by [`unstaged_headers`].
+fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::security::PolicyIndex) -> crate::response::Response {
+    let headers = res.headers();
+    let plain = res.status() == http::StatusCode::OK
+        && (headers.is_empty() || headers.len() == 1 && headers.contains_key(http::header::CONTENT_TYPE))
+        && !crate::cache::Typed::is_no_store(&res);
+    if plain && res.body_mut().defer_policy(wire) {
+        #[cfg(any(debug_assertions, test))]
+        res.extensions_mut().insert(crate::security::PolicyOwed(wire));
+        return res;
+    }
+    unstaged_headers::<HSTS>(res)
 }
 
 /// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says

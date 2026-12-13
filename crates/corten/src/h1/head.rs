@@ -845,7 +845,8 @@ pub(crate) fn write(
         };
     }
     // The sole field a deferred response could bring was its Content-Type; every field a
-    // later stage added (Cache-Control first, then Vary) follows the scope's policy.
+    // later stage added (Cache-Control first, then Vary) follows the scope's policy, or an
+    // unstaged route's lines (`crate::route::Lane`).
     let mut fields = headers.iter();
     if let Some(policy) = policy {
         if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
