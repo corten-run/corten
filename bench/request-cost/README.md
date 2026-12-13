@@ -106,6 +106,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
 | `json-read-node-auth` | `json-read` API | The `json-read-node` head with `Authorization: Bearer probe` after its lines, as an authenticated app's `fetch` sends it: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
+| `json-read-node-apikey` | `json-read` API | The `json-read-node` head with `X-Api-Key: probe` after its lines, as an app that keys its API sends it: a name outside the plan's list, sent last, after the compression offer and every admitted name | Same |
 | `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
 | `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
 | `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
@@ -238,7 +239,7 @@ window per build to the hosted job. Its depth-16 cases and idle workloads are un
 `--depth 16` run without `--cases` includes all three.
 
 The `json-read` API has its own route tree; the `answers` configuration's `json` is not an API
-route and never takes the plan. Each of the eleven heads adds a capture, a depth-one instruction
+route and never takes the plan. Each of the twelve heads adds a capture, a depth-one instruction
 reading and an allocation reading to the hosted job, with no new depth-16 or idle runs. The
 one-byte JSON body is below the compression threshold, so the compression-offer rows negotiate
 the offer but none of them measures encoding a compressed body (`json-compressed-own` does).
