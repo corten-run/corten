@@ -491,7 +491,10 @@ fn children_build_markup_in_the_callers_scope() {
         let factory = || btn!();
         html! {
             <article ref={outer}>
-                <Pane><Inside /> {btn!()} {button()} {factory()} {prebuilt} {unscoped}</Pane>
+                <Pane>
+                    <Inside />
+                    {btn!()} {button()} {factory()} {prebuilt} {unscoped}
+                </Pane>
             </article>
         }
     }
