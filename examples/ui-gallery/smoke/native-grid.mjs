@@ -58,10 +58,10 @@ function* grids() {
     yield float("-" + unit, "2" + "0".repeat(exponent), unit, "2" + "0".repeat(exponent), "0");
   }
   for (const [cap, step] of coarsePairs) yield float("0", fixed(cap), fixed(step), fixed(step), "5e20");
-  // The cap can truncate toward zero onto the next step. Compare even a
-  // native POST refused by the handler; do not mistake it for a legal point.
+  // The cap can truncate toward zero onto the next step.
   for (const by of [-1n, 0n, 1n]) {
-    yield float("-0.01", adjacent(-0.001, by), "0.001", by > 0n ? "-0.002" : "-0.001", "-0.002", "-0.0000000000000000002e16");
+    const last = by > 0n ? "-0.002" : "-0.001";
+    yield float("-0.01", adjacent(-0.001, by), "0.001", last, "-0.003", "-0.002", "-0.0000000000000000002e16");
   }
   const zeros = "0".repeat(1050);
   const long = ["2", "12"].flatMap(n => [n + "." + zeros, n + "." + zeros + "1"]);
@@ -167,6 +167,37 @@ function expected(grid, draft, key) {
   return draft && same(result) ? draft : spell(result, e);
 }
 
+async function negativeCap(bare, oracle, url, [min, max, step, last]) {
+  const below = last === "-0.002";
+  const prior = below ? "-0.003" : "-0.002";
+  const next = below ? "-0.001" : "0";
+  await Promise.all([bare.goto(url), oracle.goto(url)]);
+  const field = bare.locator("input[type=number]");
+  const drawn = await field.getAttribute("max");
+  check("Native maximum at " + max, drawn === (below ? last : max), drawn);
+  await field.fill(prior);
+  await field.press("ArrowUp");
+  check("Native arrow reaches " + last + " at " + max, await field.inputValue() === last);
+  // Script-disabled pages cannot run event listeners. Observe the same native
+  // hints on an unenhanced input too, where listeners can record a false event.
+  await oracle.evaluate(reference, [min, drawn, step, last, false]);
+  for (const key of ["ArrowUp", "PageUp"]) {
+    await field.press(key);
+    const [value, events, valid] = await sample(oracle, last, key);
+    check("Native " + key + " stops silently at " + last + " for " + max,
+      await field.inputValue() === last && value === last && !events && valid, JSON.stringify({value, events, valid}));
+  }
+  const [posted] = await Promise.all([
+    bare.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
+    bare.getByRole("button", {name: "Submit"}).click(),
+  ]);
+  const sent = new URLSearchParams(posted.request().postData()).get("value");
+  const refused = await bare.request.post(url, {headers: {origin: base}, form: {value: next}});
+  check("Without script, submit " + last + " but refuse " + next + " at " + max,
+    sent === last && posted.status() === 200 && refused.status() === 422,
+    sent + ", HTTP " + posted.status() + "/" + refused.status());
+}
+
 export async function nativeGridSweep(browser) {
   const widget = await browser.newPage(), oracle = await browser.newPage();
   const bare = await browser.newPage({javaScriptEnabled: false});
@@ -190,16 +221,7 @@ export async function nativeGridSweep(browser) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
       const hints = [fixed(min), route === "integer-grid" ? last : fixed(max), step, last];
-      if (min === "-0.01") {
-        for (const [key, draft] of [["ArrowUp", "-0.002"], ["PageUp", min]]) {
-          await bare.goto(url);
-          const actual = await sample(bare, draft, key);
-          await bare.evaluate(reference, [...hints, false]);
-          const native = await sample(bare, draft, key);
-          check("Negative cap " + max + " " + key + " without script",
-            JSON.stringify(actual) === JSON.stringify(native), JSON.stringify({actual, native}));
-        }
-      }
+      if (min === "-0.01") await negativeCap(bare, oracle, url, hints);
       const starts = [min, max, ...drafts, ""].map(s => [s, ""]);
       starts.push([min, "ArrowRight"], [last, "ArrowLeft"]);
       await Promise.all([oracle.goto(url), widget.goto(url)]);
