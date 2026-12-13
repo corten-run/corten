@@ -1874,7 +1874,8 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
 
 /// A bound write the plan admits is written with the plan's compiled fields; one it declines
 /// takes the ordinary stages, which still defer the scope's fixed API policy on the native
-/// router where their gate allows (Choice 28), with the public router's head and body.
+/// router where their gate allows (docs/design.md#choice-fixed-stages), with the public
+/// router's head and body.
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
@@ -1883,8 +1884,8 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
     let native = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).build_router(true);
     let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).router();
     // Fields, whether the write plan admits it, and whether the stages it declines to defer the
-    // scope's fixed API policy (Choice 28): a write the plan declines is the stages' and keeps
-    // their deferral; a coding offer is outside that gate as it is for any answer.
+    // scope's fixed API policy (docs/design.md#choice-fixed-stages): a write the plan declines is
+    // the stages' and keeps their deferral; a coding offer is outside that gate, as for any answer.
     type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
     let cases: &[Case] = &[
         (&[], true, false),
