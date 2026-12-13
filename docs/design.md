@@ -8184,6 +8184,18 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
+    A negative maximum finer than the step can round *up* toward zero in
+    native validation. With `min=-0.01`, `max=-0.0010000000000000002` and
+    `step=0.001`, the last legal point is `-0.002`. Without script, Chromium,
+    Firefox and WebKit let Arrow Up reach `-0.001` and submit it. The handler
+    checks the original bound and returns 422.
+
+    Keep the native maximum. `-0.0019999999999999999` and
+    `-0.0000000000000000019999999999999999e15` spell the same decimal.
+    Both read as `-0.002` in the typed handler, but Chromium and WebKit
+    compare the exponent spelling as `-0.001` for range validation. Any
+    `max` that rules out the forbidden step also blocks that valid submission.
+
     **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
     `min`, `max`, `step` and prefill, including the native limitations above. Without
     script a number input still has its own arrows and validation. With script, do
@@ -8231,7 +8243,8 @@ rules something out.
 
     Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
     Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
-    negative and rounded caps, the last step on a fine grid, adjacent points
+    both spellings of a negative endpoint, native submissions above a negative
+    cap, rounded caps, the last step on a fine grid, adjacent points
     that read as one float, integers near the safe-integer limit, and the
     browser's own number input without script;
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
