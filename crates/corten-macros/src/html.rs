@@ -2792,7 +2792,12 @@ impl Gen {
             // Preserve Rust's temporary lifetime extension for a lone tag:
             // its Handler prop borrows the call until the component renders.
             let value = if *handler && *takes_scope && self.facts.is_none() {
-                q("&::corten::script::__private::delegated_binding(__A0)", &[value])
+                // value() has already grouped a braced expression as one argument.
+                let args = match value.clone().into_iter().next() {
+                    Some(TokenTree::Group(_)) => value,
+                    _ => parens(value),
+                };
+                q("&::corten::script::__private::delegated_binding __A0", &[args])
             } else if *handler && self.facts.is_some() {
                 self.binding(q("&(__A0)", &[value]))
             } else if *handler {
