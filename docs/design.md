@@ -8184,29 +8184,17 @@ rules something out.
     the cap. Use that spelling for both the native maximum and a prefilled cap. The
     logical bound and submitted text stay unchanged.
 
-    A negative maximum can round *up* when the browser drops fractional digits
-    past the 18th. With a minimum of `-0.01` and step `0.001`, all three engines
-    let a native arrow reach `-0.001` above `-0.0010000000000000002`. If truncating
-    the shortest cap lands exactly on a step, that step is forbidden: a shorter
-    spelling would already have been used if it read as the cap. But drawing
-    the preceding step as `max` can refuse other spellings of that step. For
-    example, Rust reads `-0.0019999999999999999` as `-0.002`, but Chromium and
-    WebKit see it above a native maximum of `-0.002`.
+    A negative maximum finer than the step can round *up* toward zero in
+    native validation. With `min=-0.01`, `max=-0.0010000000000000002` and
+    `step=0.001`, the last legal point is `-0.002`. Without script, Chromium,
+    Firefox and WebKit let Arrow Up reach `-0.001` and submit it. The handler
+    checks the original bound and returns 422.
 
-    Within the native precision limits above, use the greatest fixed decimal
-    below the forbidden step: one unit in the 18th place below it, here
-    `-0.001000000000000001`. With an intervening unit this leaves room above
-    the preceding step's rounding interval. The input can still pass off-grid
-    values to the handler. If the steps are only one native unit apart, there
-    is no intervening hint. Keep the original cap rather than block a valid
-    spelling. A truncated cap between steps needs no change either. The handler
-    and the widget's endpoint calculation always use the original bound.
-
-    A range hint cannot control how the browser writes a step. With the same
-    cap, `min=-0.001000000000000008` and `step=2e-18`, the only intervening
-    fixed hint at this precision is `-0.001000000000000001`. All three engines
-    can still rewrite `-0.001000000000000002` as `-0.001` on Arrow Up. The input
-    now reports range overflow rather than submitting that forbidden step.
+    Keep the native maximum. `-0.0019999999999999999` and
+    `-0.0000000000000000019999999999999999e15` spell the same decimal.
+    Both read as `-0.002` in the typed handler, but Chromium and WebKit
+    compare the exponent spelling as `-0.001` for range validation. Any
+    `max` that rules out the forbidden step also blocks that valid submission.
 
     **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
     `min`, `max`, `step` and prefill, including the native limitations above. Without
@@ -8255,8 +8243,8 @@ rules something out.
 
     Last checked: 2026-12-12, UI Gallery's real-key and typed POST controls in
     Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
-    direct submissions at a negative step's upper rounding boundary, negative
-    and rounded caps, the last step on a fine grid, adjacent points
+    both spellings of a negative endpoint, native submissions above a negative
+    cap, rounded caps, the last step on a fine grid, adjacent points
     that read as one float, integers near the safe-integer limit, and the
     browser's own number input without script;
     2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without

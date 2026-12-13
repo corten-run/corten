@@ -1,7 +1,7 @@
 // Differential against the ordinary-grid rule on main: native arrows, ten native
 // steps per page, Home at min and End at the last grid point. Use the same engine
 // for its native editing, event order and validity; never copy the widget's hints.
-import { decimal, spell, equal, submit } from "./number-grid.mjs";
+import { decimal, spell, equal } from "./number-grid.mjs";
 import { base, check } from "./helpers.mjs";
 
 /** The binary64 next to `x` (`by` is 1n or -1n), in its shortest spelling. */
@@ -58,10 +58,10 @@ function* grids() {
     yield float("-" + unit, "2" + "0".repeat(exponent), unit, "2" + "0".repeat(exponent), "0");
   }
   for (const [cap, step] of coarsePairs) yield float("0", fixed(cap), fixed(step), fixed(step), "5e20");
-  // The cap can truncate toward zero onto the next step.
+  // The cap can truncate toward zero onto the next step. Compare even a
+  // native POST refused by the handler; do not mistake it for a legal point.
   for (const by of [-1n, 0n, 1n]) {
-    const last = by > 0n ? "-0.002" : "-0.001";
-    yield float("-0.01", adjacent(-0.001, by), "0.001", last, "-0.003", "-0.002", "-0.0000000000000000002e16");
+    yield float("-0.01", adjacent(-0.001, by), "0.001", by > 0n ? "-0.002" : "-0.001", "-0.002", "-0.0000000000000000002e16");
   }
   const zeros = "0".repeat(1050);
   const long = ["2", "12"].flatMap(n => [n + "." + zeros, n + "." + zeros + "1"]);
@@ -127,10 +127,6 @@ async function sample(page, draft, key, caret = "") {
   const input = page.locator("input[type=number]");
   await input.fill(draft);
   if (caret) await input.press(caret);
-  return observe(input, key);
-}
-
-async function observe(input, key) {
   const trace = await input.evaluateHandle(i => {
     const events = [];
     const log = e => events.push(e.type);
@@ -171,82 +167,6 @@ function expected(grid, draft, key) {
   return draft && same(result) ? draft : spell(result, e);
 }
 
-// The upper rounding boundary of -0.002 is included (even significand).
-// Scale by the binary spacing first, then spell the half-unit as an exact
-// decimal. Averaging the two floats would round back to the endpoint.
-async function negativeSpellings(bare, widget, url, last, next, drawn) {
-  const point = Number(last);
-  const unit = Number(adjacent(point, -1n)) - point;
-  const places = 1 - Math.log2(unit);
-  const boundary = (2n * BigInt(point / unit) + 1n) * 5n ** BigInt(places);
-  const scaled = text => {
-    const {digits, exponent} = decimal(text);
-    return digits * 10n ** BigInt(exponent + places);
-  };
-  check("The widest native hint is strictly above the last step's rounding interval",
-    scaled(drawn) > boundary && scaled(drawn) + 10n ** BigInt(places - 18) === scaled(next), drawn);
-  for (const page of [bare, widget]) {
-    for (const text of ["-0.0019999999999999999", spell(boundary, -places)]) {
-      await page.goto(url);
-      const input = page.locator("input[type=number]");
-      await input.fill(text);
-      const label = (page === bare ? "Without" : "With") + " script, submit the spelling " + text;
-      await submit(page, url, input, label, text, last);
-    }
-  }
-  for (const value of [spell(boundary + 1n, -places), "-0.0015", drawn]) {
-    const reply = await bare.request.post(url, {headers: {origin: base}, form: {value}});
-    check("The handler rejects the off-grid spelling " + value, reply.status() === 422);
-  }
-
-  // One native unit apart, there is no intervening fixed hint. Rounding
-  // max down to the last step would block this alias on Chromium and WebKit.
-  const tight = base + "/number-grid/-0.001000000000000004/-0.0010000000000000002/1e-18";
-  const alias = "-0.0010000000000000009999";
-  for (const page of [bare, widget]) {
-    await page.goto(tight);
-    const input = page.locator("input[type=number]");
-    await input.fill(alias);
-    const label = (page === bare ? "Without" : "With") + " script, keep an alias when no native hint separates steps";
-    await submit(page, tight, input, label, alias, "-0.001000000000000001");
-  }
-}
-
-async function negativeCap(bare, oracle, widget, url, [min, max, step, last]) {
-  const below = last === "-0.002";
-  const prior = below ? "-0.003" : "-0.002";
-  const next = below ? "-0.001" : "0";
-  await Promise.all([bare.goto(url), oracle.goto(url)]);
-  const field = bare.locator("input[type=number]");
-  const drawn = await field.getAttribute("max");
-  if (!below) check("Native maximum at " + max, drawn === max, drawn);
-  // Script-disabled pages cannot run event listeners. Observe the same native
-  // hints on an unenhanced input too, where listeners can record a false event.
-  await oracle.evaluate(reference, [min, drawn, step, last, false]);
-  await field.fill(prior);
-  await field.press("ArrowUp");
-  const [reached, changes] = await sample(oracle, prior, "ArrowUp");
-  check("Native arrow reaches " + last + " at " + max,
-    await field.inputValue() === last && reached === last && changes.includes("input"), JSON.stringify({reached, changes}));
-  // Do not fill again: the arrow can commit that edit, even when it cannot step.
-  for (const key of ["ArrowUp", "PageUp"]) {
-    await field.press(key);
-    const [value, events, valid] = await observe(oracle.locator("input[type=number]"), key);
-    check("Native " + key + " stops silently at " + last + " for " + max,
-      await field.inputValue() === last && value === last && !events && valid, JSON.stringify({value, events, valid}));
-  }
-  const [posted] = await Promise.all([
-    bare.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
-    bare.getByRole("button", {name: "Submit"}).click(),
-  ]);
-  const sent = new URLSearchParams(posted.request().postData()).get("value");
-  const refused = await bare.request.post(url, {headers: {origin: base}, form: {value: next}});
-  check("Without script, submit " + last + " but refuse " + next + " at " + max,
-    sent === last && posted.status() === 200 && refused.status() === 422,
-    sent + ", HTTP " + posted.status() + "/" + refused.status());
-  if (below) await negativeSpellings(bare, widget, url, last, next, drawn);
-}
-
 export async function nativeGridSweep(browser) {
   const widget = await browser.newPage(), oracle = await browser.newPage();
   const bare = await browser.newPage({javaScriptEnabled: false});
@@ -270,7 +190,16 @@ export async function nativeGridSweep(browser) {
       const [route, min, max, step, last, ...drafts] = grid;
       const url = base + "/" + route + "/" + [min, max, step].join("/");
       const hints = [fixed(min), route === "integer-grid" ? last : fixed(max), step, last];
-      if (min === "-0.01") await negativeCap(bare, oracle, widget, url, hints);
+      if (min === "-0.01") {
+        for (const [key, draft] of [["ArrowUp", "-0.002"], ["PageUp", min]]) {
+          await bare.goto(url);
+          const actual = await sample(bare, draft, key);
+          await bare.evaluate(reference, [...hints, false]);
+          const native = await sample(bare, draft, key);
+          check("Negative cap " + max + " " + key + " without script",
+            JSON.stringify(actual) === JSON.stringify(native), JSON.stringify({actual, native}));
+        }
+      }
       const starts = [min, max, ...drafts, ""].map(s => [s, ""]);
       starts.push([min, "ArrowRight"], [last, "ArrowLeft"]);
       await Promise.all([oracle.goto(url), widget.goto(url)]);

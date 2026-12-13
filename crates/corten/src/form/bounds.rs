@@ -546,15 +546,15 @@ macro_rules! whole {
 whole!(u8 => u8, u16 => u16, u32 => u32, u64 => u64, u128 => u128, usize => usize,
     i8 => u8, i16 => u16, i32 => u32, i64 => u64, i128 => u128, isize => usize);
 
-// Reuse the fixed Display digits for the widget's endpoint before adjusting
-// any native hint. Return their locations only while they still apply.
+// Reuse the exact fixed Display digits sent to the browser. Only the
+// widget needs the endpoint; a plain Bounds spread pays nothing for it.
 fn float_bounds<T: Float, const WIDGET: bool>(
     min: T,
     max: T,
     step: T,
     out: &mut String,
     write: impl Fn(T, &mut String),
-) -> Option<[std::ops::Range<usize>; 3]> {
+) -> [std::ops::Range<usize>; 3] {
     let mut hint = |prefix: &str, value| {
         out.push_str(prefix);
         let start = out.len();
@@ -573,50 +573,7 @@ fn float_bounds<T: Float, const WIDGET: bool>(
         }
         out.push('"');
     }
-    let long = hi.len() > "-0.".len() + NATIVE_DECIMAL_PLACES;
-    let hints = [lo, hi, spacing];
-    if long && adjust_negative_max(out, hints.clone()).is_some() {
-        return None;
-    }
-    Some(hints)
-}
-
-// A native input can drop fractional digits after the 18th. For a negative
-// cap this rounds *up*. Tighten max only if that shorter spelling is a step:
-// it can't read as the cap (whose Display spelling was already shortest).
-#[cold]
-fn adjust_negative_max(out: &mut String, [lo, hi, step]: [std::ops::Range<usize>; 3]) -> Option<()> {
-    let max = &out[hi.clone()];
-    if !max.starts_with("-0.") {
-        return None;
-    }
-    let (from, cap, gap) = (Decimal::hint(&out[lo])?, Decimal::hint(max)?, Decimal::hint(&out[step])?);
-    let exponent = from.exponent.min(gap.exponent).min(0);
-    let places = exponent.unsigned_abs() as usize;
-    let scale = NATIVE_SCALES[NATIVE_DECIMAL_PLACES.checked_sub(places)?];
-    // The cap has discarded digits, so truncation is one unit above floor.
-    let native = -(NATIVE_DECIMAL_PLACES as i32);
-    let floor = cap.native_floor_at(native)?;
-    let truncated = floor + 1;
-    if truncated % scale != 0 {
-        return None;
-    }
-    let upper = truncated / scale;
-    let from = from.native_floor_at(exponent)?;
-    let gap = gap.native_floor_at(exponent)?;
-    if from <= -(NATIVE_DECIMAL_LIMIT as i64) || from >= upper || gap <= 0 || (upper - from) % gap != 0 {
-        return None;
-    }
-    // Leave room for spellings that round back to the preceding step.
-    // The widest native max is one native unit below the forbidden step.
-    // If those steps are adjacent at native precision, no hint separates them.
-    if scale == 1 && gap == 1 {
-        return None;
-    }
-    let mut hint = Buf { bytes: [0; 32], len: 0 };
-    Decimal { digits: i128::from(floor), exponent: native }.write_fixed(&mut hint).ok()?;
-    out.replace_range(hi, hint.text());
-    Some(())
+    [lo, hi, spacing]
 }
 
 impl sealed::Sealed for f64 {
@@ -627,11 +584,10 @@ impl sealed::Sealed for f64 {
 
 impl sealed::Sealed for f32 {
     fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
-        let hints = float_bounds::<_, WIDGET>(min, self, step, out, crate::view::push_f32_hint);
+        let [lo, hi, spacing] = float_bounds::<_, WIDGET>(min, self, step, out, crate::view::push_f32_hint);
         if WIDGET {
             out.push_str(" data-grid-f32");
         }
-        let Some([lo, hi, spacing]) = hints else { return };
         let (from, gap) = (&out[lo], &out[spacing]);
         let (min_places, step_places) = (fraction_places(from), fraction_places(gap));
         let places = min_places.max(step_places);
@@ -1337,71 +1293,6 @@ mod tests {
             assert_eq!(widget, format!(r#"{plain} data-grid-last="{last}""#));
             assert!(bounds.read(&Entry::typed(last)).is_some(), "{widget}");
         }
-    }
-
-    #[test]
-    fn native_arrows_cannot_reach_a_step_above_a_finer_negative_cap() {
-        let point = -0.001_f64;
-        for (min, cap, step, drawn, last, next) in [
-            (-0.01, point.next_down(), 0.001, "-0.001000000000000001", "-0.002", "-0.001"),
-            (-0.01, point, 0.001, "-0.001", "-0.001", "0"),
-            (-0.01, point.next_up(), 0.001, "-0.0009999999999999998", "-0.001", "0"),
-            (-0.01, -0.001000000000000001, 0.001, "-0.001000000000000001", "-0.002", "-0.001"),
-            (-0.01, point.next_down(), 0.002, "-0.0010000000000000002", "-0.002", "0"),
-            (-0.009, point.next_down(), 0.002, "-0.001000000000000001", "-0.003", "-0.001"),
-            (-1.0, -1e-20, 0.25, "-0.000000000000000001", "-0.25", "0"),
-        ] {
-            let bounds = Bounds::new(min, cap).step(step);
-            let mut attrs = String::new();
-            bounds.render_attrs(&mut attrs);
-            assert_eq!(attrs, format!(r#" min="{min}" max="{drawn}" step="{step}""#));
-            assert_eq!(bounds.max(), cap);
-            assert_eq!(bounds.read(&Entry::typed(last)), Some(last.parse().unwrap()));
-            assert_eq!(bounds.read(&Entry::typed(next)), None);
-        }
-
-        let point = -1e-12_f32;
-        for (cap, drawn, last, next) in [
-            (point.next_down(), "-0.000000000001000001", "-2e-12", "-1e-12"),
-            (point.next_up(), "-0.0000000000009999999", "-1e-12", "0"),
-        ] {
-            let bounds = Bounds::new(-1e-11, cap).step(1e-12);
-            let mut attrs = String::new();
-            bounds.number_field_attrs().render_attrs(&mut attrs);
-            let native = format!(r#" min="-0.00000000001" max="{drawn}" step="0.000000000001""#);
-            assert_eq!(attrs, format!(r#"{native} data-grid-last="{last}" data-grid-f32"#));
-            assert_eq!(bounds.max(), cap);
-            assert_eq!(bounds.read(&Entry::typed(last)), Some(last.parse().unwrap()));
-            assert_eq!(bounds.read(&Entry::typed(next)), None);
-        }
-    }
-
-    #[test]
-    fn negative_hints_leave_room_for_the_last_steps_rounding_interval() {
-        // At each scale the first forbidden step is -10^-places. Work in
-        // whole native units independently of the renderer's flooring.
-        for places in 3..=17 {
-            let units = 10_u64.pow(18 - places);
-            let step = format!("1e-{places}").parse::<f64>().unwrap();
-            let min = format!("-1e-{}", places - 1).parse().unwrap();
-            let bounds = Bounds::new(min, (-step).next_down()).step(step);
-            let mut attrs = String::new();
-            bounds.render_attrs(&mut attrs);
-            let hint = format!("-0.{:018}", units + 1);
-            assert!(attrs.contains(&format!(r#" max="{hint}" "#)), "{attrs}");
-            let last = format!("-{}e-18", 2 * units);
-            let value = bounds.read(&Entry::typed(&last)).unwrap();
-            assert!(value.next_up() < hint.parse::<f64>().unwrap());
-            assert_eq!(bounds.read(&Entry::typed(&hint)), None);
-        }
-
-        let cap = (-0.001_f64).next_down();
-        let bounds = Bounds::new(-0.001000000000000004, cap).step(1e-18);
-        let mut attrs = String::new();
-        bounds.render_attrs(&mut attrs);
-        assert!(attrs.contains(&format!(r#" max="{cap}" "#)));
-        assert_eq!(bounds.read(&Entry::typed("-0.0010000000000000009999")), Some(-0.001000000000000001));
-        assert_eq!(bounds.read(&Entry::typed("-0.001")), None);
     }
 
     #[test]

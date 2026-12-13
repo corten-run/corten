@@ -86,7 +86,8 @@ async function move(page, grid, draft, key, expected, repeat = false, route = "n
   await submit(page, url, input, label, value, expected);
 }
 
-export async function submit(page, url, input, label, value, expected) {
+// A null expectation means the form must reach the handler for a refusal.
+async function submit(page, url, input, label, value, expected) {
   if (!await input.evaluate(i => i.form.checkValidity())) {
     check(label + " reaches native submission", false, value);
     return;
@@ -97,8 +98,9 @@ export async function submit(page, url, input, label, value, expected) {
     input.evaluate(i => i.form.requestSubmit()),
   ]);
   const sent = new URLSearchParams(reply.request().postData()).get("value");
-  check(label + " reaches the typed handler", sent === value && reply.status() === 200 &&
-    Number(await reply.text()) === Number(expected), sent + ", HTTP " + reply.status());
+  const status = expected === null ? 422 : 200;
+  check(label + " reaches the typed handler for HTTP " + status, sent === value && reply.status() === status &&
+    (expected === null || Number(await reply.text()) === Number(expected)), sent + ", HTTP " + reply.status());
 }
 
 export async function numberGridSweep(browser) {
@@ -131,6 +133,7 @@ export async function numberGridSweep(browser) {
       }
     }
     await regressions(js);
+    await negativeCaps(js, bare);
     await edits(js);
     await resetThenStep(js);
     await singles(js);
@@ -203,6 +206,47 @@ async function regressions(page) {
   for (const [grid, bad] of [[subnormal, "5e-323"], [near, "2.000000000000001e-18"], [near, "2e-18"], [below, "2.0000000000000005e-18"],
     [fine, "1e-9"], [fine, "9.999999993e-10"], [further, "9.999999994e-9"], [negative, "-0.001"]]) {
     check(grid + " still rejects " + bad, (await post(page, base + "/number-grid/" + grid, bad)).status() === 422);
+  }
+}
+
+async function negativeCaps(js, bare) {
+  const below = "-0.0010000000000000002";
+  // The two binary64 neighbors of -0.001, the point itself and two finer grids.
+  // Repeating the key at the scripted endpoint must not emit a second change.
+  for (const [min, cap, step, prior, last, next] of [
+    ["-0.01", below, "0.001", "-0.003", "-0.002", "-0.001"],
+    ["-0.01", "-0.001", "0.001", "-0.002", "-0.001", "0"],
+    ["-0.01", "-0.0009999999999999998", "0.001", "-0.002", "-0.001", "0"],
+    ["-0.001000000000000008", below, "2e-18", "-0.001000000000000004", "-0.001000000000000002", "-0.001"],
+    ["-0.001000000000000004", below, "1e-18", "-0.001000000000000002", "-0.001000000000000001", "-0.001"],
+  ]) {
+    const grid = [min, cap, step].join("/");
+    const url = base + "/number-grid/" + grid;
+    await move(js, grid, prior, "ArrowUp", last, true);
+    for (const key of ["PageUp", "End"]) await move(js, grid, min, key, last, true);
+    check(grid + " refuses the next step " + next, (await post(js, url, next)).status() === 422);
+
+    // Without script the browser rounds the lower cap toward zero. Check
+    // the value it actually sends, not just a POST made by the test.
+    await bare.goto(url);
+    const input = field(bare);
+    check(grid + " keeps its native maximum", await input.getAttribute("max") === cap);
+    await input.fill(last);
+    await input.press("ArrowUp");
+    await submit(bare, url, input, grid + " native ArrowUp", "-0.001", cap === below ? null : "-0.001");
+  }
+
+  // A tighter max that excludes -0.001 also excludes the exponent spelling
+  // in Chromium and WebKit. Both spellings must reach the handler unchanged.
+  const url = base + "/number-grid/-0.01/" + below + "/0.001";
+  for (const page of [bare, js]) {
+    for (const text of ["-0.0019999999999999999", "-0.0000000000000000019999999999999999e15"]) {
+      await page.goto(url);
+      const input = field(page);
+      await input.fill(text);
+      const label = (page === bare ? "Without" : "With") + " script, submit " + text;
+      await submit(page, url, input, label, text, "-0.002");
+    }
   }
 }
 

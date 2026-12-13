@@ -54,13 +54,16 @@ you edit or reset the field. A cancelled reset keeps the selection. Restoring
 the hints leaves changes made by your app alone. The handler always checks
 the submitted text with the original `Bounds`.
 
-Without JavaScript the input keeps its native arrows and validation. If a browser
-would truncate a negative maximum onto a forbidden step, the input uses the
-closest native `max` below that step when one fits between steps. For example,
-from `-0.01` by `0.001` up to `-0.0010000000000000002`, the arrows stop at
-`-0.002` but you can also submit `-0.0019999999999999999`, which reads as that
-same value. If there is no room between steps, the original maximum stays.
-Browsers can still round a step or reject a decimal the handler would accept. A stored float
+Without JavaScript the input keeps its native arrows and validation. A browser
+can round a negative maximum toward zero when it has more decimal places than
+the step. From `-0.01` by `0.001` up to `-0.0010000000000000002`, the widget
+stops at `-0.002` with script. Without it, Arrow Up can reach `-0.001` and
+the form can submit it. The handler refuses it with HTTP 422. A tighter
+`max` would also block valid input: some browsers compare a long exponent
+spelling of `-0.0019999999999999999` as `-0.001`, but the handler reads it
+as `-0.002`.
+
+Browsers can also round a step or reject a decimal the handler would accept. A stored float
 can use the minimum's extra decimal places or another spelling of the same
 `f32` to fit the native grid. For example, from 0.5 by 1 the form can show and
 submit 1.5 unchanged. Text from a rejected submission stays as sent.
