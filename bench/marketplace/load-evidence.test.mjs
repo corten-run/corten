@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
-import { containerReceipt, k6Image, nodeImage, validateLocaleCounters } from "./raw-contract.mjs";
-import { readLoadSummary, readOutcome } from "./run-contract.mjs";
+import { containerReceipt, imageReceipt, sourceTree, k6Image, nodeImage, validateLocaleCounters } from "./raw-contract.mjs";
+import { appUpstreamSysctls, cpuSettings, readLoadSummary, readOutcome } from "./run-contract.mjs";
+
+import { inspect } from "node:util";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+import { sampleStats, summarizeSamples } from "../catalog/stats.mjs";
 
 // Execute the producer's actual k6 callback, mocking only the k6 runtime imports
 // and Docker transport. Do not substitute the synthetic saved-folder generator.
@@ -90,8 +96,7 @@ test("real producer callback and copy path retain k6 engine elapsed, including g
   await assert.rejects(retainLoadEvidence(async (args) => { if (args[1].includes("clock")) throw new Error("missing raw clock"); }, "native-k6", folder, "fixed"), /missing raw clock/);
 });
 
-// Opt-in local producer integration, never part of offline saved validation.
-test("execution bounds conserve arrival slots and latency work without rejecting valid drops or cutoff work", () => {
+test("execution bounds conserve arrival slots and latency work without rejecting valid drops or cutoff work", (t) => {
   const elapsed = 15137.123456, counter = (count) => ({ count, rate: count / (elapsed / 1000) });
   const original = {
     load: { env: { MODE: "fixed", RATE: "150", VUS: "64" }, state: { Running: false, OOMKilled: false, ExitCode: 0,
@@ -113,6 +118,47 @@ test("execution bounds conserve arrival slots and latency work without rejecting
     (v) => { v.summary.metrics.http_req_duration.avg = 2; },
     (v) => { v.summary.metrics.http_req_duration.max = 5; },
   ]) { const v = structuredClone(original); edit(v); assert.throws(() => validateLoadExecution(v), /capacity|elapsed|iteration/); }
+  const raw = mkdtempSync(join(tmpdir(), "marketplace-stats-"));
+  t.after(() => rmSync(raw, { recursive: true, force: true }));
+  const log = join(raw, "fixed-stats.log");
+  const samples = Array.from({ length: 31 }, (_, i) => ({ t: original.start + 500 + 450 * i, cpu: 100, mem: 102.9 }));
+  const row = JSON.stringify({ Name: "app", CPUPerc: "100%", MemUsage: "102.9MiB / 1GiB" }) + "\n";
+  writeFileSync(log, row.repeat(samples.length));
+  writeFileSync(log + ".json", JSON.stringify({ samples: { app: samples } }));
+  const limits = { cpuQuota: 0, cpuPeriod: 0, cpuset: "" };
+  const observed = { ...original, raw, phase: "fixed", online: "0-7", cpus: cpuSettings({}), lastCpu: new Map(),
+    load: { ...original.load, ...limits, memoryBytes: 2 ** 31, nanoCpus: 4e9 },
+    app: { ...limits, id: "first", name: "app", memoryBytes: 2 ** 30, nanoCpus: 1e9, state: { StartedAt: "2025-12-31T23:59:59Z" } },
+    stats: { app: summarizeSamples(samples) }, before: { app: 100 }, after: { app: 15000100 } };
+  validateLoadExecution(observed);
+  assert.throws(() => validateLoadExecution(observed), /rewound/);
+  observed.lastCpu.clear();
+  const stopped = { ...observed, phase: "warmup", stop: { exitCode: null }, events: [{ action: "oom", ms: original.start + 500 }] };
+  validateLoadExecution(stopped);
+  for (const ms of [original.start + 10, original.end - 10]) {
+    assert.throws(() => validateLoadExecution({ ...stopped, events: [{ action: "oom", ms }] }), /outside generator/);
+  }
+  for (const edit of [
+    (v) => { v.load.memoryBytes = 2 ** 30; },
+    (v) => { v.load.nanoCpus = 1e9; },
+    (v) => { v.load.cpuset = "0"; },
+    (v) => { v.cpus.load.cpuset = v.load.cpuset = "8-11"; },
+    (v) => { v.app.cpuset = "1"; },
+    (v) => { delete v.stats; },
+    (v) => { v.stats.app.memAvgMiB = 103; },
+    (v) => { v.before.app = -1; },
+    (v) => { v.after.app = 90000000; },
+    (v) => { v.app.state.StartedAt = v.load.state.FinishedAt; },
+  ]) { const v = structuredClone(observed); edit(v); assert.throws(() => validateLoadExecution(v)); }
+  for (const display of [row.repeat(30), row.repeat(31).replace("100%", "99%"), row.repeat(31).replace("1GiB", "512MiB")]) {
+    writeFileSync(log, display);
+    assert.throws(() => validateLoadExecution(observed));
+  }
+  writeFileSync(log, row.repeat(31));
+  writeFileSync(log + ".json", JSON.stringify({ samples: { app: samples.map((s) => ({ ...s, t: samples[0].t })) } }));
+  assert.throws(() => validateLoadExecution(observed), /truncated stats coverage/);
+  truncateSync(log, 32 * 2 ** 20 + 1);
+  assert.throws(() => validateLoadExecution(observed), /stats exceed/);
   const capacity = structuredClone(original);
   capacity.summary.metrics.http_reqs = counter(1500); capacity.summary.metrics.iterations = counter(1500);
   capacity.summary.metrics.dropped_iterations = counter(750); validateLoadExecution(capacity);
@@ -184,4 +230,73 @@ test("pinned real k6 producer exports replayable elapsed against an isolated HTT
     assert.ok(clock.testRunDurationMs > 15000, "mock's in-flight requests should require real graceful completion");
     t.diagnostic(`measured ${phase} mock only: count=${summary.metrics.http_reqs.count}, iterations=${summary.metrics.iterations.count}, VUsMax=${summary.metrics.vus_max.max}, failureSamples=${JSON.stringify(summary.metrics.http_req_failed)}, checkSamples=${JSON.stringify(summary.metrics.checks)}, rate=${summary.metrics.http_reqs.rate}, engineMs=${clock.testRunDurationMs}, dockerMs=${Date.parse(receipt.state.FinishedAt) - Date.parse(receipt.state.StartedAt)}`);
   }
+});
+
+test("marketplace Docker projections retain omitted optional defaults as null without replacing commands", () => {
+  for (const command of [{ Entrypoint: ["k6"] }, { Entrypoint: ["k6"], Cmd: null }, { Cmd: ["node"] }, { Entrypoint: null, Cmd: ["node"] }]) {
+    const image = { Config: command }, container = { Name: "/synthetic", Config: { ...command, Env: [] }, HostConfig: {}, Mounts: [] };
+    for (const receipt of [imageReceipt(image), containerReceipt(container)]) {
+      const saved = JSON.parse(JSON.stringify(receipt));
+      assert.equal(Object.hasOwn(saved, "cmd"), true); assert.equal(Object.hasOwn(saved, "entrypoint"), true);
+      assert.deepEqual(saved.cmd, command.Cmd ?? null); assert.deepEqual(saved.entrypoint, command.Entrypoint ?? null);
+    }
+  }
+  for (const Config of [undefined, null, [], "malformed", false, true, 0, 42]) {
+    assert.throws(() => imageReceipt({ Config }), /image configuration missing/);
+  }
+  assert.throws(() => containerReceipt({ Name: "/synthetic" }));
+  for (const Cmd of ["node", ["node\0evil"], [1]]) {
+    assert.deepEqual(imageReceipt({ Config: { Cmd } }).cmd, Cmd, "malformed values must not normalize to an empty default");
+  }
+});
+
+test("Docker receipts observe only the two app socket settings, without filling in defaults", () => {
+  const container = { Name: "/synthetic", Config: { Env: ["MARKETPLACE_SOURCE=api"] }, HostConfig: {}, Mounts: [] };
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, {});
+  container.HostConfig.Sysctls = { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2", arbitrary: "not retained" };
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.Config.Env = ["MARKETPLACE_SOURCE=fixture"];
+  assert.deepEqual(containerReceipt(container).appUpstreamSysctls, { ...appUpstreamSysctls, "net.ipv4.tcp_tw_reuse": "2" });
+  container.HostConfig.Sysctls = { arbitrary: "not retained" };
+  assert.equal(Object.hasOwn(containerReceipt(container), "appUpstreamSysctls"), false);
+});
+test("the stats sampler rejects malformed terminal displays and keeps the original rows", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "marketplace-raw-test-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const child = () => {
+    const fake = new EventEmitter();
+    fake.stdout = new PassThrough(); fake.stderr = new PassThrough();
+    fake.kill = (signal) => { setImmediate(() => fake.emit("close", null, signal)); return true; };
+    return fake;
+  };
+  let fake;
+  const spawn = t.mock.method(childProcess, "spawn", () => fake);
+  syncBuiltinESMExports();
+  try {
+    for (const [i, [cpu, memory, refusal, malformed]] of [
+      ["0.00%", "0B / 0B"],
+      ["0.00% invalid", "0B / 0B", /invalid Docker CPU display/],
+      ["0.00%", "0B / 0..0B", /invalid Docker memory display/],
+      [null, null, /invalid Docker stats sample JSON/, "CAPTURESTATSCANARY"],
+    ].entries()) {
+      fake = child();
+      const file = join(folder, `row-${i}.log`), sampler = sampleStats(["app"], file, 10);
+      const line = "  " + (malformed ?? JSON.stringify({ Name: "app", CPUPerc: cpu, MemUsage: memory })) + " \n";
+      fake.stdout.write(line);
+      if (refusal) {
+        await assert.rejects(sampler.stop(), (error) => refusal.test(error.message) && (!malformed || !inspect(error).includes(malformed)));
+        assert.throws(() => readFileSync(`${file}.json`), { code: "ENOENT" });
+      } else assert.deepEqual((await sampler.stop()).app, { samples: 1, cpuAvgPct: 0, cpuMaxPct: 0, memAvgMiB: 0, memMaxMiB: 0 });
+      assert.equal(readFileSync(file, "utf8"), line);
+    }
+  } finally { spawn.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("source lookup ignores inherited Git redirects/config and never admits an absent local object", () => {
+  const commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const expected = sourceTree(commit);
+  const edits = { GIT_DIR: "does-not-exist", GIT_WORK_TREE: "does-not-exist", GIT_REPLACE_REF_BASE: "refs/hostile/", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.bare", GIT_CONFIG_VALUE_0: "true" };
+  const before = Object.fromEntries(Object.keys(edits).map((k) => [k, process.env[k]]));
+  try { Object.assign(process.env, edits); assert.equal(sourceTree(commit), expected); assert.throws(() => sourceTree("f".repeat(40))); }
+  finally { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
 });

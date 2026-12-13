@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { browserRowsSchema, rawPassName, timedProfilesFor, v3Schema, v4Schema, v5Schema } from "./run-contract.mjs";
-import { loadCommand, readLoadWithCoding } from "./raw-contract.mjs";
+import { loadCommand } from "./raw-contract.mjs";
 import * as marketplaceContract from "./run-contract.mjs";
-import { afterPhase, appStop, cpuSettings, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, profileStop, readLoadSummary, readOutcome, resultSchema, roundIdentity, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
+import { afterPhase, appStop, cpuSettings, imageProvenance, inventory, parseArgs, passPlan, phaseEnd, profileStop, readLoadSummary, readOutcome, resultSchema, stageAggregate, statsPhaseErrors, timedProfiles, upstreamErrors } from "./run-contract.mjs";
 test("only HTTP-source app containers receive the outbound socket settings", () => {
   const setup = { name: "mkt-app", network: "mkt-net", cpus: cpuSettings({}),
     fixtureDir: "/round/fixtures", apiBase: "http://mkt-upstream:8080", image: "image-id", group: null };
@@ -25,109 +24,23 @@ test("versioned round namespace and safe defaults", () => {
   assert.match(inventory.nextjs.label, /Pages Router/);
   assert.doesNotMatch(inventory.phoenix.label, /LiveView/);
   assert.doesNotMatch(inventory.laravel.label, /Livewire/);
-  assert.deepEqual(parseArgs(["w1"], { corten: {} }).apps, ["corten"]);
-  assert.equal(parseArgs(["w1"], {}).passes, 3);
-  assert.equal(parseArgs(["r17"], inventory).apps.length, 20);
-  assert.equal(parseArgs(["r18", "--build"], inventory).round, "r18");
-  assert.throws(() => parseArgs(["r17"], { corten: {} }));
-  assert.deepEqual(roundIdentity("r999"), { kind: "official", number: 999 });
-  for (const round of [undefined, "r1", "r16", "r0", "r017", "r17x", "r17.0", "r17\n", "r17 ", "r-17", "r9007199254740992", "w9007199254740992", "c1", "m1", "w0", "w01"]) assert.throws(() => parseArgs([round], {}));
-  for (const flags of [["--apps", "corten"], ["--passes", "1"], ["--passes", "5"], ["--check-only"]]) assert.throws(() => parseArgs(["r17", ...flags], inventory));
+  assert.deepEqual(parseArgs(["w1", "--check-only"], { corten: {} }).apps, ["corten"]);
+  assert.equal(parseArgs(["w1", "--group", "localized-marketplace", "--build"], inventory).passes, 3);
+  assert.throws(() => parseArgs(["w1", "--group", "localized-marketplace"], { corten: {} }));
+  for (const round of [undefined, "r1", "r16", "r0", "r017", "r17x", "r17.0", "r17\n", "r17 ", "r-17", "r9007199254740992", "w9007199254740992", "c1", "m1", "w0", "w01"]) assert.throws(() => parseArgs([round, "--check-only"], inventory));
   assert.equal(parseArgs(["w1", "--apps", "corten", "--passes", "1", "--check-only"], inventory).checkOnly, true);
   assert.throws(() => parseArgs(["w1", "--apps", "absent"], { corten: {} }));
 });
 
-test("rotate locales in four current profiles; never reinterpret the eight historical profiles", () => {
+test("rotate locales in four identity profiles", () => {
   assert.equal(resultSchema, "marketplace-results/v6");
-  assert.equal(timedProfilesFor(resultSchema), timedProfiles);
   assert.equal(timedProfiles.length, 4);
   assert.equal(new Set(timedProfiles.map((p) => p.key)).size, 4);
-  assert.throws(() => timedProfilesFor("unknown"));
+  assert.deepEqual(loadCommand(), ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"]);
   for (const source of ["fixture", "api"]) {
-    for (const schema of [v3Schema, v4Schema, v5Schema]) {
-      assert.equal(timedProfilesFor(schema).length, 8);
-      assert.deepEqual(timedProfilesFor(schema).filter((p) => p.source === source && p.target === "page").map((p) => p.locale), ["en-US", "fr-FR", "de-DE"]);
-    }
     assert.deepEqual(timedProfiles.filter((p) => p.source === source && p.target === "page"), [{ key: `${source}-rotating-page`, source, locale: "rotating", target: "page" }]);
     assert.deepEqual(timedProfiles.filter((p) => p.source === source && p.target === "json"), [{ key: `${source}-neutral-json`, source, locale: null, target: "json" }]);
   }
-});
-test("browser rows are a valueless whole-group opt-in; v6 identity paths and argv stay exact", () => {
-  const args = ["r17", "--group", "localized-marketplace"];
-  const ordinary = parseArgs(args, inventory), marked = parseArgs([...args, "--browser-rows"], inventory);
-  assert.equal(Object.hasOwn(ordinary, "browserRows"), false);
-  assert.deepEqual(marked, { ...ordinary, browserRows: true });
-  for (const flags of [["--part", "1/2", "--browser-rows"], ["--browser-rows", "false"], ["--browser-rows=false"],
-    ["--browser-rows", "--browser-rows"], ["--rate", "--browser-rows", "150"]]) assert.throws(() => parseArgs([...args, ...flags], inventory));
-  for (const flags of [["--browser-rows"], ["--group", "production", "--browser-rows"], ["--group", "localized-marketplace", "--check-only", "--browser-rows"]])
-    assert.throws(() => parseArgs(["w1", ...flags], inventory), /whole localized-marketplace/);
-  const profiles = timedProfilesFor(browserRowsSchema);
-  assert.deepEqual(profiles.map((p) => p.key), ["fixture-rotating-page", "fixture-neutral-json", "api-rotating-page", "api-neutral-json",
-    "fixture-rotating-page-browser", "fixture-neutral-json-browser", "api-rotating-page-browser", "api-neutral-json-browser"]);
-  assert.equal(rawPassName(resultSchema, profiles[0], 1), "p1-rotating-page");
-  assert.equal(rawPassName(browserRowsSchema, profiles[0], 1), "p1-rotating-page-identity");
-  assert.equal(rawPassName(browserRowsSchema, profiles[7], 3), "p3-neutral-json-browser");
-  assert.deepEqual(loadCommand(profiles[0]), ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"]);
-  assert.equal(loadCommand(profiles[7]).at(-1), "/bench/marketplace/load-browser.js");
-});
-
-test("browser counters partition HTTP 200s, never failures; unknown names do not echo", () => {
-  const s = k6({ http_req_failed: { passes: 5, fails: 95, value: 0.05 }, checks: { passes: 195, fails: 5, value: 0.975 },
-    marketplace_coding_zstd: { type: "counter", values: { count: 90, rate: 9 } },
-    marketplace_coding_identity: { count: 3, rate: 0.3 }, marketplace_coding_unsupported: { count: 2, rate: 0.2 } }, { status: [95, 5] });
-  const read = (raw) => readLoadWithCoding(raw, true);
-  assert.deepEqual(read(s), { traffic: readLoadSummary(s),
-    coding: { codingCounts: { identity: 3, gzip: 0, deflate: 0, br: 0, zstd: 90, unsupported: 2 }, unobserved200s: 0 } });
-  assert.throws(() => readLoadWithCoding(s, false), /unexpected response coding metric/);
-  for (const [count, error] of [[91, /exceed HTTP 200s/], [89, /do not cover checked HTTP 200s/], [-1, /invalid response coding count/],
-    [1.5, /invalid response coding count/], [Number.MAX_SAFE_INTEGER, /invalid response coding total/]]) {
-    const bad = structuredClone(s);
-    bad.metrics.marketplace_coding_zstd.values.count = count;
-    assert.throws(() => read(bad), error);
-  }
-  for (const metric of [{ count: 90 }, { count: 90, rate: -1 }, { values: null, count: 90, rate: 9 }]) {
-    const bad = structuredClone(s);
-    bad.metrics.marketplace_coding_zstd = metric;
-    assert.throws(() => read(bad), /invalid response coding counter/);
-  }
-  assert.throws(() => read({ ...s, metrics: { ...s.metrics, marketplace_coding_zstd: { type: "gauge", values: { count: 90, rate: 9 } } } }), /wrong response coding metric type/);
-  const canary = "PrivateEncodingCanary";
-  s.metrics[`marketplace_coding_${canary}`] = { count: 0, rate: 0 };
-  assert.throws(() => read(s), { message: "unexpected response coding metric" });
-});
-
-test("only unchecked successful requests within the VU-bounded unfinished work can lack a coding", () => {
-  const raw = k6({
-    iterations: { count: 98, rate: 9.8 },
-    http_req_failed: { value: 0.01 },
-    checks: { passes: 197, fails: 1 },
-    marketplace_coding_br: { count: 98, rate: 9.8 },
-  }, { status: [98, 1], kind: [99, 0] });
-  const read = (summary) => readLoadWithCoding(summary, true);
-  const { traffic, coding } = read(raw);
-  assert.equal(traffic.failed, 1);
-  assert.deepEqual(coding, { codingCounts: { identity: 0, gzip: 0, deflate: 0, br: 98, zstd: 0, unsupported: 0 }, unobserved200s: 1 });
-  // The last 200 can have emitted its coding just before the cutoff prevented its check.
-  raw.metrics.marketplace_coding_br = { count: 99, rate: 9.9 };
-  assert.equal(read(raw).coding.unobserved200s, 0);
-  // Two unfinished requests are not a blanket allowance: one was already checked as a failure.
-  raw.metrics.marketplace_coding_br = { count: 97, rate: 9.7 };
-  assert.throws(() => read(raw), /do not cover checked HTTP 200s/);
-  delete raw.metrics.marketplace_coding_br;
-  assert.throws(() => read(raw), /do not cover checked HTTP 200s/);
-  raw.metrics.marketplace_coding_br = { count: 98, rate: 9.8 };
-  const named = raw.root_group.checks;
-  named["marketplace status 200"].passes++;
-  raw.metrics.checks = { passes: 198, fails: 1, value: 198 / 199 };
-  assert.throws(() => read(raw), /do not cover checked HTTP 200s/, "a checked but unfinished 200 also needs coding");
-  raw.metrics.vus_max = { value: 1, min: 1, max: 1 };
-  assert.throws(() => read(raw), /unfinished iterations exceed VUs/);
-  raw.metrics.vus_max = { value: 10, min: 10, max: 10 };
-  named["marketplace status 200"].passes++;
-  assert.throws(() => read(raw), /check coverage disagrees/, "v7 cannot bypass the ordinary checker");
-  const stopped = k6({ http_req_failed: { value: 1 }, checks: { passes: 100, fails: 100 } }, { status: [0, 100] });
-  assert.deepEqual(read(stopped).coding, { codingCounts: { identity: 0, gzip: 0, deflate: 0, br: 0, zstd: 0, unsupported: 0 }, unobserved200s: 0 });
-  assert.throws(() => readOutcome(stopped), /no request succeeded/, "all-failed load is still evidence only for a stop");
 });
 test("v2 CPU placement ignores catalog environment and rejects overlapping roles", () => {
   assert.equal(cpuSettings({ CATALOG_APP_CPUS: "0" }).app.cpuset, null);
@@ -142,10 +55,10 @@ test("load rejects dirty-built or unproven images even at the same HEAD", () => 
   assert.throws(() => imageProvenance(labels, "b".repeat(40), false));
   assert.equal(imageProvenance({}, commit, true).builtDirty, true);
 });
-test("legacy selection cannot silently reduce the twenty-app default", () => {
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `import { inventory, parseArgs } from ${JSON.stringify(new URL("./run-contract.mjs", import.meta.url).href)}; console.log(parseArgs(['w1'], inventory).apps.length);`], { env: { ...process.env, BENCH_APPS: "corten", BENCH_TIER: "matched" }, encoding: "utf8" });
+test("environment selection cannot silently reduce the group", () => {
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `import { inventory, parseArgs } from ${JSON.stringify(new URL("./run-contract.mjs", import.meta.url).href)}; console.log(parseArgs(['w1', '--group', 'localized-marketplace'], inventory).apps.length);`], { env: { ...process.env, BENCH_APPS: "corten", BENCH_TIER: "matched" }, encoding: "utf8" });
   assert.equal(child.status, 0, child.stderr);
-  assert.equal(child.stdout.trim(), "20");
+  assert.equal(child.stdout.trim(), "8");
 });
 
 function k6(metrics = {}, { status = [100, 0], kind = [100, 0] } = {}) {
@@ -265,6 +178,10 @@ test("nonnegative k6 linear quantiles constrain the mean for every latency expor
 test("an upstream error answer during a phase is counted, so the run fails on it", () => {
   const counts = (answers) => ({ status: 200, answers, requests: { item_1: Object.values(answers).reduce((sum, n) => sum + n, 0) } });
   assert.equal(upstreamErrors(counts({ 200: 10 }), counts({ 200: 50 })), 0);
+  assert.equal(upstreamErrors(counts({ 200: 10 }), counts({ 200: 50 }), { requests: 41, failed: 1 }), 0);
+  assert.throws(() => upstreamErrors(counts({ 200: 10 }), counts({ 200: 50 }), { requests: 41, failed: 0 }), /do not cover/);
+  assert.throws(() => upstreamErrors(counts({ 200: 10 }), { ...counts({ 200: 50 }), status: 503 }), /status changed/);
+  assert.throws(() => upstreamErrors(counts({ 200: 10 }), { ...counts({ 200: 50 }), requests: {} }), /coverage disagrees/);
   assert.equal(upstreamErrors(counts({ 200: 10, 503: 1 }), counts({ 200: 50, 503: 3, 404: 1 })), 3);
   for (const [a, b] of [[counts({ 200: 10 }), counts({ 200: 9 })], [{}, counts({})], [counts({ 200: -1 }), counts({ 200: 1 })]]) assert.throws(() => upstreamErrors(a, b));
 });
