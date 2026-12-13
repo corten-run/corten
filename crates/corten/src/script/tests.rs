@@ -6,6 +6,8 @@ use crate::{
 
 script::script!(mod shared = "shared.js");
 
+const X: script::__private::Owner = &Some("x");
+
 #[test]
 fn a_href_ref_value_uses_the_same_wire_as_text() {
     for url in ["/?order=up", "/?order=up&page=2"] {
@@ -245,7 +247,7 @@ struct Live;
 fn a_float_argument_is_written_as_display_writes_it() {
     for (n, text) in [(2.0f64, "2"), (1e21, "1000000000000000000000"), (-0.0, "-0"), (f64::NAN, "null"), (f64::INFINITY, "null")]
     {
-        let html = scoped("x", || {
+        let html = scoped(X, || {
             html! { <corten-live src={Live} on:corten-status={shared::log("x", n, true)}></corten-live> }.to_html()
         });
         assert!(html.contains(&format!("shared.log(\"x\",{text},true)")), "{html}");
@@ -260,15 +262,15 @@ fn a_float_argument_is_written_as_display_writes_it() {
 fn an_integer_argument_is_written_as_display_writes_it() {
     let ints: [i64; 10] = [0, 7, 10, 99, 100, 1250, -1, -100, 9_007_199_254_740_991, -9_007_199_254_740_991];
     for n in ints {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
     for n in [0u8, 9, 255] {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
     for n in [i32::MIN, i32::MAX] {
-        let html = scoped("x", || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
+        let html = scoped(X, || html! { <p on:click={shared::log("x", n, true)}></p> }.to_html());
         assert!(html.contains(&format!("shared.log(\"x\",{n},true)")), "{html}");
     }
 }
@@ -279,7 +281,7 @@ fn an_integer_argument_is_written_as_display_writes_it() {
 #[test]
 fn a_json_argument_keeps_its_quotes_in_a_single_quoted_attribute() {
     let value = ["It's \"<b>\" & more"];
-    let html = scoped("x", || html! { <p on:connect={shared::listed(target, value)}></p> }.to_html());
+    let html = scoped(X, || html! { <p on:connect={shared::listed(target, value)}></p> }.to_html());
     assert_eq!(html, r#"<p data-on='connect:shared.listed($t,["It&#39;s \"&lt;b&gt;\" &amp; more"])'></p>"#);
     let attr = &html["<p data-on='connect:shared.listed($t,".len()..html.len() - ")'></p>".len()];
     let json = attr.replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
@@ -289,7 +291,7 @@ fn a_json_argument_keeps_its_quotes_in_a_single_quoted_attribute() {
 #[test]
 fn a_live_elements_status_event_takes_a_handler() {
     let html =
-        scoped("x", || html! { <corten-live src={Live} on:corten-status={shared::log("x", 1, true)}></corten-live> }.to_html());
+        scoped(X, || html! { <corten-live src={Live} on:corten-status={shared::log("x", 1, true)}></corten-live> }.to_html());
     assert_eq!(html, r#"<corten-live src="/live" data-on='corten-status:shared.log("x",1,true)'></corten-live>"#);
 }
 
@@ -493,6 +495,7 @@ fn children_build_markup_in_the_callers_scope() {
             <article ref={outer}>
                 <Pane>
                     <Inside />
+                    <button on:click={shared::run(scope)}></button>
                     {btn!()} {button()} {factory()} {prebuilt} {unscoped}
                 </Pane>
             </article>
@@ -509,10 +512,53 @@ fn children_build_markup_in_the_callers_scope() {
                 r#"<article data-scope="outside" data-ref="outer"><section data-scope="pane" data-ref="pane">"#,
                 r#"<button data-scope="inside" data-on='click:shared.run($c)'></button>{}{}</section></article>"#,
             ),
-            caller.repeat(4),
+            caller.repeat(5),
             receiver.repeat(2),
         )
     );
+}
+
+#[test]
+fn returning_a_prebuilt_view_from_a_child_does_not_adopt_its_deferred_expressions() {
+    fn button() -> impl Render {
+        html! { <button on:click={shared::run(scope)}></button> }
+    }
+
+    fn pair() -> impl Render {
+        html! {
+            <aside>
+                <button on:click={shared::run(scope)}></button>
+                {button()}
+            </aside>
+        }
+    }
+
+    #[component]
+    fn Pane(children: impl Render) -> impl Render {
+        let p = refs();
+        html! { <section ref={p}>{children}</section> }
+    }
+
+    #[component]
+    fn Outside(prebuilt: impl Render) -> impl Render {
+        let a = refs();
+        let get = move || prebuilt;
+        html! { <article ref={a}><Pane>{get()}</Pane></article> }
+    }
+
+    #[component]
+    fn First() -> impl Render {
+        let f = refs();
+        let prebuilt = pair();
+        html! { <main ref={f}><Outside prebuilt={prebuilt} /></main> }
+    }
+
+    let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
+    let first = r#"<button data-on='click:shared.run($c/first)'></button>"#;
+    let outside = Outside { prebuilt: pair() }.to_html();
+    assert!(outside.contains(&format!("<aside>{receiver}{receiver}</aside>")), "{outside}");
+    let nested = First {}.to_html();
+    assert!(nested.contains(&format!("<aside>{first}{receiver}</aside>")), "{nested}");
 }
 
 mod handler_roots {
@@ -851,13 +897,13 @@ fn shared_modules_and_events_are_components() {
     assert_eq!(shared::COMPONENT.script.map(|s| s.name), Some("shared"));
     let event = RowToggled.event.expect("an event");
     assert_eq!((event.class, event.name, event.fields.len()), ("RowToggled", "row-toggled", 2));
-    let html = scoped("x", || html! { <p on:click={shared::log("hi", 2, true)}>"x"</p> }.to_html());
+    let html = scoped(X, || html! { <p on:click={shared::log("hi", 2, true)}>"x"</p> }.to_html());
     assert_eq!(html, r#"<p data-on='click:shared.log("hi",2,true)'>x</p>"#);
 }
 
 #[test]
 fn repeated_handler_calls_share_one_attribute() {
-    let html = scoped("x", || {
+    let html = scoped(X, || {
         html! {
             <p on:click={shared::log("first", 1, true)} on:click={shared::log("second", 2, false)}>"x"</p>
         }
@@ -1984,7 +2030,7 @@ fn handlers_write_the_shared_wire_vectors() {
         Tallies {}.to_html(),
         StockGrid { rows: &[("a", 1)] }.to_html(),
         PriceList { prices: &[("a", 1.0)] }.to_html(),
-        scoped("x", || {
+        scoped(X, || {
             html! {
                 <p on:click={shared::log("hi", 2, true)}></p>
                 <p on:click={shared::log(nasty, -1.5, false)}></p>
@@ -2027,9 +2073,9 @@ fn handlers_write_the_shared_wire_vectors() {
 #[cfg(debug_assertions)]
 #[should_panic(expected = "beyond what a JavaScript number holds exactly")]
 fn an_integer_javascript_cannot_hold_exactly_stops_debug_builds() {
-    let at_limit = scoped("x", || html! { <p on:click={shared::log("id", 9_007_199_254_740_991u64, true)}></p> }.to_html());
+    let at_limit = scoped(X, || html! { <p on:click={shared::log("id", 9_007_199_254_740_991u64, true)}></p> }.to_html());
     assert!(at_limit.contains("9007199254740991"), "{at_limit}");
-    scoped("x", || html! { <p on:click={shared::log("id", 9_007_199_254_740_993u64, true)}></p> }.to_html());
+    scoped(X, || html! { <p on:click={shared::log("id", 9_007_199_254_740_993u64, true)}></p> }.to_html());
 }
 
 /// What a large `ToJson` argument costs: 300 products of a set, as an inventory screen hands them
@@ -2090,7 +2136,7 @@ fn json_argument_cost() {
         .collect();
     let products = &products;
     let json = crate::json::ToJson::to_json(products);
-    let render = || scoped("x", || html! { <span hidden on:connect={shared::listed(target, products)}></span> }.to_html());
+    let render = || scoped(X, || html! { <span hidden on:connect={shared::listed(target, products)}></span> }.to_html());
     // The attribute as it was: double-quoted, every quote of the JSON `&quot;`.
     let double = || {
         let mut out = String::from("<span hidden data-on=\"connect:shared.listed($t,");

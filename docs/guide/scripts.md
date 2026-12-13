@@ -404,7 +404,9 @@ When markup built in a component is passed as `impl Render` and rendered under a
 component's scope, a shared handler's `scope` names the component that built the markup.
 This includes markup a macro, function or closure builds in the children you pass to a
 component. In `<Pane>{button()}</Pane>`, a shared handler in the markup returned by
-`button()` gets the caller's root, not `Pane`'s. The handler finds the nearest ancestor
+`button()` gets the caller's root, not `Pane`'s. Returning a view built earlier does not
+change its owner: the caller's scope applies while evaluating the child expression,
+not while rendering the value it returns. The handler finds the nearest ancestor
 root of that name, so nested copies of the same component still resolve to the nearest
 copy. Markup built outside any active scope uses the scope where it
 renders. A component script with its own scope, including one called from a part, still uses

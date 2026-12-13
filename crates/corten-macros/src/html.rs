@@ -215,20 +215,23 @@ fn scope_var() -> TokenStream {
 
 /// Children can build more markup when the child renders them, even when no handler is
 /// visible here (a macro or a function can return the view).
-fn uses_scope(nodes: &[Node]) -> bool {
+fn uses_scope(nodes: &[Node], in_children: bool) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element { attrs, children, .. } => {
             attrs.iter().any(|attr| matches!(attr, Attr::On(_, _, value) if passes_keyword(value.clone(), "scope")))
-                || uses_scope(children)
+                || uses_scope(children, in_children)
         }
-        Node::Component { props, children, .. } => children.is_some() || props.iter().any(|p| p.takes_scope),
-        Node::Block { bodies, .. } => bodies.iter().any(|body| uses_scope(body)),
+        Node::Component { props, children, .. } => {
+            props.iter().any(|p| p.takes_scope) || children.as_deref().is_some_and(|body| uses_scope(body, true))
+        }
+        Node::Expr(_) => in_children,
+        Node::Block { bodies, .. } => bodies.iter().any(|body| uses_scope(body, in_children)),
         _ => false,
     })
 }
 
 fn scope_capture(nodes: &[Node]) -> TokenStream {
-    if uses_scope(nodes) {
+    if uses_scope(nodes, false) {
         q("let __A0 = ::corten::script::__private::markup_scope();", &[scope_var()])
     } else {
         TokenStream::new()
@@ -260,7 +263,7 @@ fn render_closure(nodes: &[Node], inside: bool, part: Option<&str>, body: TokenS
         q(
             &format!(
                 "{{
-                let __corten_draw = |{params}, __A1: ::core::option::Option<&'static str>| __A0;
+                let __corten_draw = |{params}, __A1: ::corten::script::__private::Owner| __A0;
                 __A2
                 move |{params}| __corten_draw({args}, __A1)
             }}"
@@ -2203,6 +2206,8 @@ struct Gen {
     /// element there SVG's or HTML's is not known, so the key check takes no `<template>`'s or
     /// `<noscript>`'s content there for the page's.
     unknown_context: bool,
+    /// Only the expressions in the children slot are evaluated for a different caller.
+    in_children: bool,
     /// The locals declared so far that hold a debug build's record while markup is written.
     debug_locals: usize,
 }
@@ -2709,12 +2714,11 @@ impl Gen {
             fields.extend(q("__A0: __A1,", &[field.clone(), value]));
         }
         if let Some(children) = children {
-            let body = stream([self.body_in(children, false, true)]);
-            let body = q("::corten::script::__private::with_markup_scope(__A0, || __A1)", &[scope_var(), body]);
-            let draw = if !moving {
+            let body = stream([self.body_in(children, false, true, true)]);
+            let draw = if !moving && uses_scope(children, true) {
                 q(
                     "{
-                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::core::option::Option<&'static str>| __A0;
+                        let __corten_draw = |__OUT: &mut ::std::string::String, __A1: ::corten::script::__private::Owner| __A0;
                         let __corten_child_owner = __A1;
                         move |__OUT: &mut ::std::string::String| __corten_draw(__OUT, __corten_child_owner)
                     }",
@@ -2814,12 +2818,12 @@ impl Gen {
     }
 
     fn body(&self, nodes: &[Node], raw: bool) -> TokenTree {
-        self.body_in(nodes, raw, self.unknown_context)
+        self.body_in(nodes, raw, self.unknown_context, self.in_children)
     }
 
     /// `nodes` written in a block of their own, in a context not known when `unknown_context`.
-    fn body_in(&self, nodes: &[Node], raw: bool, unknown_context: bool) -> TokenTree {
-        let mut gen = Gen { svg: self.svg, aria_svg: self.aria_svg, unknown_context, ..Gen::default() };
+    fn body_in(&self, nodes: &[Node], raw: bool, unknown_context: bool, in_children: bool) -> TokenTree {
+        let mut gen = Gen { svg: self.svg, aria_svg: self.aria_svg, unknown_context, in_children, ..Gen::default() };
         gen.nodes(nodes, raw);
         TokenTree::Group(Group::new(Delimiter::Brace, gen.finish()))
     }
@@ -3081,6 +3085,14 @@ impl Gen {
             Node::Text(text) if raw => self.text.push_str(text),
             Node::Text(text) => self.text.push_str(&escape(text)),
             Node::Markup(markup) => self.text.push_str(markup),
+            Node::Expr(expr) if self.in_children => {
+                // Evaluate once under the caller. Drop the guard before rendering a possibly
+                // prebuilt view, keeping the expression and its temporaries in this statement.
+                self.code(q(
+                    "(&::corten::view::__private::Wrap(::corten::script::__private::building(__A0).value(&(__A1)))).__render(__OUT);",
+                    &[scope_var(), expr.clone()],
+                ))
+            }
             Node::Expr(expr) => {
                 self.code(q("(&::corten::view::__private::Wrap(&(__A0))).__render(__OUT);", std::slice::from_ref(expr)))
             }
@@ -3410,7 +3422,7 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "event" => q("::corten::script::__private::EventKw::<__A0>::NEW", std::slice::from_ref(event_ty)),
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
-                    _ => q("::corten::script::__private::ScopeKw::new(__A0)", &[scope_var()]),
+                    _ => q("::corten::script::__private::ScopeKw::new(*__A0)", &[scope_var()]),
                 };
                 // Errors about the keyword point at it.
                 out.extend(replaced.into_iter().map(|mut t| {

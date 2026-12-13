@@ -20,7 +20,7 @@ export async function opaqueHandlerScope(browser) {
     const parents = page.locator('[data-scope="shared-refs-page"]');
     const parent = parents.nth(1);
     const child = parent.locator('[data-scope="part-boundary"]');
-    for (const kind of ["opaque", "macro", "function", "closure"]) {
+    for (const kind of ["inline", "macro", "function", "closure", "opaque"]) {
       await page.goto(`${base}/smoke/shared-refs`);
       const button = child.getByRole("button", { name: `Check ${kind} handler scope` });
       const binding = await button.getAttribute("data-on");

@@ -3048,11 +3048,16 @@ const fn less(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 
-thread_local! {
+#[derive(Clone, Copy)]
+struct Scopes {
     /// The nearest root in the output, for refs and handler qualification.
-    static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    /// The component building markup, which can be the caller of the one rendering it.
-    static MARKUP_SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    rendering: __private::Owner,
+    /// The caller while evaluating a child expression, otherwise the rendering component.
+    building: __private::Owner,
+}
+
+thread_local! {
+    static SCOPES: Cell<Scopes> = const { Cell::new(Scopes { rendering: &None, building: &None }) };
     /// The script modules the page's handlers use, while a page renders.
     static MODULES: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
 }
@@ -3445,26 +3450,39 @@ pub mod __private {
     /// belong to it.
     #[inline]
     pub fn current_scope() -> Option<&'static str> {
-        SCOPE.with(Cell::get)
+        *SCOPES.get().rendering
     }
 
+    /// The macro supplies a promoted constant. A snapshot, including the absence of an
+    /// owner, takes one non-null pointer in a child closure rather than a full string slice.
+    pub type Owner = &'static Option<&'static str>;
+
     #[inline]
-    pub fn markup_scope() -> Option<&'static str> {
-        MARKUP_SCOPE.get()
+    pub fn markup_scope() -> Owner {
+        SCOPES.get().building
     }
 
-    /// Factories run as part of the caller's children, not the receiving component's
-    /// own markup. Keep the rendering scope for a view built without an owner.
-    #[inline]
-    pub fn with_markup_scope<T>(owner: Option<&'static str>, f: impl FnOnce() -> T) -> T {
-        struct Restore(Option<&'static str>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                MARKUP_SCOPE.set(self.0);
-            }
+    pub struct Building(Owner);
+
+    impl Drop for Building {
+        #[inline]
+        fn drop(&mut self) {
+            SCOPES.set(Scopes { building: self.0, ..SCOPES.get() });
         }
-        let _restore = Restore(MARKUP_SCOPE.replace(owner));
-        f()
+    }
+
+    impl Building {
+        /// Consume the guard after the argument is evaluated, before rendering the result.
+        #[inline]
+        pub fn value<T: ?Sized>(self, value: &T) -> &T {
+            value
+        }
+    }
+
+    #[inline]
+    pub fn building(owner: Owner) -> Building {
+        let previous = SCOPES.replace(Scopes { building: owner, ..SCOPES.get() });
+        Building(previous.building)
     }
 
     impl<A: Args> Bind for Call<A> {
@@ -3478,7 +3496,7 @@ pub mod __private {
             out.push('.');
             out.push_str(self.name);
             out.push('(');
-            let current = SCOPE.with(Cell::get);
+            let current = current_scope();
             self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
@@ -3495,7 +3513,7 @@ pub mod __private {
 
     /// Marks the component whose markup renders while `f` runs.
     #[inline]
-    pub fn scoped<T>(scope: &'static str, f: impl FnOnce() -> T) -> T {
+    pub fn scoped<T>(scope: Owner, f: impl FnOnce() -> T) -> T {
         scoped_at(scope, None, f)
     }
 
@@ -3504,7 +3522,7 @@ pub mod __private {
     /// string of its own (`html! { .. }.to_html()` in an attribute). In a release build it is
     /// [`scoped`].
     #[inline]
-    pub fn scoped_into<T>(scope: &'static str, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
+    pub fn scoped_into<T>(scope: Owner, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
         let into = buffer(out);
         scoped_at(scope, Some(into), || f(out))
     }
@@ -3516,19 +3534,19 @@ pub mod __private {
     }
 
     #[inline]
-    fn scoped_at<T>(scope: &'static str, _into: Option<usize>, f: impl FnOnce() -> T) -> T {
-        struct Restore(Option<&'static str>);
+    fn scoped_at<T>(scope: Owner, _into: Option<usize>, f: impl FnOnce() -> T) -> T {
+        struct Restore(Scopes);
         impl Drop for Restore {
             fn drop(&mut self) {
-                SCOPE.with(|s| s.set(self.0));
+                SCOPES.set(self.0);
                 #[cfg(debug_assertions)]
                 keys::leave();
             }
         }
         #[cfg(debug_assertions)]
-        keys::enter(scope, _into);
-        let _restore = Restore(SCOPE.with(|s| s.replace(Some(scope))));
-        with_markup_scope(Some(scope), f)
+        keys::enter(scope.expect("a component scope has a name"), _into);
+        let _restore = Restore(SCOPES.replace(Scopes { rendering: scope, building: scope }));
+        f()
     }
 
     /// `let (rows, rest) = refs();`: each name, made by `#[component]`.
@@ -3575,7 +3593,7 @@ pub mod __private {
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
         out.push_str(" data-ref=\"");
-        qualified(out, r.scope, if EXPORTED { None } else { SCOPE.with(Cell::get) });
+        qualified(out, r.scope, if EXPORTED { None } else { current_scope() });
         out.push_str(r.name);
         out.push('"');
         K::written(r.scope, r.name);

@@ -836,6 +836,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
+                    <button type="button" on:click={shared_ref_scope::run(scope)}>"Check inline handler scope"</button>
                     {opaque}
                     {scope_button!("Check macro handler scope")}
                     {scope_button()}
