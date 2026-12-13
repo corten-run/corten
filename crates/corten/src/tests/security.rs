@@ -2410,6 +2410,37 @@ async fn a_document_whose_policy_denies_no_feature_still_says_where_its_reports_
     }
 }
 
+#[test]
+fn deferring_policy_keeps_the_whole_body_box_and_binds_it_only_once() {
+    use crate::security::{Applied, Lines, Policy, Wire, WirePolicies};
+
+    let mut policies = WirePolicies::default();
+    let mut answer = |policy| {
+        let applied = Applied::new(policy, "", &[]);
+        let lines = Lines::from(&applied.lines(&applied.csp, false));
+        let wire = Wire::of(&lines, &mut policies).unwrap();
+        let mut res = "original".into_response();
+        let before = std::ptr::from_ref(res.body().held().unwrap());
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            assert_eq!(res.body().boxed_size(), 40);
+            assert_eq!(std::mem::size_of::<Body>(), 16);
+        }
+        assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+        assert_eq!(std::ptr::from_ref(res.body().held().unwrap()), before);
+        res.into_body()
+    };
+    let mut first = answer(Policy::new());
+    let second = answer(Policy::new().report_only());
+    let original = first.policy().unwrap();
+    let other = second.policy().unwrap();
+    assert_ne!(policies.get(original).as_bytes(), policies.get(other).as_bytes());
+    assert!(!first.defer_policy(other));
+    assert_eq!(first.policy(), Some(original));
+    assert!(!Body::empty().defer_policy(other));
+    assert!(!Body::received("incoming".into()).defer_policy(other));
+}
+
 /// Both arms use the native connection. Its head writer counts deferred policies on this
 /// test's current-thread runtime, since wire equality alone cannot prove it used them.
 #[tokio::test]
@@ -2431,6 +2462,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
     let keep10 = "GET /closed/text HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
     let close10 = "GET /closed/relayed-bare HTTP/1.0\r\nHost: localhost\r\n\r\n";
     let first11 = "GET /closed/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let nested = "GET /walled/api/text HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let head = "HEAD /closed/text HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     let coding = "GET /closed/long HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept-Encoding: br\r\n\r\n";
     // The Viewer fixture's header lets the handler read a Caller without cookies or Authorization.
@@ -2449,6 +2481,7 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
         ("HTTP/1.0 close", close10.into(), ok, 1),
         ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
         ("HTTP/1.1 pipeline", format!("{first11}{first11}{}", get("/closed/stream")), &[200, 200, 200], 2),
+        ("alternating scopes", format!("{first11}{nested}{}", get("/closed/text")), &[200, 200, 200], 3),
         ("coding offer", coding.into(), ok, 0),
         ("CORS scope", get("/open/text"), ok, 0),
         ("HEAD", head.into(), ok, 0),
@@ -2474,6 +2507,10 @@ async fn a_native_api_s_policy_is_identical_with_and_without_deferral() {
             let wire = String::from_utf8_lossy(&actual);
             assert_eq!(statuses(&wire).as_slice(), expected_statuses, "{name}: {wire}");
             assert_eq!(actual, expected, "{name}:\n{wire}\n!=\n{}", String::from_utf8_lossy(&expected));
+            if name == "alternating scopes" {
+                // Only the nested scope sets a stricter referrer policy.
+                assert_eq!(wire.matches("\r\nreferrer-policy: no-referrer\r\n").count(), 1, "{wire}");
+            }
             if name == "buffer without Content-Type" {
                 let head_end = find(&actual, b"\r\n\r\n").unwrap();
                 assert!(find(&actual[..head_end], b"\r\ncontent-type:").is_none());

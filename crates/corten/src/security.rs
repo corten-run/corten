@@ -1305,13 +1305,32 @@ const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 /// A private native API response can defer these ordinary policy fields until its head is
 /// written. Cache-Control stays in the map for compression. A different order or any field
 /// that needs special HTTP framing makes the scope ineligible, rather than skipping a field.
+#[derive(Clone)]
 pub(crate) struct Wire {
-    run: DeferredPolicy,
+    run: PolicyIndex,
     cache: HeaderValue,
 }
 
-#[derive(Clone)]
-pub(crate) struct DeferredPolicy(Arc<Vec<u8>>);
+/// Only meaningful in the dispatch that built the scope's stages. The native connection
+/// keeps that dispatch alive through the write; the index never leaves for an outer layer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PolicyIndex(std::num::NonZeroUsize);
+
+#[derive(Default)]
+pub(crate) struct WirePolicies(Vec<DeferredPolicy>);
+
+impl WirePolicies {
+    fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
+        self.0.push(DeferredPolicy(bytes.into_boxed_slice()));
+        PolicyIndex(std::num::NonZeroUsize::new(self.0.len()).expect("just added a policy"))
+    }
+
+    pub(crate) fn get(&self, index: PolicyIndex) -> &DeferredPolicy {
+        &self.0[index.0.get() - 1]
+    }
+}
+
+pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -1322,16 +1341,16 @@ impl DeferredPolicy {
 // Kept apart from the body so the writer can detect a later stage losing the policy.
 #[cfg(any(debug_assertions, test))]
 #[derive(Clone)]
-pub(crate) struct PolicyOwed(());
+pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
 
 impl Wire {
-    pub(crate) fn of(lines: &Lines) -> Option<Self> {
+    pub(crate) fn of(lines: &Lines, policies: &mut WirePolicies) -> Option<Self> {
         let mut wire = Vec::new();
         let mut fields = lines.0.iter();
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
                 return (!wire.is_empty() && fields.next().is_none())
-                    .then(|| Self { run: DeferredPolicy(wire.into()), cache: value.clone() });
+                    .then(|| Self { run: policies.push(wire), cache: value.clone() });
             }
             if !matches!(
                 *name,
@@ -1605,10 +1624,10 @@ impl Applied {
                 return false;
             }
         }
-        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(&wire.run)) {
+        if let Some(wire) = wire.filter(|wire| res.body_mut().defer_policy(wire.run)) {
             debug_assert!(nonce.is_none() && !caller);
             #[cfg(any(debug_assertions, test))]
-            res.extensions_mut().insert(PolicyOwed(()));
+            res.extensions_mut().insert(PolicyOwed(wire.run));
             res.headers_mut().insert(header::CACHE_CONTROL, wire.cache.clone());
             return true;
         }

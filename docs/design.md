@@ -3513,12 +3513,15 @@ rules something out.
     `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
     respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
     test profile);
-    measured (deferring the native API policy at `c9f167d73f`
-    against `a756eddc09`: on the request-cost probe, the median of three instruction counts
-    fell from 16,142 to 14,530 on `get-own` and from 18,206 to 16,590 on `post-own`. Each
-    gained one allocation: a buffered answer carries the policy beside its bytes. On the
-    HttpArena fixture's kept GET connection this cost 56 more requested bytes per answer;
-    the kit's idle live bytes did not rise);
+    measured (deferring the native API policy at `1ab95860a0` against `438f3c461b`:
+    [Request Cost](https://github.com/corten-run/corten/actions/runs/49060307598/job/150920122300),
+    median of three counts, fell from 14,835 to 13,935 instructions a request on `get-own`
+    and from 16,911 to 16,010 on `post-own`. Replacing the body box to hold a shared policy
+    reference raised allocations from 12 to 13 and 14 to 15 respectively. The plain outgoing
+    whole body now reserves an optional index instead, 40 bytes rather than 32 on x86-64
+    Linux even for a page that never defers. Deferral fills that slot once. The native writer
+    borrows the compiled lines from the same router dispatch that assigned the index at
+    startup, never from a lookup by request path or a table shared between apps);
     measured (buffered compression reusing scope defaults, `bench/request-cost`,
     `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
     15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
@@ -3645,8 +3648,8 @@ rules something out.
     also requires the declared answer to equal the concrete handler's output before it can select
     these stages. At that head every encoding field declined admission. A planned read's failure
     takes compression's final header checks, not a proof about the successful body;
-    2026-12-09, deferred policy at `c9f167d73f` against the ordered scope lines
-    at `a756eddc09` (the request-cost probe, HttpArena request shapes and wire comparison);
+    2026-12-13, deferred policy at `1ab95860a0` against `438f3c461b` (hosted Request Cost,
+    attempt 1), and the in-place slot and alternating-scope wire checks;
     2026-12-09, buffered compression using scope defaults: the Request Cost counts at
     `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
     final header checks, including both orders of repeated `Cache-Control` lines;
