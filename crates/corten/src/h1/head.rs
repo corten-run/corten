@@ -413,8 +413,11 @@ pub(crate) fn build(
     if framing != Framing::None {
         *body = Some(Said { framing, expects, switches: may_switch });
     }
+    // Taken before the parts are made: a call between making them and filling them in, which
+    // could unwind, would keep their defaults made and dropped.
+    let extensions = spare_extensions();
     let (mut parts, ()) = http::Request::new(()).into_parts();
-    parts.extensions = spare_extensions();
+    parts.extensions = extensions;
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
