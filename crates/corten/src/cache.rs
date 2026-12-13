@@ -839,7 +839,7 @@ pub(crate) fn sent_shared(headers: &HeaderMap) -> bool {
 /// Whether the client explicitly accepts a coding other than identity. A positive wildcard counts:
 /// it allows a non-identity coding not named in the field (RFC 9110 12.5.3). An absent field is
 /// not an explicit signal for tagging, even though HTTP permits any coding in that case.
-#[cfg(not(feature = "compress"))]
+#[cfg(not(feature = "compress-rust"))]
 pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
     use crate::http::{is_token, list_items, weight};
 
@@ -936,7 +936,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     }
     let (mut parts, body) = res.into_parts();
     let validator = |parts: &http::response::Parts, bytes: &bytes::Bytes| {
-        let opted_out = cfg!(feature = "compress")
+        let opted_out = cfg!(feature = "compress-rust")
             && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
         (crate::kept::Kept::validator(&parts.extensions, bytes, &parts.headers, ready, opted_out), opted_out)
     };
@@ -958,7 +958,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         if !_opted_out
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
@@ -1013,7 +1013,7 @@ impl http_body::Body for Unsized {
 #[cfg(test)]
 fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
     let body = bytes::Bytes::copy_from_slice(body);
-    let opted_out = cfg!(feature = "compress") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
+    let opted_out = cfg!(feature = "compress-rust") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
     crate::kept::Kept::validator(&http::Extensions::new(), &body, headers, false, opted_out).as_bytes().try_into().unwrap()
 }
 
@@ -1058,7 +1058,7 @@ pub(crate) struct BesideATag(Option<bool>);
 impl BesideATag {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
         let beside = !untagged(lines) && !lines.keys().any(counts);
-        BesideATag(beside.then(|| cfg!(feature = "compress") && no_transform(lines.get_all(header::CACHE_CONTROL).iter())))
+        BesideATag(beside.then(|| cfg!(feature = "compress-rust") && no_transform(lines.get_all(header::CACHE_CONTROL).iter())))
     }
 
     #[cfg(test)]

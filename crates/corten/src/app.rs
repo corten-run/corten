@@ -3559,7 +3559,7 @@ pub(crate) struct Scope {
     /// What those say of an answer's tag ([`cache::tag`]).
     beside_a_tag: cache::BesideATag,
     /// What those say of buffered coding ([`crate::compress::finish`]).
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     beside_coding: crate::compress::BesideCoding,
     /// Its middleware, after the app's: each area's around it, outermost first, then its API's
     /// (with the APIs' around it).
@@ -3571,7 +3571,7 @@ impl Scope {
     /// The offsets of `own` and `beside_a_tag`, for the router's test of a scope's layout.
     pub(crate) const OWN_AND_BESIDE_A_TAG: (usize, usize) =
         (std::mem::offset_of!(Scope, own), std::mem::offset_of!(Scope, beside_a_tag));
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     pub(crate) const BESIDE_CODING: usize = std::mem::offset_of!(Scope, beside_coding);
 }
 
@@ -3605,9 +3605,9 @@ impl Scopes {
         let scope_lines = |csp: &Csp, page| {
             let lines = policy.lines(csp, page);
             let beside_a_tag = cache::BesideATag::of(&lines);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let beside_coding = crate::compress::BesideCoding::of(&lines);
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             let beside_coding = ();
             (crate::security::Lines::from(&lines), beside_a_tag, beside_coding)
         };
@@ -3623,7 +3623,7 @@ impl Scopes {
                 body_limit: around.iter().rev().find_map(|area| area.body_limit).unwrap_or(body_limit),
                 lines,
                 beside_a_tag,
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 beside_coding: _beside_coding,
                 csp,
                 shell,
@@ -3651,7 +3651,7 @@ impl Scopes {
                 shell,
                 lines,
                 beside_a_tag,
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 beside_coding: _beside_coding,
                 middleware,
             };
@@ -3670,7 +3670,7 @@ impl Scopes {
                 shell: 0,
                 lines,
                 beside_a_tag,
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 beside_coding: _beside_coding,
                 middleware: Default::default(),
             })
@@ -3792,7 +3792,7 @@ impl ReadFields {
         for (name, value) in lines.iter() {
             fields.append(name.clone(), value.clone());
         }
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         if crate::compress::varies(content_type, &fields) {
             crate::compress::vary(&mut fields);
         }
@@ -3887,7 +3887,7 @@ impl PlannedRead {
                     let mut res = crate::api::json_failure(res, false, shape);
                     layer.policy.headers(&mut res, None, &scope.csp, false);
                     cache::settle_refused(&mut res);
-                    #[cfg(feature = "compress")]
+                    #[cfg(feature = "compress-rust")]
                     let res = crate::compress::finish(res, crate::compress::negotiate(&http::HeaderMap::new()), None, None);
                     res
                 }) as crate::router::Answering
@@ -4068,7 +4068,7 @@ trait Offered {
     /// Whether the offer names a coding the planned writer cannot apply.
     fn coded(held: Self::Held) -> bool;
     /// The offer the ordinary stages answer with.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     fn coding(held: Self::Held, req: &Request) -> crate::compress::Accepts;
 }
 
@@ -4080,14 +4080,14 @@ impl Offered for Offer<false> {
     fn coded((): ()) -> bool {
         false
     }
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[inline(always)]
     fn coding((): (), req: &Request) -> crate::compress::Accepts {
         crate::compress::negotiate(req.headers())
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 impl Offered for Offer<true> {
     type Held = Option<crate::compress::Accepts>;
     #[inline(always)]
@@ -4105,7 +4105,7 @@ impl Offered for Offer<true> {
 }
 
 /// Without compression there is no offer to read.
-#[cfg(not(feature = "compress"))]
+#[cfg(not(feature = "compress-rust"))]
 impl Offered for Offer<true> {
     type Held = ();
     #[inline(always)]
@@ -4142,21 +4142,21 @@ where
         let mut held = Some(req);
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let coding = <Offer<PLANNED> as Offered>::coding(offered, pending.get());
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let accepts_coding = coding.any();
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             let accepts_coding = cache::accepts_a_coding(pending.get().headers());
             let Secured {
                 res,
                 asset,
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 given,
             } = self.layer.secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let res = crate::compress::finish(res, coding, asset, given);
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             let res = {
                 let mut res = res;
                 if let Some(pending) = asset {
@@ -4318,7 +4318,7 @@ struct Layer<S> {
 struct Secured {
     res: Response,
     asset: Option<Box<crate::assets::PendingMatch>>,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     given: Option<crate::compress::BesideCoding>,
 }
 
@@ -4328,7 +4328,7 @@ impl Secured {
         Self {
             res,
             asset: None,
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             given: None,
         }
     }
@@ -4437,7 +4437,7 @@ impl<S: Steps> Layer<S> {
         let has = if !own && mount.is_none() { cache::request_tags(req.method(), headers, accepts_coding) } else { None };
         let watch = Watch(self.signal(&credentials, body_limit));
         let cors = cors.cloned();
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         if own && !accepts_coding && S::has_middleware(&self.steps.scope(scope)) {
             crate::assets::mark_identity_offer(req);
         }
@@ -4549,12 +4549,12 @@ impl<S: Steps> Layer<S> {
         }
         // An answer given its scope's lines in one pass brought no line but its type, so what
         // its lines say of buffered coding is its scope's. The tag stage may replace the answer.
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let mut given = ready.then_some(scope.beside_coding);
         // A body with this request's nonce differs every time, so its tag would never match.
         if !nonced {
             if let Some(has) = has {
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 {
                     given = None;
                 }
@@ -4568,7 +4568,7 @@ impl<S: Steps> Layer<S> {
         Secured {
             res,
             asset,
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             given,
         }
     }

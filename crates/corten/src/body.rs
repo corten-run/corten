@@ -472,12 +472,12 @@ impl Body {
         Self::piece(Streamed { stream, _kind: () })
     }
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     pub(crate) fn encoded_head<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static>(stream: S) -> Self {
         Self::piece(Streamed { stream, _kind: Head::<false, true> })
     }
 
-    #[cfg(all(feature = "feed", feature = "compress"))]
+    #[cfg(all(feature = "feed", feature = "compress-rust"))]
     pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
     where
         S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
@@ -671,7 +671,7 @@ where
 {
 }
 
-#[cfg(all(feature = "feed", feature = "compress"))]
+#[cfg(all(feature = "feed", feature = "compress-rust"))]
 impl<S> Piece for Streamed<S, LiveFeed>
 where
     S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
@@ -681,7 +681,7 @@ where
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 impl<S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static> Piece for Streamed<S, Head<false, true>> {
     fn for_head(self: Pin<Box<Self>>) -> Body {
         Body::piece(Head::<false, true>)

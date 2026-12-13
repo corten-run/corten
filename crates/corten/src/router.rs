@@ -1778,7 +1778,7 @@ mod tests {
             beside_a_tag / 8,
             "`beside_a_tag` at {beside_a_tag} is not in the word of `own` at {own}: see this test's comment"
         );
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         {
             let beside_coding = crate::app::Scope::BESIDE_CODING;
             eprintln!("beside_coding at {beside_coding}");

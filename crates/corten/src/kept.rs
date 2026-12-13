@@ -117,7 +117,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 use std::sync::Weak;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
@@ -579,7 +579,7 @@ impl Drop for Told {
 const BODY_FROM: u64 = 1024;
 
 // One size in the guide for both: a build in which they differ does not compile.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 const _: () = assert!(BODY_FROM == crate::compress::MIN_SIZE);
 
 /// How many words of marks ([`Store::asked`]) a store of `bound` bytes has, made when it first
@@ -757,7 +757,7 @@ struct Place {
     /// In the clock's slots.
     slot: usize,
     /// The store, to count what is made for the entry later and make room for that.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     store: Weak<Store>,
 }
 
@@ -847,7 +847,7 @@ pub(crate) struct Entry {
     /// Allocated only for a tagged answer; the entry itself stays in its 448-byte class.
     tags: OnceLock<Box<Tags>>,
     /// The body in each coding, once a request asked for it.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     coded: [OnceLock<Bytes>; 3],
     used: AtomicBool,
     /// What it counts for in the store's bytes, or [`GONE`].
@@ -923,7 +923,7 @@ impl Kept {
 
     /// `body` in `coding`, which `encode` makes: kept with the answer `body` is from, so only the
     /// first request for a coding compresses it.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     pub(crate) fn coded(
         extensions: &http::Extensions,
         body: &Bytes,
@@ -949,7 +949,7 @@ impl Kept {
 impl Entry {
     /// Counts `more` bytes made for it, unless it is no longer kept, and makes room for them when
     /// they take the store past its bound, as keeping a page does.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     fn grew(&self, more: usize) {
         let Some(store) = self.place.store.upgrade() else { return };
         // Added first and taken back if it is gone, so the total never falls below what the
@@ -1149,7 +1149,7 @@ impl Answers {
         let entry = Arc::new(make(
             Place {
                 slot,
-                #[cfg(feature = "compress")]
+                #[cfg(feature = "compress-rust")]
                 store: Arc::downgrade(&self.0),
             },
             written,
@@ -1601,7 +1601,7 @@ impl Missed {
             style,
             body: body.clone(),
             tags: OnceLock::new(),
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(size),
@@ -2095,7 +2095,7 @@ mod tests {
             style: None,
             body: Bytes::from(vec![b'x'; body]),
             tags: OnceLock::new(),
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             coded: Default::default(),
             used: AtomicBool::new(false),
             size: AtomicUsize::new(body + OVERHEAD),
@@ -2420,7 +2420,7 @@ mod tests {
                             0 | 1 => drop(answers.keep(entry(answers, &at, None, 60, 500 + n % 300))),
                             2 => {
                                 if let Some((found, _)) = answers.find(&at, None, None, false) {
-                                    #[cfg(feature = "compress")]
+                                    #[cfg(feature = "compress-rust")]
                                     found.grew(100);
                                     drop(found);
                                 }
@@ -2614,7 +2614,7 @@ mod tests {
         let other = Bytes::from_static(b"another body");
         assert_ne!(hash(&other), hash(&kept.body), "a body a middleware put in its place");
 
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         {
             use crate::compress::Coding;
             let made = std::cell::Cell::new(0);
@@ -2640,7 +2640,7 @@ mod tests {
 
     /// The bound holds for what is made after a page is kept too: a coded form that takes the
     /// store past it makes room as a new page does, and not by dropping the page it was made for.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn a_coded_form_that_passes_the_bound_makes_room() {
         use crate::compress::Coding;

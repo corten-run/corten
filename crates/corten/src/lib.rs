@@ -504,7 +504,7 @@ mod body;
 pub mod cache;
 pub mod caller;
 mod client;
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 pub mod compress;
 mod deadline;
 pub mod extract;
@@ -1148,7 +1148,7 @@ const JS: &str = "text/javascript; charset=utf-8";
 /// A script Corten serves from memory, at a versioned URL.
 struct Served {
     source: &'static str,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     packed: std::sync::OnceLock<compress::Precompressed>,
 }
 
@@ -1159,14 +1159,14 @@ impl Served {
     const fn new(source: &'static str) -> Self {
         Served {
             source,
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             packed: std::sync::OnceLock::new(),
         }
     }
 
     fn respond(&self, headers: &HeaderMap) -> Response {
         let head = [(header::CONTENT_TYPE, HeaderValue::from_static(JS)), (header::CACHE_CONTROL, assets::IMMUTABLE)];
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         {
             let packed = self.packed.get_or_init(|| compress::Precompressed::new(self.source.as_bytes().into(), JS));
             let (body, coding) = packed.pick(headers);
@@ -1174,7 +1174,7 @@ impl Served {
             compress::encoded_headers(res.headers_mut(), JS, coding);
             res
         }
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         {
             let _ = headers;
             (head, self.source).into_response()

@@ -2065,7 +2065,7 @@ mod tests {
 
     /// Callgrind in release at NEGOTIATION_REQUESTS=200 and 1200, difference / 1000:
     /// a request through the stages reading both Accept-Language and Accept-Encoding.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     #[ignore]
     fn what_negotiation_costs() {

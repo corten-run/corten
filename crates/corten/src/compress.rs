@@ -48,7 +48,7 @@ use crate::{assets::PendingMatch, body::Body, response::Response};
 
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
-#[cfg(feature = "zstd")]
+#[cfg(feature = "compress")]
 const ZSTD_LEVEL: i32 = 1;
 const BROTLI_LEVEL: u32 = 1;
 const GZIP_LEVEL: u32 = 1;
@@ -133,9 +133,9 @@ const BROWSER_LINES: [(&[u8], &[Coding]); 3] = [
 /// A browser's line is compared whole first ([`BROWSER_LINES`]), which costs less than parsing its
 /// four items.
 fn each_accepted(headers: &HeaderMap, mut f: impl FnMut(u16, Coding)) {
-    // Without the `zstd` feature the server has no zstd coder, so it reads `zstd` as unoffered.
+    // Without zstd (feature `compress-rust` alone) the server has no zstd coder, so it reads `zstd` as unoffered.
     let mut f = |q, coding| {
-        if cfg!(feature = "zstd") || coding != Coding::Zstd {
+        if cfg!(feature = "compress") || coding != Coding::Zstd {
             f(q, coding)
         }
     };
@@ -203,7 +203,7 @@ fn precompressible(essence: &str) -> bool {
     essence != "text/event-stream" && compressible(essence)
 }
 
-#[cfg(feature = "zstd")]
+#[cfg(feature = "compress")]
 thread_local! {
     static ZSTD: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
 }
@@ -490,9 +490,9 @@ pub(crate) enum Level {
 /// One-shot compression at `level`. zstd is only ever used per request.
 pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
     match coding {
-        #[cfg(not(feature = "zstd"))]
-        Coding::Zstd => unreachable!("zstd is never negotiated without the `zstd` feature"),
-        #[cfg(feature = "zstd")]
+        #[cfg(not(feature = "compress"))]
+        Coding::Zstd => unreachable!("zstd is never negotiated without zstd (feature `compress-rust` alone)"),
+        #[cfg(feature = "compress")]
         Coding::Zstd => ZSTD.with_borrow_mut(|slot| {
             let compressor = slot.get_or_insert_with(|| zstd::bulk::Compressor::new(ZSTD_LEVEL).expect("zstd context"));
             compressor.compress(data).expect("zstd compresses in memory")
@@ -790,7 +790,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
 /// Chromium and Firefox; that WebKit build does not accept zstd, so none that does was tried
 /// (`docs/design.md#choice-stream-coding`).
 pub(crate) enum StreamCoder {
-    #[cfg(feature = "zstd")]
+    #[cfg(feature = "compress")]
     Zstd(zstd::zstd_safe::CCtx<'static>),
     Gzip(Option<Box<flate2::write::GzEncoder<Vec<u8>>>>),
 }
@@ -802,9 +802,9 @@ impl StreamCoder {
         // Made only once its share of the budget is reserved: dropping a coder gives the same share
         // back (`share` is the one source of both).
         let make: fn() -> StreamCoder = match coding {
-            #[cfg(not(feature = "zstd"))]
+            #[cfg(not(feature = "compress"))]
             Coding::Zstd => return None,
-            #[cfg(feature = "zstd")]
+            #[cfg(feature = "compress")]
             Coding::Zstd => || {
                 use zstd::zstd_safe::CParameter;
                 let mut cx = zstd::zstd_safe::CCtx::create();
@@ -833,7 +833,7 @@ impl StreamCoder {
 
     fn coding(&self) -> Coding {
         match self {
-            #[cfg(feature = "zstd")]
+            #[cfg(feature = "compress")]
             StreamCoder::Zstd(_) => Coding::Zstd,
             StreamCoder::Gzip(_) => Coding::Gzip,
         }
@@ -846,7 +846,7 @@ impl StreamCoder {
     /// `data` compressed and flushed, so the client can decode everything sent so far.
     pub(crate) fn event(&mut self, data: &[u8]) -> Bytes {
         match self {
-            #[cfg(feature = "zstd")]
+            #[cfg(feature = "compress")]
             StreamCoder::Zstd(cx) => zstd_stream(cx, data, zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_flush),
             StreamCoder::Gzip(writer) => {
                 let writer = writer.as_mut().expect("a gzip stream is not written after it ends");
@@ -862,7 +862,7 @@ impl StreamCoder {
     /// nothing is written: without it a decoder that checks for the end takes the body as cut short.
     pub(crate) fn end(&mut self) -> Bytes {
         match self {
-            #[cfg(feature = "zstd")]
+            #[cfg(feature = "compress")]
             StreamCoder::Zstd(cx) => zstd_stream(cx, &[], zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_end),
             StreamCoder::Gzip(writer) => {
                 writer.take().map_or_else(Bytes::new, |writer| writer.finish().expect("gzip writes to memory").into())
@@ -872,7 +872,7 @@ impl StreamCoder {
 }
 
 /// `data` through a zstd stream's context, then everything `directive` asks for written out.
-#[cfg(feature = "zstd")]
+#[cfg(feature = "compress")]
 fn zstd_stream(
     cx: &mut zstd::zstd_safe::CCtx<'static>,
     data: &[u8],
