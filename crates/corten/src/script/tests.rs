@@ -812,7 +812,10 @@ mod deferred_scope {
             }
         })
         .to_html();
-        assert_eq!(page, r#"<button data-on='click:shared.run($c/x)'></button><button data-on='click:shared.run($c/x)'></button>"#);
+        assert_eq!(
+            page,
+            r#"<button data-on='click:shared.run($c/x)'></button><button data-on='click:shared.run($c/x)'></button>"#
+        );
     }
 
     #[test]
