@@ -844,10 +844,11 @@ pub(crate) fn write(
             out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
         };
     }
-    // A deferred policy goes where the stages put theirs: just before `Cache-Control`, which
-    // they add after it (`cache::settle`). Every field the answer brought comes before it and
-    // every field a later stage added (an `ETag`, a new `Vary`) after it. Such an answer's
-    // first field is its Content-Type, written here without the search below.
+    // A deferred policy goes where the stages put theirs: after every field the answer brought
+    // and before the first one a later stage or this writer added. The stages add
+    // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; this writer adds
+    // only a `Connection`. Such an answer's first field is its Content-Type, written here
+    // without the search below.
     let mut fields = headers.iter();
     if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
         let (_, kind) = fields.next().expect("first field was Content-Type");
@@ -958,6 +959,9 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if let Some(policy) = policy.take() {
+                    out.extend_from_slice(policy.as_bytes());
+                }
                 if !asked.http11 && !keep_alive {
                     let tokens = connection_tokens(value.as_bytes());
                     // Leave an unfiltered field's bytes alone, including its spacing.
@@ -1017,7 +1021,7 @@ pub(crate) fn write(
     if joined.is_some() {
         end_joined!();
     }
-    // An answer without `Cache-Control` (none the stages defer for) still gets its policy.
+    // An answer with neither still gets its policy, after its own fields.
     if let Some(policy) = policy {
         out.extend_from_slice(policy.as_bytes());
     }

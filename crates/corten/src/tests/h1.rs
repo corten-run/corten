@@ -2036,13 +2036,13 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
     use crate::h1::head::{self, Asked, Known};
     use crate::security::DeferredPolicy;
     let policy = DeferredPolicy::for_test(b"x-policy: 1\r\n");
-    let names = |lines: &[(&'static str, &'static str)], policy: Option<&DeferredPolicy>| {
+    let names = |lines: &[(&'static str, &'static str)], policy: Option<&DeferredPolicy>, keep_alive: bool| {
         let mut headers = HeaderMap::new();
         for (name, value) in lines {
             headers.append(*name, HeaderValue::from_static(value));
         }
         let mut bytes = Vec::new();
-        let asked = Asked { head: false, http11: true, keep_alive: true };
+        let asked = Asked { head: false, http11: true, keep_alive };
         head::write(&mut bytes, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, policy)
             .unwrap();
         let head = String::from_utf8(bytes).unwrap();
@@ -2069,11 +2069,16 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
         (&[kind, vary, shell], &["content-type", "vary", "corten-shell", "x-policy"]),
         (&[cache], &["x-policy", "cache-control"]),
         (&[], &["x-policy"]),
+        (&[kind, ("connection", "close")], &["content-type", "x-policy", "connection"]),
     ] {
-        assert_eq!(names(lines, Some(&policy)), expected, "{lines:?}");
+        assert_eq!(names(lines, Some(&policy), true), expected, "{lines:?}");
         let without: Vec<&str> = expected.iter().copied().filter(|name| *name != "x-policy").collect();
-        assert_eq!(names(lines, None), without, "{lines:?}");
+        assert_eq!(names(lines, None, true), without, "{lines:?}");
     }
+    // The Connection this writer adds to a closing answer comes after the policy too.
+    assert_eq!(names(&[kind], Some(&policy), false), ["content-type", "x-policy", "connection"]);
+    assert_eq!(names(&[kind], None, false), ["content-type", "connection"]);
+    assert_eq!(names(&[kind, cache], Some(&policy), false), ["content-type", "x-policy", "cache-control", "connection"]);
 }
 
 #[test]
