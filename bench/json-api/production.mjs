@@ -137,12 +137,20 @@ function processPeaks(raw, identities, start, end) {
       && samples[0].wallMs >= raw.before.at && samples[0].wallMs <= start
       && samples.at(-2).wallMs >= end && samples.at(-1).wallMs >= end + 800 && samples.at(-1).wallMs <= raw.after.at,
       "upstream CPU window incomplete");
-    let peak = 0, prior;
+    const load = raw.after.liveness.load;
+    const born = Date.parse(load.startedAt), exited = Date.parse(load.finishedAt);
+    let peak = 0, prior, opening, closing;
     for (const row of samples) {
       assert.ok(count(row.cpuUsec) && count(row.wallMs) && typeof row.beginNs === "string" && typeof row.endNs === "string"
         && /^\d{1,20}$/.test(row.beginNs) && /^\d{1,20}$/.test(row.endNs), "invalid upstream process sample");
       const begin = BigInt(row.beginNs), elapsed = BigInt(row.endNs) - begin;
       assert.ok(elapsed >= 0n && elapsed <= 100000000n, "invalid upstream sample duration");
+      // wallMs follows the read. Don't admit a read straddling startup or in
+      // the millisecond of exit, where Docker's finer clock cannot order it.
+      if (row.wallMs - Number(elapsed) / 1e6 > born && row.wallMs < exited) {
+        opening ??= row;
+        closing = row;
+      }
       if (prior) {
         const ms = Number(begin - BigInt(prior.beginNs)) / 1e6, wall = row.wallMs - prior.wallMs;
         // A missing 500 ms tick must not average a busy interval with its neighbour.
@@ -150,14 +158,13 @@ function processPeaks(raw, identities, start, end) {
         const terminal = row === samples.at(-1);
         assert.ok(ms >= (terminal ? 200 : 450) && ms <= (terminal ? 950 : 750) && wall >= 0 && Math.abs(ms - wall) < 100
           && begin >= BigInt(prior.endNs) && row.cpuUsec >= prior.cpuUsec, "upstream CPU counter reversed or gap");
-        peak = Math.max(peak, (row.cpuUsec - prior.cpuUsec) / (ms * 10));
+        // Shortest possible interval between the two bracketed CPU reads.
+        const shortestMs = Number(begin - BigInt(prior.endNs)) / 1e6;
+        peak = Math.max(peak, (row.cpuUsec - prior.cpuUsec) / (shortestMs * 10));
       }
       prior = row;
     }
-    const load = raw.after.liveness.load;
-    const opening = samples.find(row => row.wallMs >= Date.parse(load.startedAt));
-    const closing = samples.findLast(row => row.wallMs <= Date.parse(load.finishedAt));
-    assert.ok(closing.cpuUsec > opening.cpuUsec, "upstream process CPU counter did not advance during load");
+    assert.ok(opening && closing.cpuUsec > opening.cpuUsec, "upstream process CPU counter did not advance during load");
     return { role: identity.role, peak, counted: (prior.cpuUsec - samples[0].cpuUsec) / (duration * 10) };
   });
 }

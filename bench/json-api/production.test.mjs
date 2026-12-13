@@ -62,6 +62,11 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     r => { r.samples.upstream[0].cpu = 160; },
     r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },
     r => { r.counters.upstream.after = r.counters.upstream.before + r.clock.k6DurationMs * 1600; },
+    r => { // 370 ms of CPU in as little as 410 ms between reads, not 500 ms.
+      const rows = r.processes[1].samples;
+      rows[2].endNs = String(Number(rows[2].beginNs) + 90000000);
+      for (const row of rows.slice(3)) row.cpuUsec = rows[2].cpuUsec + 370000;
+    },
     ...[0, 1, 2].map(i => r => {
       const rows = r.processes[i].samples;
       for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000; // 85% for 500 ms, then idle
@@ -76,6 +81,14 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
     r => { for (const row of r.processes[1].samples) row.cpuUsec = 100; },
     r => { for (const row of r.processes[1].samples.slice(0, -1)) row.cpuUsec = 100; },
     r => { for (const row of r.processes[1].samples) row.cpuUsec = row.wallMs <= r.command.clock.finishedAt ? 100 : 101; },
+    r => { // First advance is at 2600 ms, indistinguishable from an update after exit.
+      const rows = r.processes[1].samples;
+      for (const row of rows.slice(5, 7)) {
+        row.wallMs += 100;
+        for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + 100000000);
+      }
+      for (const row of rows) row.cpuUsec = row.wallMs < r.command.clock.finishedAt ? 100 : 101;
+    },
     r => { // Still a valid 300 ms last interval, but 100 ms short of the observation tail.
       const row = r.processes[1].samples.at(-1);
       row.wallMs -= 100;
