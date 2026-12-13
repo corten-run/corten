@@ -3466,12 +3466,6 @@ pub mod __private {
     /// resolve against the nearest root in the output.
     #[inline]
     pub(crate) fn with_markup_scope<T>(owner: Owner, draw: impl FnOnce() -> T) -> T {
-        // A component often builds and renders its view in one expression. Inlining
-        // then proves this equality without even loading the thread-local. Distinct
-        // constants with the same name can safely take the guarded path.
-        if std::ptr::eq(owner, markup_scope()) {
-            return draw();
-        }
         struct Restore(Owner);
         impl Drop for Restore {
             #[inline]
@@ -3479,8 +3473,16 @@ pub mod __private {
                 SCOPES.set(Scopes { building: self.0, ..SCOPES.get() });
             }
         }
-        let previous = SCOPES.replace(Scopes { building: owner, ..SCOPES.get() });
-        let _restore = Restore(previous.building);
+        // When a component builds and renders a view together, inlining can prove
+        // the owner is already installed. Equal names at distinct addresses just
+        // take the guarded path. Keep one call site for the renderer either way.
+        let previous = SCOPES.get();
+        let _restore = if std::ptr::eq(owner, previous.building) {
+            None
+        } else {
+            SCOPES.set(Scopes { building: owner, ..previous });
+            Some(Restore(previous.building))
+        };
         draw()
     }
 
