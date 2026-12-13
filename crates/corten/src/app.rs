@@ -3825,68 +3825,92 @@ impl PlannedRead {
         }))
     }
 
+    /// What a plan makes of a field's name, as [`Self::names`] gives it: one it declines.
+    pub(crate) const DECLINES: u8 = 1;
+    /// One whose values it reads: `Accept`, `Connection` and, without compression,
+    /// `Accept-Encoding`.
+    const ACCEPT: u8 = 2;
+    const CONNECTION: u8 = 4;
+    const ENCODING: u8 = 8;
+    /// Set beside the others by Corten's HTTP/1.1 connection, which classes each name of a head
+    /// with [`Self::names`] as it reads it ([`crate::h1::names`]).
+    pub(crate) const READ: u8 = 16;
+
+    /// `names`: what the connection found of the request's field names as it read its head, or
+    /// 0 for a request it did not read, whose names the plan reads itself.
     #[inline(always)]
-    pub(crate) fn accepts(&self, req: &Request) -> bool {
+    pub(crate) fn accepts(&self, req: &Request, names: u8) -> bool {
         let headers = req.headers();
-        // The field scan comes first: a declined field is the common refusal.
-        (headers.len() == 1 || Self::accepts_fields(headers))
-            && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
+        // The field names come first: a declined field is the common refusal.
+        (if names == 0 {
+            headers.len() == 1 || Self::accepts_fields(headers)
+        } else {
+            names & Self::DECLINES == 0 && (names & Self::VALUED == 0 || Self::accepts_valued(headers, names))
+        }) && matches!(*req.method(), http::Method::GET | http::Method::HEAD)
             && req.version() == http::Version::HTTP_11
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
             && self.host.asked(req) == crate::security::Asked::Here
     }
 
-    /// Inlined into the planned method, as is `accepts_other`: a call of its own saved more
+    const VALUED: u8 = Self::ACCEPT | Self::CONNECTION | Self::ENCODING;
+
+    /// Inlined into the planned method, as is `names`: a call of its own saved more
     /// registers than a declined read's scan of a few names costs.
     #[inline(always)]
     fn accepts_fields(headers: &http::HeaderMap) -> bool {
-        // An API does not negotiate a page mode or locale, revalidate a page, or apply
-        // the write's Fetch Metadata check here. Only ClientIp reads X-Forwarded-For,
-        // and a URL-only handler cannot take it. The native parser handles persistence
-        // and framing before dispatch; the planned writer honors its close decision.
-        // HeaderName classifies standard names already and lowercases the rest.
         // Every name first, so a name outside the list declines before any value is looked up;
         // then the values of the names whose values matter, every line of a repeated name.
-        // With compression the stages have already negotiated the offer and the writer applies
-        // its winner, so any offer is admitted unread. Without it, only identity is.
-        const ENCODING: u8 = 1;
-        const ACCEPT: u8 = 2;
-        const CONNECTION: u8 = 4;
         let mut valued = 0;
         for name in headers.keys() {
-            match *name {
-                header::HOST
-                | header::USER_AGENT
-                | header::ACCEPT_LANGUAGE
-                | header::CACHE_CONTROL
-                | header::PRAGMA
-                | header::REFERER => {}
-                #[cfg(feature = "compress")]
-                header::ACCEPT_ENCODING => {}
-                #[cfg(not(feature = "compress"))]
-                header::ACCEPT_ENCODING => valued |= ENCODING,
-                header::ACCEPT => valued |= ACCEPT,
-                header::CONNECTION => valued |= CONNECTION,
-                // The usual refusals, by the standard name's tag without spelling the name.
-                header::COOKIE
-                | header::AUTHORIZATION
-                | header::ORIGIN
-                | header::IF_NONE_MATCH
-                | header::IF_MODIFIED_SINCE
-                | header::RANGE => return false,
-                _ if Self::accepts_other(name) => {}
-                _ => return false,
+            let class = Self::names(name);
+            if class & Self::DECLINES != 0 {
+                return false;
             }
+            valued |= class;
         }
-        valued == 0 || Self::accepts_valued(headers, valued & ENCODING != 0, valued & ACCEPT != 0, valued & CONNECTION != 0)
+        valued == 0 || Self::accepts_valued(headers, valued)
+    }
+
+    /// The one list of the names a plan admits. An API does not negotiate a page mode or locale,
+    /// revalidate a page, or apply the write's Fetch Metadata check here. Only ClientIp reads
+    /// X-Forwarded-For, and a URL-only handler cannot take it. The native parser handles
+    /// persistence and framing before dispatch; the planned writer honors its close decision.
+    /// HeaderName classifies standard names already and lowercases the rest. With compression
+    /// the stages have already negotiated the offer and the writer applies its winner, so any
+    /// offer is admitted unread. Without it, only identity is.
+    #[inline(always)]
+    pub(crate) fn names(name: &http::HeaderName) -> u8 {
+        match *name {
+            header::HOST
+            | header::USER_AGENT
+            | header::ACCEPT_LANGUAGE
+            | header::CACHE_CONTROL
+            | header::PRAGMA
+            | header::REFERER => 0,
+            #[cfg(feature = "compress")]
+            header::ACCEPT_ENCODING => 0,
+            #[cfg(not(feature = "compress"))]
+            header::ACCEPT_ENCODING => Self::ENCODING,
+            header::ACCEPT => Self::ACCEPT,
+            header::CONNECTION => Self::CONNECTION,
+            // The usual refusals, by the standard name's tag without spelling the name.
+            header::COOKIE
+            | header::AUTHORIZATION
+            | header::ORIGIN
+            | header::IF_NONE_MATCH
+            | header::IF_MODIFIED_SINCE
+            | header::RANGE => Self::DECLINES,
+            _ if Self::accepts_other(name) => 0,
+            _ => Self::DECLINES,
+        }
     }
 
     #[inline(never)]
-    fn accepts_valued(headers: &http::HeaderMap, encoding: bool, accept: bool, connection: bool) -> bool {
-        (!encoding || Self::accepts_values(headers, &header::ACCEPT_ENCODING))
-            && (!accept || Self::accepts_values(headers, &header::ACCEPT))
-            && (!connection || Self::accepts_values(headers, &header::CONNECTION))
+    fn accepts_valued(headers: &http::HeaderMap, valued: u8) -> bool {
+        (valued & Self::ENCODING == 0 || Self::accepts_values(headers, &header::ACCEPT_ENCODING))
+            && (valued & Self::ACCEPT == 0 || Self::accepts_values(headers, &header::ACCEPT))
+            && (valued & Self::CONNECTION == 0 || Self::accepts_values(headers, &header::CONNECTION))
     }
 
     #[inline(never)]
@@ -4076,12 +4100,12 @@ where
 {
     fn run(self: Arc<Self>, req: Request, route: &Route) -> crate::router::Answering {
         // Another field may offer a coding. Negotiate it once: an admitted read is answered with
-        // the winning coding, and the ordinary stages reuse the offer. A credential, an origin, a
-        // condition or a range that the connection saw as it read the head declines the read
-        // before the plan reads a field, whatever coding it offers.
+        // the winning coding, and the ordinary stages reuse the offer. A name outside the plan's
+        // list that the connection found as it read the head declines the read before the plan
+        // reads a field, whatever coding it offers.
         let offered = <Offer<PLANNED> as Offered>::read(&req);
         let route = if PLANNED {
-            match route.planned(&req, crate::h1::declined()) {
+            match route.planned(&req, crate::h1::names()) {
                 Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
                 // Use this same stage Arc on a declined read, not a second Arc around it.
                 Err(ordinary) => ordinary.unwrap_or(route),

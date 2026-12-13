@@ -56,9 +56,10 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     }
 
     /// Select the compiled writer, or name the original handler for the ordinary stages.
-    /// The writer takes the coding the stages already negotiated. `declined` says the connection
-    /// already found a field the plan refuses as it read the head, so the fields are not scanned.
-    fn planned(&self, _: &Request, _declined: bool) -> Result<&ReadWriter, Option<&Route>> {
+    /// The writer takes the coding the stages already negotiated. `names` is what the connection
+    /// found of the field names as it read the head ([`crate::h1::names`]), so the plan does not
+    /// read them again, or 0 for a request it did not read.
+    fn planned(&self, _: &Request, _names: u8) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
 
@@ -1007,8 +1008,8 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
         self.ordinary.call(req)
     }
 
-    fn planned(&self, req: &Request, declined: bool) -> Result<&ReadWriter, Option<&Route>> {
-        if !declined && self.plan.accepts(req) {
+    fn planned(&self, req: &Request, names: u8) -> Result<&ReadWriter, Option<&Route>> {
+        if self.plan.accepts(req, names) {
             Ok(&self.planned)
         } else {
             Err(Some(&self.ordinary))

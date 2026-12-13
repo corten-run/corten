@@ -59,6 +59,8 @@ use std::{
 use bytes::Bytes;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 
+use crate::app::PlannedRead;
+
 /// The most headers a request may have, as hyper's (`DEFAULT_MAX_HEADERS`).
 const MAX_HEADERS: usize = 100;
 /// The longest request target, as hyper's (`MAX_URI_LEN`): what `http::Uri` can hold.
@@ -350,6 +352,10 @@ pub(crate) fn build(
     // the last of those ended in `chunked`.
     let mut length: Option<u64> = None;
     let (mut is_te, mut is_te_chunked, mut expects) = (false, false, false);
+    // What a planned read makes of the names, told by the tag each already has as it is read, so
+    // the plan need not read them again (`super::names`). The arms here that take a name before
+    // the plan's list does add what the list says of it.
+    let mut names = PlannedRead::READ;
     for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end])?;
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
@@ -357,6 +363,7 @@ pub(crate) fn build(
         let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
         match name {
             header::TRANSFER_ENCODING => {
+                names |= PlannedRead::DECLINES;
                 if !http11 {
                     return Err(Refusal::Bad);
                 }
@@ -369,6 +376,7 @@ pub(crate) fn build(
                 is_te_chunked = ends_chunked(&value);
             }
             header::CONTENT_LENGTH => {
+                names |= PlannedRead::DECLINES;
                 // Behind a `Transfer-Encoding`, whatever it says.
                 if is_te {
                     return Err(both());
@@ -387,6 +395,7 @@ pub(crate) fn build(
                 length = Some(said);
             }
             header::CONNECTION => {
+                names |= PlannedRead::names(&header::CONNECTION);
                 // Once any `Connection` line asks to close, a later `keep-alive` does not undo it.
                 if closes || has_token(&value, "close") {
                     closes = true;
@@ -395,23 +404,15 @@ pub(crate) fn build(
                     keep_alive = has_token(&value, "keep-alive");
                 }
             }
-            header::UPGRADE => may_switch = true,
-            header::EXPECT => expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue"),
-            // Credentials, a cross-origin caller, conditions and ranges: the names every
-            // planned read declines (`crate::app::PlannedRead`), told here by the tag the
-            // name already has, so the plan need not read the fields again to find one. The
-            // connection forgets it once its service has the request, or the head is refused.
-            header::COOKIE
-            | header::AUTHORIZATION
-            | header::PROXY_AUTHORIZATION
-            | header::ORIGIN
-            | header::IF_MATCH
-            | header::IF_NONE_MATCH
-            | header::IF_MODIFIED_SINCE
-            | header::IF_UNMODIFIED_SINCE
-            | header::IF_RANGE
-            | header::RANGE => super::DECLINES.set(true),
-            _ => {}
+            header::UPGRADE => {
+                names |= PlannedRead::DECLINES;
+                may_switch = true;
+            }
+            header::EXPECT => {
+                names |= PlannedRead::DECLINES;
+                expects = value.as_bytes().eq_ignore_ascii_case(b"100-continue");
+            }
+            _ => names |= PlannedRead::names(&name),
         }
         headers.append(name, value);
     }
@@ -437,6 +438,8 @@ pub(crate) fn build(
         Version::HTTP_10
     };
     parts.headers = headers;
+    // Only a head that makes a request: the connection clears it once its service has the request.
+    super::NAMES.set(names);
     Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None) })
 }
 

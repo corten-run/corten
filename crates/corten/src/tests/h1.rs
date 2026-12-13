@@ -6963,10 +6963,20 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
     }
 }
 
-/// A head names a field every planned read declines in any spelling, wherever it comes, and no
-/// other name says so: the stages decline on it before the plan reads a field.
+/// A head's names are classed as the plan's own scan classes them, in any spelling, wherever
+/// they come, the names the connection takes in arms of its own (framing, `Connection`,
+/// `Upgrade`, `Expect`) included: the stages decline on a name outside the plan's list, and admit
+/// the rest, without the plan reading a name.
 #[test]
-fn a_head_says_whether_it_names_a_field_a_planned_read_declines() {
+fn a_head_notes_its_names_as_a_planned_read_classes_them() {
+    use crate::app::PlannedRead;
+    let noted = |head: &str| {
+        let made = built(head).expect(head);
+        // The connection forgets the note once its service has the request; this test does here.
+        let names = crate::h1::NAMES.replace(0);
+        assert_ne!(names & PlannedRead::READ, 0, "{head}");
+        (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
+    };
     let declined = [
         "Cookie",
         "Authorization",
@@ -6978,38 +6988,50 @@ fn a_head_says_whether_it_names_a_field_a_planned_read_declines() {
         "If-Unmodified-Since",
         "If-Range",
         "Range",
+        "X-Api-Key",
+        "Forwarded",
     ];
-    // The connection forgets the note once its service has the request; this test does here.
-    let noted = |head: &str| {
-        built(head).expect(head);
-        crate::h1::DECLINES.replace(false)
-    };
     for name in declined {
         for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
             let head =
                 format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
-            assert!(noted(&head), "{spelling}");
+            let (names, scanned) = noted(&head);
+            assert_ne!(names & PlannedRead::DECLINES, 0, "{spelling}");
+            assert_eq!(names, scanned, "{spelling}");
         }
     }
-    let others = ["X-Api-Key", "If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie"].map(str::to_owned);
-    for name in usual_name_spellings().filter(|name| !declined.iter().any(|d| d.eq_ignore_ascii_case(name))).chain(others) {
-        assert!(!noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")), "{name}");
+    let admitted = ["Sec-Fetch-Mode", "sec-ch-ua-platform", "PRIORITY", "X-Forwarded-For", "Referer", "Pragma"];
+    let others = ["If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie", "Sec-Fetch-Other"];
+    for name in usual_name_spellings().chain(admitted.into_iter().chain(others).map(str::to_owned)) {
+        let value = match name.to_ascii_lowercase().as_str() {
+            "content-length" => "0",
+            "transfer-encoding" => "chunked",
+            "host" => "localhost",
+            _ => "v",
+        };
+        let (names, scanned) = noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: {value}\r\n\r\n"));
+        assert_eq!(names, scanned, "{name}");
+    }
+    for name in admitted {
+        assert_eq!(noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).0, PlannedRead::READ, "{name}");
     }
 }
 
-/// A head that names `Cookie` and is then refused leaves no note on its thread: the connection
-/// forgets it with the refusal, so it cannot decline a read the thread serves next.
+/// A refused head leaves no note on its thread, nor does a request once its connection has
+/// called its service with it, so neither can class the names of a read the thread serves next.
 #[tokio::test]
-async fn a_refused_head_leaves_no_note_of_a_declined_field() {
-    let head = "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nContent-Length: x\r\n\r\n";
-    // The head notes `Cookie` before it reaches the length it refuses.
-    assert!(built(head).is_err());
-    assert!(crate::h1::DECLINES.replace(false));
+async fn a_refused_or_answered_head_leaves_no_note_of_its_names() {
+    let refused = "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nContent-Length: x\r\n\r\n";
+    assert!(built(refused).is_err());
+    assert_eq!(crate::h1::NAMES.get(), 0);
     // The server's tasks run on this thread, which holds the note they would leave.
     let server = Served::start(App::new(routes()), true).await;
-    let answer = server.closed(head).await;
+    let answer = server.closed(refused).await;
     assert_eq!(statuses(&answer), [400], "{answer}");
-    assert!(!crate::h1::DECLINES.get());
+    assert_eq!(crate::h1::NAMES.get(), 0);
+    let answer = server.closed("GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nConnection: close\r\n\r\n").await;
+    assert_eq!(statuses(&answer), [200], "{answer}");
+    assert_eq!(crate::h1::NAMES.get(), 0);
     server.stop().await;
 }
 

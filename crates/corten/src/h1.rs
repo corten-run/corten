@@ -494,18 +494,30 @@ impl Inbox {
 }
 
 std::thread_local! {
-    /// From the head's read until its connection has called its service with the request, or
-    /// refused the head: whether the head named a field a planned read declines ([`declined`]).
-    pub(crate) static DECLINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// From the head's read until its connection's call of its service with the request ends:
+    /// what a planned read makes of the head's field names ([`names`]).
+    pub(crate) static NAMES: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether the request this thread's connection is calling its service with named a field a
-/// planned read declines, as its head was read ([`head::build`]). Only a hint that spares the
-/// plan its field scan: `false` for a request this connection did not read, or once the call
-/// has returned, and the scan still declines what it finds.
+/// What a planned read makes of the field names of the request this thread's connection is
+/// calling its service with, as [`head::build`] classed them while it read the head
+/// (`crate::app::PlannedRead::names`, with `PlannedRead::READ` set), so the plan does not read
+/// them again: 0 for a request this connection did not read, or once the call has ended.
 #[inline(always)]
-pub(crate) fn declined() -> bool {
-    DECLINES.get()
+pub(crate) fn names() -> u8 {
+    NAMES.get()
+}
+
+/// Clears [`NAMES`] when it is dropped: once the head is refused, or its service has been called
+/// with the request, whether the call returns or unwinds. A note left behind would admit another
+/// request's names.
+struct Forget;
+
+impl Drop for Forget {
+    #[inline(always)]
+    fn drop(&mut self) {
+        NAMES.set(0);
+    }
 }
 
 std::thread_local! {
@@ -892,10 +904,10 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let bytes = self.inbox.take(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body).map_err(|refusal| {
-            DECLINES.set(false);
-            refusal.after_taken_head(self.inbox.data())
-        })?;
+        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
+            .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // `build` notes the head's names only once it has made the request.
+        let _forget = Forget;
         if SWITCHES {
             head.offer(&mut self.switch, self.tunnels);
         } else if let Some(said) = &mut body {
@@ -909,11 +921,6 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
-        // A call that unwinds leaves the note set. It then declines only the plans this thread
-        // reaches before one of its connections next calls a service with a read head, the next
-        // read alone on a thread no other connection shares, and the stages give each the bytes
-        // the plan would have. So no guard clears it as the call unwinds.
-        DECLINES.set(false);
         Ok(Some((asked, answering)))
     }
 
