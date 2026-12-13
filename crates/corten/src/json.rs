@@ -504,7 +504,10 @@ pub trait ToJson {
 /// # }
 /// ```
 #[derive(Clone)]
-pub struct Raw(#[cfg(feature = "compress-rust")] Arc<crate::compress::Precompressed>, #[cfg(not(feature = "compress-rust"))] Bytes);
+pub struct Raw(
+    #[cfg(feature = "compress-rust")] Arc<crate::compress::Precompressed>,
+    #[cfg(not(feature = "compress-rust"))] Bytes,
+);
 
 /// Bytes [`Raw::new`] was given that are not one JSON value in UTF-8, and where they stop being
 /// one.

@@ -1287,6 +1287,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_follows_q_values_then_server_preference() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1302,6 +1303,7 @@ mod tests {
 
     /// A browser's line is found in a list, not parsed ([`BROWSER_LINES`]): each is read as the
     /// parser reads it, weights included, alone and beside a second line that has weights.
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn a_browsers_line_is_read_as_the_parser_reads_it() {
         let read = |headers: &HeaderMap| {
@@ -1587,6 +1589,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_skips_a_coding_with_a_malformed_or_duplicate_weight() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1607,6 +1610,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_ignores_weight_like_text_in_quoted_coding_parameters() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1621,6 +1625,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_reads_weights_after_a_quoted_comma_in_coding_parameters() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1676,6 +1681,7 @@ mod tests {
 
     /// A held JSON document (`Raw`) read again is sent in the form made for it once, and only in a
     /// coding the request accepts; one read once is never compressed off the request.
+    #[cfg(feature = "compress")] // negotiates zstd
     #[cfg(feature = "json")]
     #[tokio::test]
     async fn a_held_document_is_compressed_once_and_sent_as_made() {
@@ -1784,6 +1790,7 @@ mod tests {
         assert_eq!(decoder.into_inner().unwrap(), other.as_bytes());
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn one_pass_finds_the_coding_for_now_and_for_a_stored_form() {
         let at = |value: &str| {
@@ -1803,6 +1810,7 @@ mod tests {
 
     /// A stream takes zstd, else gzip, by the client's ranking as a page does, and never brotli,
     /// however the client ranks it (`StreamCoder`).
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn a_stream_is_zstd_or_gzip_by_the_clients_ranking_never_brotli() {
         let streamed = |value: &str| negotiate(&accept(value)).streamed();
