@@ -244,9 +244,10 @@ reading and an allocation reading to the hosted job, with no new depth-16 or idl
 one-byte JSON body is below the compression threshold, so the compression-offer rows negotiate
 the offer but none of them measures encoding a compressed body (`json-compressed-own` does).
 `json-read-browser-cookie` is the browser head with `Cookie` after its offer, and
-`json-read-node-auth` Node's head with `Authorization` after its offer: the connection notes the
-credential as it reads the head, so the plan declines without reading a field, and the ordinary
-stages take the read.
+`json-read-node-auth` and `json-read-node-apikey` Node's head with `Authorization` or
+`X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan
+declines the name outside its list without reading a field, and the ordinary stages take the
+read.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.

@@ -33,8 +33,8 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    // Every name the connection notes as it reads a head; a request given to the router itself
-    // has no note, so the plan's scan declines each.
+    // The credentials, origin, conditions and range every plan declines. A request given to the
+    // router itself has no note from a connection, so the plan reads its names and declines each.
     let date = "Wed, 11 Dec 2024 00:00:00 GMT";
     for (name, value) in [
         ("authorization", "Bearer abc"),

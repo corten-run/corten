@@ -2631,24 +2631,30 @@ rules something out.
     declined read hands it to the ordinary stages, not through a second lookup; only the planned
     stages hold it, so the ordinary stages' future keeps its size. An admitted read takes the
     winning coding from it, and admission does not read the `Accept-Encoding` values again. A
-    request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already sorts each
-    name by its tag as it reads the head, and it also notes there `Cookie`, `Authorization`,
-    `Proxy-Authorization`, `Origin`, `If-Match`, `If-None-Match`, `If-Modified-Since`,
-    `If-Unmodified-Since`, `If-Range` and `Range`, the names every plan declines. The arm that
-    finds one sets a thread-local note, which the connection clears once its call of the service
-    with that request returns, or when it refuses the head, and the planned stages read it first:
-    one test declines the read before the plan reads a field, whatever coding it offers, as the plan
-    declined every such offer before it took compressed reads. A request no connection of
-    Corten's read finds no note, and the scan below still refuses those names. The trade is a
-    cost on every request the connection reads (`get` up 7 instructions, `unstaged` and
-    `pipeline` 8, measured, below) for a decline that does not grow with the head. A pass
-    comparing each name's tag with `Cookie`, run only for a supported coding offer, left a
-    bearer token to the scan, which read Node `fetch`'s every name first (`json-read-node-auth`
-    +202, +1.05%); carrying the note in the parsed head and setting it before every call cost
-    those requests 6 or 7 more than setting it in the arm; and hashed lookups of `Cookie` and
-    `Authorization` cost an admitted Node `fetch` read about 250 instructions.
-    The field names are read next, once each in order, before the method and version, and the
-    read stops at the first name outside the list.
+    request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already matches
+    each name as it reads the head, by the bytes of the spellings it takes itself and by the tag
+    `http` gives the rest, and it classes the name there as the plan's one list does
+    (`PlannedRead::names`): a name outside the list declines, and `Accept`, `Connection` and,
+    without `compress`, `Accept-Encoding` have values to read. It notes the classes, with a mark
+    that it read the head, in a thread-local that a guard clears once its call of the service
+    with that request returns or unwinds; a refused head notes nothing. The planned stages read
+    the note first: a name outside the list declines the read before the plan reads a field,
+    whatever coding it offers and wherever the name comes, and an admitted head goes straight to
+    its values. A request no connection of Corten's read finds no note, and the plan reads its
+    names itself, as below. The trade is a cost on every request the connection reads (`get`,
+    `unstaged` and `pipeline` up 14 instructions, measured, below), for a decline that
+    does not grow with the head and an admission that does not read the names twice
+    (`json-read-wide`, sixteen admitted lines, 196 fewer). Noting only the ten names every plan
+    declines left a trailing name outside the list, such as `X-Api-Key`, to the plan, which read
+    every admitted name first (`json-read-node-apikey` +153 over its base, budget 95); classing
+    every name in the plan's list alone, as a match on the name after it was read, compared each
+    custom name's bytes a second time (the declined browser read +264, budget 108); returning the
+    class beside the name copied the name once more a line (that read +107); a pass comparing
+    each name's tag with `Cookie` left a bearer token to the plan's scan (`json-read-node-auth`
+    +202); and hashed lookups of `Cookie` and `Authorization` cost an admitted Node `fetch` read
+    about 250 instructions.
+    For a request the connection did not read, the field names are read next, once each in order,
+    before the method and version, and the read stops at the first name outside the list.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
     `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
     before any value lookup.
@@ -3573,10 +3579,11 @@ rules something out.
     it too, with no change to the stages, and so does a change that shrinks a future by that
     much, which only lowers the measurement. Measure both profiles again before moving a
     measurement.
-    Move the note of the names every plan declines out of the head when planned reads come to
-    be served by a connection that does not write it, or behind app layers, whose router can run
-    after the connection has cleared the note; when a plan comes to admit one of those names; or
-    when the note costs `get` more than about 30 instructions (7 at `7c6c923374`).
+    Move the class of each name out of the head when planned reads come to be served by a
+    connection that does not write it, or behind app layers, whose router can run after the
+    connection has cleared the note; when plans come to admit different names, or a name's class
+    to depend on more than the name; or when the note costs `get` more than about 30 instructions
+    (14 at `495e81b986`).
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
@@ -3600,7 +3607,24 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the names every plan declines noted as the connection reads the
+    Last checked: 2026-12-12, every name classed for the plan as the connection reads the head,
+    counted by the new `json-read-node-apikey` row (Node `fetch`'s head with a trailing
+    `X-Api-Key`): at `495e81b986` against `a09ef9220b`, `bench/request-cost` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same
+    way) took it from 19,130 to 19,180 instructions a request (+50, +0.26%, budget 95), where
+    noting only the ten names every plan declines took it to 19,284 (+153, at `8c2226fa1b`). The
+    bearer-token read went from 19,165 to 19,214 (+49) and the declined browser read from 21,654
+    to 21,699 (+45), each with its base's allocations. Every request the connection reads paid 14
+    more (`get`, `unstaged`, `pipeline`) and `page-browser` 30. The planned rows without an offer
+    moved by -6 to +27 (curl's head -6, `Host` alone +27), `json-read-wide` fell by 196 and the
+    `X-Api-Key` read without an offer by 24. Node `fetch` took 18,248 to 14,484, Firefox `fetch`
+    21,156 to 17,402 and `read()` 21,171 to 17,466 (12 allocations to 7), the identity head
+    17,984 to 17,583, and `json-compressed-own` 179,011 to 174,448 (19 to 14). All 19 captured
+    answers matched byte for byte with `Date` masked. The planned read layout test read 1,736
+    bytes for the stage future, 128 for the handler's, 56 for the plan and 40 for the body box
+    payload in release, and `staged_page_future_sizes` 2,168 for the stage and 760 for the
+    handler's;
+    2026-12-12, the names every plan declines noted as the connection reads the
     head, counted by the new `json-read-node-auth` row (Node `fetch`'s head with a trailing
     `Authorization`): at `7c6c923374` against `a09ef9220b`, `bench/request-cost` (Callgrind
     3.24.0, rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted
