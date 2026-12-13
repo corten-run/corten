@@ -2644,30 +2644,8 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
 /// the policy and `Content-Length` are compared as sent.
 #[tokio::test]
 async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
-    use super::h1::{find, statuses, undated};
-    use crate::h1::DEFERRED;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let capture = async |addr, request: &str| {
-        let before = DEFERRED.get();
-        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
-        client.write_all(request.as_bytes()).await.unwrap();
-        let mut bytes = Vec::new();
-        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
-        let mut bytes = undated(&bytes);
-        // A nonce differs on every request, so it is blanked where one was taken: in the policy,
-        // in a page and in the text that shows it.
-        for mark in [&b"'nonce-"[..], b"nonce=\"", b"nonce "] {
-            let mut from = 0;
-            while let Some(at) = find(&bytes[from..], mark) {
-                let start = from + at + mark.len();
-                let end = start + bytes[start..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
-                bytes[start..end].fill(b'-');
-                from = end;
-            }
-        }
-        (bytes, DEFERRED.get() - before)
-    };
+    use super::h1::{find, statuses};
+    let capture = page_wire;
     let get = |path: &str, lines: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}Connection: close\r\n\r\n");
     let kept = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let keep10 = "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
@@ -2696,6 +2674,7 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
             ("If-None-Match: *", get("/", "If-None-Match: *\r\n"), Some(&[304]), 0),
             ("a stale If-None-Match", get("/", "If-None-Match: \"stale\"\r\n"), Some(ok), 0),
             ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), 0),
+            ("the runtime's full page", get("/", "corten: page\r\n"), Some(ok), page),
             ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
             ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
             ("data", get("/", "Accept: application/json\r\n"), None, 0),
@@ -2747,6 +2726,102 @@ async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
         serve_eager.await.unwrap().unwrap();
     }
     assert!(deferred_total > 100 && compared > 250, "{deferred_total} deferred of {compared} compared");
+}
+
+/// What `request` gets from the server at `addr` on this test's thread, until it closes the
+/// connection, with `Date` and any nonce blanked, and how many answers the native writer gave
+/// deferred lines.
+async fn page_wire(addr: std::net::SocketAddr, request: &str) -> (Vec<u8>, usize) {
+    use super::h1::{find, undated};
+    use crate::h1::DEFERRED;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let before = DEFERRED.get();
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+    let mut bytes = undated(&bytes);
+    // A nonce differs on every request, so it is blanked where one was taken: in the policy, in a
+    // page and in the text that shows it.
+    for mark in [&b"'nonce-"[..], b"nonce=\"", b"nonce "] {
+        let mut from = 0;
+        while let Some(at) = find(&bytes[from..], mark) {
+            let start = from + at + mark.len();
+            let end = start + bytes[start..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
+            bytes[start..end].fill(b'-');
+            from = end;
+        }
+    }
+    (bytes, DEFERRED.get() - before)
+}
+
+/// A count a page's layout shows ([`crate::LayoutRead`]), counting its reads.
+#[derive(Clone, Default)]
+struct LinesCount(Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::LayoutRead for LinesCount {
+    type Value = u32;
+
+    fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(async { 3 })
+    }
+
+    fn view(count: &u32) -> impl Render + '_ {
+        html! { <span>{*count}</span> }
+    }
+}
+
+/// A layout with the count in its header.
+#[crate::component]
+fn CountedLayout(req: &Req, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Counted"</title>
+                <Corten />
+            </head>
+            <body>
+                <header>"Cart "{crate::later::<LinesCount>()}</header>
+                <main>{children}</main>
+            </body>
+        </html>
+    }
+}
+
+/// A page in a layout that reads a value is sent the same with its scope's document lines
+/// deferred as with them inserted, and its read runs once for each full page either way; the
+/// runtime's navigation, which the layout is not drawn for, reads nothing and defers nothing.
+#[tokio::test]
+async fn a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred() {
+    let count = LinesCount::default();
+    let app = || {
+        let page = get(|req: Req| async move { req.page::<ForOne>(CountedLayout { req: &req, children: html! { <p>"home"</p> } }) });
+        App::new(Routes::from(Table::new().route("/", page))).layout_read(count.clone())
+    };
+    let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+    let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+    let reads = || count.0.load(std::sync::atomic::Ordering::SeqCst);
+    for (lines, deferred, read) in [("", 1, 1), ("corten: nav\r\n", 0, 0)] {
+        let request = format!("GET / HTTP/1.1\r\nHost: localhost\r\n{lines}Connection: close\r\n\r\n");
+        let before = reads();
+        let (actual, used) = page_wire(direct, &request).await;
+        let (expected, eager_used) = page_wire(eager, &request).await;
+        let wire = String::from_utf8_lossy(&actual);
+        assert_eq!((used, eager_used), (deferred, 0), "{lines}: deferred answers\n{wire}");
+        assert_eq!(reads() - before, 2 * read, "{lines}: layout reads");
+        assert!(wire.starts_with("HTTP/1.1 200 OK\r\n"), "{wire}");
+        if read == 1 {
+            assert!(wire.contains("Cart <span>3</span>"), "{wire}");
+        }
+        assert_eq!(wire, String::from_utf8_lossy(&expected), "{lines}");
+    }
+    stop_direct.send(()).unwrap();
+    stop_eager.send(()).unwrap();
+    serve_direct.await.unwrap().unwrap();
+    serve_eager.await.unwrap().unwrap();
 }
 
 /// A deferred page answer never reaches an outer layer: the layer reads and edits its whole
