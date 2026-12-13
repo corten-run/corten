@@ -56,7 +56,7 @@ const LIMITS: [&str; 4] = [
 const AGAINST: [(&str, &str); 5] = [
     (
         "axum with a template engine",
-        "A Rust server either way. Corten adds typed seams between markup, scripts and handlers, form patches, live streams and production defaults. In round r16, axum with Maud rendered more pages a second: 27,327 against Corten's 20,705.",
+        "A Rust server either way. Corten adds typed seams between markup, scripts and handlers, form patches, live streams and production defaults. In the Catalog Page group's latest run, Corten served 41,451 requests a second from memory at 64 users against axum with Maud's 36,059; in the earlier round r16, axum with Maud rendered more item pages a second: 27,327 against Corten's 20,705.",
     ),
     (
         "htmx",
@@ -68,16 +68,19 @@ const AGAINST: [(&str, &str); 5] = [
     ),
     (
         "Next.js, SvelteKit or Nuxt",
-        "No hydration and no bundler, and the server is Rust. You give up server-side JSX and the component libraries built for it.",
+        "No hydration and no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them.",
     ),
-    ("Rails, Phoenix or Laravel", "Those bring the ORM, the jobs and the mail. With Corten they are yours to choose."),
+    (
+        "Rails, Phoenix or Laravel",
+        "Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own.",
+    ),
 ];
 
 /// The README's order for when two values conflict, first deciding.
 const ORDER: [(&str, &str); 4] = [
     (
-        "Correctness and reliability",
-        "Following a standard where one fits is part of being correct. A header or format of Corten's own in its place needs a recorded reason.",
+        "Correctness, security, privacy and reliability",
+        "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked. Following a standard where one fits is part of being correct. A header or format of Corten's own in its place needs a recorded reason.",
     ),
     ("Performance at the user's end", "Measured before and after, with the number that can see the change."),
     (
@@ -146,8 +149,9 @@ pub fn After() -> impl Render {
                 </div>
                 <div class={Words}>
                     <p>
-                        "You need Rust 1.89 or later, and Node.js for TypeScript. " <code>"corten new"</code>
-                        " writes a working app: a page, a form that patches part of it, a component with a script, a test and a Dockerfile. Its package is "
+                        "You need Rust 1.89 or later, a C compiler for the starter's response compression ("
+                        <code>"zstd-sys"</code> "), and Node.js for TypeScript. " <code>"corten new"</code>
+                        " writes a working app: a page, a form that patches part of it, a component with a script, tests and a Dockerfile. Its package is "
                         <code>"corten-run"</code> " and its library " <code>"corten"</code> ", as the app's Cargo.toml says."
                     </p>
                     <p>

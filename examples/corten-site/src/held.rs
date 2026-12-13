@@ -6,6 +6,8 @@ const PERFORMANCE: &str = include_str!("../../../docs/performance.md");
 const README: &str = include_str!("../../../README.md");
 const DESIGN: &str = include_str!("../../../docs/design.md");
 const MANIFEST: &str = include_str!("../../../Cargo.toml");
+const GETTING_STARTED: &str = include_str!("../../../docs/guide/getting-started.md");
+const RESULTS: &str = include_str!("../../../bench/results/README.md");
 
 const CERT: &str = include_str!("cert.rs");
 const AFTER: &str = include_str!("after.rs");
@@ -14,7 +16,7 @@ const STEEL: &str = include_str!("steel.rs");
 const CORTEN: &str = include_str!("../../../crates/corten/Cargo.toml");
 
 /// The file that says it, what it says, the document, and what the document says.
-const HELD: [(&str, &str, &str, &str); 20] = [
+const HELD: [(&str, &str, &str, &str); 24] = [
     (STEEL, r#"With the Cargo feature " <code>"agent"</code>"#, CORTEN, "agent = ["),
     (
         CERT,
@@ -58,7 +60,31 @@ const HELD: [(&str, &str, &str, &str); 20] = [
         PERFORMANCE,
         "round browser-2 measured 29.5 ms for Corten, and three reruns of that step on one CPU model gave 4.9, 20.7 and 6.3 ms",
     ),
-    (CERT, "corten-run 0.3", MANIFEST, "version = \"0.3."),
+    (
+        AFTER,
+        "a C compiler for the starter's response compression (",
+        GETTING_STARTED,
+        "The starter enables Corten's `compress` feature. A local build normally needs a C compiler for `zstd-sys`",
+    ),
+    (AFTER, "Correctness, security, privacy and reliability", README, "1. Correctness, security, privacy and reliability."),
+    (
+        AFTER,
+        "Incorrect or unsafe behavior is not kept to meet a performance target: what the fix costs is measured, and any regression left is tracked.",
+        README,
+        "We don't keep incorrect or unsafe behavior to meet a performance target. We measure what the fix costs and track any remaining regression",
+    ),
+    (
+        CERT,
+        "A report compares the apps of its own run: it is an observation at that commit and host size, not a ranking of frameworks or a comparison between runs, and a failed or incomplete result is not a zero.",
+        RESULTS,
+        "They are observations at the listed commits and host sizes, not a framework-wide ranking or a comparison between runs. A failed, incomplete, or unsupported cell is not a zero.",
+    ),
+    (
+        CERT,
+        "neither round is compared with the groups above",
+        PERFORMANCE,
+        "Compare adapters within a run, not against the historical tables below.",
+    ),
     (
         AFTER,
         "Firefox 147 and later, Safari 26.2 and later",

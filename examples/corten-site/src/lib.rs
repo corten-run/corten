@@ -195,6 +195,11 @@ struct Sheet<'a> {
     summary: &'static str,
     /// The commit the site was built from.
     heat: &'static str,
+    /// The newest release the changelog records, as the certificate names it.
+    release: Option<&'static str>,
+    /// Each workload group's latest run, as the certificate lists it.
+    workload_groups: Vec<WorkloadGroup>,
+    /// Corten's own figures from the earlier rounds, as the README's table gives them.
     measurements: Vec<Measurement>,
     start: [&'static str; 5],
     /// The app name struck on the page's plate, when its address carries one.
@@ -206,6 +211,18 @@ struct Sheet<'a> {
 struct Measurement {
     what: &'static str,
     result: &'static str,
+}
+
+/// One workload group's latest run: when, on what, at which commit, its report and Corten's result.
+#[derive(ToJson)]
+struct WorkloadGroup {
+    name: &'static str,
+    measures: &'static str,
+    date: &'static str,
+    host: &'static str,
+    commit: &'static str,
+    report: String,
+    corten: &'static str,
 }
 
 /// The server's readings when the page was drawn.
@@ -249,6 +266,19 @@ impl<'a> Sheet<'a> {
             tagline: TAGLINE,
             summary: layout::DESCRIPTION,
             heat: HEAT,
+            release: cert::RELEASE.map(|(version, _)| version),
+            workload_groups: cert::GROUPS
+                .iter()
+                .map(|group| WorkloadGroup {
+                    name: group.name,
+                    measures: group.measures,
+                    date: group.date,
+                    host: group.host,
+                    commit: group.commit,
+                    report: links::report(group.dir).to_string(),
+                    corten: group.corten,
+                })
+                .collect(),
             measurements: cert::MEASURED.iter().map(|&(what, result)| Measurement { what, result }).collect(),
             start: after::START.map(|(command, _)| command),
             plate,
@@ -435,6 +465,12 @@ mod tests {
         for (what, result) in cert::MEASURED {
             assert!(data.contains(what) && data.contains(result), "the JSON lacks {what}");
         }
+        for group in &cert::GROUPS {
+            assert!(data.contains(&format!(r#""commit":"{}""#, group.commit)), "the JSON lacks {}", group.name);
+            assert!(data.contains(&group.corten.replace('"', "\\\"")), "the JSON lacks {}'s result", group.name);
+        }
+        let (version, date) = cert::RELEASE.expect("a release");
+        assert!(data.contains(&format!(r#""release":"{version}""#)), "{data}");
         assert!(data.contains(r#""plate":"acme-store""#), "{data}");
         // The deploy asks this for the commit it was built from (.github/workflows/site.yml).
         assert!(data.contains(&format!(r#""heat":"{HEAT}""#)), "{data}");
@@ -451,6 +487,9 @@ mod tests {
         assert!(page.text().contains(&format!("built from {HEAT}")), "the certificate does not name {HEAT}");
         // The rounds measured trees older than the release the sheet names, and it says which.
         assert!(page.text().contains("eea6adb (corten-run 0.1.0, round r16)"), "the certificate lacks the measured version");
+        // It names the newest release, and the runs the groups' results are from.
+        assert!(page.text().contains(&format!("corten-run {version}, {date}")), "the certificate lacks the release");
+        assert!(page.text().contains("12de6b2574ff (main, 2026-12-13, 8 groups)"), "the certificate lacks the groups' run");
     }
 
     /// The JSON's readings are the pulse's, and it says whose count each of the machine's is: a

@@ -41,6 +41,38 @@ pub fn performance() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/docs/performance.md")
 }
 
+/// The index of the workload groups' published runs.
+pub fn results() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/blob/main/bench/results/README.md")
+}
+
+/// A workload group's published report, by the group's directory under `bench/results/`; the
+/// index for a directory it does not know (a test holds every group of the certificate to one).
+pub fn report(group: &str) -> Uri {
+    Uri::from_static(match group {
+        "catalog-page" => "https://github.com/corten-run/corten/blob/main/bench/results/catalog-page/report.md",
+        "localized-marketplace" => "https://github.com/corten-run/corten/blob/main/bench/results/localized-marketplace/report.md",
+        "hardening" => "https://github.com/corten-run/corten/blob/main/bench/results/hardening/report.md",
+        "json-api" => "https://github.com/corten-run/corten/blob/main/bench/results/json-api/report.md",
+        "mixed-production" => "https://github.com/corten-run/corten/blob/main/bench/results/mixed-production/report.md",
+        "fullstack-browser" => "https://github.com/corten-run/corten/blob/main/bench/results/fullstack-browser/report.md",
+        "client-heavy" => "https://github.com/corten-run/corten/blob/main/bench/results/client-heavy/report.md",
+        "live-delivery" => "https://github.com/corten-run/corten/blob/main/bench/results/live-delivery/report.md",
+        "recoverable-live" => "https://github.com/corten-run/corten/blob/main/bench/results/recoverable-live/report.md",
+        _ => "https://github.com/corten-run/corten/blob/main/bench/results/README.md",
+    })
+}
+
+/// The fix that the JSON API's latest verified run predates.
+pub fn json_upstream_cost() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/issues/3130")
+}
+
+/// Why the JSON API's run after it could not verify its HTTP-upstream timing.
+pub fn json_upstream_unverified() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/issues/3253")
+}
+
 pub fn changelog() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/CHANGELOG.md")
 }
