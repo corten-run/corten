@@ -96,8 +96,13 @@ json = ["serde/derive", "dep:serde_json", "dep:serde_path_to_error"]
 # serde_json's `raw_value` (no dependency): a `Box<RawValue>` field is described as any JSON.
 types = ["json", "serde_json/raw_value", "dep:typeid"]
 # corten::compress: pages compressed per request (zstd, brotli, gzip), the runtime and assets
-# compressed once at the highest brotli and gzip levels.
-compress = ["dep:brotli", "dep:flate2", "dep:zstd"]
+# compressed once at the highest brotli and gzip levels. zstd is libzstd: zstd-sys compiles its C
+# sources unless ZSTD_SYS_USE_PKG_CONFIG=1 finds a system libzstd.
+compress = ["compress-rust", "dep:zstd"]
+# The same without zstd, in Rust alone, for a build with no C compiler (a cross build, a C-less
+# image or CI): a client that offers zstd gets brotli or gzip, and a stream gzip. Naming both is
+# the same as `compress` (docs/design.md#choice-compress-rust).
+compress-rust = ["dep:brotli", "dep:flate2"]
 # corten::feed: live data for scripts (snapshot + ordered patches over server-sent events).
 feed = ["json", "dep:corten-feed"]
 # corten::agent: the app's actions as Model Context Protocol tools for AI agents.

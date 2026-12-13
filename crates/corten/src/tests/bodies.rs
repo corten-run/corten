@@ -81,7 +81,7 @@ async fn a_download_names_its_file_and_stays_private() {
         "attachment; filename=\"Pok_mon.csv\"; filename*=UTF-8''Pok%C3%A9mon.csv"
     );
     assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache");
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
     let res = router.oneshot(Request::get("/slip").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.headers()[header::CONTENT_DISPOSITION], "inline; filename=\"slip.pdf\"", "the last one given");
@@ -200,7 +200,7 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
     assert!(!headers.contains_key(header::CONTENT_ENCODING), "an image is sent as it is: {headers:?}");
     assert_eq!(body.len(), 4096);
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     {
         use std::io::Read;
         // Decoded by readers that check for the coding's end: a body without zstd's frame end or
@@ -208,12 +208,15 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
         let decoded = |coding: &str, body: &[u8]| -> std::io::Result<Vec<u8>> {
             let mut out = Vec::new();
             match coding {
+                #[cfg(feature = "compress")]
                 "zstd" => zstd::stream::read::Decoder::new(body)?.read_to_end(&mut out)?,
                 _ => flate2::read::GzDecoder::new(body).read_to_end(&mut out)?,
             };
             Ok(out)
         };
-        for coding in ["zstd", "gzip"] {
+        // zstd where the build has it (`compress`, not `compress-rust` alone).
+        let codings: &[&str] = if cfg!(feature = "compress") { &["zstd", "gzip"] } else { &["gzip"] };
+        for &coding in codings {
             let accept = if coding == "gzip" { "gzip".to_owned() } else { format!("gzip, {coding}") };
             for path in ["/export", "/sized"] {
                 let (_, headers, body) = get_with(path, Some(&accept)).await;
@@ -891,8 +894,15 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
     // One that makes more than it said sends what fits and ends there.
     let long = read_all(request("/long").await).await;
     assert!(long.contains("content-length: 5") && long.ends_with("\r\n\r\nabc"), "{long}");
-    #[cfg(feature = "compress")]
-    for (coding, accept) in [("zstd", "accept-encoding: zstd\r\n"), ("gzip", "accept-encoding: gzip\r\n")] {
+    // zstd where the build has it (`compress`, not `compress-rust` alone).
+    #[cfg(feature = "compress-rust")]
+    let codings: &[(&str, &str)] = if cfg!(feature = "compress") {
+        &[("zstd", "accept-encoding: zstd\r\n"), ("gzip", "accept-encoding: gzip\r\n")]
+    } else {
+        &[("gzip", "accept-encoding: gzip\r\n")]
+    };
+    #[cfg(feature = "compress-rust")]
+    for &(coding, accept) in codings {
         use std::io::Read;
         let mut stream = request_with("/broken-text", accept).await;
         let mut raw = Vec::new();
@@ -916,6 +926,7 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
         assert!(!body.is_empty(), "{coding}: compressed bytes were sent before the failure");
         let mut out = Vec::new();
         let decoded = match coding {
+            #[cfg(feature = "compress")]
             "zstd" => zstd::stream::read::Decoder::new(&body[..]).unwrap().read_to_end(&mut out),
             _ => flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut out),
         };
@@ -926,7 +937,7 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
     server.await.unwrap().unwrap();
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
     use std::io::{Read as _, Write as _};
@@ -1032,7 +1043,7 @@ async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
 
 /// A relayed answer goes through the whole app uncompressed, a page-sized body and an event stream
 /// alike, so a long model stream holds no compression context (#205).
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn a_relay_is_not_compressed_by_the_app() {
     fn upstream(content_type: &'static str, body: Body) -> crate::Relay {

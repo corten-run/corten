@@ -2,7 +2,7 @@
 //! it (the stream goes out uncompressed) and gets the share back however the stream ends: dropped
 //! unread, read to its end, or cut by an error. The budget is the process's, so this runs in a
 //! process of its own and is the only test here: another test's streams would move it.
-#![cfg(feature = "compress")]
+#![cfg(feature = "compress-rust")]
 
 use bytes::Bytes;
 use corten::{

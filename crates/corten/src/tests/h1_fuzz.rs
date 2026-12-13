@@ -4277,7 +4277,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // by a refused CONNECT. Stream 120458 is alike in both builds: both connections refuse
         // a path-form CONNECT before dispatch.
         // See docs/design.md#choice-own-http1 for the accounting.
-        let (features, expected) = if cfg!(feature = "compress") {
+        let (features, expected) = if cfg!(feature = "compress-rust") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
                 (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 30, 3, 0),

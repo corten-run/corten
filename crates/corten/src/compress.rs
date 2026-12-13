@@ -1,5 +1,9 @@
 //! Response compression (feature `compress`), tuned for what Corten serves.
 //!
+//! Feature `compress-rust` builds the same module without zstd, in Rust alone, for a build with no
+//! C compiler: an offered `zstd` is read as not offered, so such a client gets brotli 1 or gzip 1
+//! for a page and gzip 3 for a stream (`docs/design.md#choice-compress-rust`).
+//!
 //! Pages, patches and JSON are generated per request, so they are compressed per request at the
 //! fastest level that still pays: zstd 1 for clients that accept it (current Chrome, Edge and
 //! Firefox, and Safari over HTTPS from 26.3 as caniuse lists it; Playwright's WebKit does not
@@ -48,6 +52,7 @@ use crate::{assets::PendingMatch, body::Body, response::Response};
 
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
+#[cfg(feature = "compress")]
 const ZSTD_LEVEL: i32 = 1;
 const BROTLI_LEVEL: u32 = 1;
 const GZIP_LEVEL: u32 = 1;
@@ -132,6 +137,12 @@ const BROWSER_LINES: [(&[u8], &[Coding]); 3] = [
 /// A browser's line is compared whole first ([`BROWSER_LINES`]), which costs less than parsing its
 /// four items.
 fn each_accepted(headers: &HeaderMap, mut f: impl FnMut(u16, Coding)) {
+    // Without zstd (feature `compress-rust` alone) the server has no zstd coder, so it reads `zstd` as unoffered.
+    let mut f = |q, coding| {
+        if cfg!(feature = "compress") || coding != Coding::Zstd {
+            f(q, coding)
+        }
+    };
     for value in headers.get_all(header::ACCEPT_ENCODING) {
         let header = value.as_bytes();
         if let Some((_, codings)) = BROWSER_LINES.iter().find(|(line, _)| *line == header) {
@@ -196,6 +207,7 @@ fn precompressible(essence: &str) -> bool {
     essence != "text/event-stream" && compressible(essence)
 }
 
+#[cfg(feature = "compress")]
 thread_local! {
     static ZSTD: RefCell<Option<zstd::bulk::Compressor<'static>>> = const { RefCell::new(None) };
 }
@@ -482,6 +494,9 @@ pub(crate) enum Level {
 /// One-shot compression at `level`. zstd is only ever used per request.
 pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
     match coding {
+        #[cfg(not(feature = "compress"))]
+        Coding::Zstd => unreachable!("zstd is never negotiated without zstd (feature `compress-rust` alone)"),
+        #[cfg(feature = "compress")]
         Coding::Zstd => ZSTD.with_borrow_mut(|slot| {
             let compressor = slot.get_or_insert_with(|| zstd::bulk::Compressor::new(ZSTD_LEVEL).expect("zstd context"));
             compressor.compress(data).expect("zstd compresses in memory")
@@ -794,6 +809,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
 /// Chromium and Firefox; that WebKit build does not accept zstd, so none that does was tried
 /// (`docs/design.md#choice-stream-coding`).
 pub(crate) enum StreamCoder {
+    #[cfg(feature = "compress")]
     Zstd(zstd::zstd_safe::CCtx<'static>),
     Gzip(Option<Box<flate2::write::GzEncoder<Vec<u8>>>>),
 }
@@ -805,6 +821,9 @@ impl StreamCoder {
         // Made only once its share of the budget is reserved: dropping a coder gives the same share
         // back (`share` is the one source of both).
         let make: fn() -> StreamCoder = match coding {
+            #[cfg(not(feature = "compress"))]
+            Coding::Zstd => return None,
+            #[cfg(feature = "compress")]
             Coding::Zstd => || {
                 use zstd::zstd_safe::CParameter;
                 let mut cx = zstd::zstd_safe::CCtx::create();
@@ -833,6 +852,7 @@ impl StreamCoder {
 
     fn coding(&self) -> Coding {
         match self {
+            #[cfg(feature = "compress")]
             StreamCoder::Zstd(_) => Coding::Zstd,
             StreamCoder::Gzip(_) => Coding::Gzip,
         }
@@ -845,6 +865,7 @@ impl StreamCoder {
     /// `data` compressed and flushed, so the client can decode everything sent so far.
     pub(crate) fn event(&mut self, data: &[u8]) -> Bytes {
         match self {
+            #[cfg(feature = "compress")]
             StreamCoder::Zstd(cx) => zstd_stream(cx, data, zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_flush),
             StreamCoder::Gzip(writer) => {
                 let writer = writer.as_mut().expect("a gzip stream is not written after it ends");
@@ -860,6 +881,7 @@ impl StreamCoder {
     /// nothing is written: without it a decoder that checks for the end takes the body as cut short.
     pub(crate) fn end(&mut self) -> Bytes {
         match self {
+            #[cfg(feature = "compress")]
             StreamCoder::Zstd(cx) => zstd_stream(cx, &[], zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_end),
             StreamCoder::Gzip(writer) => {
                 writer.take().map_or_else(Bytes::new, |writer| writer.finish().expect("gzip writes to memory").into())
@@ -869,6 +891,7 @@ impl StreamCoder {
 }
 
 /// `data` through a zstd stream's context, then everything `directive` asks for written out.
+#[cfg(feature = "compress")]
 fn zstd_stream(
     cx: &mut zstd::zstd_safe::CCtx<'static>,
     data: &[u8],
@@ -1083,8 +1106,8 @@ impl Precompressed {
         None
     }
 
-    /// Whether making the stored forms has started (tests).
-    #[cfg(test)]
+    /// Whether making the stored forms has started (tests of held JSON, `json::Raw`).
+    #[cfg(all(test, feature = "json"))]
     pub fn started(&self) -> bool {
         self.started.load(Ordering::Acquire)
     }
@@ -1283,6 +1306,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_follows_q_values_then_server_preference() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1298,6 +1322,7 @@ mod tests {
 
     /// A browser's line is found in a list, not parsed ([`BROWSER_LINES`]): each is read as the
     /// parser reads it, weights included, alone and beside a second line that has weights.
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn a_browsers_line_is_read_as_the_parser_reads_it() {
         let read = |headers: &HeaderMap| {
@@ -1583,6 +1608,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_skips_a_coding_with_a_malformed_or_duplicate_weight() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1603,6 +1629,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_ignores_weight_like_text_in_quoted_coding_parameters() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1617,6 +1644,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn negotiation_reads_weights_after_a_quoted_comma_in_coding_parameters() {
         let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
@@ -1672,6 +1700,7 @@ mod tests {
 
     /// A held JSON document (`Raw`) read again is sent in the form made for it once, and only in a
     /// coding the request accepts; one read once is never compressed off the request.
+    #[cfg(feature = "compress")] // negotiates zstd
     #[cfg(feature = "json")]
     #[tokio::test]
     async fn a_held_document_is_compressed_once_and_sent_as_made() {
@@ -1780,6 +1809,7 @@ mod tests {
         assert_eq!(decoder.into_inner().unwrap(), other.as_bytes());
     }
 
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn one_pass_finds_the_coding_for_now_and_for_a_stored_form() {
         let at = |value: &str| {
@@ -1799,6 +1829,7 @@ mod tests {
 
     /// A stream takes zstd, else gzip, by the client's ranking as a page does, and never brotli,
     /// however the client ranks it (`StreamCoder`).
+    #[cfg(feature = "compress")] // negotiates zstd
     #[test]
     fn a_stream_is_zstd_or_gzip_by_the_clients_ranking_never_brotli() {
         let streamed = |value: &str| negotiate(&accept(value)).streamed();
@@ -1816,6 +1847,7 @@ mod tests {
     /// Per request, each coding gives back a large body that does not repeat (brotli's levels 0
     /// and 1 take another path through the encoder than 2 and above, and a page can be well over
     /// the 64 KB a short test body reaches).
+    #[cfg(feature = "compress")] // reads zstd answers
     #[test]
     fn a_large_varied_body_decodes_back_at_the_per_request_levels() {
         let mut seed = 0x2545_f491_u64;
@@ -1886,6 +1918,30 @@ mod tests {
         (parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
     }
 
+    /// Built without zstd (`compress-rust` alone), an offered zstd is read as unoffered: a
+    /// browser's line gets brotli for a page and gzip for a stream, and a zstd-only offer nothing.
+    #[cfg(not(feature = "compress"))]
+    #[tokio::test]
+    async fn without_zstd_a_browser_gets_brotli_pages_and_gzip_streams() {
+        use std::io::Read;
+        let original = "<p>corten</p>".repeat(200);
+        let (headers, body) = get_with("/page", "gzip, deflate, br, zstd").await;
+        assert_eq!(headers["content-encoding"], "br");
+        let mut decoded = Vec::new();
+        brotli::Decompressor::new(&body[..], 4096).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, original.as_bytes());
+        let (headers, body) = get_with("/page", "zstd").await;
+        assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+        assert_eq!(body, original.as_bytes());
+        let (headers, frames) = events("gzip, deflate, br, zstd").await;
+        assert_eq!(headers["content-encoding"], "gzip");
+        let mut whole = Vec::new();
+        flate2::read::GzDecoder::new(&frames.concat()[..]).read_to_end(&mut whole).unwrap();
+        assert_eq!(whole, [redraw(1), redraw(2), redraw(2)].concat().into_bytes());
+        assert_eq!(negotiate(&accept("gzip, deflate, br, zstd")), negotiate(&accept("gzip, deflate, br")));
+    }
+
+    #[cfg(feature = "compress")] // reads zstd answers
     #[tokio::test]
     async fn pages_are_compressed_with_the_best_accepted_coding_and_decode_back() {
         let original = "<p>corten</p>".repeat(200);
@@ -2145,6 +2201,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // reads zstd answers
     #[tokio::test]
     async fn an_event_stream_is_compressed_per_event_with_the_context_kept() {
         let sent = [redraw(1), redraw(2), redraw(2)];
@@ -2226,6 +2283,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // reads zstd answers
     #[test]
     fn stream_coders_reserve_their_share_of_a_budget() {
         // `tests/stream_budget.rs` checks the real budget: full, then given back however a stream ends.

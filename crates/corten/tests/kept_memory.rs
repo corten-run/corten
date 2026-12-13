@@ -24,9 +24,9 @@ const COUNTS: usize = 4 << 16;
 /// store first fills and held beside the bound too.
 const MARKS: usize = BOUND / 256;
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 const CODINGS: &[&str] = &["identity", "zstd", "br", "gzip"];
-#[cfg(not(feature = "compress"))]
+#[cfg(not(feature = "compress-rust"))]
 const CODINGS: &[&str] = &["identity"];
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);

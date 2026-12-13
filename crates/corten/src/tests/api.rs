@@ -49,7 +49,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     // router itself has no note from a connection, so the plan reads its names and declines each.
     // Without compression a coding offer declines it too; with it, the plan answers the offer.
     let date = "Wed, 11 Dec 2024 00:00:00 GMT";
-    #[cfg_attr(feature = "compress", allow(unused_mut))]
+    #[cfg_attr(feature = "compress-rust", allow(unused_mut))]
     let mut declined = vec![
         ("authorization", "Bearer abc"),
         ("cookie", "a=b"),
@@ -62,7 +62,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         ("if-range", "\"x\""),
         ("range", "bytes=0-0"),
     ];
-    #[cfg(not(feature = "compress"))]
+    #[cfg(not(feature = "compress-rust"))]
     declined.push(("accept-encoding", "gzip"));
     for (name, value) in declined {
         let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
@@ -74,7 +74,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     // With compression the plan answers a coding offer, so a declined read that offers one needs
     // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
     // read without the offer and must not defer it with one.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     {
         let req = |offer: Option<&'static str>| {
             let mut req = request("GET").header("cookie", "a=b");
@@ -209,7 +209,7 @@ async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
 
 /// The stages negotiate a repeated offer once, across every line, and the plan answers with
 /// the coding the ordinary stages would have chosen.
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn planned_json_answers_repeated_coding_offers_with_the_negotiated_coding() {
     let app = || {
@@ -1181,7 +1181,7 @@ async fn head_failure_media_type_advertises_the_replacement_get_length() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 async fn digest_responses_keep_their_bytes(status: StatusCode, content_type: &'static str) {
     const ORIGINAL: &[u8] = &[b'x'; 2048];
     const DIGEST: &str = "sha-256=:HRgB91PM2fpXlmxG82BYXK+DM3o5Sl8jjU5OfWAFeI0=:";
@@ -1222,19 +1222,19 @@ async fn digest_responses_keep_their_bytes(status: StatusCode, content_type: &'s
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn passed_through_failure_media_type_keeps_digest_bytes() {
     digest_responses_keep_their_bytes(StatusCode::BAD_REQUEST, "text/plainx").await;
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn successful_response_keeps_digest_bytes() {
     digest_responses_keep_their_bytes(StatusCode::OK, "text/plain").await;
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn event_stream_response_keeps_digest_bytes() {
     digest_responses_keep_their_bytes(StatusCode::OK, "text/event-stream").await;
@@ -1290,7 +1290,7 @@ async fn failure_media_type_respects_transfer_coding_on_http1() {
     // Concatenated gzip members are valid, and this body is large enough to exercise
     // the app's compression stage rather than passing only because it is too small.
     let encoded = http::Bytes::from(GZIP_BAD_INPUT.repeat(80));
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     assert!(encoded.len() as u64 >= crate::compress::MIN_SIZE);
     let empty = move || async move { failure(Body::empty()) };
     let coded = {

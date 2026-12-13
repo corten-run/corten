@@ -1680,7 +1680,7 @@ async fn a_text_answer_s_header_map_holds_the_app_s_headers_without_growing() {
     assert_eq!(crate::Media::stream("text/csv", chunks).into_response().headers().capacity(), reserved);
     // An SVG can be a document, so it gets `Permissions-Policy` too: the most the default policy leaves.
     // Without `compress` nothing adds `Content-Encoding` or `Vary`.
-    let compressed = cfg!(feature = "compress");
+    let compressed = cfg!(feature = "compress-rust");
     let coded = if compressed { 2 } else { 0 };
     for (path, held) in [("/text", 9 + coded), ("/bytes", crate::response::APP_HEADERS - 2 + coded)] {
         let req = Request::get(path).header("accept-encoding", "br").body(Body::empty()).unwrap();
@@ -1744,7 +1744,7 @@ async fn a_page_s_header_map_holds_permissions_policy_without_growing() {
         crate::page::html_response(StatusCode::OK, String::new(), None, http::HeaderValue::from_static(crate::page::VARY));
     assert_eq!(start.headers().capacity(), reserved);
     // Without `compress` nothing is compressed and each sends one header fewer.
-    let zipped = cfg!(feature = "compress");
+    let zipped = cfg!(feature = "compress-rust");
     let less = usize::from(!zipped);
     for (case, path, own, big_error, names, compressed) in [
         ("a compressed page", "/", false, false, 13 - less, zipped),
@@ -2747,14 +2747,16 @@ async fn an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_
     assert!(marked * 2 > compared && compared > 20_000, "{marked} of {compared} answers had the one more line");
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
     let app = lines_app(crate::security::Policy::default(), false).router();
     let values = |sent: &LinesSent, name: &str| {
         sent.1.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect::<Vec<_>>()
     };
-    let coded = [("accept-encoding", "zstd")];
+    // zstd where the build has it (`compress`, not `compress-rust` alone).
+    let coding = if cfg!(feature = "compress") { "zstd" } else { "gzip" };
+    let coded = [("accept-encoding", coding)];
     let small = lines_sent(&app, "GET", "/closed/text", &coded).await;
     assert!(values(&small, "content-encoding").is_empty());
     assert_eq!(values(&small, "vary"), [b"accept-encoding"]);
@@ -2766,9 +2768,18 @@ async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
         assert_eq!(values(sent, "vary"), [b"origin".as_slice(), b"accept-encoding"]);
     }
     assert!(values(&identity, "content-encoding").is_empty());
-    assert_eq!(values(&compressed, "content-encoding"), [b"zstd"]);
+    assert_eq!(values(&compressed, "content-encoding"), [coding.as_bytes()]);
     assert_eq!(identity.2, b"long ".repeat(400));
-    assert_eq!(zstd::bulk::decompress(&compressed.2, identity.2.len()).unwrap(), identity.2);
+    #[cfg(feature = "compress")]
+    let decoded = zstd::bulk::decompress(&compressed.2, identity.2.len()).unwrap();
+    #[cfg(not(feature = "compress"))]
+    let decoded = {
+        use std::io::Read;
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&compressed.2[..]).read_to_end(&mut out).unwrap();
+        out
+    };
+    assert_eq!(decoded, identity.2);
 
     for kind in ["png", "empty-text", "relayed-bare", "no-transform", "ranged", "encoded"] {
         let answer = lines_sent(&app, "GET", &format!("/closed/{kind}"), &coded).await;

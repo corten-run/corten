@@ -504,7 +504,10 @@ pub trait ToJson {
 /// # }
 /// ```
 #[derive(Clone)]
-pub struct Raw(#[cfg(feature = "compress")] Arc<crate::compress::Precompressed>, #[cfg(not(feature = "compress"))] Bytes);
+pub struct Raw(
+    #[cfg(feature = "compress-rust")] Arc<crate::compress::Precompressed>,
+    #[cfg(not(feature = "compress-rust"))] Bytes,
+);
 
 /// Bytes [`Raw::new`] was given that are not one JSON value in UTF-8, and where they stop being
 /// one.
@@ -543,9 +546,9 @@ impl Raw {
         // UTF-8 first: the parser skips a string it ignores without checking its bytes.
         let text = std::str::from_utf8(&bytes).map_err(|e| InvalidJson(InvalidJsonKind::Utf8(e)))?;
         serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|e| InvalidJson(InvalidJsonKind::Json(e)))?;
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         return Ok(Raw(Arc::new(crate::compress::Precompressed::held(bytes))));
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         Ok(Raw(bytes))
     }
 
@@ -555,14 +558,14 @@ impl Raw {
     }
 
     fn bytes(&self) -> &Bytes {
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         return self.0.identity();
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         &self.0
     }
 }
 
-#[cfg(all(test, feature = "compress"))]
+#[cfg(all(test, feature = "compress-rust"))]
 impl Raw {
     pub(crate) fn stored_started(&self) -> bool {
         self.0.started()
@@ -598,9 +601,9 @@ impl ToJson for Raw {
     }
 
     fn __into_response(self) -> crate::answer::sealed::JsonBody {
-        #[cfg_attr(not(feature = "compress"), allow(unused_mut))]
+        #[cfg_attr(not(feature = "compress-rust"), allow(unused_mut))]
         let mut res = Response::new(Body::from(self.bytes().clone()));
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         res.extensions_mut().insert(crate::compress::Stored(self.0));
         crate::answer::sealed::JsonBody(res)
     }

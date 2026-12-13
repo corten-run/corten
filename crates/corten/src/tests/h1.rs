@@ -159,7 +159,7 @@ async fn planned_text_matches_staged_wire_answers() {
         )
         .await;
         // An offer is planned when compression is built in; this body is too short to encode.
-        let offered = usize::from(cfg!(feature = "compress"));
+        let offered = usize::from(cfg!(feature = "compress-rust"));
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
@@ -265,7 +265,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
     };
     let (native, eager) = (app().build_router(true), app().router());
     let offers = [None, Some("gzip")];
-    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress"))] {
+    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress-rust"))] {
         for (status, version, asked11, is_head, extra) in [
             (StatusCode::CREATED, Version::HTTP_11, true, false, false),
             (StatusCode::OK, Version::HTTP_10, true, false, false),
@@ -446,8 +446,9 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     // whether the connection told the stages of the field or the plan's scan found it.
     let coded = staged.into_iter().map(|field| (field, get, format!("{host}{curl}Accept-Encoding: gzip\r\n{field}"), "", 0));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
-    let offers =
-        offers.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress"))));
+    let offers = offers
+        .into_iter()
+        .map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress-rust"))));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
     // More admitted names than a staged answer's map has room for: the reply leaves that map with
@@ -470,7 +471,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
             get,
             format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"),
             after_cookie,
-            usize::from(cfg!(feature = "compress")),
+            usize::from(cfg!(feature = "compress-rust")),
         ),
         ("Cookie, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), next, 1),
     ];
@@ -495,7 +496,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     eager.stop().await;
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn planned_text_and_json_compression_matches_the_layered_service() {
     use crate::compress::MIN_SIZE;
@@ -647,7 +648,7 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
     eager.stop().await;
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 async fn half_close_bytes(server: &Served, request: &str) -> Vec<u8> {
     let mut client = TcpStream::connect(server.addr).await.unwrap();
     client.write_all(request.as_bytes()).await.unwrap();
@@ -5972,7 +5973,7 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress")]).await;
+    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress-rust")]).await;
 }
 
 #[cfg(feature = "feed")]
