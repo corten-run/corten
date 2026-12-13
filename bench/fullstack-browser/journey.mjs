@@ -75,6 +75,8 @@ async function journey(page, base, profile, records) {
     if (response?.status() !== status) throw Error(`Expected HTTP ${status}, got ${response?.status() ?? "no response"}`);
   }
   async function item(id, options = {}) {
+    // Scrolling the tables should not hover unrelated links under the last click.
+    await page.mouse.move(0, 0);
     await page.waitForURL(url => url.origin === base && url.pathname === path(id));
     // A client router can commit its URL before replacing the visible listings.
     await expect(async () => {
