@@ -1457,7 +1457,7 @@ rules something out.
    Revisited for gzip before Brotli ([Choice 82](#choice-request-gzip-first)): a client that offers
    gzip and Brotli at one weight and not zstd, which got Brotli 1 when this limit was set, now gets
    Corten's own gzip 1 for a body up to 16 KiB and still Brotli 1 past it. The gzip coder, about
-   340 KiB, is made once a thread and kept, so the thread cache does not decide whether it is
+   332 KiB, is made once a thread and kept, so the thread cache does not decide whether it is
    mapped again, and the thread keeps its output space up to 64 KiB; a longer answer, which only a
    client that ranks gzip first or takes no Brotli gets, has its output grown past that and freed
    after it, which this limit keeps up to 512 KiB, as it kept Brotli's. Brotli 1's buffers past
@@ -13630,18 +13630,23 @@ rules something out.
     ([#2337 A Brotli answer's cycles spread 4.6% across placements on two CPU models, so no change to that path can be read under the placement rule](https://github.com/corten-run/corten/issues/2337)),
     so the load run cannot tell the two apart; against the base the median, -20.8%, is far past
     that spread, but one round of five, -6.3%, is only 1.7 points past it, and the codec figures
-    above, not this run, carry the size of the gain.
+    above, not this run, carry the size of the gain. Base wrote these answers, all under 16 KiB,
+    through `small_brotli`, the path this change replaces for them, which the probe did not time;
+    so this run is the only reading against that path, and a CPU gain over it waits on a
+    placement reading.
 
     What it costs: about 840 lines of safe Rust to own (`compress/deflate.rs`, the libdeflate
     notice included), which must stay valid deflate for every input; the tests above decode every
     answer they make. Each thread that gzips holds one coder, 339,840 bytes as glibc counts it
     (`mallinfo2` around `Gzip::new`), most of it a match table of 32-bit positions that is not
-    cleared between answers (only when positions near `u32::MAX`, after about 4 GiB on one
-    thread), and up to 64 KiB of output space. Not
+    cleared between answers (only when positions near `u32::MAX`; each answer takes its length
+    and 32 KiB more, so for bodies of 1 to 16 KiB every 87,000 to 127,000 answers on one thread,
+    estimated from the code), and up to 64 KiB of output space. Not
     chosen: libdeflate through `libdeflater` and `libdeflate-sys` (Apache-2.0, libdeflate's C MIT),
     5% to 8% cheaper at the same bytes, but C compiled into every build with the feature by `cc`
     and `unsafe` behind the binding (Value 6); flate2 on its pure-Rust `zlib-rs` backend, which at
-    level 1 is the cheapest above but 17.5% larger than Brotli 1 on the JSON answers, and at
+    level 1 costs less than every row above save `fdeflate` but is 17.5% larger than Brotli 1 on
+    the JSON answers, and at
     level 2 is smaller but costs more than Brotli 1, so no level of it is both smaller and
     cheaper, which is what lets gzip take a tie; flate2's default backend, larger than Brotli 1 at
     level 1 and costlier at 2; `fdeflate`, made for PNG's fast path, six to seven times larger on
@@ -13677,7 +13682,8 @@ rules something out.
     `br,gzip` for, against `compress.rs` at `ebbf6e5f98`; 2026-12-12, the codec rounds, the sweep's
     cuts and the load readings read again from the tag `evidence/request-gzip-rust` (commit
     `5d138140a0`); 2026-12-12, the pinned digest of the 600 seeded answers
-    with `libdeflater` 1.27.1, against the coder at `ebbf6e5f98`.
+    with `libdeflater` 1.27.1, against the coder at `ebbf6e5f98`; 2026-12-12, that base
+    `9a14402477` wrote Brotli 1 up to 16 KiB through `small_brotli`, read from its `compress.rs`.
 
 ## Rules
 
