@@ -116,7 +116,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             gen.doc_nodes(&nodes);
             let draw = render_closure(&nodes, inside, Some("::corten::view::Part"), gen.shaped(q("()", &[]), one));
             q(
-                "::corten::view::DocHtml::new({
+                "::corten::view::DocHtml::marked({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
                 }, {
@@ -2634,14 +2634,25 @@ impl Gen {
     }
 
     fn shaped(mut self, patch: TokenStream, one: bool) -> TokenStream {
-        let mut facts = q("()", &[]);
-        for var in self.facts.take().unwrap().borrow().iter() {
+        // A wide element should not consume a level of trait recursion per child.
+        fn balanced(facts: &[TokenStream]) -> TokenStream {
+            match facts {
+                [] => q("()", &[]),
+                [one] => one.clone(),
+                _ => {
+                    let (left, right) = facts.split_at(facts.len() / 2);
+                    q("(__A0, __A1)", &[balanced(left), balanced(right)])
+                }
+            }
+        }
+        let vars = self.facts.take().unwrap();
+        for var in vars.borrow().iter() {
             self.checks.extend(q(
                 "let __A0: ::corten::view::__private::Fact<_> = ::core::marker::PhantomData;",
                 std::slice::from_ref(var),
             ));
-            facts = q("(__A0, __A1)", &[var.clone(), facts]);
         }
+        let facts = balanced(&vars.borrow());
         let mut body = self.finish();
         body.extend(q(
             "::corten::view::__private::Shape::<_, _, __A2>(__A0, __A1)",
@@ -2782,6 +2793,51 @@ impl Gen {
         self.level(Level::Layout);
     }
 
+    // A prop can contain a loan like Tab { panel: &html! { .. }, .. }.
+    // The field type has already erased that view by the time we see the
+    // component. Bind its actual proof at the loan, not by inspecting any
+    // handler tokens. Other macros own their arguments (including quotes).
+    fn loans(&self, input: TokenStream) -> TokenStream {
+        let mut tokens = Vec::new();
+        for token in input {
+            let TokenTree::Group(group) = token else {
+                tokens.push(token);
+                continue;
+            };
+            if is_punct(tokens.last(), '!') {
+                if let Some(at) = tokens.iter().rposition(|t| is_punct(Some(t), '&')) {
+                    let path = &tokens[at + 1..];
+                    if matches!(stream(path.iter().cloned()).to_string().replace(' ', "").as_str(),
+                        "html!" | "corten::html!" | "::corten::html!" | "corten::view::html!" | "::corten::view::html!") {
+                        let mut view = stream(tokens.drain(at + 1..));
+                        view.extend([TokenTree::Group(group)]);
+                        tokens.extend(q("::corten::view::__private::lend(&__A0, __A1)", &[self.fact().unwrap(), view]));
+                        continue;
+                    }
+                }
+                tokens.push(TokenTree::Group(group));
+            } else {
+                let mut nested = Group::new(group.delimiter(), self.loans(group.stream()));
+                nested.set_span(group.span());
+                tokens.push(TokenTree::Group(nested));
+            }
+        }
+        stream(tokens)
+    }
+
+    // A typed view passed by value has not been erased. Read its type
+    // from the initialized field without re-evaluating its expression.
+    fn component_facts(&self, props: &[Prop], name: &str) -> TokenStream {
+        let mut facts = self.record(q(&format!("::corten::view::__private::ty(&{name}).__demand()"), &[]));
+        for prop in props.iter().filter(|p| !p.handler) {
+            facts.extend(self.record(q(
+                &format!("::corten::view::__private::ty(&{name}.__A0).__demand()"),
+                std::slice::from_ref(&prop.field),
+            )));
+        }
+        facts
+    }
+
     /// `Path { prop: value, .., children }`: a component built from its tag.
     fn component(&mut self, path: &TokenStream, props: &[Prop], children: &Option<Vec<Node>>, moving: bool) -> TokenStream {
         let mut fields = TokenStream::new();
@@ -2799,9 +2855,11 @@ impl Gen {
                 };
                 q("&::corten::script::__private::delegated_binding __A0", &[args])
             } else if *handler && self.facts.is_some() {
-                self.binding(q("&(__A0)", &[value]))
+                q("&::corten::script::__private::checked(&__A0, &__A1)", &[self.fact().unwrap(), value])
             } else if *handler {
                 q("&(__A0)", &[value])
+            } else if self.facts.is_some() {
+                self.loans(value)
             } else {
                 value
             };
@@ -2869,7 +2927,7 @@ impl Gen {
                             ::corten::view::Render::__render_into(&__corten_part, __OUT, ::core::option::Option::None);
                             (&::corten::view::__private::Proof(&__corten_part)).__shape()
                         } } };",
-                        &[built, name.clone(), self.record(q("::corten::view::__private::ty(&__corten_part).__demand()", &[]))],
+                        &[built, name.clone(), self.component_facts(props, "__corten_part")],
                     ));
                     shapes.push(name);
                 }
@@ -3243,7 +3301,7 @@ impl Gen {
             }
             Node::Component { path, props, children } => {
                 let built = self.component(path, props, children, false);
-                let record = self.record(q("::corten::view::__private::ty(&__value).__demand()", &[]));
+                let record = self.component_facts(props, "__value");
                 self.code(q("match (__A0) { __value => { __A1 ::corten::view::Render::__render_into(&__value, __OUT, ::core::option::Option::None); } }", &[built, record]));
             }
             Node::Block { head, bodies, arms } => {

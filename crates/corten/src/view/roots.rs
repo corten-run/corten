@@ -12,6 +12,57 @@ pub trait Roots {
 }
 
 impl Roots for () {}
+
+// Handwritten renderers can only call the independent public render methods.
+// They cannot draw a raw view that still needs a component's opening tag.
+pub struct Independent;
+impl Roots for Independent {}
+
+// Keep the public one- and two-argument closures (and their exact F types).
+// Only html! knows where to write a supplied root and returns a checked shape.
+pub struct Marked<F>(pub(super) F);
+
+pub trait Draw {
+    type Proof: Roots;
+    type Shape;
+    fn draw(self, out: &mut String, root: Option<&'static str>);
+}
+
+impl<F: FnOnce(&mut String) -> S, S> Draw for F {
+    type Proof = Independent;
+    type Shape = S;
+    fn draw(self, out: &mut String, _: Option<&'static str>) {
+        self(out);
+    }
+}
+
+impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: Roots> Draw for Marked<F> {
+    type Proof = S;
+    type Shape = S;
+    fn draw(self, out: &mut String, root: Option<&'static str>) {
+        (self.0)(out, root);
+    }
+}
+
+pub trait DrawDocument {
+    type Proof: Roots;
+    fn draw(self, out: &mut String, part: Part, root: Option<&'static str>);
+}
+
+impl<F: FnOnce(&mut String, Part)> DrawDocument for F {
+    type Proof = Independent;
+    fn draw(self, out: &mut String, part: Part, _: Option<&'static str>) {
+        self(out, part)
+    }
+}
+
+impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: Roots> DrawDocument for Marked<F> {
+    type Proof = S;
+    fn draw(self, out: &mut String, part: Part, root: Option<&'static str>) {
+        (self.0)(out, part, root);
+    }
+}
+
 impl<T: Roots> Roots for Fact<T> {
     const ONE: bool = T::ONE;
     const LOCAL: bool = T::LOCAL;
@@ -69,6 +120,21 @@ impl<L: Arguments, R: Arguments> Arguments for (L, R) {
 
 pub fn note<T: Roots>(_: &Fact<T>, _: T) {}
 
+// An inline loan may become a dyn Render inside a prop (even inside a
+// struct in a slice). Transfer its requirements before that coercion.
+pub struct Lent<V>(V);
+pub fn lend<V: Known + Render>(_: &Fact<V::Proof>, view: V) -> Lent<V> {
+    Lent(view)
+}
+impl<V: Render> Render for Lent<V> {
+    fn render(&self, out: &mut String) {
+        self.0.__render_into(out, None)
+    }
+}
+impl<V> Known for Lent<V> {
+    type Proof = Independent;
+}
+
 pub struct Type<T: ?Sized>(PhantomData<fn(&T)>);
 pub fn ty<T: ?Sized>(_: &T) -> Type<T> {
     Type(PhantomData)
@@ -87,12 +153,12 @@ impl<T: Known> Type<T> {
     }
 }
 
-impl<F: FnOnce(&mut String, Option<&'static str>) -> S, S: Roots> Known for super::Html<F> {
-    type Proof = S;
+impl<F: Draw> Known for super::Html<F> {
+    type Proof = F::Proof;
 }
 
-impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: Roots> Known for super::DocHtml<F> {
-    type Proof = S;
+impl<F: DrawDocument> Known for super::DocHtml<F> {
+    type Proof = F::Proof;
 }
 
 impl<T: Known + ?Sized> Known for &T {
@@ -114,21 +180,48 @@ impl<T: Known> Known for Option<T> {
 impl<T: Known> Known for Vec<T> {
     type Proof = (T::Proof, ());
 }
+impl<T: Known> Known for [T] {
+    type Proof = (T::Proof, ());
+}
 macro_rules! text {
     ($($t:ty),*) => { $(impl Known for $t { type Proof = (); })* }
 }
 text!(str, String, bool, char, u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, f32, f64, ());
 
+// The static method on Render needs Self: Sized to keep Render dyn-compatible.
+// Forward through pointers to sized (including opaque) views and through slices.
+// A dyn coercion instantiates the independent render entry in its vtable, so
+// unresolved requirements are rejected there, not forgotten at the use site.
+pub trait Referent: Render {
+    fn requirements() -> impl Roots;
+}
+impl<T: Render> Referent for T {
+    fn requirements() -> impl Roots {
+        T::__roots()
+    }
+}
+impl<T: Render> Referent for [T] {
+    fn requirements() -> impl Roots {
+        (T::__roots(), ())
+    }
+}
+macro_rules! independent {
+    ($($t:ty),*) => { $(impl Referent for $t {
+        fn requirements() -> impl Roots { Independent }
+    })* }
+}
+independent!(str, dyn Render + '_, dyn super::Document + '_, dyn super::Patch + '_);
+
 pub trait ChildDemand {
     fn __demand(self) -> impl Roots;
     fn __lent(self);
 }
-impl<T: Render> ChildDemand for Type<T> {
+impl<T: Referent + ?Sized> ChildDemand for Type<T> {
     fn __demand(self) -> impl Roots {
-        T::__roots()
+        T::requirements()
     }
     fn __lent(self) {
-        const { check_lent(T::__roots) }
+        const { check_lent(T::requirements) }
     }
 }
 const fn check_lent<R: Roots>(_: fn() -> R) {
@@ -172,6 +265,7 @@ pub fn independent<T: Render>() {
 }
 
 const fn check_independent<R: Roots>(_: fn() -> R) {
+    assert!(!R::LOCAL, "a view that needs a local root cannot be rendered independently or erased: keep it typed inside a component or give it a component of its own");
     assert!(R::OWNER.is_none(), "a separately rendered part needs a stable script owner: give the owner a ref with refs() or render the part inside its owner");
 }
 

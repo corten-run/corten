@@ -2728,7 +2728,7 @@ pub trait Bind {
 
 /// A handler passed to a component: `#[component] fn Confirm(on_confirm: Handler) -> impl Render`,
 /// set by the parent with `<Confirm on:confirm={js::submit(form)} />`.
-pub type Handler<'a> = &'a dyn Bind;
+pub type Handler<'a> = &'a dyn __private::Passed;
 
 impl<T: Bind> Bind for &T {
     type Demand = T::Demand;
@@ -3489,14 +3489,38 @@ pub mod __private {
     use super::*;
     use crate::view::__private as roots;
 
+    // Only a binding without outstanding requirements can become a Handler.
+    // A prop transfers its proof to the caller's markup *before* coercion.
+    pub trait Satisfied {}
+    impl Satisfied for () {}
+    impl<L: Satisfied, R: Satisfied> Satisfied for (L, R) {}
+    pub trait Passed: Bind {}
+    impl<B: Bind<Demand: Satisfied>> Passed for B {}
+
+    pub struct Checked<B>(B);
+    impl<B: Bind> Bind for Checked<B> {
+        type Demand = ();
+        fn write_bind(&self, out: &mut String) {
+            self.0.write_bind(out)
+        }
+        fn present(&self) -> bool {
+            self.0.present()
+        }
+    }
+
+    #[inline(always)]
+    pub fn checked<B: Bind>(_: &roots::Fact<B::Demand>, binding: B) -> Checked<B> {
+        Checked(binding)
+    }
+
     #[inline(always)]
     pub fn binding<B: Bind>(_: &B) -> roots::Fact<B::Demand> {
         PhantomData
     }
 
-    pub fn delegated_binding<B: Bind>(value: B) -> B {
+    pub fn delegated_binding<B: Bind>(value: B) -> Checked<B> {
         roots::delegated(binding(&value));
-        value
+        Checked(value)
     }
 
     /// A form on the page has an `on:corten:progress` handler, so the page loads the upload module.
