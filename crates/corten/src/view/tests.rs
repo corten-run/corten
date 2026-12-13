@@ -3,6 +3,42 @@ use std::fmt;
 use crate::view::{component, html, raw, Attrs, Document, Part, Render};
 use crate::Corten;
 
+#[test]
+fn wide_markup_has_shallow_root_evidence() {
+    let x = "x";
+    let view = html! {
+        <div>
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+            {x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}{x}
+        </div>
+    };
+    assert_eq!(view.to_html(), format!("<div>{}</div>", x.repeat(140)));
+}
+
+#[test]
+fn handwritten_renderers_keep_their_original_types() {
+    use crate::view::{DocHtml, Html};
+    use std::sync::atomic::AtomicUsize;
+    static SIZE: AtomicUsize = AtomicUsize::new(0);
+    fn draw(out: &mut String) -> usize {
+        out.push('x');
+        out.len()
+    }
+    let view: Html<fn(&mut String) -> usize> = Html::new(&SIZE, draw);
+    let child: Html<fn(&mut String) -> usize> = Html::child(draw);
+    let doc: DocHtml<fn(&mut String, Part)> = DocHtml::new(&SIZE, 7, |out, _| out.push('y'));
+    assert_eq!(html! { <div>{view}{child}</div> }.to_html(), "<div>xx</div>");
+    assert_eq!(doc.to_html(), "y");
+}
+
 struct Price(u32);
 
 impl fmt::Display for Price {
