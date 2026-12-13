@@ -6,7 +6,7 @@ import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { finalizeLoadResourceCapture } from "./load-resource-capture.mjs";
 import { captureLimits, deriveProductionPhase } from "./production.mjs";
 import { timedPhaseSchema } from "./timed-outcomes.mjs";
-import { sha256 } from "./contract.mjs";
+import { loadTimeoutSlackMs, sha256 } from "./contract.mjs";
 
 function bounded(file, cap) {
   const fd = openSync(file, "r");
@@ -62,7 +62,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
       loadSampler = io.sampleLoad?.(raw.before.participants.load.containerId);
       raw.command = await io.execute({ observeExit: true, onExit: () => loadSampler?.requestStop?.(), stdoutFile: output, stderrFile: log,
         maxStdoutBytes: config.mode === "fixed" ? captureLimits.bytes : captureLimits.auxiliaryBytes, maxStderrBytes: captureLimits.stderrBytes,
-        timeout: (config.seconds + 25) * 1000 });
+        timeout: config.seconds * 1000 + loadTimeoutSlackMs });
     }
     catch (error) { failure = error; raw.command = { exit: error.exit ?? null, clock: error.clock ?? null, ioErrors: error.ioErrors ?? [error.message] }; }
     // The attached command has already settled. Request sampler shutdown now,

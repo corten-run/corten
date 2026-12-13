@@ -168,7 +168,8 @@ function inspectReport(summary, { load, commit, verifySource }) {
   for (const [payload, p] of Object.entries(payloads)) check(`${payload} fixture`, () => {
     const fixture = load(summary.fixtures[payload]);
     assert.deepEqual(fixture, p.records(), "fixture differs from canonical payload"); fixtures[payload] = fixture;
-    for (const profile of cases.filter((p) => p.payload === payload)) functionalVerifiers[profile.key] = functionalVerifier(profile, fixture);
+    for (const profile of cases.filter((p) => p.payload === payload))
+      functionalVerifiers[profile.key] = functionalVerifier(profile, fixture, { workers: runtimeContext(summary, profile).workers === true });
   });
   check("selected apps", () => assert.deepEqual(Object.keys(summary.apps ?? {}).sort(), [...summary.group.apps].sort(), "missing/extra selected app rows"));
   for (const app of summary.group.apps) {

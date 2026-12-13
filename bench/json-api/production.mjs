@@ -93,14 +93,23 @@ export function successfulUpstream(snapshot, requests) {
 }
 
 export function verifyWorkerReset(first) {
-  const identities = [first.coordinator, ...first.workers.map(w => w.identity)];
+  const identities = workerIdentities(first);
+  assert.ok(count(first.epoch) && first.configuration === sha256(JSON.stringify({ status: 200, override: null })), "upstream not reset");
+  return identities;
+}
+
+// The three native processes a control snapshot names, with their sums checked against
+// each worker's own receipt.
+export function workerIdentities(control) {
+  workerSnapshot(control);
+  const identities = [control.coordinator, ...control.workers.map(w => w.identity)];
   assert.equal(new Set(identities.map(id => id.pid)).size, 3, "duplicate upstream process");
   for (const id of identities) {
     assert.ok(id.native === true && count(id.pid) && id.pid > 0 && /^[1-9]\d*$/.test(id.start)
-      && /^[a-f0-9-]{36}$/.test(id.boot) && id.boot === first.coordinator.boot
-      && /^0::\//.test(id.cgroup) && id.cgroup === first.coordinator.cgroup, "invalid upstream process identity");
+      && /^[a-f0-9-]{36}$/.test(id.boot) && id.boot === control.coordinator.boot
+      && /^0::\//.test(id.cgroup) && id.cgroup === control.coordinator.cgroup, "invalid upstream process identity");
   }
-  assert.ok(count(first.epoch) && first.configuration === sha256(JSON.stringify({ status: 200, override: null })), "upstream not reset");
+  assert.ok(count(control.epoch), "invalid upstream epoch");
   return identities;
 }
 

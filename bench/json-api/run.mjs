@@ -97,7 +97,7 @@ export async function run(args) {
 
   async function cold(name, profile, image, expected, path) {
     const probe = `${name}-probe`;
-    const upstreamBefore = await apiReads(profile.payload);
+    const upstreamBefore = await upstreamSnapshot(profile.payload);
     await own(["create", ...argsFor(name, profile, image)], name);
     try {
       await own(["run", "-d", "--network", network, ...probeCpus.args, "--memory", "256m", ...mount, summary.tools.node.imageId,
@@ -112,9 +112,10 @@ export async function run(args) {
       const info = await inspect(name); result.containerStartedAt = info.State.StartedAt;
       result.first200MsFromContainerStart = Date.parse(result.first200At) - Date.parse(result.containerStartedAt); result.measuredBeforeReadinessOrWarmup = true;
       const context = { ...c.runtimeContext(summary, profile), cold: true };
-      const upstream = await inspect(upstreams[profile.payload].name);
+      const upstream = await inspect(upstreams[profile.payload].name), upstreamAfter = await upstreamSnapshot(profile.payload);
       const raw = { identity: expected, result, runtime: c.runtimeReceipt(info, expected, context), upstreamLife: production.life(upstream),
-        upstreamReads: { before: upstreamBefore, after: await apiReads(profile.payload) },
+        upstreamReads: { before: upstreamBefore.upstreamReads, after: upstreamAfter.upstreamReads },
+        upstreamControl: { before: upstreamBefore.upstreamControl, after: upstreamAfter.upstreamControl },
         participants: { upstream: c.participantReceipt(upstream, expected, context, "upstream"),
           probe: c.participantReceipt(await inspect(probe), expected, context, "probe") } };
       evidence.verifyCold(raw, expected, options, context);
@@ -139,7 +140,7 @@ export async function run(args) {
             if (finishedAt) await new Promise(resolve => setTimeout(resolve, Math.max(0, finishedAt + c.upstreamObservationTailMs - Date.now())));
             const url = `${upstreams[profile.payload].url}/__${c.payloads[profile.payload].path}/observe`;
             const response = await fetch(url, { method: "POST", body: JSON.stringify({ observation, seconds: config.seconds }),
-              redirect: "manual", signal: AbortSignal.timeout(5000) });
+              redirect: "manual", signal: AbortSignal.timeout(c.upstreamObserveRequestMs) });
             assert.equal(response.status, 200);
             return (await response.json()).processes;
           },
@@ -233,7 +234,7 @@ export async function run(args) {
             verifiedFunctionalFailure = true;
           } else {
             checked.functional = JSON.parse(readFileSync(spec.resultPath, "utf8"));
-            evidence.verifyFunctional(checked.functional, loadArtifact(checked.raw).events, profile, c.payloads[profile.payload].records());
+            evidence.verifyFunctional(checked.functional, loadArtifact(checked.raw).events, profile, c.payloads[profile.payload].records(), { workers: true });
           }
           return !checkerFailure;
         } finally {

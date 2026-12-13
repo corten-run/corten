@@ -70,8 +70,15 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
       workers: [{ ...common, identity: id(2, "worker-1"), requests, completed: { 200: 8 }, aborted: 0 },
         { ...common, identity: id(3, "worker-2"), requests: {}, completed: {}, aborted: 0 }] };
     counter.body = JSON.stringify(end);
-    raw.events[0].body = JSON.stringify({ ...end, requests: {},
-      workers: end.workers.map(w => ({ ...w, requests: {}, completed: {} })) });
+    const reset = (epoch) => JSON.stringify({ ...end, requests: {}, epoch,
+      workers: end.workers.map(w => ({ ...w, requests: {}, completed: {}, epoch })) });
+    raw.events[0].body = reset(1);
+    // The closing reset is the next epoch on the same processes, not any later one.
+    for (const epoch of [1, 3]) {
+      raw.events.at(-1).body = reset(epoch);
+      assert.throws(verify, /closing reset skipped an epoch/);
+    }
+    raw.events.at(-1).body = reset(2);
     assert.equal(verify(), true);
     for (const row of [end, ...end.workers]) row.configuration = sha256("stale override");
     counter.body = JSON.stringify(end);

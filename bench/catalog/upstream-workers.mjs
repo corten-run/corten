@@ -6,6 +6,11 @@ import { randomUUID } from "node:crypto";
 
 const timeoutMs = 5000;
 const roles = ["coordinator", "worker-1", "worker-2"];
+// An abandoned observation ends the apparatus this long after its requested length. It must
+// outlast the runner's load timeout (25 s), its stop grace and the request that ends the
+// observation, or a load timeout would kill the shared upstream for every later cell.
+// The longest observation, 300 s plus this, still fits the 700-sample bound at 500 ms.
+export const observationSlackSeconds = 45;
 function identity(role) {
   const native = process.platform === "linux";
   const raw = native ? readFileSync("/proc/self/stat", "utf8") : null;
@@ -26,7 +31,7 @@ function recorder(id) {
       assert.equal(samples, null, "observation already active");
       assert.ok(Number.isInteger(command.seconds) && command.seconds >= 1 && command.seconds <= 300);
       samples = []; sample(); timer = setInterval(sample, 500);
-      deadline = setTimeout(() => { throw new Error("worker observation deadline"); }, (command.seconds + 25) * 1000);
+      deadline = setTimeout(() => { throw new Error("worker observation deadline"); }, (command.seconds + observationSlackSeconds) * 1000);
       return { identity: id };
     }
     if (command.op === "end") {

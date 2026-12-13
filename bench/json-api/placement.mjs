@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { verifyNativePartition } from "../workloads/native-cpus.mjs";
-import { cpuSettings } from "./contract.mjs";
+import { cpuSettings, upstreamWorkerCount } from "./contract.mjs";
 
 const jsonPlacement = (logicalCpus, loadQuota, loadPins) => Object.freeze({
   host: Object.freeze({ size: `c-${logicalCpus}` }),
@@ -42,9 +42,26 @@ export function placementCpus(env) {
   return cpus;
 }
 
-// Runner side: the opt-in refuses before any container starts on a host with too few CPUs.
+// Logical CPUs a cpuset names; cpuSettings has already checked its syntax and duplicates.
+const cpusetSize = (cpuset) => cpuset.split(",").reduce((n, part) => {
+  const [first, last = first] = part.split("-").map(Number);
+  return n + last - first + 1;
+}, 0);
+
+// Each fixed upstream worker needs a CPU of its own. Two workers sharing one CPU each sit
+// near 50% of a core, so they pass every per-process and container bound while the CPU is
+// saturated. Unpinned, the quota spreads over the host's CPUs, which must be enough.
+export function requireUpstreamWorkerCpus(api, logicalCpus) {
+  const available = api.cpuset === null ? logicalCpus : cpusetSize(api.cpuset);
+  assert.ok(Number.isSafeInteger(available) && available >= upstreamWorkerCount,
+    `JSON_API_API_CPUS must name at least ${upstreamWorkerCount} logical CPUs, one per upstream worker`);
+}
+
+// Runner side: refuses before any result folder or container exists. An opt-in layout
+// also refuses on a host with too few CPUs.
 export function runnerPlacement(env, logicalCpus) {
   const cpus = placementCpus(env), loadLayout = env[layoutKey];
+  requireUpstreamWorkerCpus(cpus.api, logicalCpus);
   if (loadLayout === undefined) return { cpus };
   const minimum = definition(loadLayout).logicalCpus;
   assert.ok(Number.isSafeInteger(logicalCpus) && logicalCpus >= minimum,

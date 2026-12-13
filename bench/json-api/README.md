@@ -207,6 +207,12 @@ The CPU sidecar reads cgroup v2 counters. Docker stats provide app and upstream
 CPU/memory samples. New load-generator samples read the live container's cgroup directly.
 Each payload uses [Catalog's fixed pair of Node workers](../catalog/README.md#fixed-upstream-workers)
 and coordinator inside that same upstream budget. No extra runner flag is needed.
+The runner refuses, before it creates a result folder or container, a `JSON_API_API_CPUS`
+naming fewer than two CPUs, or an unpinned host with fewer than two: two workers sharing
+one CPU each stay near 50% of a core and would pass every upstream bound while saturated.
+A worker ends its CPU observation itself 45 seconds after the requested load length,
+after k6's 25-second timeout, the runner's stop grace and the request that ends it, so a
+k6 timeout fails only its own cell rather than the payload's shared upstream.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
 #### Opt-in c-16 load placement
@@ -478,7 +484,9 @@ can lack that evidence. Capture allows 1,800 ms after k6 exits for two delayed
 ticks and the recorder's short tail. Replay requires both ticks and at least 1,300 ms.
 The final, possibly merged interval must start after load so it cannot hide a peak.
 Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
-cannot offset a busy one. A busy upstream row received
+cannot offset a busy one. This per-process bound is what covers an uneven split: Node's cluster
+hands each worker whole connections, not requests, so with few long-lived k6 connections one worker
+can serve most or all reads. That worker then reaches its own bound first. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
 The standalone `headroom.mjs` reader covers historical single-process phases only,
 with their original 80% bound. Compare runs only with the same upstream setup.
@@ -527,7 +535,9 @@ that control.
 The workers count record starts, finished responses by HTTP status and aborts locally.
 Control and health requests are not counted. A control GET freezes both workers and
 sums their per-record counters. A successful reset begins a new epoch on both.
-Replay checks each worker as well as the sum. Before, after and settled phase observations must
+Replay checks each worker as well as the sum, in phase, functional and cold observations.
+Each functional control POST must move both workers exactly one epoch, and the cold probe's
+reads must stay in one epoch on the same processes. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
 Without a completed 200 for every API request, the failed load remains observed
 but unattributed.

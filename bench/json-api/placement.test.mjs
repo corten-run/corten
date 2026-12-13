@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { run } from "./run.mjs";
 import { cpuSettings, upstreamCpuBoundPct } from "./contract.mjs";
 import { c16Env, c16Host, c16Layout, coldProbeCpus, layoutKey, loadSamplerCpus, placementCpus, recordedPlacement, runnerPlacement } from "./placement.mjs";
 
@@ -73,6 +75,22 @@ test("the c-16 selector refuses a host with fewer than 16 logical CPUs before an
     assert.throws(() => runnerPlacement(c16Env, cpus), /needs 16 logical CPUs/);
   }
   assert.deepEqual(runnerPlacement(pinned, 8), { cpus: cpuSettings(pinned) });
+});
+
+test("the runner refuses an upstream narrower than its two workers before any result folder", async () => {
+  // Two workers time-sharing one CPU each sit near 50% and would pass every upstream bound.
+  for (const [env, cpus] of [[{ ...pinned, JSON_API_API_CPUS: "2" }, 8], [{ JSON_API_API_CPUS: "5" }, 8], [{}, 1]])
+    assert.throws(() => runnerPlacement(env, cpus), /JSON_API_API_CPUS must name at least 2 logical CPUs/);
+  for (const [env, cpus] of [[pinned, 8], [{ ...pinned, JSON_API_API_CPUS: "2,9" }, 16], [{ ...pinned, JSON_API_API_CPUS: "2-3,8" }, 16], [{}, 2]])
+    assert.deepEqual(runnerPlacement(env, cpus), { cpus: cpuSettings(env) });
+  assert.throws(() => runnerPlacement({ ...c16Env, JSON_API_API_CPUS: "2" }, 16), /requires JSON_API_API_CPUS=2-3/);
+
+  const round = `j${process.pid}${Date.now() % 100000}`, folder = fileURLToPath(new URL(`./results/${round}`, import.meta.url));
+  const saved = process.env.JSON_API_API_CPUS;
+  process.env.JSON_API_API_CPUS = "2";
+  try { await assert.rejects(run([round, "--group", "json-api"]), /JSON_API_API_CPUS must name at least 2 logical CPUs/); }
+  finally { if (saved === undefined) delete process.env.JSON_API_API_CPUS; else process.env.JSON_API_API_CPUS = saved; }
+  assert.equal(existsSync(folder), false, "refused run created its result folder");
 });
 
 test("a result names its placement with an explicit marker that must agree with its recorded CPUs", () => {

@@ -138,6 +138,20 @@ test('scheduled replay requires app sysctls, both upstream workers and per-proce
   }
   changed.phases.fixed.raw = f.put(shifted);
   assert.throws(() => replay(changed), /upstream workers changed between phases/);
+  // The cold probe keeps each worker's receipt, on the processes and epoch the warmup joins.
+  const epochOn = control => { control.epoch++; for (const w of control.workers) w.epoch++; };
+  for (const [change, message] of [
+    [r => { delete r.upstreamControl; }, /cold upstream worker receipts missing/],
+    [r => { epochOn(r.upstreamControl.after); }, /upstream coordinator changed/],
+    [r => { epochOn(r.upstreamControl.before); epochOn(r.upstreamControl.after); }, /upstream coordinator changed/],
+    [r => { r.upstreamControl.after.workers[1].identity.pid += 10; }, /worker changed between cases/],
+    [r => { r.upstreamControl.after.workers[0].requests = {}; }, /worker counts disagree/],
+    [r => { r.upstreamControl.before = structuredClone(r.upstreamControl.after); }, /cold upstream worker reads differ/],
+  ]) {
+    const pass = structuredClone(run), cold = f.load(pass.cold.raw);
+    change(cold); pass.cold.raw = f.put(cold);
+    assert.throws(() => replay(pass), message);
+  }
   for (const field of ['cpuUsec', 'beginNs']) {
     const pass = structuredClone(run), reset = f.load(pass.phases.fixed.raw);
     const samples = reset.processes[1].samples, origin = Number(samples[0][field]);
