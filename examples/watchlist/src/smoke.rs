@@ -861,10 +861,10 @@ fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Rende
     }
 }
 
-#[component]
+#[component(js = SharedRefsPage)]
 fn SharedRefPart(bundle: SharedRefsPageRefs, instance: u32, replaced: bool) -> impl Patch {
     let status = if replaced { "Replacement" } else { "Original" };
-    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()}>{status} " " {instance}</p> }
+    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()} on:click={(js::mark_owner)(scope)}>{status} " " {instance}</p> }
 }
 
 fn shared_refs_document(req: &Req, replaced: Option<u32>) -> HtmlResult {

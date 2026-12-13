@@ -1126,6 +1126,10 @@ impl<T: Document + ?Sized> Document for &T {
     fn render_part(&self, out: &mut String, part: Part) {
         (**self).render_part(out, part)
     }
+
+    fn __render_part_into(&self, out: &mut String, part: Part, root: Option<&'static str>) {
+        (**self).__render_part_into(out, part, root)
+    }
 }
 
 /// A document view from `html!` (see [`Document`]).
@@ -2067,6 +2071,10 @@ impl<T: Render + ?Sized> Render for &T {
         (**self).render(out)
     }
 
+    fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
+        (**self).__render_into(out, root)
+    }
+
     /// The view's own, so a view passed by reference keeps its size.
     fn to_html(&self) -> String {
         (**self).to_html()
@@ -2078,6 +2086,10 @@ impl<T: Render + ?Sized> Render for Box<T> {
         (**self).render(out)
     }
 
+    fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
+        (**self).__render_into(out, root)
+    }
+
     fn to_html(&self) -> String {
         (**self).to_html()
     }
@@ -2087,17 +2099,25 @@ impl<T: Render + ?Sized> Render for Rc<T> {
     fn render(&self, out: &mut String) {
         (**self).render(out)
     }
+
+    fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
+        (**self).__render_into(out, root)
+    }
 }
 
 impl<T: Render + ?Sized> Render for Arc<T> {
     fn render(&self, out: &mut String) {
         (**self).render(out)
     }
+
+    fn __render_into(&self, out: &mut String, root: Option<&'static str>) {
+        (**self).__render_into(out, root)
+    }
 }
 
 /// Nothing for `None`.
 impl<T: Render> Render for Option<T> {
-    fn __roots() -> impl __private::Roots { T::__roots() }
+    fn __roots() -> impl __private::Roots { (T::__roots(), ()) }
     fn __render_into(&self, out: &mut String, _: Option<&'static str>) {
         if let Some(value) = self { value.__render_into(out, None) }
     }
@@ -2124,7 +2144,7 @@ impl<T: Render> Render for [T] {
 }
 
 impl<T: Render> Render for Vec<T> {
-    fn __roots() -> impl __private::Roots { T::__roots() }
+    fn __roots() -> impl __private::Roots { (T::__roots(), ()) }
     fn __render_into(&self, out: &mut String, _: Option<&'static str>) {
         for item in self { item.__render_into(out, None); }
     }

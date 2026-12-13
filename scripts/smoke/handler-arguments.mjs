@@ -40,6 +40,15 @@ export async function opaqueHandlerScope(browser) {
       (await parent.getAttribute("title")) === "Borrowed handler ran" &&
       (await parents.nth(0).getAttribute("title")) === null &&
       (await child.getAttribute("title")) === null && (await borrowed.getAttribute("title")) === null);
+    await button.click();
+    await parent.getByRole("button", { name: "Replace part" }).click();
+    const replacement = child.getByText("Replacement 2", { exact: true });
+    await replacement.click();
+    await page.locator('[title="Borrowed handler ran"]').waitFor({ timeout: 5000 });
+    check("a part rendered separately still passes the original owner across the child root",
+      (await parent.getAttribute("title")) === "Borrowed handler ran" &&
+      (await parents.nth(0).getAttribute("title")) === null &&
+      (await child.getAttribute("title")) === null && (await replacement.getAttribute("title")) === null);
   } finally {
     await page.close();
   }

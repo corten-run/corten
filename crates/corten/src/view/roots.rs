@@ -89,8 +89,12 @@ impl<F: FnOnce(&mut String, Part, Option<&'static str>) -> S, S: Roots> Known fo
 }
 
 impl<T: Known + ?Sized> Known for &T { type Proof = T::Proof; }
-impl<T: Known> Known for Option<T> { type Proof = T::Proof; }
-impl<T: Known> Known for Vec<T> { type Proof = T::Proof; }
+impl<T: Known + ?Sized> Known for Box<T> { type Proof = T::Proof; }
+impl<T: Known + ?Sized> Known for std::rc::Rc<T> { type Proof = T::Proof; }
+impl<T: Known + ?Sized> Known for std::sync::Arc<T> { type Proof = T::Proof; }
+// A collection can have zero or many children, never a guaranteed opening tag.
+impl<T: Known> Known for Option<T> { type Proof = (T::Proof, ()); }
+impl<T: Known> Known for Vec<T> { type Proof = (T::Proof, ()); }
 macro_rules! text {
     ($($t:ty),*) => { $(impl Known for $t { type Proof = (); })* }
 }
@@ -122,8 +126,10 @@ impl<P, D: Roots, const ONE: bool> Roots for Shape<P, D, ONE> {
     const OWNER: Option<&'static str> = D::OWNER;
 }
 
-pub const fn of<R: Roots>(_: fn() -> R) -> Fact<R> {
-    PhantomData
+// A lone component tag returns the component itself. Props and children have
+// no enclosing element on which their caller could satisfy a requirement.
+pub fn delegated<R: Roots>(_: R) {
+    const { assert!(!R::LOCAL && R::OWNER.is_none(), "a handler passed through a lone component tag needs its caller's root: wrap the tag in an element or give the script owner a ref"); }
 }
 
 // Check at monomorphization of an independent render, not when a concrete

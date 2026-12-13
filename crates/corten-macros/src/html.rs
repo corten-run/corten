@@ -136,7 +136,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             q(
                 "{
                     #[allow(unused_imports)]
-                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _};
+                    use ::corten::view::__private::{AttrViaDisplay as _, AttrViaValue as _, ViaDisplay as _, ViaRender as _, ChildDemand as _, TextDemand as _};
                     __A0
                     __A1
                 }",
@@ -2575,21 +2575,30 @@ impl Gen {
     }
 
     fn expression(&self, expr: &TokenStream, var: &str) -> TokenStream {
-        fn borrows(expr: TokenStream) -> bool {
-            expr.into_iter().any(|t| match t {
-                TokenTree::Group(g) => borrows(g.stream()),
-                TokenTree::Punct(p) => p.as_char() == '&' || p.as_char() == '|',
-                _ => false,
+        // A call can return an opaque view borrowing one of its arguments.
+        // Do not make such a borrow escape the render closure. Concrete views
+        // supply their usual proof in either case. Macro input is not Rust args.
+        let mut after_bang = false;
+        let lent = expr.clone().into_iter().any(|t| {
+            let macro_args = std::mem::replace(&mut after_bang, is_punct(Some(&t), '!'));
+            let TokenTree::Group(group) = t else { return false };
+            if macro_args || group.delimiter() != Delimiter::Parenthesis {
+                return false;
+            }
+            let mut first = true;
+            group.stream().into_iter().any(|arg| {
+                let start = std::mem::replace(&mut first, is_punct(Some(&arg), ','));
+                start && (is_punct(Some(&arg), '&') || is_punct(Some(&arg), '|'))
             })
-        }
-        let method = if borrows(expr.clone()) { "__lent" } else { "__demand" };
+        });
+        let method = if lent { "__lent" } else { "__demand" };
         self.record(q(&format!("::corten::view::__private::ty({var}).{method}()"), &[]))
     }
 
     fn record(&self, expr: TokenStream) -> TokenStream {
         match self.fact() {
             Some(var) => q("::corten::view::__private::note(&__A0, __A1);", &[var, expr]),
-            None => TokenStream::new(),
+            None => q("::corten::view::__private::delegated(__A0);", &[expr]),
         }
     }
 
@@ -2601,7 +2610,12 @@ impl Gen {
                     __binding
                 }
             }", &[expr, var]),
-            None => expr,
+            None => q("match __A0 {
+                __binding => {
+                    ::corten::view::__private::delegated(::corten::script::__private::binding(__binding));
+                    __binding
+                }
+            }", &[expr]),
         }
     }
 
