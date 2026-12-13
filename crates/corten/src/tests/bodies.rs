@@ -1082,7 +1082,8 @@ async fn a_relay_is_not_compressed_by_the_app() {
     // The same body as the app's own answer is compressed, so the app does compress.
     let req = Request::get("/own").header("accept-encoding", "zstd, br, gzip").body(Body::empty()).unwrap();
     let res = router.oneshot(req).await.unwrap();
-    assert_eq!(res.headers()["content-encoding"], "zstd");
+    // zstd where the build has it; without it (`compress-rust` alone) the next offered, brotli.
+    assert_eq!(res.headers()["content-encoding"], if cfg!(feature = "compress") { "zstd" } else { "br" });
 }
 
 #[cfg(feature = "json")]

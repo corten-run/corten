@@ -4841,8 +4841,11 @@ async fn a_public_answer_takes_a_header_and_is_still_compressed() {
     let headers = res.headers();
     assert_eq!(headers["x-robots-tag"], "noindex, nofollow");
     assert_eq!(headers.get_all("link").iter().count(), 2, "{headers:?}");
-    #[cfg(feature = "compress-rust")]
+    #[cfg(feature = "compress")]
     assert_eq!(headers["content-encoding"], "zstd", "{headers:?}");
+    // Without zstd (`compress-rust` alone), the next coding the request offers.
+    #[cfg(all(feature = "compress-rust", not(feature = "compress")))]
+    assert_eq!(headers["content-encoding"], "br", "{headers:?}");
     assert_eq!(headers["cache-control"], "public, max-age=60", "{headers:?}");
     // An error is the error page, without the answer's headers.
     let res = router.clone().oneshot(Request::get("/gone").body(Body::empty()).unwrap()).await.unwrap();
@@ -5265,7 +5268,13 @@ async fn a_kept_page_head_has_its_get_headers_and_no_content() {
         assert!(!fill.contains_key(header::AGE), "a HEAD miss did not fill the store");
         assert!(!fill.contains_key(header::ETAG), "admission alone does not request a tag");
         let mut identity_tag = None;
-        for offer in ["identity", "gzip", "br", "zstd"] {
+        // zstd only where the build has it, or has no compression to read the offer for.
+        let offers: &[&str] = if cfg!(feature = "compress") || !cfg!(feature = "compress-rust") {
+            &["identity", "gzip", "br", "zstd"]
+        } else {
+            &["identity", "gzip", "br"]
+        };
+        for &offer in offers {
             let (mut get, length) = ask("GET", offer, 200).await;
             let (mut head, head_length) = ask("HEAD", offer, 200).await;
             assert_eq!(runs.count(), before + 2, "{offer}: a kept HEAD skipped the handler");
@@ -5712,7 +5721,13 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
     let (runs, each) = (Runs::default(), Runs::default());
     let kept = App::new(Routes::from(kept_routes(&runs))).router();
     let none = App::new(Routes::from(kept_routes(&each))).kept_answers(0).router();
-    for coding in ["zstd", "br", "gzip", "identity", "br", "zstd", "gzip"] {
+    // zstd only where the build has it, or has no compression to read the offer for.
+    let codings: &[&str] = if cfg!(feature = "compress") || !cfg!(feature = "compress-rust") {
+        &["zstd", "br", "gzip", "identity", "br", "zstd", "gzip"]
+    } else {
+        &["br", "gzip", "identity", "br", "gzip"]
+    };
+    for &coding in codings {
         let asked = [("accept-encoding", coding)];
         let (_, made, body) = fetch(&none, "GET", "/", &asked).await;
         let (_, mut given, same) = fetch(&kept, "GET", "/", &asked).await;
@@ -5733,7 +5748,7 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
             assert_eq!(fetch(&kept, "GET", "/", &asked).await.0, StatusCode::NOT_MODIFIED, "{coding}");
         }
     }
-    assert_eq!((runs.count(), each.count()), (1, 14), "one render for all of them");
+    assert_eq!((runs.count(), each.count()), (1, 2 * codings.len()), "one render for all of them");
 }
 
 /// A write drops what is kept at its path, whatever the query and whatever it is answered (the
