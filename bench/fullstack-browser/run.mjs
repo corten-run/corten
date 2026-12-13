@@ -103,15 +103,21 @@ export async function run(args, task) {
   let network, browser, interrupted = false;
   const interrupt = () => { interrupted = true; };
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const containers = new Set();
+  async function remove(id) {
+    await docker("rm", "-f", "-v", id);
+    containers.delete(id);
+  }
   async function create(port, memory, ...args) {
     const id = await docker("create", "--pull=never", ...labels, "--network", network,
       "--cpus", "1", "--memory", memory, "-p", port, "-v", `${folder}:/fixtures:ro`, ...args);
     if (!/^[a-f0-9]{64}$/.test(id)) throw Error("Missing Docker container ID");
+    containers.add(id);
     try {
       await docker("start", id);
       return id;
     } catch (error) {
-      await docker("rm", "-f", "-v", id);
+      await remove(id);
       throw error;
     }
   }
@@ -130,6 +136,7 @@ export async function run(args, task) {
     browser = await chromium.launch({ executablePath: chromium.executablePath(), headless: true,
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
       args: ["--enable-automation", "--disable-back-forward-cache"] });
+    browser.on("disconnected", interrupt);
     summary.browser.version = browser.version();
     for (const app of selected) {
       if (interrupted) break;
@@ -156,8 +163,7 @@ export async function run(args, task) {
             "-e", "MARKETPLACE_FIXTURE_PATH=/fixtures/marketplace.json", "-e", `API_BASE=http://${name}:8080`,
             "-e", "PORT=8080", "-e", `HOSTS=${host},localhost,127.0.0.1`, tag);
           const base = await ready(id, `/marketplace/${profile.locale}/item_1`);
-          started = true;
-          await runJourney(browser, base, profile, records);
+          await runJourney(browser, base, profile, records, () => { started = true; });
           cells[app][i] = result(profile.key);
         } catch (error) {
           const reason = error.message.split("\n")[0].slice(0, 200) || "Journey failed";
@@ -165,7 +171,7 @@ export async function run(args, task) {
           else cells[app][i].reason = reason;
         } finally {
           save();
-          if (id) await docker("rm", "-f", "-v", id);
+          if (id) await remove(id);
         }
         const row = cells[app][i];
         console.log(app, row.case, row.reason ?? row.outcome);
@@ -175,9 +181,12 @@ export async function run(args, task) {
   } catch (error) {
     summary.error = error.message;
   } finally {
+    browser?.off("disconnected", interrupt);
     for (const close of [
       () => browser?.close(),
+      ...Array.from(containers, id => () => remove(id)),
       () => sweep(["ps", "-aq"], ["rm", "-f", "-v"]),
+      () => network && docker("network", "rm", network),
       () => sweep(["network", "ls", "-q"], ["network", "rm"]),
       () => sweep(["image", "ls", "-q"], ["image", "rm"]),
     ]) {

@@ -36,17 +36,15 @@ export function watchPage(page, base, missing) {
   };
 }
 
-// Playwright considers an element with opacity zero visible.
-async function requireVisible(locator) {
-  const visible = await locator.evaluateAll(elements => elements.length > 0 && elements.every(element => {
-    const { width, height } = element.getBoundingClientRect();
-    if (!width || !height) return false;
-    for (let node = element; node; node = node.parentElement) {
-      const style = getComputedStyle(node);
-      if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return false;
-    }
-    return true;
-  }));
+async function requireVisible(locator, withoutRecord = false) {
+  await locator.scrollIntoViewIfNeeded();
+  const visible = await locator.evaluate((element, withoutRecord) => {
+    if (withoutRecord && document.querySelector("article.marketplace")) return false;
+    const { x, y, width, height } = element.getBoundingClientRect();
+    // A transparent element can still receive pointer events.
+    return width > 0 && height > 0 && element.checkVisibility({ opacityProperty: true })
+      && element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  }, withoutRecord);
   if (!visible) throw Error("Result not visible");
 }
 
@@ -65,8 +63,11 @@ async function journey(page, base, profile, records) {
     // A client router can commit its URL before replacing the visible listings.
     await expect(async () => {
       comparePage(await page.evaluate(snapshotPage), records[id], locale, options);
-      await requireVisible(page.locator("article.marketplace, article.marketplace :is(h1, h2, th, td, .marketplace__summary span)"));
-      if (options.message) await requireVisible(page.locator(".marketplace__message"));
+      const article = page.locator("article.marketplace");
+      await expect(article).toBeVisible();
+      const result = options.message ? ".marketplace__message" : options.all ? ".marketplace__offers tbody tr:last-child"
+        : options.seller ? ".marketplace__listings tbody tr:first-child" : "h1";
+      await requireVisible(article.locator(result));
     }).toPass({ timeout: 15000 });
     monitor.check();
   }
@@ -124,9 +125,8 @@ async function journey(page, base, profile, records) {
     await visit("item_missing", 404);
     const missing = /^(?:(?:page |item |record )?not found|404(?::? not found)?|this page could not be found\.)$/i;
     const error = page.getByText(missing).filter({ visible: true }).first();
-    await error.waitFor();
-    await requireVisible(error);
-    await expect(page.locator("article.marketplace")).toHaveCount(0);
+    await page.waitForLoadState("networkidle");
+    await requireVisible(error, true);
     monitor.check();
 
     step = "Return to first item";
@@ -139,10 +139,8 @@ async function journey(page, base, profile, records) {
     const home = page.locator("h1").filter({ hasText: /^Popular items$/ })
       .or(page.locator('main a[href="/marketplace/en-US/item_1"]').filter({ hasText: /^Card Market$/ }))
       .filter({ visible: true }).first();
-    await home.waitFor();
-    await requireVisible(home);
-    await expect(page.locator("article.marketplace")).toHaveCount(0);
     await page.waitForLoadState("networkidle");
+    await requireVisible(home, true);
     monitor.check();
   } catch (error) {
     const reason = /^(Expected HTTP|Unexpected destination)/.test(error.message) ? error.message
@@ -151,12 +149,14 @@ async function journey(page, base, profile, records) {
   }
 }
 
-export async function runJourney(browser, base, profile, records) {
+export async function runJourney(browser, base, profile, records, onStart) {
   const viewport = profile.device === "mobile" ? { width: 390, height: 844 } : { width: 1440, height: 1000 };
   const context = await browser.newContext({ viewport, javaScriptEnabled: profile.js, serviceWorkers: "block", reducedMotion: "reduce" });
   context.setDefaultTimeout(15000);
   try {
-    await journey(await context.newPage(), base, profile, records);
+    const page = await context.newPage();
+    onStart?.();
+    await journey(page, base, profile, records);
   } finally {
     await context.close();
   }

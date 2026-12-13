@@ -59,6 +59,15 @@ test("a rejected alert does not excuse another unsuccessful POST", () => {
   }
 });
 
+test("a journey starts only after both context and page creation succeed", async () => {
+  const unavailable = async () => { throw Error("unavailable"); };
+  let started = false;
+  for (const newContext of [unavailable, async () => ({ setDefaultTimeout() {}, newPage: unavailable, close() {} })]) {
+    await assert.rejects(runJourney({ newContext }, base, {}, {}, () => { started = true; }), /unavailable/);
+    assert.equal(started, false);
+  }
+});
+
 async function fixture(browser, { transform = html => html, js = false } = {}) {
   const catalog = records(), locale = "de-DE", text = labels[locale], posts = [];
   const serve = async route => {
@@ -79,13 +88,15 @@ async function fixture(browser, { transform = html => html, js = false } = {}) {
     return html(body);
   };
   const key = "fixture-de-DE-mobile-" + (js ? "js" : "no-js");
+  let started = false;
   await runJourney({ async newContext(options) {
     assert.equal(options.javaScriptEnabled, js);
     assert.deepEqual(options.viewport, { width: 390, height: 844 });
     const context = await browser.newContext(options);
     await context.route(base + "/**", serve);
     return context;
-  } }, base, { key, locale, device: "mobile", js }, catalog);
+  } }, base, { key, locale, device: "mobile", js }, catalog, () => { started = true; });
+  assert.equal(started, true);
   return posts;
 }
 
@@ -109,5 +120,17 @@ test("Chromium rejects misleading visible results", async t => {
     assert.rejects(fixture(browser, { js: true, transform: html => html.replace("<h1>Not found</h1>",
       `<body><script>setTimeout(() => document.body.innerHTML = '<h1>Not found</h1><article class="marketplace">Stale</article>', 500)</script>`) }), /Missing item/),
     assert.rejects(fixture(browser, { transform: html => html.replace("<h1>Popular items</h1>", '<main><a href="/wrong">Card Market</a></main>') }), /Follow Home/),
+  ]);
+});
+
+test("Chromium rejects clipped results and headings replaced after load", async t => {
+  const browser = await chromium.launch({ executablePath: chromium.executablePath() });
+  t.after(() => browser.close());
+  const transient = heading => html => html.replace(heading, heading +
+    `<script>window.onload = () => setTimeout(() => document.body.textContent = 'Gone', 250)</script>`);
+  await Promise.all([
+    assert.rejects(fixture(browser, { transform: html => html.replace("<main>", '<main style="height:0;overflow:hidden">') }), /Open first item/),
+    assert.rejects(fixture(browser, { js: true, transform: transient("<h1>Not found</h1>") }), /Missing item/),
+    assert.rejects(fixture(browser, { js: true, transform: transient("<h1>Popular items</h1>") }), /Follow Home/),
   ]);
 });
