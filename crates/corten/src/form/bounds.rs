@@ -565,32 +565,32 @@ fn float_bounds<T: Float, const WIDGET: bool>(
     let hi = hint("\" max=\"", max);
     let spacing = hint("\" step=\"", step);
     out.push('"');
-    let may_truncate = hi.len() > "-0.".len() + NATIVE_DECIMAL_PLACES && out[hi.clone()].starts_with("-0.");
-    if WIDGET || may_truncate {
+    if WIDGET {
         let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
-        if WIDGET {
-            out.push_str(" data-grid-last=\"");
-            if let [Some(from), Some(cap), Some(gap)] = grid {
-                write_last(from, cap, gap, Bounds::new(min, max).step(step), out);
-            }
-            out.push('"');
+        out.push_str(" data-grid-last=\"");
+        if let [Some(from), Some(cap), Some(gap)] = grid {
+            write_last(from, cap, gap, Bounds::new(min, max).step(step), out);
         }
-        if may_truncate {
-            if let Some(hint) = negative_native_max(grid) {
-                out.replace_range(hi, hint.text());
-                return None;
-            }
-        }
+        out.push('"');
     }
-    Some([lo, hi, spacing])
+    let long = hi.len() > "-0.".len() + NATIVE_DECIMAL_PLACES;
+    let hints = [lo, hi, spacing];
+    if long && adjust_negative_max(out, hints.clone()).is_some() {
+        return None;
+    }
+    Some(hints)
 }
 
 // A native input can drop fractional digits after the 18th. For a negative
 // cap this rounds *up*. Tighten max only if that shorter spelling is a step:
 // it can't read as the cap (whose Display spelling was already shortest).
 #[cold]
-fn negative_native_max([min, max, step]: [Option<Decimal>; 3]) -> Option<Buf> {
-    let (from, cap, gap) = (min?, max?, step?);
+fn adjust_negative_max(out: &mut String, [lo, hi, step]: [std::ops::Range<usize>; 3]) -> Option<()> {
+    let max = &out[hi.clone()];
+    if !max.starts_with("-0.") {
+        return None;
+    }
+    let (from, cap, gap) = (Decimal::hint(&out[lo])?, Decimal::hint(max)?, Decimal::hint(&out[step])?);
     let exponent = from.exponent.min(gap.exponent).min(0);
     let places = exponent.unsigned_abs() as usize;
     let scale = NATIVE_SCALES[NATIVE_DECIMAL_PLACES.checked_sub(places)?];
@@ -615,7 +615,8 @@ fn negative_native_max([min, max, step]: [Option<Decimal>; 3]) -> Option<Buf> {
     }
     let mut hint = Buf { bytes: [0; 32], len: 0 };
     Decimal { digits: i128::from(floor), exponent: native }.write_fixed(&mut hint).ok()?;
-    Some(hint)
+    out.replace_range(hi, hint.text());
+    Some(())
 }
 
 impl sealed::Sealed for f64 {
