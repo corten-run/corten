@@ -423,7 +423,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 101 slots \(79 distinct configurations\)/);
+  assert.match(found.markdown, /all 106 slots \(84 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
