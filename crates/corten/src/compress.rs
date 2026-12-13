@@ -1820,6 +1820,7 @@ mod tests {
     /// Per request, each coding gives back a large body that does not repeat (brotli's levels 0
     /// and 1 take another path through the encoder than 2 and above, and a page can be well over
     /// the 64 KB a short test body reaches).
+    #[cfg(feature = "compress")] // reads zstd answers
     #[test]
     fn a_large_varied_body_decodes_back_at_the_per_request_levels() {
         let mut seed = 0x2545_f491_u64;
@@ -1890,6 +1891,30 @@ mod tests {
         (parts.headers, body.collect().await.unwrap().to_bytes().to_vec())
     }
 
+    /// Built without zstd (`compress-rust` alone), an offered zstd is read as unoffered: a
+    /// browser's line gets brotli for a page and gzip for a stream, and a zstd-only offer nothing.
+    #[cfg(not(feature = "compress"))]
+    #[tokio::test]
+    async fn without_zstd_a_browser_gets_brotli_pages_and_gzip_streams() {
+        use std::io::Read;
+        let original = "<p>corten</p>".repeat(200);
+        let (headers, body) = get_with("/page", "gzip, deflate, br, zstd").await;
+        assert_eq!(headers["content-encoding"], "br");
+        let mut decoded = Vec::new();
+        brotli::Decompressor::new(&body[..], 4096).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, original.as_bytes());
+        let (headers, body) = get_with("/page", "zstd").await;
+        assert!(!headers.contains_key("content-encoding"), "{headers:?}");
+        assert_eq!(body, original.as_bytes());
+        let (headers, frames) = events("gzip, deflate, br, zstd").await;
+        assert_eq!(headers["content-encoding"], "gzip");
+        let mut whole = Vec::new();
+        flate2::read::GzDecoder::new(&frames.concat()[..]).read_to_end(&mut whole).unwrap();
+        assert_eq!(whole, [redraw(1), redraw(2), redraw(2)].concat().into_bytes());
+        assert_eq!(negotiate(&accept("gzip, deflate, br, zstd")), negotiate(&accept("gzip, deflate, br")));
+    }
+
+    #[cfg(feature = "compress")] // reads zstd answers
     #[tokio::test]
     async fn pages_are_compressed_with_the_best_accepted_coding_and_decode_back() {
         let original = "<p>corten</p>".repeat(200);
@@ -2149,6 +2174,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // reads zstd answers
     #[tokio::test]
     async fn an_event_stream_is_compressed_per_event_with_the_context_kept() {
         let sent = [redraw(1), redraw(2), redraw(2)];
@@ -2230,6 +2256,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "compress")] // reads zstd answers
     #[test]
     fn stream_coders_reserve_their_share_of_a_budget() {
         // `tests/stream_budget.rs` checks the real budget: full, then given back however a stream ends.
