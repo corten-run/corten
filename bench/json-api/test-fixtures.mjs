@@ -1,5 +1,5 @@
 // Synthetic test evidence only. Never imported by the runner or report.
-import { cpuSettings, descriptor, identity, imageLabels, k6Image, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, timedSchema, sha256, timingPlan, timedLoadCommand } from "./contract.mjs";
+import { cpuSettings, descriptor, identity, imageLabels, k6Image, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, timedSchema, sha256, timingPlan, timedLoadCommand, workerSnapshot } from "./contract.mjs";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { recordAttemptSchema } from "../catalog/record-attempt.mjs";
@@ -134,12 +134,14 @@ export function gateFunctional(f, app, profile) {
   raw.liveness = Object.fromEntries(["app", "upstream"].map((role) => [role, { containerId: role === "app" ? raw.runtime.containerId : raw.participants.upstream.containerId,
     startedAt: s.startedAt, status: "running", running: true, oomKilled: false, dead: false, paused: false,
     restarting: false, restartCount: 0, exitCode: 0, error: "" }]));
-  const reset = { kind: "control", method: "POST", path, value: {}, status: 200, body: "{}" };
+  // The runner's upstream answers every control with both workers' receipts; worker-1 serves the sweep.
+  const reset = (epoch) => ({ kind: "control", method: "POST", path, value: {}, status: 200, body: JSON.stringify(workerControl({ epoch })) });
   const reads = profile.source === "api" ? Object.fromEntries(ids.map((id) => [id, 1])) : {};
-  raw.events = [reset, ...requests.map((r) => ({ kind: "application", method: "GET", path: r.path, ...r.response })),
-    { kind: "control", method: "GET", path, status: 200, body: JSON.stringify({ requests: reads, status: 200 }),
-      ...(profile.source === "api" ? { sweepEnd: { upstreamReads: reads, upstreamResponses: { status: 200, completed: { 200: ids.length }, aborted: 0 } } } : {}) },
-    ...(profile.source === "api" ? [reset] : [])];
+  const counter = workerControl({ epoch: 1, requests: reads, completed: profile.source === "api" ? { 200: ids.length } : {} });
+  raw.events = [reset(1), ...requests.map((r) => ({ kind: "application", method: "GET", path: r.path, ...r.response })),
+    { kind: "control", method: "GET", path, status: 200, body: JSON.stringify(counter),
+      ...(profile.source === "api" ? { sweepEnd: workerSnapshot(counter) } : {}) },
+    ...(profile.source === "api" ? [reset(2)] : [])];
   checked.raw = f.put(raw);
   f.failure = f.put({ identity: checked.identity, attempt, clock: { startedAt: start, finishedAt: start + 3 }, exit: { code: 1, signal: null, expired: false, interrupted: false } });
   checked.failure = true;

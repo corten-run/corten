@@ -82,6 +82,9 @@ test("the runner refuses an upstream narrower than its two workers before any re
   for (const [env, cpus] of [[{ ...pinned, JSON_API_API_CPUS: "2" }, 8], [{ JSON_API_API_CPUS: "5" }, 8]])
     assert.throws(() => runnerPlacement(env, cpus), /JSON_API_API_CPUS must name at least 2 logical CPUs/);
   assert.throws(() => runnerPlacement({}, 1), /the 2 upstream workers need at least 2 logical CPUs; this host has 1/);
+  // Unpinned, the container is not limited to the runner's affinity (`taskset -c 0` on 8 CPUs).
+  assert.deepEqual(runnerPlacement({}, 1, 8), { cpus: cpuSettings({}) });
+  assert.throws(() => runnerPlacement({}, 8, 1), /this host has 1/);
   for (const [env, cpus] of [[pinned, 8], [{ ...pinned, JSON_API_API_CPUS: "2,9" }, 16], [{ ...pinned, JSON_API_API_CPUS: "2-3,8" }, 16], [{}, 2]])
     assert.deepEqual(runnerPlacement(env, cpus), { cpus: cpuSettings(env) });
   assert.throws(() => runnerPlacement({ ...c16Env, JSON_API_API_CPUS: "2" }, 16), /requires JSON_API_API_CPUS=2-3/);

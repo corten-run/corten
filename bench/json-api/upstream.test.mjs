@@ -75,9 +75,10 @@ test("a k6 timeout and its stop end before the workers' own observation deadline
   // The workers' deadline starts when they take "begin", up to one request timeout before the
   // runner starts the k6 command. The command is stopped at its timeout and settles within one
   // stop grace (a second one covers Windows' taskkill wait). The runner sends "end" as soon as
-  // it settles, before the CPU counter reads and sampler drains (the next test checks the
-  // order), after waiting for the delayed ticks, bounded by its request timeout. Otherwise the
-  // deadline exits the shared upstream, and every later cell of that payload fails.
+  // it settles, without waiting for the CPU counter reads or sampler drains (the next test
+  // checks the order). The request itself waits for the delayed ticks, bounded by its request
+  // timeout. Otherwise the deadline exits the shared upstream, and every later cell of that
+  // payload fails.
   const latestEndMs = upstreamObserveRequestMs + loadTimeoutSlackMs + 2 * commandStopGraceMs + upstreamObservationTailMs + upstreamObserveRequestMs;
   assert.ok(observationSlackSeconds * 1000 > latestEndMs, `${observationSlackSeconds} s deadline before a ${latestEndMs} ms end`);
   // The longest load the runner accepts still fits the workers' sample bound at their tick.
@@ -87,9 +88,12 @@ test("a k6 timeout and its stop end before the workers' own observation deadline
   const runner = readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
   assert.ok(runner.includes("commands(repo, { pipeGrace: c.commandStopGraceMs })"), "run.mjs no longer passes the stop grace");
   assert.ok(runner.includes("AbortSignal.timeout(c.upstreamObserveRequestMs)"), "run.mjs no longer bounds the observe request");
+  // The cold probe keeps both workers' receipts, and no functional check opts out of them.
+  assert.ok(runner.includes("upstreamControl: { before: upstreamBefore.upstreamControl, after: upstreamAfter.upstreamControl }"), "run.mjs no longer keeps the cold worker receipts");
+  assert.ok(!runner.includes("workers: false"), "run.mjs turned off a per-worker functional check");
 });
 
-test("the phase ends the workers' observation before reading CPU counters or draining samplers", async (t) => {
+test("the phase sends the end of the workers' observation without waiting for CPU counters or samplers", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "json-observe-order-"));
   t.after(() => { assert.equal(dirname(folder), tmpdir()); rmSync(folder, { recursive: true, force: true }); });
   mkdirSync(join(folder, "order"));
@@ -151,7 +155,7 @@ test("the functional check reads each worker's receipt and exactly one epoch per
     writeFileSync(recordsPath, JSON.stringify(records));
     const functional = await captureJson({ identity: profile, recordsPath, rawPath, base: `http://127.0.0.1:${app.address().port}`, upstream });
     const events = nativeReceipts(readFileSync(rawPath, "utf8").trim().split("\n").map((line) => JSON.parse(line)));
-    const verify = (changed) => verifyFunctional(functional, changed, profile, records, { workers: true });
+    const verify = (changed) => verifyFunctional(functional, changed, profile, records);
     assert.equal(verify(events), true, profile.key);
     const controls = events.flatMap((e, i) => e.kind === "control" ? [i] : []);
     const edit = (index, change) => {

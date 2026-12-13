@@ -231,7 +231,7 @@ one CPU each stay near 50% of a core and would pass every upstream bound while s
 It also refuses a pin that names a CPU the host does not have.
 A CPU observation still active 49 seconds after the requested load length makes the
 workers throw, and the upstream container exits. The runner begins the observation just
-before k6 and sends its end as soon as k6 settles, before reading CPU counters or draining
+before k6 and sends its end as soon as k6 settles, without waiting for the CPU counters or
 samplers. That end comes after the begin request, k6's 25-second timeout, the runner's
 stop grace, the delayed ticks and the end request (`upstream.test.mjs` checks the sum and
 the order), so a k6 timeout fails only its own cell rather than the payload's shared upstream.

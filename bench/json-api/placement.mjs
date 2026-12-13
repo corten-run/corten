@@ -68,12 +68,15 @@ export function runnerPlacement(env, logicalCpus, hostCpus = logicalCpus) {
   const minimum = loadLayout === undefined ? undefined : definition(loadLayout).logicalCpus;
   if (minimum !== undefined) assert.ok(Number.isSafeInteger(logicalCpus) && logicalCpus >= minimum,
     `${loadLayout} needs ${minimum} logical CPUs; this host has ${logicalCpus}`);
+  // This assumes the host's online CPUs are numbered 0..hostCpus-1, so the highest index named
+  // must be below the count. A host with offline or sparse CPU numbers needs a pin checked by hand.
   for (const role of roles) {
     const cpuset = cpus[role].cpuset, key = `JSON_API_${role.toUpperCase()}_CPUS`;
     if (cpuset !== null) assert.ok(Number.isSafeInteger(hostCpus) && Math.max(...cpusetIndices(cpuset)) < hostCpus,
       `${key}=${cpuset} names a CPU this host does not have; it has ${hostCpus} logical CPUs`);
   }
-  requireUpstreamWorkerCpus(cpus.api, logicalCpus);
+  // Unpinned, the upstream container spreads over the host's CPUs, not the runner's own.
+  requireUpstreamWorkerCpus(cpus.api, hostCpus);
   if (loadLayout === undefined) return { cpus };
   verifyNativePartition(Object.fromEntries(roles.map((role) => [role, cpus[role].cpuset])), roles, logicalCpus);
   return { loadLayout, cpus, generatorPlacement: generatorPlacement(cpus) };

@@ -20,6 +20,7 @@ async function listen(server) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   return `http://127.0.0.1:${server.address().port}`;
 }
+const single = { workers: false }; // tests against a single-process upstream
 async function close(server) { await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }); }
 for (const status of [503, 200]) test(`functional API sweep: eight 502s with upstream ${status}`, async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "json-api-functional-finish-"));
@@ -56,7 +57,7 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
       const events = structuredClone(raw.events); change(events.find((e) => e.kind === "control" && e.method === "GET"));
       assert.throws(() => verifyFunctionalFailure(failure, events, checked.identity, records), /upstream/);
     }
-    const verify = () => verifyFunctionalFailure(failure, raw.events, checked.identity, records, { workers: true });
+    const verify = () => verifyFunctionalFailure(failure, raw.events, checked.identity, records);
     assert.throws(verify, /upstream worker/);
     const requests = counter.sweepEnd.upstreamReads;
     const id = (pid, role) => ({ pid, role, native: true, start: "123", boot: "a".repeat(36), cgroup: "0::/" });
@@ -119,17 +120,20 @@ test("actual native child exits one with complete negative response bytes for ev
         assert.equal(failure?.exit?.code, 1); assert.equal(failure.exit.signal, null);
         const observed = { ...JSON.parse(readFileSync(`${resultPath}.failure.json`)), exit: failure.exit, clock: failure.clock };
         const events = readFileSync(rawPath, "utf8").trim().split("\n").map(JSON.parse);
-        if (profile.source === "api") assert.throws(() => verifyFunctionalFailure(observed, events, profile, records), /worker finishes/);
-        else assert.equal(verifyFunctionalFailure(observed, events, profile, records), true);
+        // This test upstream is a single process, so only an API sweep is checked per worker.
+        if (profile.source === "api") assert.throws(() => verifyFunctionalFailure(observed, events, profile, records, single), /worker finishes/);
+        else assert.equal(verifyFunctionalFailure(observed, events, profile, records, single), true);
+        // By default a fixture sweep's control answers must carry worker receipts too.
+        if (profile.source === "fixture") assert.throws(() => verifyFunctionalFailure(observed, events, profile, records), /upstream worker/);
         assert.ok(observed.attempt.requests.every((r) => r.response.body === '{"observedWrongRecord":true}'));
         for (const mutate of [(p) => { p.exit.code = 0; }, (p) => { p.exit.expired = true; },
           (p) => { p.clock.finishedAt = p.clock.startedAt - 1; }, (p) => { p.attempt.requests.pop(); }]) {
-          const changed = structuredClone(observed); mutate(changed); assert.throws(() => verifyFunctionalFailure(changed, events, profile, records));
+          const changed = structuredClone(observed); mutate(changed); assert.throws(() => verifyFunctionalFailure(changed, events, profile, records, single));
         }
-        const changed = structuredClone(events); changed.pop(); assert.throws(() => verifyFunctionalFailure(observed, changed, profile, records));
+        const changed = structuredClone(events); changed.pop(); assert.throws(() => verifyFunctionalFailure(observed, changed, profile, records, single));
         // With fixed workers, each source's control answers carry both workers' receipts in one epoch.
         const controlled = (bodies) => events.map((e) => e.kind === "control" ? { ...e, body: bodies.shift() } : e);
-        const workers = (list) => verifyFunctionalFailure(observed, controlled(list), profile, records, { workers: true });
+        const workers = (list) => verifyFunctionalFailure(observed, controlled(list), profile, records);
         if (profile.source === "fixture") {
           // Summed-only bodies: an empty opening reset and a counter read with no worker receipts.
           assert.throws(() => workers(["{}", '{"requests":{},"status":200}']), /upstream worker/);
@@ -172,11 +176,13 @@ test("shared functional gate retains actual raw responses for all four payload/s
         writeFileSync(recordsPath, JSON.stringify(records));
         const functional = await captureJson({ identity: profile, recordsPath, rawPath, base, upstream });
         const events = readFileSync(rawPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-        assert.equal(verifyFunctional(functional, events, profile, records), true);
+        // This test upstream is a single process; the runner's default checks each worker.
+        assert.equal(verifyFunctional(functional, events, profile, records, single), true);
+        assert.throws(() => verifyFunctional(functional, events, profile, records));
         assert.equal(functional.nativeSerializationVerified, false); assert.equal(functional.readyForLoad, false);
         assert.ok(paths.every((path) => path.startsWith(`/api/${p.path}/`)));
         const mutated = structuredClone(events); mutated.find((e) => e.kind === "application").body = "{}";
-        if (profile.source === "fixture") assert.throws(() => verifyFunctional(functional, mutated, profile, records));
+        if (profile.source === "fixture") assert.throws(() => verifyFunctional(functional, mutated, profile, records, single));
       } finally { await close(app); await close(upstreamServer); }
     }
   } finally { assert.equal(dirname(folder), join(tmpdir(), ".")); rmSync(folder, { recursive: true, force: true }); }

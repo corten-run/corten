@@ -24,9 +24,10 @@ function controlConfiguration({ record, pretty, status = 200 }) {
   return { status, configuration: sha256(JSON.stringify({ status, override })) };
 }
 
-// `workers`: the sweep ran against the runner's fixed workers, so a fixture sweep's control
-// answers carry worker receipts too. An API sweep's always do.
-export function verifyFunctionalFailure(failure, events, expected, records, { workers = false } = {}) {
+// The runner's upstream is always the fixed workers, so every control answer carries their
+// receipts. Only a test against a single-process upstream passes `{ workers: false }`, and an
+// API sweep is checked per worker even then.
+export function verifyFunctionalFailure(failure, events, expected, records, { workers = true } = {}) {
   assert.deepEqual(failure.identity, expected, "wrong failed checker identity");
   verifyCheckerExit(failure.exit);
   const p = payloads[expected.payload], attempt = failure.attempt;
@@ -96,7 +97,8 @@ export function verifyFunctionalLiveness(raw, failure) {
 
 // Prepare immutable expected bytes once; each application's observations are
 // still checked independently. Alternate JSON formatting uses structural replay.
-export function functionalVerifier(profile, records, { workers = false } = {}) {
+// `workers: false` is for tests against a single-process upstream only; see verifyFunctionalFailure.
+export function functionalVerifier(profile, records, { workers = true } = {}) {
   const p = payloads[profile.payload], ids = Object.keys(records), first = ids[0], selected = new Set(ids);
   const recordsSha256 = sha256(JSON.stringify(records));
   const bodies = new Map(ids.map((id) => [id, JSON.stringify(records[id])])), firstRecord = JSON.parse(bodies.get(first));
@@ -204,15 +206,16 @@ export function verifyCold(raw, expected, options, context) {
   // Each worker's receipt at both boundaries: the same processes and epoch, no reset between.
   const { before, after } = raw.upstreamControl ?? {};
   assert.ok(before && after, "cold upstream worker receipts missing");
-  for (const [control, reads] of [[before, raw.upstreamReads?.before], [after, raw.upstreamReads?.after]]) {
+  const total = (counts) => Object.values(counts ?? {}).reduce((a, b) => a + b, 0);
+  for (const [at, control, reads] of [["before", before, raw.upstreamReads?.before], ["after", after, raw.upstreamReads?.after]]) {
     verifyWorkerReset(control);
-    assert.ok(control.status === 200 && isDeepStrictEqual(control.requests, reads), "cold upstream worker reads or status differ");
+    assert.ok(control.status === 200 && isDeepStrictEqual(control.requests, reads),
+      `cold upstream worker reads or status differ ${at} the probe: status ${control.status}, ${total(control.requests)} worker reads, ${total(reads)} recorded`);
   }
   joinWorkers({ control: before }, { control: after });
   // Every read the probe started finished with 200 on its worker. A read still pending at the
   // first boundary, from an earlier phase in the same epoch, may finish (with 200, the epoch's
   // status) or abort meanwhile; nothing else may finish.
-  const total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
   for (const [i, w] of after.workers.entries()) {
     const b = before.workers[i], pending = total(b.requests) - total(b.completed) - b.aborted;
     const started = total(w.requests) - total(b.requests), ended = total(w.completed) + w.aborted - total(b.completed) - b.aborted;
@@ -220,7 +223,9 @@ export function verifyCold(raw, expected, options, context) {
     const other = [...codes].every((code) => w.completed[code] === b.completed[code]);
     const ok = (w.completed[200] ?? 0) - (b.completed[200] ?? 0);
     assert.ok(w.status === 200 && pending >= 0 && other && w.aborted >= b.aborted && ok >= started
-      && ended <= started + pending, "cold upstream worker did not finish its reads with 200");
+      && ended <= started + pending, `cold upstream worker did not finish its reads with 200: worker ${i + 1} status ${w.status}, `
+      + `started ${started}, pending ${pending}, finished or aborted ${ended}, new 200s ${ok}, aborts ${b.aborted} to ${w.aborted}, `
+      + `other codes ${JSON.stringify(b.completed)} to ${JSON.stringify(w.completed)}`);
   }
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (expected.source === "fixture") assert.equal(reads, 0, "fixture cold probe must perform zero upstream reads");

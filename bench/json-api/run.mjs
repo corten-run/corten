@@ -33,8 +33,9 @@ export async function run(args) {
     ({ readUpstreamSnapshot } = await import("./check.mjs")); placement = await import("./placement.mjs");
   } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   const options = c.parseArgs(args), group = c.descriptor();
-  // Without JSON_API_LOAD_LAYOUT this is exactly c.cpuSettings(process.env). An opt-in layout
-  // refuses here, before any result folder or container, if the host has too few CPUs.
+  // The CPUs are c.cpuSettings(process.env), plus an opt-in layout's generator placement. This
+  // refuses, before any result folder or container, an upstream pin narrower than its two workers,
+  // a pin naming a CPU the host lacks, or too few CPUs for the workers or the opt-in layout.
   const layout = placement.runnerPlacement(process.env, availableParallelism(), hostCpus().length || availableParallelism()), cpus = layout.cpus;
   const folder = join(here, "results", options.round);
   mkdirSync(dirname(folder), { recursive: true }); mkdirSync(folder); // Never overwrite old evidence.
@@ -119,8 +120,9 @@ export async function run(args) {
         upstreamControl: { before: upstreamBefore.upstreamControl, after: upstreamAfter.upstreamControl },
         participants: { upstream: c.participantReceipt(upstream, expected, context, "upstream"),
           probe: c.participantReceipt(await inspect(probe), expected, context, "probe") } };
-      evidence.verifyCold(raw, expected, options, context);
+      // Saved before it is checked, so a refused cold observation keeps its receipts.
       write(`${path}/cold.json`, raw);
+      evidence.verifyCold(raw, expected, options, context);
       return raw;
     } finally { await remove(probe); }
   }
@@ -236,11 +238,11 @@ export async function run(args) {
             // exit can identify a target failure. Other errors remain harness failures.
             const negative = { ...JSON.parse(readFileSync(`${spec.resultPath}.failure.json`, "utf8")), exit: checkerFailure.exit, clock: checkerFailure.clock };
             write(`${path}/functional-failure.json`, negative);
-            evidence.verifyFunctionalFailure(negative, raw.events, expected, c.payloads[profile.payload].records(), { workers: true });
+            evidence.verifyFunctionalFailure(negative, raw.events, expected, c.payloads[profile.payload].records());
             checked.failure = verifiedFunctionalFailure = true;
           } else {
             checked.functional = JSON.parse(readFileSync(spec.resultPath, "utf8"));
-            evidence.verifyFunctional(checked.functional, raw.events, profile, c.payloads[profile.payload].records(), { workers: true });
+            evidence.verifyFunctional(checked.functional, raw.events, profile, c.payloads[profile.payload].records());
           }
           return !checkerFailure;
         } finally {
