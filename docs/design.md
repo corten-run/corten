@@ -2904,10 +2904,12 @@ rules something out.
     compiles once for every lane: for a `GET` on that native server, and an answer that is a `200`,
     holds nothing or one `Content-Type` before the lines, is not `NoStore` and has a plain whole
     buffered body (`route::wired`). Every other answer, and every lane without `hsts`, has them
-    inserted as before. `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares
-    the lane's native bytes with deferral on and off in the same way. The pass leaves
-    to the stages every answer they would treat differently (one with a header that is not its
-    type, a request that took its nonce,
+    inserted as before. The block's values (`route::HSTS_LINES`) repeat the three that
+    `unstaged_headers` inserts: a second list, kept equal by a test rather than derived.
+    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
+    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
+    pass leaves to the stages every answer they would treat differently (one with a header that
+    is not its type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of

@@ -4625,7 +4625,8 @@ pub(crate) struct Lane<const HSTS: bool> {
 }
 
 /// The lines [`unstaged_headers`] gives an answer in a lane under `hsts` that brings none of them,
-/// in its order.
+/// in its order. A second copy of its values, kept equal by
+/// `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` (`tests/unstaged.rs`).
 pub(crate) const HSTS_LINES: [(http::HeaderName, http::HeaderValue); 3] = [
     (http::header::X_CONTENT_TYPE_OPTIONS, http::HeaderValue::from_static("nosniff")),
     (http::header::CONTENT_SECURITY_POLICY, http::HeaderValue::from_static("sandbox")),
