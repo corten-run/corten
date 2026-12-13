@@ -3618,7 +3618,25 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, every name classed for the plan as the connection reads the head,
+    Last checked: 2026-12-13, the head's names given to the guard that notes them, and `Expect`
+    taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
+    instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
+    Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
+    HTTP/1.1, three windows of 1,000, two sessions in both orders) that head cost 48 more and
+    then 174 less than its base; its profile put 40 of it in the classing of `Expect`
+    (`h1::head::build` 31, `StandardHeader::as_str` 6, the parse 2), and the rest in the
+    runtime's timer and poll turns, which grow with how long a window of that case runs. Taking
+    `Expect` by its bytes took that row 85 and 86 below its base in two sessions. The whole local
+    plan at `d74daefb14` against `a09ef9220b` (the hosted job's `job.sh` and `compare.mjs`)
+    passed as counted: `abandoned-upload-cap-own` 36,444 to 36,407, `get`, `unstaged` and
+    `pipeline` +16, `page-browser` +32, `switch-own` +107 (budget 196), the range rows +64 or +65,
+    `json-read-host` +29 (budget 48), `json-read-wide` -194, Node `fetch` 18,248 to 14,485, with
+    every allocation count and idle reading equal to or below base's and all 104 answers matching
+    byte for byte with `Date` masked. Giving the names in `Head` rather than setting the note in
+    `build` cost `get` 2 instructions; passing `build` the guard instead cost it 3. The byte
+    sits in room `Head` had: it and the `Result` that `build` returns stay 232 bytes on x86-64
+    Linux, as a struct without the byte measures there;
+    2026-12-12, every name classed for the plan as the connection reads the head,
     counted by the new `json-read-node-apikey` row (Node `fetch`'s head with a trailing
     `X-Api-Key`): at `495e81b986` against `a09ef9220b`, `bench/request-cost` (Callgrind 3.24.0,
     rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same
