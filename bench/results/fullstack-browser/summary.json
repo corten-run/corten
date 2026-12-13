@@ -2,10 +2,10 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "fullstack-browser",
-    "commit": "d3053ab76bf9c493b4275f8283052487fa230dbf",
+    "commit": "12de6b2574ff49873b0ce25ebfdee0931e84972d",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-12T04:59:42Z",
+    "startedAt": "2026-12-13T05:03:05Z",
     "exitCode": 1
   },
   "data": {
@@ -55,24 +55,13 @@
       },
       {
         "app": "rails",
-        "captured": 22,
+        "captured": 24,
         "unsupported": 0,
-        "failed": 2,
+        "failed": 0,
         "other": 0,
         "total": 24,
-        "passed": false,
-        "findings": [
-          {
-            "key": "fixture-fr-FR-mobile-js",
-            "outcome": "failed",
-            "finding": "Failed or unfinished requests at initial navigation."
-          },
-          {
-            "key": "api-de-DE-mobile-js",
-            "outcome": "failed",
-            "finding": "Failed or unfinished requests at initial navigation."
-          }
-        ]
+        "passed": true,
+        "findings": []
       },
       {
         "app": "laravel",
@@ -116,13 +105,74 @@
       },
       {
         "app": "leptos",
-        "captured": 24,
+        "captured": 12,
         "unsupported": 0,
-        "failed": 0,
+        "failed": 12,
         "other": 0,
         "total": 24,
-        "passed": true,
-        "findings": []
+        "passed": false,
+        "findings": [
+          {
+            "key": "fixture-en-US-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-en-US-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-fr-FR-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-fr-FR-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-de-DE-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "fixture-de-DE-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-en-US-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-en-US-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-fr-FR-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-fr-FR-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-de-DE-desktop-js",
+            "outcome": "failed",
+            "finding": null
+          },
+          {
+            "key": "api-de-DE-mobile-js",
+            "outcome": "failed",
+            "finding": null
+          }
+        ]
       }
     ]
   }

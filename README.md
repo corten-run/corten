@@ -8,13 +8,16 @@
 **Fast web apps: Rust on the server, plain JavaScript in the browser, and each doing the work it is fastest at.**
 
 [![CI](https://github.com/corten-run/corten/actions/workflows/ci.yml/badge.svg)](https://github.com/corten-run/corten/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/corten-run.svg)](https://crates.io/crates/corten-run)
+[![docs.rs](https://docs.rs/corten-run/badge.svg)](https://docs.rs/corten-run)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 
 [Getting started](docs/guide/getting-started.md) |
 [Guides](#documentation) |
 [Examples](#examples) |
-[Performance](docs/performance.md) |
+[API docs](https://docs.rs/corten-run) |
+[Performance](#performance) |
 [Changelog](CHANGELOG.md)
 
 Corten is a Rust web framework for apps where speed at the user's end matters. The server
@@ -24,31 +27,44 @@ no request. When the server is needed, a small runtime swaps pages and patches p
 live data streams in over server-sent events. One handler answers the browser, native apps and
 AI agents.
 
-Visit [corten.run](https://corten.run) for a page that demonstrates Corten.
+It is for teams that want Rust on the server and the platform's own HTML and JavaScript in the
+browser, with the seams between them checked by the compiler.
+[When to use it](#when-to-use-it) says what it fits and where it does not.
+[corten.run](https://corten.run) is a page built with Corten that demonstrates it.
 
-## Highlights
+## Status
 
-- **HTML that works on its own.** Every page arrives rendered. Links are links and forms post,
-  so a page works before its scripts load, and without them.
-- **Plain JavaScript where it is fastest.** Behavior is a function in a script next to its
-  component, called from the markup by name. No WASM, no virtual DOM, no hydration.
-  A 17.5 KB (gzip) runtime.
-- **Partial updates from the same handler.** A handler can send just the elements to replace
-  when a form marked `data-patch` submits with JavaScript, and the whole page without it.
-- **Live data.** `<corten-live>` fragments and keyed feeds stream numbered patches over
-  server-sent events, with replay and resume, and one feed can run across several instances.
-- **Typed end to end.** Routes, form fields, element ids, CSS classes, handler calls, events and
-  messages are Rust types, and the TypeScript types for scripts are generated from Rust. A typo
-  at these seams fails the build, `corten check` or startup, before any request.
-- **One server, every surface.** The same handler answers a browser with HTML, a native app
-  with JSON, and an AI agent as a Model Context Protocol tool.
-- **Production defaults.** A strict CSP, a cross-site write check, error pages, versioned
-  assets, cache headers that never share one user's page with another, compression, health
-  checks, graceful shutdown and an installable PWA, from `corten::serve(App::new(routes))`.
-  Apps with live streams also need an HTTP/2 proxy or CDN in front
-  ([Deploying](docs/guide/deploy.md)), even when the app ends TLS itself.
-- **One binary.** No JavaScript build step or bundler in the app; `static/` is compiled into the
-  program.
+Corten is 0.3: usable and tested, on Rust 1.89 or later, and built for
+[Chase Sets](https://chasesets.com). It is pre-1.0: the API will change before 1.0, and any minor
+version may break it; [CHANGELOG.md](CHANGELOG.md) lists what changed. Security fixes go to the
+newest release ([SECURITY.md](SECURITY.md)).
+
+A release publishes every crate at one version on crates.io and attaches a prebuilt `corten` for
+Linux, macOS and Windows to the [GitHub release](https://github.com/corten-run/corten/releases).
+The framework's package is `corten-run` (`corten` on crates.io is someone else's) and its library
+is `corten`, so an app depends on `corten = { package = "corten-run", version = ".." }`
+(`corten new` writes it) and its code writes `use corten::...`.
+
+`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN that
+serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
+
+## Requirements
+
+1. **Rust 1.89 or later**, the workspace's `rust-version`, which CI checks the workspace with
+   ([MSRV policy](docs/design.md#choice-msrv)).
+2. **A C compiler** for the starter app, whose `compress` feature builds `zstd-sys`. Remove
+   `features = ["compress"]` from the app's `corten` dependency to build without one and without
+   response compression ([Response compression](docs/guide/deploy.md#response-compression)).
+3. **Node.js and TypeScript 6.0 or later** for `corten check`, which type-checks the app's scripts
+   with `tsc`; `corten stub` needs Node.js too. `corten dev`, `corten build` and the built app
+   need neither: an app has no JavaScript build step.
+4. **Platforms.** The prebuilt `corten` command is released for Linux (x86-64, Arm64), macOS
+   (Intel, Apple silicon) and Windows (x86-64); `cargo install` builds it from source. CI runs
+   on Linux. `corten build --profile-from` (a profile-guided build) needs a Unix system.
+5. **Browsers.** The runtime and `corten-ui` are tested in Chromium, Firefox and WebKit. Pages swap
+   without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147+,
+   Safari 26.2+); elsewhere each link is a full page load, and forms, patches and handlers still
+   work ([design Limit 1](docs/design.md#limit-navigation-api)).
 
 ## Quick start
 
@@ -60,20 +76,26 @@ cd my-app
 corten dev    # serves http://localhost:3000 and reloads on save
 ```
 
-`cargo binstall` checks the prebuilt binary's download only by HTTPS; to check it against its
-build first, download it as in
-[Verify a prebuilt binary](docs/guide/getting-started.md#verify-a-prebuilt-binary), using GitHub
-artifact attestations and `SHA256SUMS`. Corten keeps no minisign signing key
-([Choice 49](docs/design.md#choice-release-verification)).
+Open <http://localhost:3000>, then edit `src/views.rs` and save: `corten dev` rebuilds the app and
+the page reloads. `corten new` wrote a working app: a page, a form that patches part of the page,
+a component with a script, tests and a Dockerfile. Then:
 
-`corten new` writes a working app: a page, a form that patches part of the page, a component
-with a script, a test and a Dockerfile. [Getting started](docs/guide/getting-started.md) walks
-through it.
+```sh
+corten check    # format, lint, build, tests, then type-check the scripts
+corten build    # release binary in target/release
+```
+
+[Getting started](docs/guide/getting-started.md) walks through the app and every `corten`
+command. `cargo binstall` checks the prebuilt binary's download only by HTTPS; to check it
+against its build, use [Verify a prebuilt binary](docs/guide/getting-started.md#verify-a-prebuilt-binary)
+(GitHub artifact attestations and `SHA256SUMS`;
+[design Choice 49](docs/design.md#choice-release-verification)).
 
 ## Example
 
 A form posts a name. With JavaScript, `greet` sends only the greeting and leaves the form
-untouched. Without JavaScript, the same handler returns the whole page.
+untouched. Without JavaScript, the same handler returns the whole page. This block is compiled
+as a doctest, so it stays in step with the API.
 
 ```rust,no_run,edition2024
 use corten::prelude::*;
@@ -144,8 +166,8 @@ element to replace. For a form that always returns a page instead, see
 A misspelled route, field, prop or id does not compile, and neither does a route without a
 handler, a patch with a top-level element the browser would drop (one without an id), or a
 document without its `<title>`, `<Corten />` (where the runtime and the page's scripts go) or
-`<main>`. Behavior lives in a script next to the component: plain functions the
-markup calls with the elements they use.
+`<main>`. Behavior lives in a script next to the component: plain functions the markup calls
+with the elements they use.
 
 ```rust,ignore
 // src/click_counter.rs
@@ -172,107 +194,104 @@ export function count(total) {
 
 `js::count` exists because the script exports `count`, and it takes `total` because the JSDoc
 says an `HTMLOutputElement` and the ref is on an `<output>`. Either mismatch is a compile error.
-When writing a new handler, [`corten stub`](docs/guide/scripts.md#starting-a-handler) can generate
-its parameters and JSDoc from the call. The script stays plain JavaScript.
+[`corten stub`](docs/guide/scripts.md#starting-a-handler) can write a new handler's parameters
+and JSDoc from its call. The script stays plain JavaScript.
 
-## How it works
+## Highlights
 
-1. **The server renders.** Each route is a typed struct with its handler. The handler returns
-   a page, a patch or a redirect, written with `html!` and components
-   ([Views](docs/guide/views.md), [Requests and forms](docs/guide/requests-and-forms.md)).
-2. **The browser acts on what it has.** Sorting, filtering, selecting, totals and editing run
-   in plain JavaScript functions next to their components; views are typed classes over the
-   rows the server rendered, so taking over a page reads it instead of rebuilding it
-   ([Scripts](docs/guide/scripts.md)).
-3. **The runtime fills the gaps.** Links swap the page's content, forms patch the elements
-   that changed, and `AbortSignal` cancels work in the browser and on the server alike
-   ([Cancellation](docs/guide/cancellation.md)).
-4. **Live data is patches.** `<corten-live>` redraws a fragment and feeds keep keyed rows in
-   step, both over server-sent events that resume where they left off
-   ([Live data](docs/guide/live-data.md)).
-5. **Every client uses the same routes.** A screen answers a request for JSON with its data,
-   actions are the same `POST`s, and `corten-protocol` gives native and agent clients the feed
-   ([Surfaces](docs/architecture.md)).
+- **HTML that works on its own.** Every page arrives rendered. Links are links and forms post,
+  so a page works before its scripts load, and without them
+  ([Views](docs/guide/views.md)).
+- **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
+  functions in a script next to their component, called from the markup by name. No WASM, no
+  virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
+  A 17.5 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)).
+- **Partial updates from the same handler.** A handler can send just the elements to replace
+  when a form marked `data-patch` submits with JavaScript, and the whole page without it
+  ([Requests and forms](docs/guide/requests-and-forms.md)).
+- **Live data.** `<corten-live>` fragments and keyed feeds stream numbered patches over
+  server-sent events, with replay and resume, and one feed can run across several instances
+  ([Live data](docs/guide/live-data.md)).
+- **Typed end to end.** Routes, form fields, element ids, CSS classes, handler calls, events and
+  messages are Rust types, and the TypeScript types for scripts are generated from Rust. A typo
+  at these seams fails the build, `corten check` or startup, before any request
+  ([Type safety](docs/guide/type-safety.md)).
+- **Scoped styles.** A CSS file per component, scoped at compile time, with design tokens and
+  themes ([Styles](docs/guide/styles.md)).
+- **One way to cancel.** `AbortSignal` stops work in the browser and on the server alike, with
+  deadlines ([Cancellation](docs/guide/cancellation.md)).
+- **One server, every surface.** The same handler answers a browser with HTML, a native app
+  with JSON, and an AI agent as a Model Context Protocol tool
+  ([Surfaces](docs/architecture.md)).
+- **Production defaults.** A strict CSP, a cross-site write check, error pages, versioned
+  assets, cache headers that never share one user's page with another, compression, health
+  checks, graceful shutdown and an installable PWA, from `corten::serve(App::new(routes))`, each
+  replaceable ([The app](docs/guide/app.md)). Apps with live streams also need an HTTP/2 proxy or
+  CDN in front ([Deploying](docs/guide/deploy.md)), even when the app ends TLS itself.
+- **One binary.** No JavaScript build step or bundler in the app; `static/` is compiled into the
+  program.
+
+## When to use it
+
+Corten fits apps where speed at the user's end matters: stores, marketplaces, dashboards, admin
+tools, rich editing screens, content with live parts. The server owns the data and decides what
+a write does; the browser does everything it can with the data it already has.
+
+Look elsewhere for:
+
+- an offline-first app whose data lives on the device (Corten's offline support is a fallback
+  page and cached files);
+- server-side TSX or React components;
+- a pure static site (a static site generator is simpler);
+- a framework that brings the database, job queue and mailer: Corten is the web layer, and those
+  are the app's to choose;
+- an API that must stay stable now: Corten is pre-1.0 ([Status](#status)).
+
+### How it compares
+
+| If you are weighing | What is different with Corten |
+|---|---|
+| axum or another Rust server with a template engine | A Rust server either way. Corten adds typed routes and links, form patches, script handlers checked against the markup, live streams and the production defaults above. |
+| htmx | HTML first either way. Corten's behavior is JavaScript functions beside their component, checked against the markup when the crate compiles. |
+| Leptos or another WASM framework | Nothing is compiled to WASM and nothing hydrates. The server renders, and a script acts on the page that arrived. |
+| Next.js, SvelteKit or Nuxt | No hydration, no bundler, and the server is Rust. You give up rendering React, Svelte or Vue components on the server and the component libraries built for them. |
+| Rails, Phoenix or Laravel | Corten is the web layer only: it brings no ORM, job queue or mailer, so the app chooses its own. |
+
+The measured comparisons are under [Performance](#performance); the reasons behind each choice and
+what Corten does not do are in [Design decisions and limits](docs/design.md).
 
 ## Performance
 
-These [workload results](bench/results/README.md) measure `d3053ab76bf9c493b4275f8283052487fa230dbf`
-on c-8 hosts (c-32 for Catalog Page), except JSON API, which measures `ac299f4fc886d8e12647da8fa54fef367fa46f9d` on c-32.
+Every figure here is measured, not estimated, and each row links its report, which gives the
+host, passes and limits. A report compares the adapters of one run; it is not a ranking across
+runs or of what each framework could do. The method is in [Performance](docs/performance.md),
+with every table, and in the [workload guide](bench/workloads/README.md) and the READMEs it links.
 
-At 64 users in [Catalog Page](bench/results/catalog-page/report.md), Corten led at 43,198 successful requests/s from memory and
-12,371 over HTTP, versus 37,172 and 11,639 for axum + Maud. FastAPI's failures leave the baseline incomplete.
+The latest [workload results](bench/results/README.md) ran on 2026-12-13 (UTC) at
+`12de6b2574ff49873b0ce25ebfdee0931e84972d`, except JSON API, which ran on 2026-12-11 at
+`ac299f4fc886d8e12647da8fa54fef367fa46f9d`.
 
-At 64 users in [Localized Marketplace](bench/results/localized-marketplace/report.md), Corten led by median requests/s in all four cases:
-in-memory HTML (20,094 vs. Topcoat's 4,475), HTTP-backed HTML (5,324 vs. 2,910), in-memory JSON (24,285 vs. 18,302), and
-HTTP-backed JSON (9,194 vs. Topcoat's 4,742). Next.js and Drogon failed all four 256-user profiles, and Django failed the
-fixed-rate HTTP-backed HTML profile; the report marks each failed row.
+| Group | Host | Corten's result |
+|---|---|---|
+| [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 41,451 successful requests/s from memory and 12,601 over HTTP, ahead of axum + Maud's 36,059 and 11,608. FastAPI's failures leave the baseline incomplete. |
+| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users, the highest median requests/s in all four cases, with Topcoat second in each: HTML from memory 25,132 vs. 6,445, HTML over HTTP 6,957 vs. 3,942, JSON from memory 30,197 vs. 23,246, JSON over HTTP 12,070 vs. 6,459. The report marks other adapters' failed 256-user profiles. |
+| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, ahead from memory (catalog-v1 51,459 requests/s vs. ntex's 48,832; marketplace-v2 41,091 vs. ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 vs. ASP.NET's 7,854; marketplace-v2 3,557 vs. 5,062). The run predates the fix for [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130). FastAPI's results were incomplete and are excluded. The 2026-12-13 run at `12de6b2574ff` did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ([#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex](https://github.com/corten-run/corten/issues/3253)). |
+| [Hardening](bench/results/hardening/report.md) | c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
+| [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
+| [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
+| [Client Heavy](bench/results/client-heavy/report.md) | c-8 | The lowest diagnostic medians for mount-ready (41.0 ms vs. React's 42.1 ms) and for creating 1000 rows (57.8 ms vs. Solid's 60.2 ms). Three samples per adapter, not a ranking. |
+| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the lowest container CPU time (53.9 ms vs. Leptos's 55.1 ms); p95 27.5 ms vs. Leptos's 22.7 ms. One run per fan-out level, so small gaps are not conclusive. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys; recovered from a disconnect in 30.2 ms (other adapters 9.9 to 77.5 ms). One run per fan-out level. |
 
-In [JSON API](bench/results/json-api/report.md) on c-32 at 64 users, Corten led both in-memory cases: 51,459 req/s for catalog-v1 versus ntex's 48,832,
-and 41,091 for marketplace-v2 versus ntex's 33,430. With an HTTP upstream it trailed: catalog-v1 at 3,997 versus ASP.NET's 7,854,
-and marketplace-v2 at 3,557 versus ASP.NET's 5,062. That run predates the fix for [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130). FastAPI is excluded for client timeouts.
-The 2026-12-12 JSON API run did not verify its timing (warmup observation incomplete, [#2057 JSON API r67 has insufficient apparatus headroom during fast adapters’ warmups](https://github.com/corten-run/corten/issues/2057)), so these figures stay at the earlier commit.
+### Earlier measurements
 
-In [Hardening](bench/results/hardening/report.md), Corten qualified with 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring.
-In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 53/53 functional checks, as did ASP.NET, Express, FastAPI, Gin and Drogon;
-Spring, Django and Topcoat failed checks, so the group failed its functional gate and the load-paced rates are not throughput comparisons.
-
-Corten passed 24/24 cases in [Fullstack Browser](bench/results/fullstack-browser/report.md). The group captured 238/240 and did not qualify
-because two Rails cases failed. In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest diagnostic median for creating
-1000 rows (71.0 ms vs. Solid's 74.0 ms); React had the lowest mount-ready median (40.7 ms vs. Corten's 55.7 ms). Three samples per adapter, not a ranking.
-
-At four clients in [Live Delivery](bench/results/live-delivery/report.md), Corten recorded the lowest container CPU time (54.3 ms vs. Leptos's
-54.6 ms); p95 was 28.0 ms vs. Express's 27.9 ms. Both live groups ran once per fan-out level, so small latency or CPU gaps are not conclusive.
-In [Recoverable Live](bench/results/recoverable-live/report.md), Corten passed 6/6 journeys and recovered from a disconnect in 61.3 ms
-(other adapters 8.5 to 73.1 ms). The group completed its parity and measurement gates.
-
-### Historical Marketplace baseline
-
-Historical round r20 is the **first validated v2 production baseline**, measured on 2026-11-12 (UTC)
-at `43550265076e378d2159a9ebc254cf9412a2355a` on one dedicated c-8 (Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz).
-It is a saved measurement of that commit, not today's code or a baseline for the newer
-workload-group campaign. There is no speed delta from r16, catalog c1/c2 or another workload.
-
-Group `production`, feature profile `marketplace-production/v1`, native
-`PROFILE=matched`, connection cap 1000. Corten and ASP.NET Core qualified in both sources
-and passed every browser/content gate. Next.js, FastAPI, Express, Topcoat, Leptos were
-probed and excluded, not timed. The report preserves each missing requirement and lists all
-omitted adapters, which were not tested. These are measured adapter configurations, not claims
-about what their frameworks could implement. Conditional GET/ETag and downstream readiness
-are disclosed exceptions; logging remains native, not normalized.
-
-The table is Corten's median [min-max] of 3 passes. Pages format values per request;
-the other page locales and both admitted adapters are in the
-[full results](docs/performance.md#on-the-server) and [raw report](bench/marketplace/results/r20/report.md).
-
-| Profile, 64 users | Corten req/s | p95 ms | Counted CPU us/request |
-|---|---:|---:|---:|
-| Localized page from memory, en-US | 20,544.98 [19,501.83-21,843.88] | 8.12 [7.36-8.34] | 41.58 [39.27-43.30] |
-| Locale-neutral JSON from memory | 22,218.09 [21,286.85-23,037.44] | 7.76 [7.62-8.30] | 30.92 [28.56-35.06] |
-| Localized page from HTTP, en-US | 6,696.24 [6,220.59-7,233.94] | 13.29 [13.21-13.72] | 149.18 [138.00-160.59] |
-| Locale-neutral JSON from HTTP | 8,465.41 [7,546.34-8,486.89] | 11.43 [11.07-12.47] | 117.74 [117.42-131.97] |
-
-At fixed 150 en-US memory pages/s, Corten used 3.38 [2.41-3.48]% of one core
-and 11.39 [11.25-11.41] MiB steady memory (11.64 [11.60-11.65] MiB sampled peak).
-Container start to first complete en-US memory page was 182.00 [176.00-183.00] ms,
-before readiness/warmup, not process-exec or browser-interactive time.
-
-Warmup is 10s and each phase 15s, with identity encoding. Closed-loop throughput is
-observed, not proven maximum capacity: Corten's memory-source app CPU is below 95% in some
-closed-loop passes. No measured HTTP phase reached 80% upstream CPU; the highest phase average was 74.89% of one core.
-Full pass-specific limits stay
-beside the detailed tables. No request failures, dropped fixed-rate iterations or app stops
-were recorded. Short-window ranges are not confidence intervals or an overall speed ranking.
-
-### Historical Measurements
-
-The following table preserves earlier measurements, including the site's measurement
-certificate references. Its first five rows are the old marketplace implementation from
-r16, not v2: requests were uncompressed and untagged, and localization work differed
-between frameworks. They establish neither a fair framework ranking nor a comparison
-with r20. Browser, bytes and build measurements remain
-[historical](docs/performance.md#historical-measurements). The final row is the separate
-client-heavy round browser-4 (2026-11-11, at
-`3fb4b1ac`, on a Xeon Platinum 8358), not the marketplace workload:
+Corten's own figures from the earlier marketplace workload, round r16 (2026-11-06 to 2026-11-07,
+at `eea6adb`, one c-8, one CPU and 1 GiB per app), except the last row, from client-heavy round
+browser-4 (2026-11-11, at `3fb4b1ac`). In r16 the apps' localization work differed and requests
+were uncompressed, so it is not a fair framework ranking; axum + Maud rendered more item pages a
+second than Corten (27,327 against 20,705). Every app's row is in
+[Historical measurements](docs/performance.md#historical-measurements), and the v2 Marketplace
+baseline, round r20, in [On the server](docs/performance.md#on-the-server).
 
 | What | Corten, measured |
 |---|---|
@@ -282,23 +301,6 @@ client-heavy round browser-4 (2026-11-11, at
 | JavaScript the item page loaded | 14.1 KB (gzip) |
 | Interactive on a throttled phone, on desktop | 468 ms, 59 ms |
 | Taking over 1,000 server-rendered rows | 10.2 ms, 101 bytes of memory per row |
-
-See [Performance](docs/performance.md) and the [nightly procedure](bench/marketplace/nightly.md)
-for scope, methodology and limits. The [Fullstack Browser journey](bench/fullstack-browser/README.md)
-checks what users see with and without JavaScript. Framework capabilities remain separate in
-[Highlights](#highlights), not inferred from benchmark speed.
-
-## When to use it
-
-Corten fits apps where speed at the user's end matters: stores, marketplaces, dashboards, admin
-tools, rich editing screens, content with live parts. The server owns the data and decides what
-a write does; the browser does everything it can with the data it already has. It suits teams
-that want Rust on the server and the platform's own JavaScript in the browser, with types across
-the seam between them.
-
-Look elsewhere for an offline-first app whose data lives on the device (Corten's offline support
-is a fallback page and cached files), for server-side TSX or React components, or for a pure
-static site (a static site generator is simpler).
 
 ## Documentation
 
@@ -313,14 +315,15 @@ static site (a static site generator is simpler).
 | [Cancellation](docs/guide/cancellation.md) | `AbortSignal` in the browser and on the server, deadlines |
 | [Type safety](docs/guide/type-safety.md) | every seam between server and client, and how it is checked |
 | [The app](docs/guide/app.md) | every default `App` puts around your routes, and how to replace each |
-| [Headless components](docs/guide/ui.md) | `corten-ui`: number field, combobox, tabs, menu button, toaster, copy button, relative time, checkbox group, required-when |
+| [Headless components](docs/guide/ui.md) | `corten-ui`: widgets the browser lacks, such as a combobox, number field, tabs, menu button, toaster and tooltip |
 | [The UI kit](docs/guide/kit.md) | `corten ui`: theme tokens and styled components copied into the app as source |
 | [Deploying](docs/guide/deploy.md) | behind a proxy or CDN: what it must do, an nginx configuration, cache settings for Cloudflare and CloudFront; the release profile and what it costs; a profile-guided build and what it gained |
 | [Surfaces](docs/architecture.md) | one server for web, native apps and agents |
 | [Design decisions and limits](docs/design.md) | why it is built this way, and what it does not do |
-| [Performance](docs/performance.md) | every benchmark table, against seventeen other apps and five client frameworks |
+| [Performance](docs/performance.md) | every benchmark table, its method and its limits |
 
-API reference: `cargo doc --open -p corten-run`. Building an app with an AI agent? The
+API reference: [docs.rs/corten-run](https://docs.rs/corten-run) for the latest release, or
+`cargo doc --open -p corten-run` for a checkout. Building an app with an AI agent? The
 [corten skill](skills/corten/SKILL.md) gives it the rules and recipes.
 
 ## Examples
@@ -349,27 +352,17 @@ In the order to read them; each README says how to run it and where each piece i
 
 ## Crates
 
+All seven are published on crates.io at one version.
+
 | Crate | What it is |
 |---|---|
 | [`corten-run`](crates/corten) | the framework, whose library is `corten`: `App`, `Req`, `html!`, handlers, the HTTP server, the browser runtime |
-| [`corten-cli`](crates/corten-cli) | the `corten` command: `new`, `dev`, `check`, `build` |
+| [`corten-cli`](crates/corten-cli) | the `corten` command: `new`, `dev`, `check`, `build`, `fmt`, `stub`, `ui` |
 | [`corten-macros`](crates/corten-macros) | the macros, on `proc_macro` alone (no `syn`) |
 | [`corten-ui`](crates/corten-ui) | optional headless components for widgets the browser lacks |
 | [`corten-feed`](crates/corten-feed) | live feeds: rows, numbered patches, replay, resume |
 | [`corten-cluster`](crates/corten-cluster) | one feed across instances: Postgres outbox, NATS JetStream |
 | [`corten-protocol`](crates/corten-protocol) | the feed wire format and a client replica, for native and agent clients |
-
-## Status
-
-Corten is 0.3: usable and tested, on Rust 1.89 or later, and built for
-[Chase Sets](https://chasesets.com). The API will change before 1.0; [CHANGELOG.md](CHANGELOG.md)
-lists what changed. A release publishes every crate at one version on crates.io and attaches a
-prebuilt `corten` for Linux, macOS and Windows to the GitHub release. The framework's package is
-`corten-run` (`corten` on crates.io is someone else's) and its library is `corten`, so an app
-depends on `corten = { package = "corten-run", version = ".." }` (`corten new` writes it) and its
-code writes `use corten::...`. The runtime and `corten-ui` are tested in Chromium, Firefox and
-WebKit. `corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN
-that serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 ## Values
 
@@ -449,8 +442,11 @@ these values, in this order, before it merges ([CONTRIBUTING.md](CONTRIBUTING.md
 ## Contributing
 
 Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the layout, the
-checks and how a change is reviewed; report security issues as [SECURITY.md](SECURITY.md)
-describes.
+checks and how a change is reviewed against the [values](#values).
+
+## Security
+
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## License
 

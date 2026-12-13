@@ -54,6 +54,9 @@ you edit or reset the field. A cancelled reset keeps the selection. Restoring
 the hints leaves changes made by your app alone. The handler always checks
 the submitted text with the original `Bounds`.
 
+Only pages that use `NumberField` load its script. The release UI Gallery at
+`60b2070475` served `ui.number_field.js` (6,770 bytes, 2,527 gzipped).
+
 Without JavaScript the input keeps its native arrows and validation. A browser
 can round a negative maximum toward zero when it has more decimal places than
 the step. From `-0.01` by `0.001` up to `-0.0010000000000000002`, the widget
