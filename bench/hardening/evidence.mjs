@@ -275,6 +275,8 @@ export async function buildNativeImage(docker, { context, runId, commit, source,
     "--label", `run.corten.hardening.context=${context.sha256}`, "--build-arg", `PROFILE=${qualificationSettings.nativeProfile}`,
     "-t", tag, "-f", context.dockerfile, "-"];
   const command = { args, inputSha256: context.sha256, inputBytes: context.input.length, startedAt: new Date().toISOString() };
+  const dockerfile = tag === `${runId}-corten` ? "bench/marketplace/corten/Dockerfile" : "Dockerfile";
+  assert.deepEqual([command.args[0], ...command.args.slice(-5)], ["build", "-t", tag, "-f", dockerfile, "-"], "wrong native build invocation");
   await docker(args, { input: context.input, settleOnInterrupt: true, timeout: 20 * 60 * 1000, file: log, receipt: command });
   Object.assign(command, { exitCode: 0, timedOut: false, interrupted: false, finishedAt: new Date().toISOString() });
   const image = JSON.parse(await docker(["image", "inspect", tag]))[0];

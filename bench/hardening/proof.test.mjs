@@ -405,6 +405,10 @@ test("the live build binds the source, commit and archive actually sent to Docke
     return JSON.stringify([buildImage]);
   }, { context, runId, commit, source, tag: `${runId}-corten` });
   assert.equal((await build()).imageId, buildImage.Id);
+  const originalDockerfile = context.dockerfile;
+  context.dockerfile = "Dockerfile";
+  await assert.rejects(build(), /wrong native build invocation/);
+  context.dockerfile = originalDockerfile;
   for (const key of Object.keys(labels)) {
     buildImage.Config.Labels = { ...labels, [key]: "other" };
     await assert.rejects(build());
