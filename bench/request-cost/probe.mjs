@@ -395,8 +395,8 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
 
 /** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix or a whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, headRead, firstRead, heldFin, resetRead, bodySteps } = {}) {
+ * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, beforeHead?: (signal: AbortSignal) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, headRead, beforeHead, firstRead, heldFin, resetRead, bodySteps } = {}) {
   const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer } = /** @type {typeof cases[string]} */ (cases[name]);
   const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
   const request = upload ? Buffer.alloc(0) : wire(port);
@@ -420,11 +420,12 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
         continue;
       }
-      if (bounds || heldFin || bodySteps) socket.on("error", () => {});
+      if (bounds || heldFin || bodySteps || beforeHead) socket.on("error", () => {});
       const stream = upload ? socket[Symbol.asyncIterator]() : undefined;
       const chunks = [];
       let size = 0;
       if (upload && stream) {
+        if (beforeHead) await beforeHead(signal);
         if (bodySteps) await bodySteps.wait("head", signal);
         socket.write(upload.head);
         const continued = await expectContinue(stream);
@@ -541,8 +542,11 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   let bodySteps;
   try {
     bodySteps = bodyReset ? followBodyResets(trace, { ...resetPlan(port), connections: WARM + COUNTED }) : undefined;
+    const task = uploadPlan && !allocations;
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
-      ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), headReset ? "reset" : watchClose) : undefined;
+      ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), task ? "upload" : headReset ? "reset" : watchClose) : undefined;
+    let heads = 0;
+    const beforeHead = task && observed ? (/** @type {AbortSignal} */ signal) => observed.beforeHead(++heads, signal) : undefined;
     const resetRead = headReset && observed ? (/** @type {AbortSignal} */ signal) => observed.resetClosed(++headResets, request(port).length, signal) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);
@@ -566,7 +570,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     const check = expected && ((caseName, answer) => recorded(caseName, answer, expected));
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
       connection ? send(connection, name, count, depth, reads, expected)
-        : sendEach(name, port, count, undefined, { check, pace, headRead, firstRead, heldFin, resetRead, bodySteps });
+        : sendEach(name, port, count, undefined, { check, pace, headRead, beforeHead, firstRead, heldFin, resetRead, bodySteps });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();

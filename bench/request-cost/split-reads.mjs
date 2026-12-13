@@ -99,19 +99,25 @@ function waiting(close, parked) {
 
 /** Follow the live log between writes. A timer only retries a read of the log; it never releases a piece.
  * @param {string} path @param {boolean} [multiple] Follow serial accepts, keeping the cumulative byte count.
- * @param {boolean | "parked" | "reset"} [watchClose] Observe the first direct read after shut-write and, for a refusal, its reactor turn. */
+ * @param {boolean | "parked" | "reset" | "upload"} [watchClose] Observe the first direct read after shut-write, or before an upload head. */
 export function followReads(path, multiple = false, watchClose = false) {
   const fd = openSync(path, "r");
   const buffer = Buffer.alloc(32768);
   let accepted = 0;
   let close = /** @type {CloseRead} */ ({});
   let reset = false;
+  let headWait = 0;
   const read = socketReads(multiple ? () => {
     if ((watchClose === "parked" || watchClose === "reset") && accepted && !close.closed) throw new Error(`${watchClose === "reset" ? "reset" : "refusal"} trace overlaps accepted sockets`);
     accepted++;
     close = {};
     reset = false;
-  } : undefined, watchClose === "reset" ? {
+  } : undefined, watchClose === "upload" ? {
+    reading: (asked, ok, result) => {
+      if (asked && !ok && result === 11) headWait = accepted;
+    },
+    closed() {},
+  } : watchClose === "reset" ? {
     reading: (asked, ok, result) => {
       // Linux EAGAIN before the next head is normal. EOF or any other ending is not a reset.
       if (reset || !asked || (ok ? result === 0 || result > asked : result !== 11 && result !== 104)) close.invalid = true;
@@ -149,6 +155,13 @@ export function followReads(path, multiple = false, watchClose = false) {
     }
   }
   return {
+    async beforeHead(/** @type {number} */ connection, /** @type {AbortSignal} */ signal) {
+      while (headWait < connection) {
+        signal.throwIfAborted();
+        if (!advance()) await sleep(1, undefined, { signal });
+      }
+      if (accepted !== connection) throw new Error(`upload trace passed connection ${connection}`);
+    },
     async through(/** @type {number} */ wanted, /** @type {number} */ patience) {
       const deadline = performance.now() + patience;
       while (received < wanted) {
