@@ -4805,22 +4805,56 @@ async fn a_deadline_on_a_timer_set_for_an_earlier_one_waits_for_its_own_time() {
         assert!(conn.as_mut().poll(&mut cx).is_pending());
         assert_eq!(late.get(), Some(start + Duration::from_secs(10) + limit));
     }
-    // A later deadline that ends sooner moves the timer earlier.
+    // A later deadline that ends sooner moves the timer earlier and is late at its own time, not
+    // before; the next, which ends later, waits on the timer that fired for that one until its
+    // own time.
+    let short = Duration::from_secs(5);
+    let each = Cell::new(limit);
+    let kept = Cell::new(false);
+    let waiting = std::cell::RefCell::new(None::<std::pin::Pin<Box<Timer>>>);
     let mut conn = pin!(Keeps::new(std::future::poll_fn(|cx| {
-        let short = if polls.get() >= 100 { Duration::from_secs(5) } else { limit };
-        polls.set(polls.get() + 1);
-        let mut timer = pin!(Timer::Unset);
-        assert!(timer.as_mut().poll(short, cx).is_pending());
-        Poll::<()>::Pending
+        if !kept.get() {
+            let mut timer = pin!(Timer::Unset);
+            assert!(timer.as_mut().poll(each.get(), cx).is_pending());
+            return Poll::<()>::Pending;
+        }
+        let mut waiting = waiting.borrow_mut();
+        let timer = waiting.get_or_insert_with(|| Box::pin(Timer::Unset));
+        if timer.as_mut().poll(each.get(), cx).is_ready() {
+            assert!(timer.is_kept(), "waited on the connection's timer");
+            late.set(Some(tokio::time::Instant::now()));
+            *waiting = None;
+        }
+        Poll::Pending
     })));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     for _ in 0..3 {
         assert!(conn.as_mut().poll(&mut cx).is_pending());
     }
     assert_eq!(conn.kept_until(), Some(tokio::time::Instant::now() + limit));
-    polls.set(100);
+    let (start, millisecond) = (tokio::time::Instant::now(), Duration::from_millis(1));
+    late.set(None);
+    each.set(short);
+    kept.set(true);
     assert!(conn.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(conn.kept_until(), Some(tokio::time::Instant::now() + Duration::from_secs(5)));
+    tokio::time::advance(short - millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), None, "not before its own time");
+    tokio::time::advance(millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), Some(start + short));
+    assert_eq!(conn.kept_until(), Some(start + short), "back, fired");
+    let start = tokio::time::Instant::now();
+    late.set(None);
+    each.set(limit);
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), None, "a timer that fired for an earlier deadline is set again");
+    tokio::time::advance(limit - millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), None);
+    tokio::time::advance(millisecond).await;
+    assert!(conn.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(late.get(), Some(start + limit));
 }
 
 /// A connection one of whose deadlines has waited, polled again with no deadline waiting for the
@@ -5776,24 +5810,116 @@ async fn how_late_a_deadlines_answer_is() {
     server.await.unwrap().unwrap();
 }
 
-/// A request's extension map that its extractors give back comes back empty with the next request
-/// read on the thread; one that holds more than a few entries is not kept.
+/// A request's extension map that its extractors give back is kept for the next request read on
+/// the thread, empty: the values it held are dropped as it is given back. One that holds more
+/// than a few entries is not kept, and neither is one whose value panics as it is dropped.
 #[test]
 fn a_given_back_extension_map_comes_back_empty() {
-    use crate::h1::head::{give_back_extensions, spare_extensions};
+    use crate::h1::head::{give_back_extensions, spare_extensions, KEPT_EXTENSIONS};
+    use std::sync::Arc;
     #[derive(Clone)]
-    struct Mark;
-    let mut used = http::Extensions::new();
-    used.insert(Mark);
+    struct Mark(#[allow(dead_code)] Arc<()>);
+    #[derive(Clone)]
+    struct PanicsAsDropped;
+    impl Drop for PanicsAsDropped {
+        fn drop(&mut self) {
+            panic!("an extension's drop");
+        }
+    }
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let held = Arc::new(());
+    let mut used = spare_extensions();
+    used.insert(Mark(held.clone()));
+    let before = kept();
     give_back_extensions(used);
+    assert_eq!(kept(), before + 1, "kept");
+    assert_eq!(Arc::strong_count(&held), 1, "its value dropped as it was given back");
     let spare = spare_extensions();
     assert!(spare.is_empty() && spare.get::<Mark>().is_none());
-    assert!(spare_extensions().is_empty(), "taken once");
-    let mut many = http::Extensions::new();
-    many.insert(Mark);
+    assert_eq!(kept(), before + 1);
+    let mut many = spare;
+    many.insert(Mark(held.clone()));
     many.insert(1u8);
     many.insert(1u16);
     many.insert(1u32);
     give_back_extensions(many);
+    assert_eq!((kept(), Arc::strong_count(&held)), (before + 1, 1), "not kept, and dropped");
     assert!(spare_extensions().is_empty());
+    let mut panics = http::Extensions::new();
+    panics.insert(Mark(held.clone()));
+    panics.insert(PanicsAsDropped);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| give_back_extensions(panics))).is_err());
+    assert_eq!((kept(), Arc::strong_count(&held)), (before + 1, 1), "not kept, and the other value dropped");
+    assert!(spare_extensions().is_empty());
+}
+
+/// A route's extractor that puts a value of its own in the request's extension map.
+struct Marks;
+
+/// How many values [`Marks`] has put in a request's map that are not dropped yet.
+static MARKS_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Mark;
+
+impl Clone for Mark {
+    fn clone(&self) -> Self {
+        Mark::new()
+    }
+}
+
+impl Mark {
+    fn new() -> Self {
+        MARKS_HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Mark
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        MARKS_HELD.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl<S: Sync> crate::extract::FromRequestParts<S> for Marks {
+    type Rejection = std::convert::Infallible;
+
+    /// Under a path ending `/panics` it panics after putting its value in.
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let held = parts.extensions.get::<Mark>().is_some();
+        assert!(!held, "a value of an earlier request");
+        parts.extensions.insert(Mark::new());
+        assert!(parts.extensions.get::<crate::router::MatchedPath>().is_some(), "the router's own");
+        if parts.uri.path().ends_with("/panics") {
+            panic!("an extractor");
+        }
+        Ok(Marks)
+    }
+}
+
+/// Requests read one after another on one thread, on one connection and on new ones, each find
+/// their extension map holding only what the router put in it, whatever the request before put
+/// in its own, including one whose extractor panicked with its value in the map; the values are
+/// dropped with each request.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
+    use crate::h1::head::KEPT_EXTENSIONS;
+    let routes = Table::new()
+        .route("/marks", get(|_: Marks| async { "marked" }))
+        .route("/marks/panics", get(|_: Marks| async { "never" }));
+    let (addr, stop, server) = listening(App::new(Routes::from(routes))).await;
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let before = kept();
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(asked(&mut conn, "GET /marks").await.0, 200);
+        assert_eq!(MARKS_HELD.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    assert_eq!(kept(), before + 3, "each map was kept for the next request");
+    assert!(raw_get(addr, "/marks/panics", "").await.starts_with("HTTP/1.1 500"));
+    assert_eq!((kept(), MARKS_HELD.load(std::sync::atomic::Ordering::SeqCst)), (before + 3, 0));
+    assert_eq!(asked(&mut conn, "GET /marks").await.0, 200);
+    assert!(raw_get(addr, "/marks", "").await.starts_with("HTTP/1.1 200"));
+    assert_eq!((kept(), MARKS_HELD.load(std::sync::atomic::Ordering::SeqCst)), (before + 5, 0));
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }

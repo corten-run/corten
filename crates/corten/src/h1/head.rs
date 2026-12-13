@@ -467,6 +467,14 @@ pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
     }
     extensions.clear();
     let _ = SPARE_EXTENSIONS.try_with(|spare| spare.set(extensions));
+    #[cfg(test)]
+    KEPT_EXTENSIONS.with(|kept| kept.set(kept.get() + 1));
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many extension maps this thread has kept for its next request.
+    pub(crate) static KEPT_EXTENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
