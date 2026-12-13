@@ -101,6 +101,11 @@ for (const path of ["catalog", "marketplace"]) {
     assert.deepEqual([reset.upstreamReads, reset.upstreamResponses.completed], [{}, {}]);
     assert.ok(reset.upstreamWorkers.workers.every((w) => Object.keys(w.requests).length === 0 && Object.keys(w.responses.completed).length === 0));
 
+    // An observation the workers could not finish is refused before any process takes it.
+    for (const seconds of [0, 326, 1.5, "1"]) assert.equal((await p.read(`/__${path}/observe`, { observation: "begin", seconds })).code, 400);
+    assert.equal((await p.read(`/__${path}/observe`, { observation: "pause" })).code, 400);
+    await p.post({ observation: "begin", seconds: 325 }, "observe");
+    await p.post({ observation: "end" }, "observe");
     await p.post({ observation: "begin", seconds: 1 }, "observe");
     for (let i = 0; i < 4; i++) await p.record();
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -138,7 +143,7 @@ test("worker receipts refuse a mixed epoch, status, identity or process", () => 
     ["configuration", (p) => { p.workers[1].configuration = "f".repeat(64); }, /configuration/],
     ["role", (p) => { p.workers[1].identity.role = "worker-3"; }, /roles/],
     ["pid", (p) => { p.workers[1].identity.pid = p.workers[0].identity.pid; }, /overlap/],
-    ["cgroup", (p) => { p.workers[1].identity.cgroup = "0::/other"; }, /one container/],
+    ["cgroup", (p) => { p.workers[1].identity.cgroup = "0::/other"; }, /different boots or cgroup views/],
     ["portable", (p) => { p.coordinator.native = false; }, /portable/],
     ["count", (p) => { p.workers[0].requests.item_1 = -1; }, /counter/],
     ["aborted", (p) => { p.workers[1].responses.aborted = 1; }, /observers/],

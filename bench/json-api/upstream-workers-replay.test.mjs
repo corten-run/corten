@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import test from "node:test";
 import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
-import { descriptor, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, upstreamCommand, upstreamWorkerApparatus,
-  upstreamWorkerProducerMarker, upstreamWorkerProducerSchema } from "./contract.mjs";
-import { replayTimedRun, readTimedPhase } from "./evidence.mjs";
+import { cpuSettings, cpusetSize, descriptor, payloads, requireUpstreamWorkerCpus, runtimeContext, scheduledProducerMarker, scheduledProducerSchema,
+  upstreamCommand, upstreamWorkerApparatus, upstreamWorkerProducerMarker, upstreamWorkerProducerSchema } from "./contract.mjs";
+import { replayTimedRun, readTimedPhase, verifyCold, verifyFunctional } from "./evidence.mjs";
+import { observations } from "./test-fixtures.mjs";
 import { productionFixture } from "./production-fixtures.mjs";
-import { deriveProductionPhase, producerProvenance, verifyProducer, verifyProducerSources } from "./production.mjs";
+import { deriveProductionPhase, producerProvenance, producerSourcePath, verifyProducer, verifyProducerSources } from "./production.mjs";
+import { commandSlackSeconds, upstreamObservationExtraSeconds } from "./phase.mjs";
 import { inspectJson, producerPolicyAtCommit, verifyProducerAtCommit } from "./report.mjs";
 
 const head = () => execFileSync("git", ["--no-replace-objects", "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 }).trim();
@@ -111,13 +113,17 @@ test("v3 evidence keeps the single-process upstream and its 80% bound", async (t
   assert.equal(run.phases.sat256.metrics.upstream.processPeakPct, undefined);
   assert.throws(() => rederive(f, api, "sat64", (raw) => { raw.settledWorkers = {}; }), /differ from producer schema/);
   assert.throws(() => rederive(f, api, "sat64", (raw) => { raw.upstreamProcesses = {}; }), /differs from producer schema/);
+  // Its cold probe carries no worker receipts, and may not gain them.
+  const cold = f.load(run.cold.raw);
+  assert.ok(verifyCold(cold, run.identity, f.summary.options, context));
+  assert.throws(() => verifyCold({ ...cold, upstreamWorkers: {} }, run.identity, f.summary.options, context), /differ from producer schema/);
 });
 
 test("a commit with the fixed-worker launcher requires v4, with every producer source and the recorded apparatus", (t) => {
   const root = temporary(t, "json-upstream-policy-"), noHooks = join(root, "empty-hooks"); mkdirSync(noHooks);
   const git = (...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
     "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${noHooks}`, ...args], { cwd: root, env: fixtureGitEnv(),
-    timeout: 5000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    timeout: 30000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("init", "-q");
   const producer = producerProvenance(upstreamWorkerProducerSchema), dir = join(root, dirname(scheduledProducerMarker));
   mkdirSync(dir, { recursive: true });
@@ -127,11 +133,20 @@ test("a commit with the fixed-worker launcher requires v4, with every producer s
   const scheduled = git("rev-parse", "HEAD");
   assert.equal(producerPolicyAtCommit(scheduled, root), scheduledProducerSchema);
   assert.throws(() => verifyProducerAtCommit(producer, scheduled, root), /cannot read measured JSON producer file: upstream-workers\.mjs/);
-  writeFileSync(join(root, upstreamWorkerProducerMarker), readFileSync(new URL("./upstream-workers.mjs", import.meta.url)));
-  git("add", "--", "bench/json-api"); git("commit", "-qm", "fixed upstream workers");
+  // The pool's own servers are named by repository path, beside the json-api sources.
+  assert.deepEqual(Object.keys(producer.sources).filter((name) => name.includes("/")),
+    ["bench/catalog/upstream-workers.mjs", "bench/catalog/upstream.mjs", "bench/marketplace/upstream.mjs"]);
+  for (const name of Object.keys(producer.sources)) {
+    const target = join(root, producerSourcePath(name)); mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, readFileSync(new URL(`../../${producerSourcePath(name)}`, import.meta.url)));
+  }
+  git("add", "--", "bench"); git("commit", "-qm", "fixed upstream workers");
   const pooled = git("rev-parse", "HEAD");
   assert.equal(producerPolicyAtCommit(pooled, root), upstreamWorkerProducerSchema);
   verifyProducerAtCommit(producer, pooled, root);
+  writeFileSync(join(root, "bench/marketplace/upstream.mjs"), "different server\n");
+  git("add", "--", "bench"); git("commit", "-qm", "substituted server");
+  assert.throws(() => verifyProducerAtCommit(producer, git("rev-parse", "HEAD"), root), /differs from measured commit: bench\/marketplace\/upstream\.mjs/);
   assert.throws(() => verifyProducerSources({ ...producer, upstream: { ...upstreamWorkerApparatus, workers: 3 } }, () => null, "measured"),
     /upstream worker apparatus differs/);
   assert.throws(() => verifyProducerSources({ ...producerProvenance(scheduledProducerSchema), upstream: upstreamWorkerApparatus }, () => null, "measured"),
@@ -141,4 +156,59 @@ test("a commit with the fixed-worker launcher requires v4, with every producer s
   writeFileSync(join(root, upstreamWorkerProducerMarker), "different launcher\n");
   git("add", "--", "bench/json-api"); git("commit", "-qm", "substituted launcher");
   assert.throws(() => verifyProducerAtCommit(producer, git("rev-parse", "HEAD"), root), /differs from measured commit: upstream-workers\.mjs/);
+});
+
+test("v4 needs one CPU per fixed worker: the runner refuses a narrower pin and replay refuses its evidence", async (t) => {
+  for (const [pin, size] of [[undefined, null], ["2-3", 2], ["2,5", 2], ["2-5", 4]]) {
+    assert.equal(cpusetSize(cpuSettings({ JSON_API_API_CPUS: pin }).api.cpuset), size);
+    requireUpstreamWorkerCpus(cpuSettings({ JSON_API_API_CPUS: pin }).api);
+  }
+  // Two workers sharing CPU 2 would each sit near half a core and the container near 100%.
+  for (const pin of ["2", "7"]) assert.throws(() => requireUpstreamWorkerCpus(cpuSettings({ JSON_API_API_CPUS: pin }).api),
+    /JSON_API_API_CPUS must name at least 2 CPUs/);
+  assert.throws(() => requireUpstreamWorkerCpus({ ...cpuSettings({}).api, quota: 1 }), /quota differs/);
+  const folder = temporary(t, "json-upstream-pins-");
+  const f = await productionFixture(folder, { pooled: true, cells: [`${app}/${api.key}`, `${app}/${fixture.key}`] });
+  const narrow = (identity) => ({ ...identity, cpus: { ...identity.cpus, api: cpuSettings({ JSON_API_API_CPUS: "2" }).api } });
+  for (const profile of [api, fixture]) {
+    const run = f.summary.apps[app].runs[profile.key][0], { raw, stream } = readTimedPhase(run.phases.sat64, "sat64", f.load);
+    assert.throws(() => deriveProductionPhase({ ...raw, identity: narrow(raw.identity) }, narrow(run.identity), "sat64", f.summary.options,
+      f.summary.tools, runtimeContext(f.summary, profile), { stream }), /JSON_API_API_CPUS must name at least 2 CPUs/);
+  }
+});
+
+test("v4 gives the workers' observation longer than the load command's timeout", () => {
+  // phase.mjs begins the observation before it starts the load command; the workers end it
+  // 25 s after the length given, and accept at most 325 s, enough for the longest phase.
+  assert.ok(upstreamObservationExtraSeconds >= 15);
+  assert.ok(300 + upstreamObservationExtraSeconds <= 325);
+  assert.equal(commandSlackSeconds, 25);
+  // The pooled fixture's load command also refuses a phase whose observation would end
+  // first (production-fixtures.mjs), so every pooled fixture here checks capturePhase.
+});
+
+test("v4 functional checks and cold probes recheck every worker receipt", async (t) => {
+  const folder = temporary(t, "json-upstream-functional-");
+  const f = await productionFixture(folder, { pooled: true, cells: [`${app}/${api.key}`] });
+  const records = payloads[api.payload].records(), checked = f.summary.apps[app].checks[api.key];
+  const events = f.load(checked.raw).events, verify = (list) => verifyFunctional(checked.functional, list, api, records, { pooled: true });
+  assert.equal(verify(events), true);
+  const counters = events.flatMap((e, i) => e.kind === "control" && e.method === "GET" ? [i] : []);
+  const edit = (index, change) => {
+    const copy = structuredClone(events), body = JSON.parse(copy[index].body); change(body); copy[index].body = JSON.stringify(body); return copy;
+  };
+  assert.throws(() => verify(edit(counters[0], (b) => { b.workers[1].requests.extra = 1; })), /sum of worker counters/);
+  assert.throws(() => verify(edit(counters[0], (b) => { delete b.workers; })), /receipts missing/);
+  assert.throws(() => verify(edit(counters[1], (b) => { b.workers[0].identity.pid = 999; })), /functional upstream workers replaced/);
+  assert.throws(() => verify(edit(counters[1], (b) => { b.epoch = 1; for (const w of b.workers) w.epoch = 1; })), /did not reach every worker/);
+  // v3 functional evidence carries no worker receipts and is read as before.
+  assert.equal(verifyFunctional(checked.functional, observations(api, records), api, records), true);
+
+  const run = f.summary.apps[app].runs[api.key][0], context = runtimeContext(f.summary, api), cold = f.load(run.cold.raw);
+  assert.ok(verifyCold(cold, run.identity, f.summary.options, context));
+  for (const [mutate, pattern] of [
+    [(c) => { c.upstreamWorkers.after.workers[0].requests.extra = 1; }, /sum of worker counters/],
+    [(c) => { c.upstreamWorkers.after.epoch++; for (const w of c.upstreamWorkers.after.workers) w.epoch++; }, /changed during cold probe/],
+    [(c) => { delete c.upstreamWorkers; }, /receipts missing/],
+  ]) { const bad = structuredClone(cold); mutate(bad); assert.throws(() => verifyCold(bad, run.identity, f.summary.options, context), pattern); }
 });

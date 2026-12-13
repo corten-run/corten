@@ -19,6 +19,10 @@ channel("http.server.request.start").subscribe(({ request, response }) => {
     if (request.method === "GET") response.setHeader("X-Json-Bench-Responses", JSON.stringify(responses));
     if (request.method === "POST") response.once("finish", () => { if (response.statusCode === 200) responses = fresh(); });
   } else if (request.method === "GET" && /^\/(?:catalog\/records\/record_|marketplace\/records\/item_)[1-9]\d*$/.test(path)) {
+    // Filed under the epoch current when the request arrives. A pooled worker queues a request
+    // that arrives during a control barrier and reads its record after the barrier, so a
+    // reset in between leaves its read and its response in different epochs. That can only
+    // make the sums disagree, which replay refuses; the runner resets only an idle upstream.
     const epoch = responses;
     response.once("finish", () => { const code = response.statusCode; epoch.completed[code] = (epoch.completed[code] ?? 0) + 1; });
     response.once("close", () => { if (!response.writableFinished) epoch.aborted++; });

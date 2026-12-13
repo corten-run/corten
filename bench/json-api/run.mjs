@@ -36,6 +36,7 @@ export async function run(args) {
   // Without JSON_API_LOAD_LAYOUT this is exactly c.cpuSettings(process.env). An opt-in layout
   // refuses here, before any result folder or container, if the host has too few CPUs.
   const layout = placement.runnerPlacement(process.env, availableParallelism()), cpus = layout.cpus;
+  c.requireUpstreamWorkerCpus(cpus.api); // before any result folder or container
   const folder = join(here, "results", options.round);
   mkdirSync(dirname(folder), { recursive: true }); mkdirSync(folder); // Never overwrite old evidence.
   const runId = `json-api-${options.round}-${randomBytes(5).toString("hex")}`, network = `${runId}-net`, label = "run.corten.json-api";
@@ -106,7 +107,7 @@ export async function run(args) {
 
   async function cold(name, profile, image, expected, path) {
     const probe = `${name}-probe`;
-    const upstreamBefore = await apiReads(profile.payload);
+    const upstreamBefore = await upstreamSnapshot(profile.payload);
     await own(["create", ...argsFor(name, profile, image)], name);
     try {
       await own(["run", "-d", "--network", network, ...probeCpus.args, "--memory", "256m", ...mount, summary.tools.node.imageId,
@@ -121,9 +122,11 @@ export async function run(args) {
       const info = await inspect(name); result.containerStartedAt = info.State.StartedAt;
       result.first200MsFromContainerStart = Date.parse(result.first200At) - Date.parse(result.containerStartedAt); result.measuredBeforeReadinessOrWarmup = true;
       const context = { ...c.runtimeContext(summary, profile), cold: true };
-      const upstream = await inspect(upstreams[profile.payload].name);
+      const upstream = await inspect(upstreams[profile.payload].name), upstreamAfter = await upstreamSnapshot(profile.payload);
       const raw = { identity: expected, result, runtime: c.runtimeReceipt(info, expected, context), upstreamLife: production.life(upstream),
-        upstreamReads: { before: upstreamBefore, after: await apiReads(profile.payload) },
+        upstreamReads: { before: upstreamBefore.upstreamReads, after: upstreamAfter.upstreamReads },
+        upstreamWorkers: { before: upstreamBefore.upstreamWorkers, after: upstreamAfter.upstreamWorkers },
+        upstreamResponses: { before: upstreamBefore.upstreamResponses, after: upstreamAfter.upstreamResponses },
         participants: { upstream: c.participantReceipt(upstream, expected, context, "upstream"),
           probe: c.participantReceipt(await inspect(probe), expected, context, "probe") } };
       evidence.verifyCold(raw, expected, options, context);
@@ -231,12 +234,12 @@ export async function run(args) {
             // exit can identify a target failure. Other errors remain harness failures.
             const negative = { ...JSON.parse(readFileSync(`${spec.resultPath}.failure.json`, "utf8")), exit: checkerFailure.exit, clock: checkerFailure.clock };
             checked.failure = write(`${path}/functional-failure.json`, negative);
-            evidence.verifyFunctionalFailure(negative, loadArtifact(checked.raw).events, expected, c.payloads[profile.payload].records());
+            evidence.verifyFunctionalFailure(negative, loadArtifact(checked.raw).events, expected, c.payloads[profile.payload].records(), { pooled: true });
             evidence.verifyFunctionalLiveness(loadArtifact(checked.raw), negative);
             verifiedFunctionalFailure = true;
           } else {
             checked.functional = JSON.parse(readFileSync(spec.resultPath, "utf8"));
-            evidence.verifyFunctional(checked.functional, loadArtifact(checked.raw).events, profile, c.payloads[profile.payload].records());
+            evidence.verifyFunctional(checked.functional, loadArtifact(checked.raw).events, profile, c.payloads[profile.payload].records(), { pooled: true });
           }
           return !checkerFailure;
         } finally {

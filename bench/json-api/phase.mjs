@@ -31,6 +31,11 @@ export async function withPhaseCleanup(run, cleanup, recordCleanupFailure) {
   }
 }
 
+// The native command is stopped 25 s after its own length; the upstream workers end their
+// observation 25 s after the length they are given (bench/catalog/upstream-workers.mjs).
+// Their clock starts first, so they are given 20 s more: a timed-out load command is stopped
+// and its observation ended while the shared upstream still runs.
+export const commandSlackSeconds = 25, upstreamObservationExtraSeconds = 20;
 export async function capturePhase({ folder, path, stage, config, expected, options, tools, context, priorTailUnobserved = false, io }) {
   const raw = { schema: timedPhaseSchema, identity: expected, phase: stage, config,
     tools: { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, captureErrors: [], priorTailUnobserved };
@@ -61,13 +66,13 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     assert.ok(free.bavail * free.bsize >= captureLimits.bytes + 16 * 2 ** 20, "insufficient bounded phase disk reserve");
     writeFileSync(output, "", { flag: "wx" }); writeFileSync(log, "", { flag: "wx" });
     raw.before = await io.observe(); countersBefore = await io.counters();
-    if (io.upstreamProcesses) { await io.upstreamProcesses.begin(config.seconds); processes = io.upstreamProcesses; }
+    if (io.upstreamProcesses) { await io.upstreamProcesses.begin(config.seconds + upstreamObservationExtraSeconds); processes = io.upstreamProcesses; }
     sampler = io.sample();
     try {
       loadSampler = io.sampleLoad?.(raw.before.participants.load.containerId);
       raw.command = await io.execute({ observeExit: true, onExit: () => loadSampler?.requestStop?.(), stdoutFile: output, stderrFile: log,
         maxStdoutBytes: config.mode === "fixed" ? captureLimits.bytes : captureLimits.auxiliaryBytes, maxStderrBytes: captureLimits.stderrBytes,
-        timeout: (config.seconds + 25) * 1000 });
+        timeout: (config.seconds + commandSlackSeconds) * 1000 });
     }
     catch (error) { failure = error; raw.command = { exit: error.exit ?? null, clock: error.clock ?? null, ioErrors: error.ioErrors ?? [error.message] }; }
     // The attached command has already settled. Request sampler shutdown now,

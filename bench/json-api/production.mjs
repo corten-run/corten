@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducer, scheduledProducerSchema, sha256, summarizeResourceWindow,
+import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, requireUpstreamWorkerCpus, scheduledProducer, scheduledProducerSchema, sha256, summarizeResourceWindow,
   upstreamCpuBoundPct, upstreamReadDelta, upstreamWorkerApparatus, upstreamWorkerProducerSchema, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
@@ -33,8 +33,13 @@ const beforeUpstreamWorkers = {
   "phase.mjs": "b402c70d7442b5cc46f6e876ea45ce37306c8078071d402b971bebd8b5ab7dbd",
   "contract.mjs": "5e09069b05b6de1ad21d17bd66d1b4a7852908867f1ac32107f3d87438fb57b4",
 };
+// v4 also names the pool's servers, which count, barrier and sample, by their repository paths.
+const upstreamWorkerSources = Object.freeze(["upstream-workers.mjs", "bench/catalog/upstream-workers.mjs", "bench/catalog/upstream.mjs",
+  "bench/marketplace/upstream.mjs"]);
+// A bare name is a file in bench/json-api; a name with a slash is repository-relative.
+export const producerSourcePath = (name) => name.includes("/") ? name : `bench/json-api/${name}`;
 function producerSourceNames(schema, marked) {
-  if (schema === upstreamWorkerProducerSchema) return [...scheduledSources, "contract.mjs", "upstream-workers.mjs"];
+  if (schema === upstreamWorkerProducerSchema) return [...scheduledSources, "contract.mjs", ...upstreamWorkerSources];
   if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, "contract.mjs"] : scheduledSources;
   assert.ok(schema === legacyProducerSchema, "unknown timed producer schema");
   return producerSources;
@@ -45,7 +50,7 @@ export function producerProvenance(schema = legacyProducerSchema) {
     ...(marked ? { appUpstreamSockets: appUpstreamSocketPolicy } : {}),
     ...(schema === upstreamWorkerProducerSchema ? { upstream: upstreamWorkerApparatus } : {}),
     limits: captureLimits, sources: Object.fromEntries(names.map((name) => [name,
-      (schema !== upstreamWorkerProducerSchema && beforeUpstreamWorkers[name]) || sha256(readFileSync(new URL(name, import.meta.url)))])) };
+      (schema !== upstreamWorkerProducerSchema && beforeUpstreamWorkers[name]) || sha256(readFileSync(new URL(`../../${producerSourcePath(name)}`, import.meta.url)))])) };
 }
 export function verifyProducer(value) {
   const expected = producerProvenance(value?.schema ?? null);
@@ -126,7 +131,10 @@ export function verifyUpstreamWorkers(pool, reads, responses) {
     assert.ok(Number.isSafeInteger(id.pid) && id.pid > 0 && id.native === true, "portable upstream worker identity is not native evidence");
     assert.ok(/^[1-9]\d*$/.test(id.start ?? "") && /^[a-f0-9-]{36}$/.test(id.boot ?? "") && /^0::\//.test(id.cgroup ?? ""),
       "upstream worker process identity incomplete");
-    assert.ok(id.boot === ids[0].boot && id.cgroup === ids[0].cgroup, "upstream workers are not one container's processes");
+    // Inside the container's namespaces this is "0::/" and small pids; it shows one boot and
+    // one cgroup view, not which container. That binding is Docker's inspect of the upstream
+    // participant and its unbroken lifetime, as for every participant.
+    assert.ok(id.boot === ids[0].boot && id.cgroup === ids[0].cgroup, "upstream worker processes report different boots or cgroup views");
   }
   assert.equal(new Set(ids.map((id) => id.pid)).size, ids.length, "upstream worker identities overlap");
   const requests = {}, completed = {}, aborted = {};
@@ -179,6 +187,8 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   const observed = deriveTimedObservation(raw, phase, options, { stream, source: expected.source });
   if (phase !== "fixed") assert.equal(raw.command.stdoutBytes, 0, "unexpected closed native stdout");
   same(raw.identity, expected, "wrong timed phase identity");
+  // Two workers on fewer than two CPUs would stay below every bound while sharing one core.
+  if (context.producerSchema === upstreamWorkerProducerSchema) requireUpstreamWorkerCpus(expected.cpus.api);
   same(raw.tools, { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, "timed tool identity differs");
   context = { ...context, timed: true, load: loadConfig(options, phase, expected.source) };
   const start = raw.command.clock.startedAt, end = raw.command.clock.finishedAt;
@@ -217,7 +227,6 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   let workerIds;
   if (pooled) {
     // One frozen receipt per worker at every boundary, the same processes throughout and no reset.
-    assert.equal(expected.cpus.api.quota, upstreamWorkerApparatus.quota, "upstream quota differs from its fixed workers");
     workerIds = verifyUpstreamWorkers(raw.before.upstreamWorkers, raw.before.upstreamReads, raw.before.upstreamResponses);
     same(verifyUpstreamWorkers(raw.after.upstreamWorkers, raw.after.upstreamReads, raw.after.upstreamResponses), workerIds, "upstream workers changed during phase");
     same(verifyUpstreamWorkers(raw.settledWorkers, raw.upstreamReads.settled, raw.settledResponses), workerIds, "upstream workers changed after phase");

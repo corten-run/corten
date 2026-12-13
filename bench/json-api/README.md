@@ -273,14 +273,23 @@ releases queued requests. The body carries the sums and each worker's receipt
 (epoch, status, configuration digest, reads, responses, and its process identity).
 A control POST (reset, override or status) applies one new epoch to both workers and
 resets both their read counters and their observers before either serves again.
-The runner saves the receipts beside every read observation. Replay requires two
-workers with distinct native process identities in one container cgroup, one epoch
-and status, and reads and finished responses exactly equal to the workers' sums.
-The same processes and epoch must hold before, after and once settled for every
-phase, and across the phases of a run. The one-read-per-request, completed-200 and
+The runner saves the receipts beside every read observation: the functional checks'
+counter reads, the cold probe's and each timed phase's. Replay requires two workers
+with distinct native process identities that report one boot and one cgroup view, one
+epoch and status, and reads and finished responses exactly equal to the workers' sums.
+Inside the container those identities are namespaced (`0::/`, small pids), so they do
+not name the container; that binding is Docker's inspect of the upstream participant
+and its unbroken lifetime, as for every participant. A functional check's counter reads
+must come from the same processes at a new epoch after each control POST. The cold
+probe and each timed phase must keep one set of processes and one epoch before, after
+and once settled, the same through all of a run's phases. The one-read-per-request, completed-200 and
 failed-request bounds from [#2412 JSON API r135 cannot pass its native audit for upstream retries and response completion](https://github.com/corten-run/corten/issues/2412)
 apply to those sums unchanged. A second worker cannot hide a retry or an unfinished
-response: each is counted by the worker that served it.
+response: each is counted by the worker that served it. The observer files a response
+under the epoch current when its request arrives, while the read is counted when the
+record is served; a request queued across a reset would put the two in different
+epochs. That can only make reads and finished responses disagree, which refuses; the
+runner resets only with the upstream idle.
 
 For HTTP-upstream phases the runner also starts and ends each process's own CPU
 sampling (POST `/__catalog/observe` or `/__marketplace/observe`), as the catalog does.

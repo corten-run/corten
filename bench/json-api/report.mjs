@@ -11,7 +11,7 @@ import { spread } from "../fullstack/passes.mjs";
 import { verifyK6Provenance } from "../load-tool.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { timedSummarySchema, timedCaseProjection } from "./timed-outcomes.mjs";
-import { deriveProductionPhase, legacyProducerSchema, verifyProducer, verifyProducerSources } from "./production.mjs";
+import { deriveProductionPhase, legacyProducerSchema, producerSourcePath, verifyProducer, verifyProducerSources } from "./production.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
 const appAttributionReasons = new Set([
@@ -48,7 +48,7 @@ export function producerPolicyAtCommit(commit, repo = process.cwd()) {
 export function verifyProducerAtCommit(producer, commit, repo = process.cwd()) {
   requireMeasuredCommit(commit);
   verifyProducerSources(producer, (name) => {
-    const result = gitAtMeasuredCheckout(repo, ["cat-file", "blob", `${commit}^{commit}:bench/json-api/${name}`], { maxBuffer: 1024 ** 2 });
+    const result = gitAtMeasuredCheckout(repo, ["cat-file", "blob", `${commit}^{commit}:${producerSourcePath(name)}`], { maxBuffer: 1024 ** 2 });
     assert.ok(result.status === 0 && !result.error, `cannot read measured JSON producer file: ${name}`);
     return sha256(result.stdout);
   }, "measured");
@@ -105,6 +105,7 @@ export function inspectBoundJson(summary, { load, commit, verifyBoundProducer })
 
 function inspectReport(summary, { load, commit, verifySource }) {
   const timed = summary.schema === timedSummarySchema;
+  const pooled = timed && summary.producer?.schema === upstreamWorkerProducerSchema;
   assert.ok(summary.schema === schema || timed, "not a json-api result schema");
   assert.deepEqual(summary.group, descriptor(summary.group?.contractSha256), "JSON group contract/selection differs");
   assert.deepEqual(summary.options?.apps, summary.group.apps, "exact JSON registry selection required");
@@ -172,7 +173,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
   for (const [payload, p] of Object.entries(payloads)) check(`${payload} fixture`, () => {
     const fixture = load(summary.fixtures[payload]);
     assert.deepEqual(fixture, p.records(), "fixture differs from canonical payload"); fixtures[payload] = fixture;
-    for (const profile of cases.filter((p) => p.payload === payload)) functionalVerifiers[profile.key] = functionalVerifier(profile, fixture);
+    for (const profile of cases.filter((p) => p.payload === payload)) functionalVerifiers[profile.key] = functionalVerifier(profile, fixture, { pooled });
   });
   check("selected apps", () => assert.deepEqual(Object.keys(summary.apps ?? {}).sort(), [...summary.group.apps].sort(), "missing/extra selected app rows"));
   for (const app of summary.group.apps) {
@@ -198,7 +199,7 @@ function inspectReport(summary, { load, commit, verifySource }) {
         if (checked.failure !== undefined) {
           assert.equal(checked.functional, undefined, "contradictory positive/negative check");
           const failure = load(checked.failure);
-          verifyFunctionalFailure(failure, raw.events, expected, fixtures[profile.payload], { historical: !timed });
+          verifyFunctionalFailure(failure, raw.events, expected, fixtures[profile.payload], { historical: !timed, pooled });
           verifyFunctionalLiveness(raw, failure);
           assert.ok(failure.clock.startedAt >= Date.parse(summary.startedAt) && failure.clock.finishedAt <= Date.parse(summary.finishedAt), "checker outside native run");
           assert.ok(Object.values(raw.liveness).every((s) => Date.parse(s.startedAt) >= Date.parse(summary.startedAt)), "participant started before native run");

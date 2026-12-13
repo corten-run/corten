@@ -62,6 +62,19 @@ export function workerPool(reads, responses, payload, epoch = 1) {
   return { epoch, coordinator: ids[0], workers: ids.slice(1).map((identity, i) => ({ requests: split(reads, i), status: responses.status,
     configuration: "e".repeat(64), responses: { completed: split(responses.completed, i), aborted: i ? 0 : responses.aborted }, epoch, identity })) };
 }
+// A functional check's raw events as the fixed workers answer them: each control POST is a
+// new epoch, and each counter read carries the summed responses and every worker's receipt.
+export function pooledEvents(events, payload) {
+  let epoch = 0, status = 200;
+  return events.map((e) => {
+    if (e.kind !== "control") return e;
+    if (e.method === "POST") { epoch++; status = e.value.status ?? 200; return e; }
+    const { requests } = JSON.parse(e.body), total = Object.values(requests).reduce((a, b) => a + b, 0);
+    const responses = { status, completed: total ? { [status]: total } : {}, aborted: 0 };
+    return { ...e, body: JSON.stringify({ requests, responses: { completed: responses.completed, aborted: 0 }, status,
+      configuration: "e".repeat(64), ...workerPool(requests, responses, payload, epoch) }) };
+  });
+}
 // Each process's own samples, every 500 ms from before the load starts to after it exits.
 // worker-1 runs at `pct` percent of one core; the coordinator and other workers idle.
 export function processObservation(ids, clock, pct) {
@@ -106,7 +119,10 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       if (scheduled) {
         const checked = entry.checks[p.key], raw = f.load(checked.raw), context = runtimeContext(s, p);
         raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
-        if (pooled) raw.participants.upstream = participantReceipt(runtimeInfo(checked.identity, context, "upstream"), checked.identity, context, "upstream");
+        if (pooled) {
+          raw.participants.upstream = participantReceipt(runtimeInfo(checked.identity, context, "upstream"), checked.identity, context, "upstream");
+          raw.events = pooledEvents(raw.events, p.payload);
+        }
         checked.raw = f.put(raw);
       }
     }
@@ -132,7 +148,14 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         status: "running", running: true, oomKilled: false, dead: false, paused: false, restarting: false, restartCount: 0, exitCode: 0, error: "" };
       const before = structuredClone(upstreamCounters[profile.payload]), after = structuredClone(before), first = payloads[profile.payload].first;
       if (profile.source === "api") after[first] = (after[first] ?? 0) + 1;
-      coldRaw.upstreamReads = { before, after }; cold.raw = f.put(coldRaw);
+      coldRaw.upstreamReads = { before, after };
+      if (pooled) {
+        const answered = (reads) => ({ status: 200, completed: Object.keys(reads).length ? { 200: Object.values(reads).reduce((a, b) => a + b, 0) } : {}, aborted: 0 });
+        coldRaw.upstreamResponses = { before: answered(before), after: answered(after) };
+        coldRaw.upstreamWorkers = { before: workerPool(before, coldRaw.upstreamResponses.before, profile.payload),
+          after: workerPool(after, coldRaw.upstreamResponses.after, profile.payload) };
+      }
+      cold.raw = f.put(coldRaw);
       const run = { pass, identity: expected, complete: false, phases: {}, cold };
       entry.runs[profile.key].push(run);
       let reads = structuredClone(coldRaw.upstreamReads.after), counter = 1000000, offset = baseOffset, priorTailUnobserved = false;
@@ -154,11 +177,14 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         const infos = { app: appInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };
         infos.app.Id = appId; infos.upstream.Id = upId;
         infos.load.Id = sha256(`${app}/${profile.key}/${pass}/${stage}`);
-        let observed = 0, counted = 0, saved;
+        let observed = 0, counted = 0, saved, observing;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
           priorTailUnobserved, io: {
             write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 20,
             async execute(opts) {
+              // The workers stop observing 25 s after the length they were given; the load
+              // command must be stopped well before that, or its timeout would end the pool.
+              if (observing !== undefined && (observing + 25) * 1000 < opts.timeout + 15000) throw new Error("process observation ends before the load command's timeout");
               // Assert the production command capture asks for the actual 99 path.
               if (!opts.observeExit) throw new Error("normal99 capture not enabled");
               if (faulted) {
@@ -173,7 +199,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
             async counters() { const value = counter + counted++ * 100000; return Object.fromEntries((profile.source === "api" ? ["app", "upstream"] : ["app"]).map((r) => [r, value])); },
             sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage, { app, profile, pass }) : r === "upstream" ? upstreamCpu(stage, { app, profile, pass }) : 10, mem: 8 }))])); } }; },
             ...(pooled && profile.source === "api" ? { upstreamProcesses: {
-              async begin(seconds) { if (seconds !== config.seconds) throw new Error("process observation outlives its phase"); },
+              async begin(seconds) { if (seconds > config.seconds + 60) throw new Error("process observation outlives its phase"); observing = seconds; },
               async end() { return processObservation(poolIds(profile.payload), synthetic.command.clock, workerCpu(stage, { app, profile, pass })); },
             } } : {}),
             ...(scheduled ? { sampleLoad(id) {

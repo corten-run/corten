@@ -22,6 +22,21 @@ export const scheduledProducer = (schema) => schema === scheduledProducerSchema 
 // itself; the container below 80% of its quota, by Docker stats and the cgroup counter.
 export const upstreamWorkerApparatus = Object.freeze({ schema: "json-upstream-workers/v1", workers: 2, coordinator: 1,
   quota: 2, sampleMs: 500, maxGapMs: 2000, processPeakLimitPct: 80, containerPeakLimitPct: 160 });
+// The logical CPUs a validated cpuset string names ("2-3", "2,5"), or null when unpinned.
+export function cpusetSize(cpuset) {
+  if (cpuset === null) return null;
+  assert.ok(typeof cpuset === "string" && /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/.test(cpuset), "invalid cpuset");
+  return cpuset.split(",").reduce((n, part) => { const [a, b = a] = part.split("-").map(Number); assert.ok(b >= a, "invalid cpuset"); return n + b - a + 1; }, 0);
+}
+// Each fixed worker needs its own CPU: two workers pinned to one CPU each sit near half
+// of a core, and the container near its quota's half, so no bound would see the shared CPU
+// saturate. An unpinned upstream has its quota on any of the host's CPUs.
+export function requireUpstreamWorkerCpus(api) {
+  assert.equal(api?.quota, upstreamWorkerApparatus.quota, "upstream quota differs from its fixed workers");
+  const size = cpusetSize(api.cpuset ?? null);
+  assert.ok(size === null || size >= upstreamWorkerApparatus.workers,
+    `JSON_API_API_CPUS must name at least ${upstreamWorkerApparatus.workers} CPUs, one per fixed upstream worker`);
+}
 export const upstreamCommand = (path, workers) => workers
   ? ["node", "--max-old-space-size=64", "/bench/json-api/upstream-workers.mjs", path, String(upstreamWorkerApparatus.workers)]
   : ["node", `/bench/${path}/upstream.mjs`];

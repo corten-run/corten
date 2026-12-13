@@ -3,15 +3,26 @@ import { isDeepStrictEqual } from "node:util";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { verifyRecordAttempt, verifyCheckerExit, verifyAttemptWindow } from "../catalog/record-attempt.mjs";
 import { aggregate, deriveLoad, loadConfig, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
-import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife } from "./production.mjs";
+import { captureLimits, deriveProductionPhase, successfulUpstream, verifyLife, verifyUpstreamWorkers } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
 // byte forwarding can pass this gate; the observed checks do not prove how JSON was produced.
-export function verifyFunctional(functional, events, profile, records) {
-  return functionalVerifier(profile, records)(functional, events);
+export function verifyFunctional(functional, events, profile, records, options) {
+  return functionalVerifier(profile, records, options)(functional, events);
+}
+// json-api-producer/v4: a counter read the fixed upstream workers answered. Its sums must be the
+// workers' receipts, from the same processes as the last read and, after a control POST, at a
+// new epoch. Returns the pool to compare the next read with.
+function pooledCounter(body, previous) {
+  const ids = verifyUpstreamWorkers(body, body.requests, { status: body.status, completed: body.responses?.completed, aborted: body.responses?.aborted });
+  if (previous) {
+    assert.ok(isDeepStrictEqual(ids, previous.ids), "functional upstream workers replaced");
+    assert.ok(body.epoch > previous.epoch, "functional upstream control did not reach every worker");
+  }
+  return { ids, epoch: body.epoch };
 }
 
-export function verifyFunctionalFailure(failure, events, expected, records, { historical = false } = {}) {
+export function verifyFunctionalFailure(failure, events, expected, records, { historical = false, pooled = false } = {}) {
   assert.deepEqual(failure.identity, expected, "wrong failed checker identity");
   verifyCheckerExit(failure.exit);
   const p = payloads[expected.payload], attempt = failure.attempt;
@@ -35,6 +46,12 @@ export function verifyFunctionalFailure(failure, events, expected, records, { hi
   assert.equal(counter?.kind, "control"); assert.equal(counter.method, "GET"); assert.equal(counter.path, path); assert.equal(counter.status, 200);
   const control = JSON.parse(counter.body);
   assert.deepEqual(control.requests, expected.source === "api" ? Object.fromEntries(attempt.requests.map((r) => [r.id, 1])) : {});
+  const pool = pooled ? pooledCounter(control) : undefined;
+  if (pooled && counter.sweepEnd !== undefined) {
+    const end = counter.sweepEnd;
+    assert.ok(isDeepStrictEqual(verifyUpstreamWorkers(end.upstreamWorkers, end.upstreamReads, end.upstreamResponses), pool.ids)
+      && end.upstreamWorkers.epoch === pool.epoch, "failed API sweep: upstream workers changed at sweep end");
+  }
   if (expected.source === "api") {
     if (!historical || control.status !== undefined) assert.equal(control.status, 200, "failed API sweep: unhealthy configured upstream status");
     if (control.answers !== undefined) assert.deepEqual(control.answers, { 200: attempt.requests.length }, "failed API sweep: non-200 upstream answers");
@@ -66,7 +83,7 @@ export function verifyFunctionalLiveness(raw, failure) {
 
 // Prepare immutable expected bytes once; each application's observations are
 // still checked independently. Alternate JSON formatting uses structural replay.
-export function functionalVerifier(profile, records) {
+export function functionalVerifier(profile, records, { pooled = false } = {}) {
   const p = payloads[profile.payload], ids = Object.keys(records), first = ids[0], selected = new Set(ids);
   const recordsSha256 = sha256(JSON.stringify(records));
   const bodies = new Map(ids.map((id) => [id, JSON.stringify(records[id])])), firstRecord = JSON.parse(bodies.get(first));
@@ -93,9 +110,12 @@ export function functionalVerifier(profile, records) {
       const e = take("control", "POST", `/__${p.path}/control`);
       assert.deepEqual(e.value, value); assert.equal(e.status, 200); JSON.parse(e.body);
     };
+    let pool;
     const counters = (requests) => {
       const e = take("control", "GET", `/__${p.path}/control`);
-      assert.equal(e.status, 200); assert.deepEqual(JSON.parse(e.body).requests, requests, "raw upstream read counts differ");
+      const body = JSON.parse(e.body);
+      assert.equal(e.status, 200); assert.deepEqual(body.requests, requests, "raw upstream read counts differ");
+      if (pooled) pool = pooledCounter(body, pool);
     };
     const record = (id, expected = bodies.get(id)) => {
       const e = take("application", "GET", route(profile, id));
@@ -150,6 +170,12 @@ export function verifyCold(raw, expected, options, context) {
   assert.equal(c.first200MsFromContainerStart, elapsed);
   assert.equal(c.measuredBeforeReadinessOrWarmup, true);
   for (const key of ["attempts", "bytes"]) assert.ok(Number.isSafeInteger(c[key]) && c[key] > 0, `invalid cold ${key}`);
+  if (context.upstreamWorkers === true) {
+    // The workers' receipts at both read boundaries: the same processes, no reset between.
+    const ids = verifyUpstreamWorkers(raw.upstreamWorkers?.before, raw.upstreamReads?.before, raw.upstreamResponses?.before);
+    assert.ok(isDeepStrictEqual(verifyUpstreamWorkers(raw.upstreamWorkers.after, raw.upstreamReads.after, raw.upstreamResponses?.after), ids)
+      && raw.upstreamWorkers.after.epoch === raw.upstreamWorkers.before.epoch, "upstream workers changed during cold probe");
+  } else assert.ok(!Object.hasOwn(raw, "upstreamWorkers") && !Object.hasOwn(raw, "upstreamResponses"), "cold upstream worker receipts differ from producer schema");
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (expected.source === "fixture") assert.equal(reads, 0, "fixture cold probe must perform zero upstream reads");
   else assert.ok(reads >= 1 && reads <= c.attempts, "cold API reads must correspond to probe attempts");
@@ -209,6 +235,10 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
   let timedUpstreamLife, metricMismatch, previousWorkers;
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
+  if (cold.upstreamWorkers !== undefined) {
+    const pool = cold.upstreamWorkers.after;
+    previousWorkers = { epoch: pool.epoch, ids: [pool.coordinator, ...pool.workers.map((w) => w.identity)] };
+  }
   for (const phase of ["warmup", ...phases]) {
     const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
     // A prefix replay keeps the joined phases before the first one the runner did not

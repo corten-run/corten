@@ -6,6 +6,11 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 const timeoutMs = 5000;
+// An observation stops itself 25 s after its requested length; at one sample per 500 ms
+// the longest one, 325 s plus that slack, fills the 700-sample bound.
+const observationSlackSeconds = 25, maxObservationSeconds = 325;
+const validObservation = (control) => control.observation === "end"
+  || control.observation === "begin" && Number.isInteger(control.seconds) && control.seconds >= 1 && control.seconds <= maxObservationSeconds;
 // The catalog's pool. Another payload server passes its own hooks; `combine` adds
 // fields summed from the frozen worker snapshots beside the summed `requests`.
 const catalogPool = Object.freeze({
@@ -31,9 +36,9 @@ function recorder(id) {
   const record = (command) => {
     if (command.op === "begin") {
       assert.equal(samples, null, "observation already active");
-      assert.ok(Number.isInteger(command.seconds) && command.seconds >= 1 && command.seconds <= 300);
+      assert.ok(validObservation({ observation: "begin", seconds: command.seconds }));
       samples = []; sample(); timer = setInterval(sample, 500);
-      deadline = setTimeout(() => { throw new Error("worker observation deadline"); }, (command.seconds + 25) * 1000);
+      deadline = setTimeout(() => { throw new Error("worker observation deadline"); }, (command.seconds + observationSlackSeconds) * 1000);
       return { identity: id };
     }
     if (command.op === "end") {
@@ -74,7 +79,7 @@ export async function startWorkers(catalogServer, options = {}) {
           for await (const part of req) { body += part; if (body.length > 1024 * 1024) throw new Error("control body too large"); }
           control = JSON.parse(body);
           if (!pool.valid(control)) throw new Error("invalid control");
-          if (observation && !["begin", "end"].includes(control.observation)) throw new Error("invalid observation");
+          if (observation && !validObservation(control)) throw new Error("invalid observation");
         }
       } catch { return send(400, '{}'); }
       if (pending.size >= 32) return fatal();
