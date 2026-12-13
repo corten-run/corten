@@ -391,17 +391,19 @@ async fn planned_readers_share_the_match_and_the_ordinary_refusals() {
         d: u8,
         rest: &'a str,
     }
+    async fn show(a: Params<Show<'_>>, b: Params<Show<'_>>) -> String {
+        format!("{}:{}:{}", a.name, b.id, b.page)
+    }
+    async fn head(Params(at): Params<Show<'_>>) -> String {
+        at.name
+    }
+    async fn files(at: Params<Files<'_>>) -> String {
+        format!("{}:{}:{}:{}:{}", at.a, at.b, at.c, at.d, at.rest)
+    }
     let app = || {
         App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
-            api.route::<Show>(
-                crate::route::get(|a: Params<Show>, b: Params<Show>| async move {
-                    format!("{}:{}:{}", a.name, b.id, b.page)
-                })
-                .__merge(crate::route::head(|at: Params<Show>| async move { at.name.clone() })),
-            )
-            .route::<Files>(crate::route::get(|at: Params<Files>| async move {
-                format!("{}:{}:{}:{}:{}", at.a, at.b, at.c, at.d, at.rest)
-            }))
+            api.route::<Show>(crate::route::get(show).__merge(crate::route::head(head)))
+                .route::<Files>(crate::route::get(files))
         })
     };
     let (native, ordinary) = (app().build_router(true), app().router());
