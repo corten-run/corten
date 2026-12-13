@@ -8187,11 +8187,20 @@ rules something out.
     A negative maximum can round *up* when the browser drops fractional digits
     past the 18th. With a minimum of `-0.01` and step `0.001`, all three engines
     let a native arrow reach `-0.001` above `-0.0010000000000000002`. If truncating
-    the shortest cap this way lands exactly on a step, draw the preceding step as
-    `max`, within the same native precision limits. No legal step is lost: a shorter
-    spelling would already have been used if it read as the cap. A truncated cap
-    between steps needs no change. Keep the original bound for the handler and
-    for computing the widget's endpoint.
+    the shortest cap lands exactly on a step, that step is forbidden: a shorter
+    spelling would already have been used if it read as the cap. But drawing
+    the preceding step as `max` can refuse other spellings of that step. For
+    example, Rust reads `-0.0019999999999999999` as `-0.002`, but Chromium and
+    WebKit see it above a native maximum of `-0.002`.
+
+    Within the native precision limits above, use the greatest fixed decimal
+    below the forbidden step: one unit in the 18th place below it, here
+    `-0.001000000000000001`. With an intervening unit this leaves room above
+    the preceding step's rounding interval. The input can still pass off-grid
+    values to the handler. If the steps are only one native unit apart, there
+    is no intervening hint. Keep the original cap rather than block a valid
+    spelling. A truncated cap between steps needs no change either. The handler
+    and the widget's endpoint calculation always use the original bound.
 
     **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
     `min`, `max`, `step` and prefill, including the native limitations above. Without

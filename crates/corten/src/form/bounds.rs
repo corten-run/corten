@@ -1377,6 +1377,34 @@ mod tests {
     }
 
     #[test]
+    fn negative_hints_leave_room_for_the_last_steps_rounding_interval() {
+        // At each scale the first forbidden step is -10^-places. Work in
+        // whole native units independently of the renderer's flooring.
+        for places in 3..=17 {
+            let units = 10_u64.pow(18 - places);
+            let step = format!("1e-{places}").parse::<f64>().unwrap();
+            let min = format!("-1e-{}", places - 1).parse().unwrap();
+            let bounds = Bounds::new(min, (-step).next_down()).step(step);
+            let mut attrs = String::new();
+            bounds.render_attrs(&mut attrs);
+            let hint = format!("-0.{:018}", units + 1);
+            assert!(attrs.contains(&format!(r#" max="{hint}" "#)), "{attrs}");
+            let last = format!("-{}e-18", 2 * units);
+            let value = bounds.read(&Entry::typed(&last)).unwrap();
+            assert!(value.next_up() < hint.parse::<f64>().unwrap());
+            assert_eq!(bounds.read(&Entry::typed(&hint)), None);
+        }
+
+        let cap = (-0.001_f64).next_down();
+        let bounds = Bounds::new(-0.001000000000000004, cap).step(1e-18);
+        let mut attrs = String::new();
+        bounds.render_attrs(&mut attrs);
+        assert!(attrs.contains(&format!(r#" max="{cap}" "#)));
+        assert_eq!(bounds.read(&Entry::typed("-0.0010000000000000009999")), Some(-0.001000000000000001));
+        assert_eq!(bounds.read(&Entry::typed("-0.001")), None);
+    }
+
+    #[test]
     fn a_point_at_the_arithmetic_limit_must_still_read_back() {
         for exponent in -100..=-36 {
             let step = format!("1e{exponent}").parse::<f64>().unwrap();

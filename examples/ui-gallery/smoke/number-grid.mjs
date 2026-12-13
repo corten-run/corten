@@ -86,7 +86,7 @@ async function move(page, grid, draft, key, expected, repeat = false, route = "n
   await submit(page, url, input, label, value, expected);
 }
 
-async function submit(page, url, input, label, value, expected) {
+export async function submit(page, url, input, label, value, expected) {
   if (!await input.evaluate(i => i.form.checkValidity())) {
     check(label + " reaches native submission", false, value);
     return;

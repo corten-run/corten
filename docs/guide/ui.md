@@ -55,9 +55,11 @@ the hints leaves changes made by your app alone. The handler always checks
 the submitted text with the original `Bounds`.
 
 Without JavaScript the input keeps its native arrows and validation. If a browser
-would truncate a negative maximum onto a forbidden step, the input shows the
-last legal step as `max` when the grid fits native precision. For example, from
-`-0.01` by `0.001` up to `-0.0010000000000000002`, the arrows stop at `-0.002`.
+would truncate a negative maximum onto a forbidden step, the input uses the
+closest native `max` below that step when one fits between steps. For example,
+from `-0.01` by `0.001` up to `-0.0010000000000000002`, the arrows stop at
+`-0.002` but you can also submit `-0.0019999999999999999`, which reads as that
+same value. If there is no room between steps, the original maximum stays.
 Browsers can still round a step or reject a decimal the handler would accept. A stored float
 can use the minimum's extra decimal places or another spelling of the same
 `f32` to fit the native grid. For example, from 0.5 by 1 the form can show and

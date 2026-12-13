@@ -1,7 +1,7 @@
 // Differential against the ordinary-grid rule on main: native arrows, ten native
 // steps per page, Home at min and End at the last grid point. Use the same engine
 // for its native editing, event order and validity; never copy the widget's hints.
-import { decimal, spell, equal } from "./number-grid.mjs";
+import { decimal, spell, equal, submit } from "./number-grid.mjs";
 import { base, check } from "./helpers.mjs";
 
 /** The binary64 next to `x` (`by` is 1n or -1n), in its shortest spelling. */
@@ -191,23 +191,24 @@ async function negativeSpellings(bare, widget, url, last, next, drawn) {
       const input = page.locator("input[type=number]");
       await input.fill(text);
       const label = (page === bare ? "Without" : "With") + " script, submit the spelling " + text;
-      if (!await input.evaluate(i => i.form.checkValidity())) {
-        check(label, false, "native validation blocked the POST");
-        continue;
-      }
-      const [reply] = await Promise.all([
-        page.waitForResponse(r => r.request().method() === "POST" && r.url() === url),
-        page.waitForEvent("load"),
-        input.evaluate(i => i.form.requestSubmit()),
-      ]);
-      const sent = new URLSearchParams(reply.request().postData()).get("value");
-      check(label, sent === text && reply.status() === 200 && equal(await reply.text(), last),
-        sent + ", HTTP " + reply.status());
+      await submit(page, url, input, label, text, last);
     }
   }
   for (const value of [spell(boundary + 1n, -places), "-0.0015", drawn]) {
     const reply = await bare.request.post(url, {headers: {origin: base}, form: {value}});
     check("The handler rejects the off-grid spelling " + value, reply.status() === 422);
+  }
+
+  // One native unit apart, there is no intervening fixed hint. Rounding
+  // max down to the last step would block this alias on Chromium and WebKit.
+  const tight = base + "/number-grid/-0.001000000000000004/-0.0010000000000000002/1e-18";
+  const alias = "-0.0010000000000000009999";
+  for (const page of [bare, widget]) {
+    await page.goto(tight);
+    const input = page.locator("input[type=number]");
+    await input.fill(alias);
+    const label = (page === bare ? "Without" : "With") + " script, keep an alias when no native hint separates steps";
+    await submit(page, tight, input, label, alias, "-0.001000000000000001");
   }
 }
 
