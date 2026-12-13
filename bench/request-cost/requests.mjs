@@ -257,15 +257,15 @@ const off = {
   ]) },
   "json-read-node": { ...jsonRead, request: nodeRead() },
   // Node's head with its coding offer, then a bearer token, as an authenticated app's `fetch`
-  // sends it: a credential the plan declines, sent after every admitted name.
+  // sends it: a credential the plan admits, sent after every other admitted name.
   "json-read-node-auth": { ...jsonRead, request: nodeRead(["Authorization: Bearer probe"]) },
   // The same head with an app's own key instead: a name outside the plan's list, sent last.
   "json-read-node-apikey": { ...jsonRead, request: nodeRead(["X-Api-Key: probe"]) },
   "json-read-browser": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0") },
   "json-read-corten": { ...jsonRead, request: firefoxRead("application/json", browserEncoding, "u=4") },
   "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
-  // The browser head with its coding offer, then a credential the plan declines, sent after
-  // every admitted name: the read goes to the ordinary stages.
+  // The browser head with its coding offer, then a credential the plan admits, sent after
+  // every other admitted name.
   "json-read-browser-cookie": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0", ["Cookie: probe=1"]) },
   // curl's fields, then one outside the admitted list: the plan reads them all and declines last.
   "json-read-api-key": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"]) },

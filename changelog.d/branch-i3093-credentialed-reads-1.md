@@ -1,0 +1,2 @@
+- On Corten's HTTP/1 server, a buffered JSON or text API `GET` or `HEAD` that takes only `Params` now runs its handler and stages in one future when the request carries a `Cookie` or `Authorization`, as it did without them; the answer is the same private one for every caller, and the handler runs for each request. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path).
+  [#3093 Keep caller-sensitive cache decisions outside the fixed field block](https://github.com/corten-run/corten/issues/3093).

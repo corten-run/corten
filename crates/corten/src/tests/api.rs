@@ -29,7 +29,8 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     let credentials: &[&[(&str, &str)]] =
         &[&[], &[("cookie", "a=b")], &[("authorization", "Bearer abc")], &[("cookie", "a=b"), ("authorization", "Bearer abc")]];
     let mut anonymous = None;
-    for (method, credential) in ["GET", "HEAD"].into_iter().flat_map(|method| credentials.iter().map(move |sent| (method, *sent))) {
+    for (method, credential) in ["GET", "HEAD"].into_iter().flat_map(|method| credentials.iter().map(move |sent| (method, *sent)))
+    {
         let make = || {
             let mut req = request(method);
             for (name, value) in credential {

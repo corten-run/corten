@@ -65,7 +65,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | --- | --- | --- | --- |
 | `get` | `api` | `GET /baseline11?a=1&b=2`: a staged route, typed query parameters in, a body reader, a short `String` out | `3` |
 | `text-planned` | `planned-text` | The same GET with only `Host`, but to an API whose handler reads only the typed query | `3` |
-| `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which makes the route take the ordinary stages | `3` |
+| `text-planned-cookie` | `planned-text` | The same request with `Cookie: probe=1`, which the plan admits: the handler cannot read it and the answer is the same for every caller | `3` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -106,11 +106,11 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `json-read-host`, `json-read-curl` | `json-read` API | `GET /read/7`, `Params` in and `Json<u32>` out, with only `Host` or curl 8.23.0's `User-Agent` and `Accept: */*` | `application/json`, exactly `7` |
 | `json-read-nginx` | `json-read` API | The curl GET as the [deploy guide's nginx recipe](../../docs/guide/deploy.md#nginx) forwards it, constructed from the recipe rather than captured: HTTP/1.1 with `Host`, `X-Forwarded-For` and curl's two fields, no `Connection` or `Upgrade` | Same |
 | `json-read-node` | `json-read` API | The same GET with Node 24.22.1 `fetch`'s seven fields, including `Accept-Encoding: gzip, deflate` | Same |
-| `json-read-node-auth` | `json-read` API | The `json-read-node` head with `Authorization: Bearer probe` after its lines, as an authenticated app's `fetch` sends it: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
+| `json-read-node-auth` | `json-read` API | The `json-read-node` head with `Authorization: Bearer probe` after its lines, as an authenticated app's `fetch` sends it: a credential the plan admits, sent last, after the compression offer and every other admitted name | Same |
 | `json-read-node-apikey` | `json-read` API | The `json-read-node` head with `X-Api-Key: probe` after its lines, as an app that keys its API sends it: a name outside the plan's list, sent last, after the compression offer and every admitted name | Same |
 | `json-read-browser`, `json-read-corten` | `json-read` API | Same-origin Firefox 159 `fetch` and Corten's `read()` request heads, including the browser's compression offer; `read()` adds `Accept: application/json` | Same |
 | `json-read-identity` | `json-read` API | The `json-read-corten` head with only the encoding offer replaced by `identity`, as when a proxy asks the origin for identity | Same |
-| `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan declines, sent last, after the compression offer and every admitted name | Same |
+| `json-read-browser-cookie` | `json-read` API | The `json-read-browser` head with `Cookie: probe=1` after its lines: a credential the plan admits, sent last, after the compression offer and every other admitted name | Same |
 | `json-read-api-key` | `json-read` API | The `json-read-curl` GET with `X-Api-Key: probe` after curl's fields: a name outside the plan's list that comes last, so the plan reads every field before it takes the ordinary stages | Same |
 | `json-read-wide` | `json-read` API | The GET with fifteen admitted fields after `Host` (curl's two, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`, the four `Sec-Fetch-*` and three `Sec-CH-UA*` hints, `X-Forwarded-For`): more than a staged answer's twelve header slots, so each planned answer leaves the decoded map with its request and the next is decoded in a new one | Same |
 | `json-write`, `json-write-origin` | `json-read` API | `POST /read/sum/7`, `Params` and a `Json<u32>` body `20` in and `Json<u32>` out, with `Content-Type: application/json` and a fixed length, and no `Origin` or a same-origin page's `Origin`: the write plan, behind the host and same-origin checks | `application/json`, exactly `27` |
@@ -253,8 +253,8 @@ the offer but none of them measures encoding a compressed body (`json-compressed
 `json-read-browser-cookie` is the browser head with `Cookie` after its offer, and
 `json-read-node-auth` and `json-read-node-apikey` Node's head with `Authorization` or
 `X-Api-Key` after its offer: the connection classes each name as it reads the head, so the plan
-declines the name outside its list without reading a field, and the ordinary stages take the
-read.
+admits the credentials and declines `X-Api-Key`, a name outside its list, without reading a
+field, and the ordinary stages take that read.
 
 The `response-fields` configuration keeps its own route tree. `cookie-path` returns JSON with
 `Set-Cookie` containing the exact `Path=/caf%C3%A9` from `SetCookie::path("/café")`.
@@ -279,7 +279,8 @@ inputs on both sides with the new probe; that is not a measurement of a framewor
 answers `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the
 compiler refuses it). `text-planned` reads only `Params`, so it qualifies for the built-in text
 read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
-adds a header the plan declines, counting the ordinary stages on the same route. Each adds an
+adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
+route. Each adds an
 answer capture, three instruction windows and one allocation window per build, without changing
 `get` or its controls. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any

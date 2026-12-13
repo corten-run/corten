@@ -1125,7 +1125,8 @@ async fn planned_json_read_with_credentials_matches_the_layered_service_for_each
             level.store(granted, SeqCst);
             let mut anonymous = std::collections::HashMap::new();
             for caller in callers {
-                let cases = shapes.iter().map(|&(method, target, status, writes, runs)| (method, target, Some(status), writes, runs));
+                let cases =
+                    shapes.iter().map(|&(method, target, status, writes, runs)| (method, target, Some(status), writes, runs));
                 let cases = cases.chain(staged.iter().map(|&target| ("GET", target, None, false, 0)));
                 for (method, target, status, writes, runs) in cases {
                     let label = format!("hsts {hsts}, grant {granted}: {method} {target} with {caller:?}");
@@ -7991,8 +7992,18 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
             assert_eq!(names, scanned, "{spelling}");
         }
     }
-    let admitted =
-        ["Sec-Fetch-Mode", "sec-ch-ua-platform", "PRIORITY", "X-Forwarded-For", "Referer", "Pragma", "Cookie", "COOKIE", "Authorization", "authorization"];
+    let admitted = [
+        "Sec-Fetch-Mode",
+        "sec-ch-ua-platform",
+        "PRIORITY",
+        "X-Forwarded-For",
+        "Referer",
+        "Pragma",
+        "Cookie",
+        "COOKIE",
+        "Authorization",
+        "authorization",
+    ];
     let others = ["If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie", "Sec-Fetch-Other"];
     for name in usual_name_spellings().chain(admitted.into_iter().chain(others).map(str::to_owned)) {
         let value = usual_value(&name);
