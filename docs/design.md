@@ -12611,8 +12611,8 @@ rules something out.
     first when it would fire after the deadline, so its waker is registered before the timer
     can fire, and a poll it skips is one whose waker `Waker::will_wake` says the timer still
     holds, while `Sleep::is_elapsed` says it has not fired; a fire before the deadline is
-    followed, in the same poll, by the timer set to the deadline and polled; and every path that is not the common one
-    is what every deadline did before); value (Fast, and proven fast: handlers that wait no
+    followed, in the same poll, by the timer set to the deadline and polled; and every path
+    that is not the common one is what every deadline did before); value (Fast, and proven fast: handlers that wait no
     longer queue on one lock, measured on this form where they queued and not shown where they
     do not; Verified, not assumed: the costs above are counted, the cost of a set timer in the
     server's time too, and what no cycle run has read is said where it stands, README Values).

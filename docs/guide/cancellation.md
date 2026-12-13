@@ -72,11 +72,11 @@ poll. On the second such poll it makes a timer, if its runtime has a time driver
 wait, a deadline borrows the connection's timer if it is there to take in that poll; otherwise
 it tries to make one on the runtime it is polled on, as every deadline did. One that borrows
 it leaves it set when it fires no later than the deadline, and sets it otherwise; when it fires
-before the deadline of the request that has it, it is set again, to that deadline, so that
-request's handler is woken once before its deadline, for nothing. As a rule the timer is left
-set. A connection with only one such poll keeps no timer. A deadline fires when it did. What an app can see of the kept timer (the counts of
-requests below are those of the workloads measured, where each request that waited was one
-such poll; they are not the rule):
+before the deadline of the request that has it, it is set again, to that deadline, so the
+connection's task is woken once before that deadline, for nothing. As a rule the timer is left
+set. A connection with only one such poll keeps no timer. A deadline fires when it did. What an
+app can see of the kept timer (the counts of requests below are those of the workloads
+measured, where each request that waited was one such poll; they are not the rule):
 
 - Every connection asks its allocator for 128 bytes more, and for 240 more from its second
   request that waited until it closes. Those are bytes asked for, counted by DHAT on the
@@ -88,10 +88,10 @@ such poll; they are not the rule):
   idle after its third request that waited, or a later one, is woken once, for nothing, when
   the time its timer was last set for comes, no later than the last such request's deadline.
 - While any connection's timer is set (from that connection's third request that waited until
-  the time it was last set for, no later than its last such request's deadline, 30 seconds after
-  it by default), the
-  runtime that serves it works out a timeout each time the runtime's driver parks (the wait
-  for the next event, which one thread of the runtime makes when it has no work left): about
+  the time it was last set for, no later than its last such request's deadline, 30 seconds
+  after it by default), the runtime that serves it works out a timeout each time the runtime's
+  driver parks (the wait for the next event, which one thread of the runtime makes when it has
+  no work left): about
   190 instructions each time, whichever connection is served next. A server whose driver
   parks once a request pays that on every request: on one connection that never waits,
   beside an idle one that had waited three times, 1% more instructions and 4% more of the
