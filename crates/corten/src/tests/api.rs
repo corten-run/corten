@@ -1920,7 +1920,7 @@ async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
         assert!(expected.body().policy().is_none() && expected.body().read_fields().is_none(), "{label}");
         if !planned {
             assert_eq!(got.body().policy().is_some(), *deferred, "{label}");
-            assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{label}");
+            assert_eq!(staged_head(&native, &got, false, true), staged_head(&public, &expected, false, true), "{label}");
         }
         let (got, expected) =
             (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
