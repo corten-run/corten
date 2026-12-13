@@ -36,7 +36,7 @@ export function answer(name, native = false) {
   const fields = asset + (name === "json-compressed-own" ? "vary: accept-encoding\r\n" : "") +
     (setCookie === undefined ? "" : `set-cookie: ${setCookie}\r\n`) +
     (location === undefined ? "" : `location: ${location}\r\n`);
-  const reason = status === 206 ? "206 Partial Content" : status === 412 ? "412 Precondition Failed" : status === 301 ? "301 Moved Permanently" : status === 400 ? "400 Bad Request" : status === 431 ? "431 Request Header Fields Too Large"
+  const reason = status === 206 ? "206 Partial Content" : status === 412 ? "412 Precondition Failed" : status === 301 ? "301 Moved Permanently" : status === 400 ? "400 Bad Request" : status === 403 ? "403 Forbidden" : status === 431 ? "431 Request Header Fields Too Large"
     : status === 501 ? "501 Not Implemented" : "200 OK";
   const reply = Buffer.concat([Buffer.from(`HTTP/${keep10 ? "1.0" : "1.1"} ${reason}\r\ncontent-length: ${sent.length}\r\n${encoding ? `content-encoding: ${encoding}\r\n` : ""}${policy}${fields}date: -\r\n\r\n`), sent]);
   return afterPost ? Buffer.concat([answer("post"), reply]) : reply;
