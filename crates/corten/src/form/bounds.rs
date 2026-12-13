@@ -564,15 +564,15 @@ fn float_bounds<T: Float, const WIDGET: bool>(
     };
     let lo = hint(" min=\"", min);
     let hi = hint("\" max=\"", max);
-    out.push_str("\" step=\"");
-    let start = out.len();
     // A positive step equal to an endpoint has exactly its spelling.
-    if step > T::ZERO && (step == min || step == max) {
+    let spacing = if WIDGET && step > T::ZERO && (step == min || step == max) {
+        out.push_str("\" step=\"");
+        let start = out.len();
         out.extend_from_within(if step == min { lo.clone() } else { hi.clone() });
+        start..out.len()
     } else {
-        write(step, out);
-    }
-    let spacing = start..out.len();
+        hint("\" step=\"", step)
+    };
     out.push('"');
     if WIDGET {
         let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
@@ -589,7 +589,7 @@ impl sealed::Sealed for f64 {
     fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
         float_bounds::<_, WIDGET>(min, self, step, out, |value, out| {
             let whole = value as i64;
-            if value.abs() < 9_007_199_254_740_992.0 && (whole as f64).to_bits() == value.to_bits() {
+            if WIDGET && value.abs() < 9_007_199_254_740_992.0 && (whole as f64).to_bits() == value.to_bits() {
                 whole.render(out);
             } else {
                 value.render(out);
@@ -758,7 +758,7 @@ macro_rules! float {
                         return;
                     }
                 }
-                if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
+                if (may_lose_digit || min.abs() != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
                 {
                     let zero_origin = min == 0.0;
@@ -877,25 +877,34 @@ fn write_short_prefill(value: f64, places: usize, out: &mut String) -> bool {
         (magnitude as u64).render(out);
         if places != 0 {
             out.push('.');
-            out.extend(std::iter::repeat_n('0', places));
+            out.push_str(&ZEROES[..places]);
         }
         return true;
     }
-    let Some(&scale) = NATIVE_SCALES.get(places) else { return false };
-    // Each scale is exact in f64, as is each half integer below 2^52.
+    // Through 10^22 the odd factor 5^22 fits the 53 significant bits
+    // of f64, so each scale is exact, as is each half integer below 2^52.
     // Rounding the product cannot cross such a midpoint without landing
     // on it. Defer that case (including true ties) to the formatter.
-    let scaled = magnitude * scale as f64;
+    if places > 22 {
+        return false;
+    }
+    let scaled = magnitude * Decimal::scale(places as i32).unwrap() as f64;
     let nearest = scaled.round_ties_even();
     if scaled < 4_503_599_627_370_496.0 && (scaled - nearest).abs() < 0.5 {
         if value.is_sign_negative() {
             out.push('-');
         }
-        Decimal { digits: nearest as i128, exponent: -(places as i32) }.write_fixed(out).unwrap();
+        Decimal { digits: i128::from(nearest as i64), exponent: -(places as i32) }.write_fixed(out).unwrap();
         return true;
     }
     false
 }
+
+// The shortest spelling of the least positive f64 has 324 fractional places.
+const ZEROES: &str = match std::str::from_utf8(&[b'0'; 324]) {
+    Ok(text) => text,
+    Err(_) => unreachable!(),
+};
 
 /// A float as the shortest decimal that reads back as it (what `Display` writes): `digits` times
 /// ten to `exponent`. `None` for an infinity or NaN.
@@ -1245,7 +1254,7 @@ impl Decimal {
         i64::try_from(self.digits).ok()?.checked_mul(*NATIVE_SCALES.get((self.exponent - exponent) as usize)?)
     }
 
-    /// Write a point already checked against the native fixed-width limits.
+    /// Write a fixed decimal whose magnitude fits u64.
     fn write_fixed(self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
         let magnitude = self.digits.unsigned_abs();
         if self.digits < 0 {
@@ -1263,7 +1272,7 @@ impl Decimal {
             }
         } else {
             out.write_str("0.")?;
-            out.write_str(&"00000000000000000"[..places - digits.len()])?;
+            out.write_str(&ZEROES[..places - digits.len()])?;
             out.write_str(digits)?;
         }
         Ok(())
