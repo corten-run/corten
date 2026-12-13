@@ -543,7 +543,8 @@ fails their next retries spread out. Before the first open there is no immediate
 jitter. A loaded snapshot resets the count before the immediate retry but does not restore
 that retry or reset the count after it. Browser scheduling, requests and any necessary
 snapshot take additional time. Aborting the subscription's `signal` cancels a scheduled retry
-as well as live work. See the
+as well as live work. If the `status` callback aborts the signal when it receives `"syncing"`,
+the subscription stops before requesting the snapshot. See the
 [reconnect choice](../design.md#choice-feed-reconnect).
 
 With the earlier native retry, 20 Chromium pages and a local server that answered every request

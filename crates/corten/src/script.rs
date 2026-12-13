@@ -3473,8 +3473,16 @@ pub mod __private {
                 SCOPES.set(Scopes { building: self.0, ..SCOPES.get() });
             }
         }
-        let previous = SCOPES.replace(Scopes { building: owner, ..SCOPES.get() });
-        let _restore = Restore(previous.building);
+        // When a component builds and renders a view together, inlining can prove
+        // the owner is already installed. Equal names at distinct addresses just
+        // take the guarded path. Keep one call site for the renderer either way.
+        let previous = SCOPES.get();
+        let _restore = if std::ptr::eq(owner, previous.building) {
+            None
+        } else {
+            SCOPES.set(Scopes { building: owner, ..previous });
+            Some(Restore(previous.building))
+        };
         draw()
     }
 
