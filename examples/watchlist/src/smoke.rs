@@ -812,7 +812,7 @@ fn opaque_markup(view: impl Render) -> impl Render {
 
 macro_rules! scope_button {
     ($label:literal) => {
-        html! { <button type="button" on:click={shared_ref_scope::run(scope)}>$label</button> }
+        html! { <button type="button" on:click={shared_ref_scope::run(scope)}>{$label}</button> }
     };
 }
 

@@ -403,10 +403,10 @@ tree inside its root ([views](views.md)).
 When markup built in a component is passed as `impl Render` and rendered under a different
 component's scope, a shared handler's `scope` names the component that built the markup.
 This includes markup a macro, function or closure builds in the children you pass to a
-component. In `<Pane>{button()}</Pane>`, the shared handler in the button that `button()`
-builds gets the caller's root, not `Pane`'s. The handler finds the nearest ancestor root
-of that name, so nested copies of the same component still
-resolve to the nearest copy. Markup built outside any active scope uses the scope where it
+component. In `<Pane>{button()}</Pane>`, a shared handler in the markup returned by
+`button()` gets the caller's root, not `Pane`'s. The handler finds the nearest ancestor
+root of that name, so nested copies of the same component still resolve to the nearest
+copy. Markup built outside any active scope uses the scope where it
 renders. A component script with its own scope, including one called from a part, still uses
 its declared owner.
 

@@ -480,13 +480,18 @@ fn children_build_markup_in_the_callers_scope() {
     }
 
     #[component]
+    fn Inside() -> impl Render {
+        html! { <button on:click={shared::run(scope)}></button> }
+    }
+
+    #[component]
     fn Outside(unscoped: impl Render) -> impl Render {
         let outer = refs();
         let prebuilt = button();
         let factory = || btn!();
         html! {
             <article ref={outer}>
-                <Pane>{btn!()} {button()} {factory()} {prebuilt} {unscoped}</Pane>
+                <Pane><Inside /> {btn!()} {button()} {factory()} {prebuilt} {unscoped}</Pane>
             </article>
         }
     }
@@ -497,7 +502,10 @@ fn children_build_markup_in_the_callers_scope() {
     assert_eq!(
         page,
         format!(
-            r#"<article data-scope="outside" data-ref="outer"><section data-scope="pane" data-ref="pane">{}{}</section></article>"#,
+            concat!(
+                r#"<article data-scope="outside" data-ref="outer"><section data-scope="pane" data-ref="pane">"#,
+                r#"<button data-scope="inside" data-on='click:shared.run($c)'></button>{}{}</section></article>"#,
+            ),
             caller.repeat(4),
             receiver.repeat(2),
         )
