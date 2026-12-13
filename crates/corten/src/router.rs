@@ -140,9 +140,11 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
     fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_write(H::WRITE)?;
         let bound = Arc::new((self.clone(), plan.clone()));
+        let refusing = plan.clone();
         Some(Arc::new(WriteMethod {
             plan: plan.clone(),
             ordinary: self,
+            refused: move |req| refusing.refuse(req),
             planned: move |req| {
                 let bound = bound.clone();
                 Box::pin(async move {
@@ -1047,26 +1049,32 @@ impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for ReadMetho
     }
 }
 
-/// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, or it
-/// takes the stages with the ordinary handler, which refuse it there.
+/// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
+/// same-origin check refuses it with the stages' refusal, or it takes the stages with the
+/// ordinary handler.
 #[cfg(feature = "json")]
-struct WriteMethod<F> {
+struct WriteMethod<F, G> {
     plan: Arc<crate::app::PlannedWrite>,
     planned: F,
+    refused: G,
     ordinary: Route,
 }
 
 #[cfg(feature = "json")]
-impl<F: Fn(Request) -> Answering + Send + Sync + 'static> Endpoint for WriteMethod<F> {
+impl<F, G> Endpoint for WriteMethod<F, G>
+where
+    F: Fn(Request) -> Answering + Send + Sync + 'static,
+    G: Fn(Request) -> Answering + Send + Sync + 'static,
+{
     fn call(&self, req: Request) -> Answering {
         self.ordinary.call(req)
     }
 
     fn planned(&self, req: &Request, offered: bool) -> Result<&ReadWriter, Option<&Route>> {
-        if !offered && self.plan.accepts(req) {
-            Ok(&self.planned)
-        } else {
-            Err(Some(&self.ordinary))
+        match (!offered).then(|| self.plan.admits(req)).flatten() {
+            Some(true) => Ok(&self.planned),
+            Some(false) => Ok(&self.refused),
+            None => Err(Some(&self.ordinary)),
         }
     }
 }

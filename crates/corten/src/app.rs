@@ -3947,9 +3947,10 @@ impl PlannedRead {
 
 /// A `POST` whose arguments are URL readers and Corten's buffered `Json<T>` body, answered with
 /// buffered JSON: the planned JSON read's fixed fields, deadline and failures, admitted only past
-/// the host check and the same-origin check the stages make for every write. A request either
-/// check refuses, or with a field off the list, takes the stages, which refuse it as they refuse
-/// every such write, so the handler never runs for it.
+/// the host check and the same-origin check the stages make for every write. A request the host
+/// check refuses, or with a field off the list, takes the stages, which answer it as before. One
+/// the same-origin check refuses gets the stages' own refusal ([`PlannedWrite::refuse`]); the
+/// handler never runs for either.
 #[cfg(feature = "json")]
 pub(crate) struct PlannedWrite {
     read: Arc<PlannedRead>,
@@ -3963,6 +3964,8 @@ pub(crate) struct PlannedWrite {
 std::thread_local! {
     /// Requests the write plan took, failures included: none for a write the stages refuse.
     pub(crate) static PLANNED_WRITE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Writes the plan answered with the same-origin check's refusal.
+    pub(crate) static PLANNED_REFUSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(feature = "json")]
@@ -3971,18 +3974,34 @@ impl PlannedWrite {
         Self { read, allowed: policy.allowed_origins().into(), hsts: policy.sends_hsts() }
     }
 
+    /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
+    /// handler, `Some(false)` for the same-origin check's refusal.
     #[inline(always)]
-    pub(crate) fn accepts(&self, req: &Request) -> bool {
+    pub(crate) fn admits(&self, req: &Request) -> Option<bool> {
         let headers = req.headers();
-        *req.method() == http::Method::POST
+        let planned = *req.method() == http::Method::POST
             && req.version() == http::Version::HTTP_11
             && Self::accepts_fields(headers)
             // The ordinary host check also rejects repeated Host lines.
             && headers.contains_key(header::HOST)
-            && self.read.host.asked(req) == crate::security::Asked::Here
-            // The stages' same-origin check (`Applied::refuse`), with the same origins, before any
-            // of the app's code runs. A refused write takes the stages and their 403.
-            && crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers)
+            && self.read.host.asked(req) == crate::security::Asked::Here;
+        // The stages' same-origin check (`Applied::refuse`), with the same origins, after the
+        // host check and before any of the app's code runs.
+        planned.then(|| crate::security::write_allowed(&self.allowed, self.hsts, req.uri(), headers))
+    }
+
+    /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
+    /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
+    /// headers and settled private. The request and its unread body are dropped there too.
+    pub(crate) fn refuse(&self, req: Request) -> crate::router::Answering {
+        drop(req);
+        #[cfg(test)]
+        PLANNED_REFUSALS.set(PLANNED_REFUSALS.get() + 1);
+        let read = &*self.read;
+        if read.bounds {
+            crate::client::answering(read.scope.deadline);
+        }
+        (read.failure)(crate::security::cross_site_refusal())
     }
 
     /// The read's closed list, and the fields a JSON write brings: its type and framing, which

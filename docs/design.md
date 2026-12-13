@@ -2623,14 +2623,19 @@ rules something out.
     `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list and
     refuses `Cookie` and `Authorization`; the parser has already checked the framing. It then runs
     the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
-    app's allowed origins and HTTPS-only setting, before any of the app's code. Either refusal,
-    like any field off the list, takes the stages, which refuse the write there, so the plan and
-    the handler never see it and the refusal's answer is the stages'. The same-origin check is
-    not moved or weakened: it runs first on both paths, and a write it refuses is answered only
-    by the stages. The body reader is given the scope's limit instead of reading it from a request
+    app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
+    code. A refused host, like any field off the list, takes the stages, which answer it there. A
+    refused origin is answered by the plan with what the stages send an API with no CORS origins
+    for it: the same 403 (`security::cross_site_refusal`), shaped by the same JSON failure
+    conversion, with the policy's headers and settled private, its unread body dropped. The
+    handler never sees a refused write on either path. The same-origin check is not moved or
+    weakened: it runs after the host check and before the handler on both paths, and the wire
+    tests compare the refusal's bytes with the stages'. The body reader is given the scope's limit instead of reading it from a request
     signal, which no reader on the plan can observe; the scope's deadline polls the read and the
     handler, so the 408 and 413 marks, panics and the JSON failures are the stages'. A body the
     handler never reads is left to the connection as after the stages.
+
+    MEASURE_PLACEHOLDER
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no

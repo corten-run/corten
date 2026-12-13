@@ -1404,7 +1404,7 @@ impl Applied {
         if !Origin::checks(req.method()) || from_mount || origin.permits(&self.allowed_origins, self.hsts, req.uri()) {
             return None;
         }
-        Some(crate::cache::unshared((StatusCode::FORBIDDEN, "Cross-site request refused.").into_response()))
+        Some(cross_site_refusal())
     }
 
     /// The security headers. `csp` is the policy of the area at the request's path (the app's
@@ -1665,6 +1665,12 @@ impl Policy {
     pub(crate) fn sends_hsts(&self) -> bool {
         self.hsts
     }
+}
+
+/// The 403 the same-origin check answers a refused write with, before an API or page shapes it:
+/// the stages' ([`Applied::refuse`]) and the JSON write plan's (`crate::app::PlannedWrite`).
+pub(crate) fn cross_site_refusal() -> Response {
+    crate::cache::unshared((StatusCode::FORBIDDEN, "Cross-site request refused.").into_response())
 }
 
 /// Whether a write with `headers` comes from the app's own pages, one of `allowed` (lowercase

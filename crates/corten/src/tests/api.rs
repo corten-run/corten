@@ -1704,8 +1704,9 @@ pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUs
 }
 
 /// The write plan admits a write only past the stages' host and same-origin checks. A write either
-/// refuses never reaches the plan or the handler, on any target form or policy, and is answered by
-/// the stages as before; an admitted one runs the handler once, as the stages do.
+/// refuses never reaches the handler, on any target form or policy, and gets the stages' answer:
+/// from the stages for a refused host, and from the plan, with the stages' bytes, for a refused
+/// origin. An admitted one runs the handler once, as the stages do.
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
@@ -1768,16 +1769,21 @@ async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
                 req.body(Body::from("20")).unwrap()
             };
             let before = (planned.load(SeqCst), staged.load(SeqCst));
-            let plans = crate::app::PLANNED_WRITE_RUNS.get();
+            let (plans, refusals) = (crate::app::PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
             let got = native.clone().oneshot(request()).await.unwrap();
             let plans = crate::app::PLANNED_WRITE_RUNS.get() - plans;
+            let refusals = crate::app::PLANNED_REFUSALS.get() - refusals;
             let expected = public.clone().oneshot(request()).await.unwrap();
             let ran = (planned.load(SeqCst) - before.0, staged.load(SeqCst) - before.1);
             assert_eq!(got.status(), expected.status(), "{label}");
             // The plan cannot answer a cookie's write; the stages decide it as before.
             let personal = fields.iter().any(|(name, _)| *name == "cookie");
             assert_eq!(got.body().read_fields().is_some(), admitted && !personal, "{label}");
-            assert_eq!(plans, usize::from(admitted && !personal), "{label}: a refused write reached the plan");
+            assert_eq!(plans, usize::from(admitted && !personal), "{label}: a refused write reached the plan's handler");
+            // A host the app does not answer to is the stages' refusal; an origin the same-origin
+            // check refuses, past that, is the plan's, with the stages' bytes (below).
+            let host_refused = *host == "elsewhere.test" || target.contains("elsewhere");
+            assert_eq!(refusals, usize::from(!admitted && !personal && !host_refused), "{label}: planned refusals");
             if admitted {
                 assert_eq!(got.status(), StatusCode::OK, "{label}");
                 assert_eq!(ran, (1, 1), "{label}");

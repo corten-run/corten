@@ -1455,8 +1455,9 @@ a running server to test the planned wire response.
 A JSON API `POST` whose handler takes `Params` (or nothing) and then `Json<T>`, and returns
 `Json<T>`, is planned the same way on a native HTTP/1.1 connection. The write must pass the
 host check and then the same-origin check the stages make for every write, with the app's
-allowed origins and its HTTPS-only setting; a write either check refuses takes the ordinary
-stages, which refuse it as before, so its handler never runs. The body is read with the scope's
+allowed origins and its HTTPS-only setting. A write the host check refuses takes the ordinary
+stages; one the same-origin check refuses gets the same 403 the stages send. Its handler never
+runs. The body is read with the scope's
 limit and deadline, so a body over the limit is still a 413, one that stops arriving a 408 and
 one that is not JSON a 415, 400 or 422, answered as on the stages. Besides the read's fields the
 plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`; `Cookie`,

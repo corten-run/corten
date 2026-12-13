@@ -531,13 +531,13 @@ async fn planned_json_writes_connection_close_when_draining() {
 
 /// A JSON write's reply and side effects through native connections on both sides, the planned
 /// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
-/// handler run as often, and the plan taken only past the host and same-origin checks. Each client
+/// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
 /// waits for the reply's first byte before it half-closes, so no case probes a waiting handler.
 #[cfg(feature = "json")]
 #[tokio::test]
 async fn planned_json_write_wire_matches_the_layered_service() {
     use super::api::planned_write_app;
-    use crate::app::PLANNED_WRITE_RUNS;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
     use crate::h1::head::PLANNED_WRITES;
     let policy = || crate::security::Policy::new().host("localhost").allow_origin("https://partner.example");
     let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -632,6 +632,7 @@ async fn planned_json_write_wire_matches_the_layered_service() {
         let mut replies = Vec::new();
         for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
             let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+            let refusals = PLANNED_REFUSALS.get();
             let mut client = TcpStream::connect(server.addr).await.unwrap();
             client.write_all(request.as_bytes()).await.unwrap();
             assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
@@ -642,6 +643,10 @@ async fn planned_json_write_wire_matches_the_layered_service() {
             let planned_here = ran && plan;
             assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
             assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
+            // The plan answers the same-origin check's refusals itself, the stages' bytes; a
+            // cookie's write and a refused host are the stages' to answer.
+            let refused_here = ran && status == 403 && !request.contains("Cookie:");
+            assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
             assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
             if status == 200 {
                 assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
@@ -685,11 +690,12 @@ async fn planned_json_write_pipeline_matches_the_layered_service() {
         post("Connection: close\r\n", "21"),
     ]
     .concat();
-    let (writes, plans) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get());
+    let (writes, plans, refusals) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
     let got = native.closed(&request).await;
-    assert_eq!((PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans), (3, 4));
+    let taken = || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
+    assert_eq!(taken(), (3, 4, 1));
     let expected = eager.closed(&request).await;
-    assert_eq!((PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans), (3, 4), "the layer took the stages");
+    assert_eq!(taken(), (3, 4, 1), "the layer took the stages");
     assert_eq!(statuses(&got), [200, 200, 403, 415, 404, 200]);
     assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
     native.stop().await;
