@@ -369,6 +369,12 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     /// ([`FromRequest::PLANNED_BODY`]).
     const PLANNED_BODY: bool = false;
     const WRITE: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
+    /// Whether startup may bind [`Handler::read`] or [`Handler::write`]. Each is a constant on its
+    /// own, so a handler that never binds one compiles neither its future nor its plan's.
+    #[doc(hidden)]
+    const BINDS_READ: bool = !matches!(Self::READ, crate::answer::sealed::Read::Ordinary);
+    #[doc(hidden)]
+    const BINDS_WRITE: bool = !matches!(Self::WRITE, crate::answer::sealed::Read::Ordinary);
 
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;

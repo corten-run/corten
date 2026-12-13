@@ -121,25 +121,18 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Box::pin(self.handler.clone().call(req, self.state.clone()))
     }
 
+    // On a constant alone, so a handler startup never binds compiles neither planned future.
     fn bind_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
-        let plan = plans.for_answer(H::READ)?;
-        let bound = Arc::new((self.clone(), plan.clone()));
-        Some(Arc::new(ReadMethod {
-            plan: plan.clone(),
-            ordinary: self,
-            planned: move |req| {
-                let bound = bound.clone();
-                Box::pin(async move {
-                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
-                }) as Answering
-            },
-        }))
+        if H::BINDS_READ {
+            self.bind_planned_read(plans)
+        } else {
+            None
+        }
     }
 
     #[cfg(feature = "json")]
     fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
-        // On the constant alone, so a handler of any other shape compiles no planned write.
-        if H::PLANNED_BODY {
+        if H::BINDS_WRITE {
             self.bind_planned_write(plans)
         } else {
             None
@@ -156,6 +149,22 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
 }
 
 impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, T, S> {
+    /// [`Endpoint::bind_read`] for a handler with a fixed answer and URL readers.
+    fn bind_planned_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_answer(H::READ)?;
+        let bound = Arc::new((self.clone(), plan.clone()));
+        Some(Arc::new(ReadMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            planned: move |req| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound.1.run(req, |req, fields| bound.0.handler.clone().read(req, bound.0.state.clone(), fields)).await
+                }) as Answering
+            },
+        }))
+    }
+
     /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
     #[cfg(feature = "json")]
     fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
