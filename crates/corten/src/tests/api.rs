@@ -402,8 +402,7 @@ async fn planned_readers_share_the_match_and_the_ordinary_refusals() {
     }
     let app = || {
         App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
-            api.route::<Show>(crate::route::get(show).__merge(crate::route::head(head)))
-                .route::<Files>(crate::route::get(files))
+            api.route::<Show>(crate::route::get(show).__merge(crate::route::head(head))).route::<Files>(crate::route::get(files))
         })
     };
     let (native, ordinary) = (app().build_router(true), app().router());

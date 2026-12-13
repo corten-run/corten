@@ -5531,6 +5531,10 @@ pub mod __private {
     /// struct Agent;
     ///
     /// impl ReadPath for Agent {
+    ///     fn from_match(_: &corten::middleware::MatchedPath) -> Result<Self, ParamsRejection> {
+    ///         Ok(Agent)
+    ///     }
+    ///
     ///     fn read(
     ///         parts: &mut corten::http::request::Parts,
     ///     ) -> impl std::future::Future<Output = Result<Self, ParamsRejection>> + Send {

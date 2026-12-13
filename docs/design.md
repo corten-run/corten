@@ -3643,7 +3643,13 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the head's names given to the guard that notes them, and `Expect`
+    Last checked: 2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
+    three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
+    per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
+    stayed at 15,119 and 12,670 respectively. The two rows kept seven and fourteen allocations
+    per request respectively at depth 1. These are instruction counts, not timings.
+    2026-12-13, the head's names given to the guard that notes them, and `Expect`
     taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
     instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
     Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
