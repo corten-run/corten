@@ -508,7 +508,9 @@ std::thread_local! {
 }
 
 /// The thread's spare extension map, or a new one, which allocates nothing until it is used.
-#[inline]
+/// Kept out of line: inlined into `build`, the thread-local's access left two of the field loop's
+/// values on the stack, about three instructions a field read.
+#[inline(never)]
 pub(crate) fn spare_extensions() -> http::Extensions {
     SPARE_EXTENSIONS.try_with(std::cell::Cell::take).unwrap_or_default()
 }
