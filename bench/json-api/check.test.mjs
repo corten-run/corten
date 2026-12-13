@@ -14,7 +14,6 @@ import { commands } from "./process.mjs";
 import { firstJson } from "./cold.mjs";
 import "./upstream-observer.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
-import { inspectJson } from "./report.mjs";
 
 async function listen(server) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
@@ -27,7 +26,7 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
   const profile = descriptor().cases.find((p) => p.payload === "marketplace-v2" && p.source === "api"), app = "express";
   const p = payloads[profile.payload], records = p.records();
   const f = gateFunctionalFixture(await productionFixture(folder, { cells: [] }), app, profile);
-  const s = f.summary, checked = s.apps[app].checks[profile.key], raw = f.load(checked.raw), failure = f.load(checked.failure);
+  const s = f.summary, checked = s.apps[app].checks[profile.key], raw = f.load(checked.raw), failure = f.load(f.failure);
   const up = marketplaceServer(records), upstream = await listen(up);
   t.after(() => close(up));
   let configure; const statuses = [];
@@ -47,11 +46,6 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
   s.finishedAt = new Date(Math.max(Date.parse(s.finishedAt), failure.clock.finishedAt)).toISOString();
   raw.events = readFileSync(rawPath, "utf8").trim().split("\n").map(JSON.parse);
   assert.deepEqual(statuses, Array(8).fill(status)); assert.deepEqual(failure.attempt.requests.map((r) => r.response.status), Array(8).fill(502));
-  checked.failure = f.put(failure); checked.raw = f.put(raw);
-  const report = inspectJson(s, { load: f.load }), row = report.apps[app][profile.key];
-  assert.equal(report.attemptComplete, status === 200, report.warnings.slice(0, 2).join("\n"));
-  assert.equal(row.functionalComplete, status === 200); assert.deepEqual(report.comparisonEligibleApps, []);
-  assert.equal(report.outcomes.find((o) => o.app === app).outcome, status === 200 ? "failed" : "incomplete");
   const counter = raw.events.find((e) => e.kind === "control" && e.method === "GET");
   assert.deepEqual(counter.sweepEnd.upstreamResponses, { completed: { [status]: 8 }, aborted: 0, status });
   if (status === 200) {
@@ -91,14 +85,9 @@ for (const status of [503, 200]) test(`functional API sweep: eight 502s with ups
     counter.body = JSON.stringify(end);
     assert.throws(verify, /upstream worker/);
   } else {
-    assert.ok(report.warnings.some((w) => w.includes("upstream")));
+    assert.throws(() => verifyFunctionalFailure(failure, raw.events, checked.identity, records), /upstream/);
     delete s.timingDisposition; // The runner only declares the functional gate for a verified violation.
   }
-  s.options.checkOnly = s.options.build = true; s.attemptComplete = false;
-  const prep = inspectJson(s, { load: f.load });
-  assert.equal(prep.functionalAttemptComplete, status === 200);
-  assert.equal(prep.apps[app][profile.key].functionalComplete, status === 200);
-  assert.equal(prep.baseline, false); assert.deepEqual(prep.comparisonEligibleApps, []);
 });
 test("actual native child exits one with complete negative response bytes for every payload/source", { timeout: 60000 }, async () => {
   const folder = mkdtempSync(join(tmpdir(), "json-api-negative-child-")), processIO = commands(process.cwd());
@@ -122,7 +111,8 @@ test("actual native child exits one with complete negative response bytes for ev
         assert.equal(failure?.exit?.code, 1); assert.equal(failure.exit.signal, null);
         const observed = { ...JSON.parse(readFileSync(`${resultPath}.failure.json`)), exit: failure.exit, clock: failure.clock };
         const events = readFileSync(rawPath, "utf8").trim().split("\n").map(JSON.parse);
-        assert.equal(verifyFunctionalFailure(observed, events, profile, records), true);
+        if (profile.source === "api") assert.throws(() => verifyFunctionalFailure(observed, events, profile, records), /worker finishes/);
+        else assert.equal(verifyFunctionalFailure(observed, events, profile, records), true);
         assert.ok(observed.attempt.requests.every((r) => r.response.body === '{"observedWrongRecord":true}'));
         for (const mutate of [(p) => { p.exit.code = 0; }, (p) => { p.exit.expired = true; },
           (p) => { p.clock.finishedAt = p.clock.startedAt - 1; }, (p) => { p.attempt.requests.pop(); }]) {

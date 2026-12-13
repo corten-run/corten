@@ -14,7 +14,7 @@ import { runnerFor } from "./registry.mjs";
 
 const nativeScope = {
   "mixed-production": "Native functional captures; complete production qualification and reviewed mixed-load measurement are still required.",
-  "fullstack-browser": "Native browser journeys; complete native ports, page cleanup and isolated measurement qualification are still required.",
+  "fullstack-browser": "Playwright checks visible Marketplace journeys, not performance or framework internals.",
   "client-heavy": "Native production bundles and browser observations; bounded local verification is not an isolated performance ranking.",
   "live-delivery": "Native live captures; complete native inventory and reviewed fanout measurement are still required.",
   "recoverable-live": "Native replay/resnapshot captures; complete native inventory and reviewed recovery load measurement are still required.",

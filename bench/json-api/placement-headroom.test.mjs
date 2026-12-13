@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import test from "node:test";
-import { runtimeContext, scheduledProducerSchema } from "./contract.mjs";
+import { runtimeContext } from "./contract.mjs";
 import { loadResourceCaptureSchema, replayScheduledLoadResources } from "./load-resource-proof.mjs";
 import { c16Env, c16Host, runnerPlacement } from "./placement.mjs";
 import { productionFixture } from "./production-fixtures.mjs";
@@ -29,9 +29,8 @@ function savedPhase(f) {
   const raw = f.load(run.phases.fixed.raw), stream = f.load.stream(raw.eventStream);
   const context = runtimeContext(f.summary, profile);
   return { run, raw, metrics: run.phases.fixed.metrics,
-    legacy: (r) => deriveProductionPhase(r, run.identity, "fixed", f.summary.options, f.summary.tools, context, { stream }),
     scheduled: (r) => deriveProductionPhase(r, run.identity, "fixed", f.summary.options, f.summary.tools,
-      { ...context, producerSchema: scheduledProducerSchema }, { stream }) };
+      context, { stream }) };
 }
 
 // The saved phase as the scheduled producer records it: three 1 s load acquisitions
@@ -43,7 +42,6 @@ function scheduledAt(raw, pct) {
   scheduled.command.clock.finishedAt = finish;
   scheduled.after.at = finish + 10;
   scheduled.settledAt = finish + 20;
-  delete scheduled.samples.load;
   const participant = { pid: 42, processObject: "1:2", startTicks: "1234", path: `/system.slice/docker-${live.containerId}.scope`,
     mount: "36 27 0:29 / /sys/fs/cgroup rw - cgroup2 cgroup rw", groupObject: "3:4", populated: true };
   scheduled.loadResources = { schema: loadResourceCaptureSchema, live: { id: live.containerId, pid: 42, startedAt: live.startedAt },
@@ -61,9 +59,8 @@ test("a c-16 result whose k6 peaks at 500% is accepted, and the same samples ref
   const accepted = inspectJson(c16.summary, { load: c16.load });
   assert.equal(accepted.baseline, true, accepted.warnings.slice(0, 4).join("\n"));
   const phase = savedPhase(c16);
-  assert.equal(phase.metrics.apparatus.load.cpuMaxPct, 500);
+  assert.equal(phase.metrics.apparatus.load.cpuMaxPctUpper, 500);
   assert.deepEqual(phase.metrics.incompleteReasons, []);
-  assert.deepEqual(phase.legacy(phase.raw).incompleteReasons, []);
 
   const base = await fixture(t, { loadCpu: timedOnly(500) });
   assert.equal(base.summary.measurement.cpus.load.quota, 4);
@@ -71,7 +68,7 @@ test("a c-16 result whose k6 peaks at 500% is accepted, and the same samples ref
   assert.equal(refused.baseline, false);
   assert.ok(refused.warnings.some((w) => w.includes(reason)), refused.warnings.slice(0, 4).join("\n"));
   const saved = savedPhase(base);
-  assert.equal(saved.metrics.apparatus.load.cpuMaxPct, 500);
+  assert.equal(saved.metrics.apparatus.load.cpuMaxPctUpper, 500);
   assert.ok(saved.metrics.incompleteReasons.includes(reason));
   // A 500% warmup under the default layout cannot even complete its warmup.
   const warm = await fixture(t, { loadCpu: () => 500 });
@@ -93,18 +90,14 @@ test("a c-16 result whose k6 peaks at 500% is accepted, and the same samples ref
   assert.equal(replayScheduledLoadResources(c16Scheduled.loadResources, life, { memoryBytes, quota: 4 }).loadHasHeadroom, false);
 });
 
-test("a c-16 result whose k6 reaches 960% is refused for load headroom on both sample paths", async (t) => {
+test("a c-16 result whose k6 reaches 960% is refused for load headroom", async (t) => {
   const f = await fixture(t, { placement: wide(), loadCpu: timedOnly(960) });
   const report = inspectJson(f.summary, { load: f.load });
   assert.equal(report.baseline, false);
   assert.ok(report.warnings.some((w) => w.includes(reason)), report.warnings.slice(0, 4).join("\n"));
   const phase = savedPhase(f);
-  assert.equal(phase.metrics.apparatus.load.cpuMaxPct, 960);
+  assert.equal(phase.metrics.apparatus.load.cpuMaxPctUpper, 960);
   assert.ok(phase.metrics.incompleteReasons.includes(reason));
-  // The legacy bound is exactly 960%: just below it is accepted.
-  const below = structuredClone(phase.raw);
-  for (const s of below.samples.load) s.cpu = 959.9;
-  assert.deepEqual(phase.legacy(below).incompleteReasons, []);
   // A 960% warmup stops the c-16 run before timing.
   const warm = await fixture(t, { placement: wide(), loadCpu: () => 960 });
   assert.equal(inspectJson(warm.summary, { load: warm.load }).baseline, false);
@@ -125,9 +118,6 @@ test("c-32 replays k6 above the r93 c-16 fence but still refuses exactly 1600%",
   assert.equal(report.baseline, true, report.warnings.slice(0, 4).join("\n"));
   const phase = savedPhase(f);
   for (const [pct, headroom] of [[983.13, true], [1599.9, true], [1600, false]]) {
-    const raw = structuredClone(phase.raw);
-    for (const sample of raw.samples.load) sample.cpu = pct;
-    assert.equal(phase.legacy(raw).incompleteReasons.includes(reason), !headroom, `legacy ${pct}%`);
     const scheduled = phase.scheduled(scheduledAt(phase.raw, pct));
     assert.ok(Math.abs(scheduled.apparatus.load.cpuMaxPctUpper - pct) < 0.001);
     assert.equal(scheduled.apparatus.load.loadHasHeadroom, headroom, `scheduled ${pct}%`);

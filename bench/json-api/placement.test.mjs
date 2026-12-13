@@ -97,9 +97,9 @@ test("a result names its placement with an explicit marker that must agree with 
 test("the c-16 placement relies on the load bound scaling with the k6 quota and keeps the one-core upstream bound", () => {
   // Pins the existing fences this placement depends on; it changes none of them.
   const source = readFileSync(new URL("./production.mjs", import.meta.url), "utf8");
-  assert.ok(source.includes("expected.cpus.load.quota * 80"), "load headroom bound no longer scales with the k6 quota");
-  assert.equal(upstreamCpuBoundPct, 80, "single-process upstream bound changed");
-  assert.ok(source.includes("stats.upstream.cpuMaxPct >= upstreamCpuBoundPct"), "single-process upstream bound no longer gates production peak CPU");
+  assert.ok(source.includes("quota: expected.cpus.load.quota"), "load proof must receive the k6 quota");
+  assert.equal(upstreamCpuBoundPct, 80, "per-process upstream bound changed");
+  assert.ok(source.includes("p.peak >= upstreamCpuBoundPct") && source.includes("p.counted >= upstreamCpuBoundPct"));
   assert.equal(placementCpus(c16Env).load.quota * 80, 960);
   assert.equal(cpuSettings(pinned).load.quota * 80, 320);
 });
