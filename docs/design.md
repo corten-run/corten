@@ -12128,8 +12128,9 @@ rules something out.
     tokio's `taskdump` feature, which Corten enables neither of, a poll made while a task dump is
     being taken also returns pending without registering, and is not told apart: the deadline it
     polled would skip its later polls with that waker and fire only at the first poll after its
-    time, which nothing may cause. The form without the budget check was measured on
-    `5b09a75a21` and on that commit with the `deadline.rs` `1bb0501bcf` has: 90 to 160 fewer user
+    time, which nothing may cause. The form without the budget check (this `deadline.rs` with
+    its pending poll always taken as registered, and without the comments that say why not) was
+    measured on `5b09a75a21` and on that commit with that file: 90 to 160 fewer user
     instructions a request, 0.8 to 1.4%, by `perf stat` on one machine, for a handler that
     sleeps 10 ms over 1,000 keep-alive connections (2026-12-12; no cycle run has read it, and
     this Choice's other figures were not taken again). When that deadline is
