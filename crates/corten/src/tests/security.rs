@@ -2506,9 +2506,10 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
                 let mut res = next.oneshot(req).await.unwrap();
                 assert!(res.body().policy().is_none());
                 assert!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY));
+                // An API answer no longer brings a default Referrer-Policy; edit a line every one has.
                 assert!(res
                     .headers_mut()
-                    .insert(header::REFERRER_POLICY, http::HeaderValue::from_static("no-referrer"))
+                    .insert(header::STRICT_TRANSPORT_SECURITY, http::HeaderValue::from_static("max-age=60"))
                     .is_some());
                 res
             }))
@@ -2522,7 +2523,7 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
         {
             let (_, mut expected, body) = lines_sent(&router, "GET", path, &[("host", "localhost")]).await;
             if layered {
-                expected.iter_mut().find(|(n, _)| n == "referrer-policy").unwrap().1 = b"no-referrer".to_vec();
+                expected.iter_mut().find(|(n, _)| n == "strict-transport-security").unwrap().1 = b"max-age=60".to_vec();
             }
             let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
             let (status, head, got) = wire.ask(req.as_bytes()).await;
