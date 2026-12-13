@@ -508,6 +508,9 @@ async fn unsupported_transfer_codings_stop_at_the_head_where_hyper_only_dechunks
         let (theirs, ours) = pair.send(&[&request], false).await;
         assert_eq!(did(&theirs), Does::Answers.did(), "{coding:?}");
         assert!(find(&theirs.before.0, b"body=5").is_some(), "{coding:?}");
+        if coding == "gzip, chunked" {
+            assert!(find(&theirs.before.0, b"te=[\"gzip, chunked\"] body=5").is_some());
+        }
         assert_eq!(did(&ours), Does::Refuses(501).did(), "{coding:?}");
         assert!(ours.closed);
     }

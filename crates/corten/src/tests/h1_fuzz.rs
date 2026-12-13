@@ -4280,12 +4280,12 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         let (features, expected) = if cfg!(feature = "compress") {
             (
                 "with `compress` (as `--all-features` builds it, and CI)",
-                (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 0, 0, 40], 30, 3, 0),
+                (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 30, 3, 0),
             )
         } else {
             (
                 "without `compress` (as the default features build it)",
-                (255_742, 2_076, [268, 5, 59, 266, 0, 26, 0, 3, 959, 0, 253, 50, 0, 0, 40], 49, 3, 0),
+                (255_742, 2_076, [268, 5, 59, 266, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 49, 3, 0),
             )
         };
         let limit_or_grammar = all.listed
@@ -4340,8 +4340,8 @@ const AT_MORE_SEEDS: usize = 30_000;
 /// The gate at each of [`MORE_SEEDS`], so that its result is not one seed's: the streams made at
 /// random alone (the fixed ones are the same at every seed, and the long run sends them), with no
 /// failure and every additional switch committed at each, the head-limit and switch classes
-/// within their bound at each and the two stricter ones over the seeds together, and no total
-/// pinned. Run by `rust-release` after the long run. `H1_FUZZ_STREAMS` overrides how many streams
+/// within their bound at each and the stricter ones over the seeds together. Pin the transfer
+/// refusals per seed too. Run by `rust-release` after the long run. `H1_FUZZ_STREAMS` overrides how many streams
 /// each seed sends.
 #[test]
 #[ignore]
@@ -4359,10 +4359,21 @@ fn own_and_hyper_answer_every_stream_alike_at_more_seeds() {
         })
         .collect();
     let mut all = Found::default();
-    for ((seed, found), expected) in runs.iter().zip([27, 21, 32, 19, 22, 27, 30, 38, 34]) {
+    const CODING_COUNTS: [[usize; 4]; MORE_SEEDS.len()] = [
+        [8, 4, 13, 2],
+        [3, 6, 8, 4],
+        [5, 5, 18, 4],
+        [5, 5, 7, 2],
+        [4, 2, 10, 6],
+        [7, 3, 13, 4],
+        [2, 6, 16, 6],
+        [7, 7, 21, 3],
+        [7, 6, 18, 3],
+    ];
+    for (at, (seed, found)) in runs.iter().enumerate() {
         if random == AT_MORE_SEEDS {
-            let refused = found.extra_codings + found.repeated_chunked + found.repeated_field + found.empty_codings;
-            assert_eq!(refused, expected, "seed {seed}: transfer coding refusals");
+            let refused = [found.extra_codings, found.repeated_chunked, found.repeated_field, found.empty_codings];
+            assert_eq!(refused, CODING_COUNTS[at], "seed {seed}: transfer coding refusals");
         }
         assert_eq!(found.streams, random, "seed {seed}: every stream was sent");
         assert!(found.failures.is_empty(), "seed {seed}: {} of {} streams fail the gate", found.failures.len(), found.streams);

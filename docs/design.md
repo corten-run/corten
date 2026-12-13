@@ -12906,7 +12906,7 @@ rules something out.
     side closed.
 
     The list covers a head refusal at a read/limit boundary; stricter body and head framing
-    (trailer line ends, simultaneous length and transfer coding, and chunk size lines); capped empty
+    (trailer line ends, simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
     lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
     complete answers behind a half-close (the ninth class); narrowly proved answers after
     hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
@@ -12916,6 +12916,25 @@ rules something out.
     unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
     replay; that is not a capture of what the original pipe accepted. The class predicates, exact
     replay requirements and feature-specific pins belong to the judge.
+
+    **Request transfer codings.** Revisited for
+    [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
+    The hyper test reference removes the last chunking but passes on the bytes under it.
+    A handler should not have to finish decoding the transport. Corten implements only
+    one bare `chunked`, case-insensitive with surrounding spaces and tabs allowed.
+    [RFC 9112 section 6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) framing checks
+    come first: a length alongside the coding, HTTP/1.0 or a final item other than bare
+    `chunked` (including an empty last item) still gets 400. Otherwise an earlier item,
+    on this line or a previous one, gets [501](https://www.rfc-editor.org/rfc/rfc9112#section-6.1)
+    and a close before dispatch. This covers unknown codings and `identity`, a repeated
+    `chunked` (which senders must not apply twice), and even an empty leading item.
+    We deliberately refuse rather than repair empty entries at a framing boundary:
+    this is stricter than general [list parsing](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.1.2).
+    The gate distinguishes the first item in the captured request: another coding, a
+    `chunked` followed by a comma, a bare `chunked` followed by another field, or an empty item.
+    Each needs the connection's own count of the refusal, identical earlier replies,
+    a complete empty server 501 and closure. The tagged pipeline comparison checks
+    hyper dispatches both requests and Corten dispatches neither.
 
     For the serving connection, parse errors are decided from at most the configured head
     limit, even when a previous body's read brought more. A head still unfinished at the
@@ -12927,8 +12946,9 @@ rules something out.
     match waits under the existing head deadline and a differing byte rules it out.
     At cuts after 12, 18 or 23 bytes hyper already answers 400; Corten waits so that
     splitting the same preface across reads does not change its silent close.
-    If a complete head has already been taken and its fields are refused, both connections
+    If a complete head has already been taken and both connections refuse its fields, they
     close silently when the unread bytes after any line endings begin with the full preface.
+    Unread bytes cannot suppress Corten's 501 for an unsupported transfer coding.
 
     In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
     refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
@@ -13339,7 +13359,8 @@ rules something out.
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
     and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
     a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; `httparse` in hyper's
+    takes the gate's second or third class off its list; hyper refuses or decodes earlier
+    transfer codings, or Corten implements another one; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
     answers, or offers a constructor for `Upgraded`;
     HTTP/2 changes which transport supplies switched streams; body prefetch for an admitted
@@ -13386,7 +13407,12 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-12, `b48f5aaab3` (planned reads for client heads):
+    Last checked: 2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
+    `96bfa341e5`. At `c52a37442e`, the all-feature debug canonical run classified 50, 41,
+    106 and 40 transfer refusals respectively, with no unclassified difference. The earlier
+    head refusal replaces three trailer differences and one half-close difference in the
+    totals. The gate pins each count for both feature sets and at each additional seed;
+    2026-12-12, `b48f5aaab3` (planned reads for client heads):
     `planned_json_wire_heads_match_the_layered_service` compared every admitted and refused client
     head, and a GET and a HEAD with more admitted names than a staged answer's header map holds,
     each followed by another request on the connection, against the ordinary stages with only
