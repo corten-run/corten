@@ -66,7 +66,10 @@ as `-0.002`.
 Browsers can also round a step or reject a decimal the handler would accept. A stored float
 can use the minimum's extra decimal places or another spelling of the same
 `f32` to fit the native grid. For example, from 0.5 by 1 the form can show and
-submit 1.5 unchanged. Text from a rejected submission stays as sent.
+submit 1.5 unchanged. Otherwise a stepped field shows the stored number to the
+step's decimal places, rounding once and keeping trailing zeroes. Text from
+a rejected submission stays as sent. See [Choice 64](../design.md#choice-exclusive-ends)
+for the grid limits and measured render cost.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
