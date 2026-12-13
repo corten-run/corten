@@ -306,6 +306,20 @@ test("an invocation whose least is more than 10% above its side's median least i
   assert.equal(slowInvocations([100000, 100000, 101000, cycles(allSlow[leastLoad(allSlow)])]), 1);
 });
 
+test("the report says whether the run's slow invocations are more than one in eight, not at one in eight", () => {
+  // Four sides of n invocations each, their slow invocations as given: the total against all 4n.
+  const target = (/** @type {number} */ n, /** @type {number[]} */ slow) => {
+    const side = (/** @type {number} */ k) => ({ slow: 0, loads: n * LOADS, invocations: n, slowInvocations: k });
+    return { change: of(-0.01, 0.01), aa: of(-0.01, 0.01), resolution: "resolved", reading: { verdict: "inside the default band: not decided" }, diagnostics: {}, slow: { ab: { base: side(slow[0]), head: side(slow[1]) }, aa: { base: side(slow[2]), head: side(slow[3]) } }, medianLoad: {}, slowSplit: null, pairs: {} };
+  };
+  const line = (/** @type {number} */ n, /** @type {number[]} */ slow) => markdown({ json: target(n, slow) }, { prefix: "t", base: "b", head: "h" }).split("\n").find((l) => l.startsWith("Slow invocations, every target and side together"));
+  // One in eight of 48 is 6: not more. 8 of 48 is.
+  assert.match(line(12, [2, 2, 1, 1]) ?? "", /: 6 of 48 valid recorded invocations, not more than one in eight\./);
+  assert.match(line(12, [2, 2, 2, 2]) ?? "", /: 8 of 48 valid recorded invocations, more than one in eight\./);
+  // 7 of 52 is more than one in eight and not more than one in seven.
+  assert.match(line(13, [2, 2, 2, 1]) ?? "", /: 7 of 52 valid recorded invocations, more than one in eight\./);
+});
+
 test("the slow-load margin is 1.75 sqrt(pairs) loads rounded up, read in whole numbers", () => {
   assert.deepEqual([5, 6, 16, 30, 100, 999].map(slowMargin), [4, 5, 7, 10, 18, 56]);
   // 1.75 sqrt(n) is whole at n = 16, 64 and 144: 7, 14 and 21, not one more.

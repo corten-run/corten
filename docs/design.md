@@ -10366,7 +10366,7 @@ rules something out.
     on its own; the A/A takes no part, as subtracting its difference only adds its spread
     (estimated: 1.9% to 3.0% of 30-pair runs with no change, at every slow share from 20% to 80%;
     a rise of 10 or 20 points from each target's own share, 20% `page` and 27.5% `json`, is
-    sent in 26% to 30% and 65% to 74% of runs, and from 60% up in no more than 5%). The least also hides what neither the bound nor that count shows: a cost under 10%
+    sent in 26% to 30% and 65% to 74% of runs, and at 30 pairs from 60% up in no more than 5%). The least also hides what neither the bound nor that count shows: a cost under 10%
     of a load that only some loads carry, which it reads nearly whole only where the cost hits
     about three loads in four, and a wider spread of the core, which reads as faster, since the
     least of three sits about 0.85 standard deviations below their middle. The report gives
@@ -10523,8 +10523,11 @@ rules something out.
     (`json`); from each invocation's first load alone the same invocations resolved none, the
     largest +17.71% and +17.34%. Slow loads were 121 of 384 there, 5 of 128 invocations were
     read from a least more than 10% above their side's median least, neither target's change
-    had more slow loads on its head than the margin (`page` -5, `json` -2, worked out from the
-    slow counts `aa.mjs` prints), and an invocation took 40.1 s. Its `report.json`,
+    had more slow loads on its head than the margin of 7 (`head` less `base`, worked out from
+    the slow counts `aa.mjs` prints: the change `page` -5 and `json` -2, the A/A `page` +5 and
+    `json` -9; -9 is past 7 in the direction never referred, and with no change a difference
+    beyond 7 either way is estimated in about 4% to 7% of 16-pair comparisons), and an
+    invocation took 40.1 s. Its `report.json`,
     ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
     8168); value
     (Fast, and proven fast; Verified, not assumed, README Values).

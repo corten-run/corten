@@ -2593,8 +2593,12 @@ one the estimates came from. The least does not remove every outlier: each compa
 smallest per-pair change was still -9.2% to -15.5%. Read with the report's later
 diagnostics, worked out from the slow counts `aa.mjs` under the same tag prints, 5 of the 128
 recorded invocations were slow invocations, no side more than one of its 16; neither target's
-change had more slow loads on its head than the margin of 7 at 16 pairs (`page` -5 loads,
-`json` -2), so neither would have gone to the maintainer on that; and read from each invocation's
+change had more slow loads on its head than the margin of 7 at 16 pairs, so neither would have
+gone to the maintainer on that. Slow loads, `head` less `base`, were -5 (`page`) and -2
+(`json`) for the change and +5 and -9 for the A/A: -9 is past 7, but in the direction that is
+never referred, and with no change the resample puts a difference beyond 7 either way in about
+4% to 7% of 16-pair comparisons (estimated: twice the one side `margin.mjs` gives, 2.1% to 3.5%,
+as both sides draw alike). Read from each invocation's
 median load the per-pair changes' medians were -4.13% and +0.08% (`page`, change and A/A) and
 -1.44% and -0.39% (`json`). An invocation took 40.1 s (median of 136, from 39.9 to 40.3 s).
 The run's `report.json` and ledger are under that tag.
