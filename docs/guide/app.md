@@ -1460,8 +1460,10 @@ stages; one the same-origin check refuses gets the same 403 the stages send. Its
 runs. The body is read with the scope's limit and deadline, so a body over the limit is still a
 413, one that stops arriving a 408 and one that is not JSON a 415, 400 or 422, answered as on
 the stages. Besides the read's fields the
-plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`; `Cookie`,
-`Authorization`, `Expect` and coding offers take the stages. An app with a `Public` route counts
+plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
+`Authorization`: neither reader can read the credentials, and a cross-site write that carries
+them is refused before the handler like any other. `Expect` and coding offers take the stages.
+An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
 planned.
 

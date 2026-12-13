@@ -2620,8 +2620,19 @@ rules something out.
     The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
     followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
     app with no kept answers (only the stages count a write against them). Admission adds
-    `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list and
-    refuses `Cookie` and `Authorization`; the parser has already checked the framing. It then runs
+    `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
+    `Authorization` to the read's list; the parser has already checked the framing. Credentials
+    do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
+    can read them, and no stage answers this shape differently for them. With no CORS origins the
+    same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
+    that carries one, and the plan never runs where an API has any). The caller, a redirect's
+    notice and the visitor's zone are read only through readers this shape cannot take
+    (`Caller`, `Req`, `ClientZone`), and the zone the stages put on the request's signal reaches
+    only a page's render and a streamed answer's fragments. `Cache-Control` and `Vary: cookie`
+    depend on a request's credentials only for an answer with a `Cache` mark, which `Json<T>`
+    does not carry, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
+    that carries the visitor's credentials is the case the same-origin check exists for, and it
+    is refused before any of the app's code like any other. It then runs
     the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
     app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
     code. A refused host, like any field off the list, takes the stages, which answer it there. A
@@ -3530,7 +3541,9 @@ rules something out.
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
     Corten's own failure), a write stage other than the host and same-origin checks comes to run
-    before an API handler (a planned write would skip it), another reader enters the fixed
+    before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
+    `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
+    rule or a `Vary` on credentials), another reader enters the fixed
     response path, its scope's lines change, an admitted field starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
