@@ -216,10 +216,8 @@ In [Hardening](bench/results/hardening/report.md), Corten qualified with 12/12 c
 In [Mixed Production](bench/results/mixed-production/report.md), Corten passed 53/53 functional checks, as did ASP.NET, Express, FastAPI, Gin and Drogon;
 Spring, Django and Topcoat failed checks, so the group failed its functional gate and the load-paced rates are not throughput comparisons.
 
-In the [published Fullstack Browser run](bench/results/fullstack-browser/report.md), Corten passed 24/24 cases.
-The group captured 238/240 and did not qualify because two Rails cases failed.
-The [current journey](bench/fullstack-browser/README.md) checks visible results, not compiled assets.
-In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest diagnostic median for creating
+Corten passed 24/24 cases in [Fullstack Browser](bench/results/fullstack-browser/report.md). The group captured 238/240 and did not qualify
+because two Rails cases failed. In [Client Heavy](bench/results/client-heavy/report.md), Corten had the lowest diagnostic median for creating
 1000 rows (71.0 ms vs. Solid's 74.0 ms); React had the lowest mount-ready median (40.7 ms vs. Corten's 55.7 ms). Three samples per adapter, not a ranking.
 
 At four clients in [Live Delivery](bench/results/live-delivery/report.md), Corten recorded the lowest container CPU time (54.3 ms vs. Leptos's
@@ -286,7 +284,8 @@ client-heavy round browser-4 (2026-11-11, at
 | Taking over 1,000 server-rendered rows | 10.2 ms, 101 bytes of memory per row |
 
 See [Performance](docs/performance.md) and the [nightly procedure](bench/marketplace/nightly.md)
-for scope, methodology and limits. Framework capabilities remain separate in
+for scope, methodology and limits. The [Fullstack Browser journey](bench/fullstack-browser/README.md)
+checks what users see with and without JavaScript. Framework capabilities remain separate in
 [Highlights](#highlights), not inferred from benchmark speed.
 
 ## When to use it
