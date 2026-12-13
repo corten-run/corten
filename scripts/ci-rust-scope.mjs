@@ -23,7 +23,7 @@ const checksSteps = [
   "Build public Rust documentation without warnings",
   "Run cargo test --workspace --all-features",
   "Run cargo test -p corten-run --no-default-features",
-  "Run cargo test -p corten-run --no-default-features --features compress-rust",
+  "Run cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log",
   "Run cargo check -p corten-run --no-default-features --features json --all-targets",
   "Run cargo check -p corten-run --no-default-features --features agent,feed",
   "Run npm ci",

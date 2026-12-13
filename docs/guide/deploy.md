@@ -796,8 +796,10 @@ library, remove the setting so the build compiles zstd and links it into the app
 To build with no C compiler at all (a cross build, a C-less image or CI), change `compress` to
 `compress-rust` in the app's `Cargo.toml`: the same compression in Rust alone, without zstd. A
 browser that offers zstd then gets Brotli 1 for a page (gzip 1 when it offers no Brotli) and
-gzip 3 for a stream, which costs that browser bytes and the server CPU
-(measured at `51c4113a13` and on it with zstd left out, in
+gzip 3 for a stream. Held JSON's first sends, and a file's sends before its stored forms
+exist, are Brotli 1 for that browser too, where `compress` sends zstd 1; the stored Brotli and
+gzip forms, and what is sent once they exist, are the same in both builds. This costs that
+browser bytes and the server CPU (measured at `51c4113a13` and on it with zstd left out, in
 [#3268 A Corten app needs a C compiler only for zstd: four ways to remove it, measured, and a pure-Rust compress-rust feature recommended](https://github.com/corten-run/corten/issues/3268)):
 
 | What changes for a browser that offers zstd | `compress` (zstd 1) | `compress-rust` |

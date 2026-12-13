@@ -264,6 +264,7 @@ impl File {
         let slot = match coding {
             Coding::Brotli => &self.stored_tags[0],
             Coding::Gzip => &self.stored_tags[1],
+            #[cfg(feature = "compress")]
             Coding::Zstd => unreachable!("static files store only Brotli and gzip"),
         };
         // The encoder can change without changing the identity bytes or the URL.

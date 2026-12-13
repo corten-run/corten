@@ -2651,7 +2651,7 @@ mod tests {
         assert_eq!(answers.bytes(), size * 2);
         let mut extensions = http::Extensions::new();
         extensions.insert(Kept(second.clone()));
-        let coded = Kept::coded(&extensions, &second.body, Coding::Zstd, || Bytes::from(vec![b'z'; 400]));
+        let coded = Kept::coded(&extensions, &second.body, Coding::Gzip, || Bytes::from(vec![b'z'; 400]));
         assert_eq!(coded.len(), 400);
         assert_eq!(answers.bytes(), size + 400, "the other page went, and the bound holds");
         assert!(answers.find("/a", None, None, false).is_none() && answers.find("/b", None, None, false).is_some());

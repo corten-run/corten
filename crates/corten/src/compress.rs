@@ -68,6 +68,7 @@ const GZIP_STREAM_LEVEL: u32 = 3;
 /// sent uncompressed.
 const STREAM_BUDGET: usize = 256 << 20;
 /// What one stream's context holds, measured with the settings in [`StreamCoder::new`].
+#[cfg(feature = "compress")]
 const ZSTD_STREAM_BYTES: usize = 480 << 10;
 /// flate2's deflate (miniz_oxide 0.9.1) at level 3 holds 352,232 bytes from when it is made,
 /// whatever the events' size: `tests/stream_memory.rs` counts it, with this value and
@@ -80,6 +81,8 @@ static STREAM_BYTES: AtomicUsize = AtomicUsize::new(0);
 /// A content coding Corten writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Coding {
+    /// Only in a build with zstd (feature `compress`); `compress-rust` alone has no zstd coder.
+    #[cfg(feature = "compress")]
     Zstd,
     Brotli,
     Gzip,
@@ -89,6 +92,7 @@ impl Coding {
     /// Appended to a file's ETag, so each coding has its own.
     pub fn tag(self) -> &'static str {
         match self {
+            #[cfg(feature = "compress")]
             Coding::Zstd => "zst",
             Coding::Brotli => "br",
             Coding::Gzip => "gz",
@@ -97,6 +101,7 @@ impl Coding {
 
     pub(crate) fn header(self) -> HeaderValue {
         HeaderValue::from_static(match self {
+            #[cfg(feature = "compress")]
             Coding::Zstd => "zstd",
             Coding::Brotli => "br",
             Coding::Gzip => "gzip",
@@ -127,7 +132,11 @@ pub(crate) fn accepted(headers: &HeaderMap, offered: &[Coding]) -> Option<Coding
 /// whose line a proxy rewrote, is parsed as any client's is. `docs/design.md#choice-fixed-stages`
 /// holds the list's premises and when to read them again.
 const BROWSER_LINES: [(&[u8], &[Coding]); 3] = [
+    #[cfg(feature = "compress")]
     (b"gzip, deflate, br, zstd", &[Coding::Gzip, Coding::Brotli, Coding::Zstd]),
+    // Without zstd the line names two of Corten's codings.
+    #[cfg(not(feature = "compress"))]
+    (b"gzip, deflate, br, zstd", &[Coding::Gzip, Coding::Brotli]),
     (b"gzip, deflate, br", &[Coding::Gzip, Coding::Brotli]),
     (b"gzip, deflate", &[Coding::Gzip]),
 ];
@@ -137,12 +146,6 @@ const BROWSER_LINES: [(&[u8], &[Coding]); 3] = [
 /// A browser's line is compared whole first ([`BROWSER_LINES`]), which costs less than parsing its
 /// four items.
 fn each_accepted(headers: &HeaderMap, mut f: impl FnMut(u16, Coding)) {
-    // Without zstd (feature `compress-rust` alone) the server has no zstd coder, so it reads `zstd` as unoffered.
-    let mut f = |q, coding| {
-        if cfg!(feature = "compress") || coding != Coding::Zstd {
-            f(q, coding)
-        }
-    };
     for value in headers.get_all(header::ACCEPT_ENCODING) {
         let header = value.as_bytes();
         if let Some((_, codings)) = BROWSER_LINES.iter().find(|(line, _)| *line == header) {
@@ -162,8 +165,17 @@ fn each_listed(header: &[u8], mut f: impl FnMut(u16, Coding)) {
             None => (item, None),
         };
         let is = |coding: &[u8]| name.trim_ascii().eq_ignore_ascii_case(coding);
+        // Without zstd (feature `compress-rust` alone) the server has no zstd coder, so `zstd` is
+        // read as a coding it does not know.
         let coding = if is(b"zstd") {
-            Coding::Zstd
+            #[cfg(feature = "compress")]
+            {
+                Coding::Zstd
+            }
+            #[cfg(not(feature = "compress"))]
+            {
+                continue;
+            }
         } else if is(b"br") {
             Coding::Brotli
         } else if is(b"gzip") || is(b"x-gzip") {
@@ -494,8 +506,6 @@ pub(crate) enum Level {
 /// One-shot compression at `level`. zstd is only ever used per request.
 pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
     match coding {
-        #[cfg(not(feature = "compress"))]
-        Coding::Zstd => unreachable!("zstd is never negotiated without zstd (feature `compress-rust` alone)"),
         #[cfg(feature = "compress")]
         Coding::Zstd => ZSTD.with_borrow_mut(|slot| {
             let compressor = slot.get_or_insert_with(|| zstd::bulk::Compressor::new(ZSTD_LEVEL).expect("zstd context"));
@@ -550,13 +560,22 @@ impl Accepts {
 
     /// The coding for a body compressed as it is sent: the highest q-value, then the server's order.
     pub(crate) fn now(self) -> Option<Coding> {
-        self.best(&[Coding::Zstd, Coding::Brotli, Coding::Gzip])
+        self.best(&[
+            #[cfg(feature = "compress")]
+            Coding::Zstd,
+            Coding::Brotli,
+            Coding::Gzip,
+        ])
     }
 
     /// The coding for a body compressed as it is sent and flushed a chunk at a time (an event
     /// stream, a streamed `Media`): zstd, else gzip, never brotli ([`StreamCoder`]).
     fn streamed(self) -> Option<Coding> {
-        self.best(&[Coding::Zstd, Coding::Gzip])
+        self.best(&[
+            #[cfg(feature = "compress")]
+            Coding::Zstd,
+            Coding::Gzip,
+        ])
     }
 
     /// The coding for a body compressed before ([`Precompressed`]: brotli or gzip), when the
@@ -821,8 +840,6 @@ impl StreamCoder {
         // Made only once its share of the budget is reserved: dropping a coder gives the same share
         // back (`share` is the one source of both).
         let make: fn() -> StreamCoder = match coding {
-            #[cfg(not(feature = "compress"))]
-            Coding::Zstd => return None,
             #[cfg(feature = "compress")]
             Coding::Zstd => || {
                 use zstd::zstd_safe::CParameter;
@@ -844,6 +861,7 @@ impl StreamCoder {
     /// What a stream of `coding` reserves from the budget while it is open.
     fn share(coding: Coding) -> usize {
         match coding {
+            #[cfg(feature = "compress")]
             Coding::Zstd => ZSTD_STREAM_BYTES,
             Coding::Gzip => GZIP_STREAM_BYTES,
             Coding::Brotli => 0,
@@ -1600,7 +1618,12 @@ mod tests {
 
     #[test]
     fn negotiation_ignores_invalid_weights() {
-        let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
+        let all = [
+            #[cfg(feature = "compress")]
+            Coding::Zstd,
+            Coding::Brotli,
+            Coding::Gzip,
+        ];
         for weight in ["nan", "NaN", "inf", "infinity", "1.5", "-0", "1.0001", "0.1234", "", ".5", "+0.5", "1e0", "00", "1.001"] {
             let header = format!("zstd;q={weight}, gzip;q=0.001");
             assert_eq!(accepted(&accept(&header), &all), Some(Coding::Gzip), "{header}");
@@ -1663,7 +1686,12 @@ mod tests {
 
     #[test]
     fn negotiation_skips_a_coding_with_an_unterminated_quoted_parameter() {
-        let all = [Coding::Zstd, Coding::Brotli, Coding::Gzip];
+        let all = [
+            #[cfg(feature = "compress")]
+            Coding::Zstd,
+            Coding::Brotli,
+            Coding::Gzip,
+        ];
         for (header, expected) in [
             (r#"zstd;note="oops"#, None),
             (r#"zstd;note="oops\"#, None),
@@ -2108,6 +2136,7 @@ mod tests {
     /// with `EVENTS=12000`. It also prints the time from the first body pull to the last, too noisy
     /// on a shared machine for a small change:
     /// `cargo test --release -p corten-run --all-features --lib -- --ignored what_an_event_stream_costs --nocapture`.
+    #[cfg(feature = "compress")] // compares zstd
     #[tokio::test]
     #[ignore]
     async fn what_an_event_stream_costs() {
@@ -2251,6 +2280,7 @@ mod tests {
     /// redraws, at 40 rows (2.7 KB), 250 (17 KB) and 640 (45 KB, past deflate's 32 KiB window). It
     /// prints them:
     /// `cargo test --release -p corten-run --all-features --lib -- --ignored what_a_redraw_sends --nocapture`
+    #[cfg(feature = "compress")] // compares zstd
     #[test]
     #[ignore]
     fn what_a_redraw_sends() {
