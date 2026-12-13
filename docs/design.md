@@ -3589,7 +3589,13 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
+    Last checked: 2026-12-12, the planned JSON write: `planned_json_write_never_runs_its_handler_for_a_refused_write`
+    (no handler run and no plan for any refused write, under both HTTPS settings and both target
+    forms), `planned_json_write_wire_matches_the_layered_service`, its pipeline, deadline and
+    client-leaves tests (only `Date` masked), and the `json-write` and `json-write-origin`
+    Request Cost rows counted at `103af147ff` against `438f3c461b`, both builds counted the same
+    way;
+    2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
     `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
     case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's
     `unstaged` and `get` cases (which set no `hsts`) counted within 1 instruction of `9a14402477` in

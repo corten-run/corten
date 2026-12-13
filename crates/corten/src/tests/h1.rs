@@ -539,7 +539,7 @@ async fn planned_json_write_wire_matches_the_layered_service() {
     use super::api::planned_write_app;
     use crate::app::PLANNED_WRITE_RUNS;
     use crate::h1::head::PLANNED_WRITES;
-    let policy = || crate::security::Policy::new().host("localhost");
+    let policy = || crate::security::Policy::new().host("localhost").allow_origin("https://partner.example");
     let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let native = Served::start(planned_write_app(planned.clone(), policy()), true).await;
     let eager = Served::start(
@@ -575,6 +575,14 @@ async fn planned_json_write_wire_matches_the_layered_service() {
             true,
         ),
         ("forwarded", fixed(post, &format!("{json}X-Forwarded-For: 192.0.2.7\r\n"), "20"), 200, true, true),
+        ("allowed partner origin", fixed(post, &format!("{json}Origin: https://partner.example\r\n"), "20"), 200, true, true),
+        (
+            "allowed partner fetch",
+            fixed(post, &format!("{json}Origin: https://partner.example\r\nSec-Fetch-Site: cross-site\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
         ("empty fixed body", fixed(post, json, ""), 400, true, false),
         ("empty chunked body", chunked(json, "0\r\n\r\n"), 400, true, false),
         ("not JSON", fixed(post, json, "xx"), 400, true, false),
