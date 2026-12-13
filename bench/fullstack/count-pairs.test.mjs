@@ -15,7 +15,7 @@ import { readCount } from "./count-admission.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { EventEmitter } from "node:events";
-import { BAND, compare, complete, COUNTS, DAEMON_LOCK, inside, invalid, lock, MARGIN, markdown, MIN_PAIRS, optionsError, parsePairs, readRun, reading, RELEASE_MS, resolution, runPairs, schedule, spawnBounded, spawnExec, within } from "./count-pairs.mjs";
+import { BAND, compare, complete, COUNTS, cycles, DAEMON_LOCK, inside, invalid, leastLoad, LOADS, lock, MARGIN, markdown, MIN_PAIRS, optionsError, parsePairs, readRun, reading, RELEASE_MS, resolution, runPairs, schedule, slowInvocations, slowLoads, slowMargin, slowSplit, SLOW_PCT, spawnBounded, spawnExec, within, withSlowSplit } from "./count-pairs.mjs";
 
 /** n recorded pairs whose changes are spread evenly from lo to hi. */
 const spread = (lo, hi, n = 100) => Array.from({ length: n }, (_, i) => lo + ((hi - lo) * i) / (n - 1));
@@ -23,18 +23,26 @@ const pairsOf = (changes) => changes.map((c, i) => ({ pair: i + 1, base: 100000,
 const of = (lo, hi) => compare(pairsOf(spread(lo, hi)));
 const running = Object.fromEntries(Object.values(COUNTS).map((e) => [e, 100]));
 const goodRow = (over = {}) => ({ requests: 5000, failed: 0, kernelPass: { requests: 5000, failed: 0 }, userPerRequest: 75000, kernelPerRequest: 26000, userCyclesPerRequest: 100000, kernelCyclesPerRequest: 60000, userL1iMissesPerRequest: 5000, perfRunningPct: { ...running }, perfDiagnostics: {}, ...over });
-const notDecided = { verdict: "not decided: the count's A/A does not resolve the default band, so the change is read as one inside the band, neither held nor cleared", decided: false, holds: false, clears: false, failed: false };
+const notDecided = { verdict: "not decided: the count's A/A does not resolve the default band, so the change is read as one inside the band, neither held nor cleared", decided: false, holds: false, clears: false, failed: false, maintainer: false };
 const aaFailed = "failed: the count's A/A has no bound, so the count does not pass until the maintainer decides";
 const changeFailed = "failed: the change's pairs have no bound, so the count does not pass until the maintainer decides";
 
 /** A load's k6 summary as count.mjs seals it: its requests, failed requests and status checks. */
 const sealedSummary = (requests = 5000, failed = 0, checks = { passes: 5000, fails: 0 }) => ({ metrics: { http_reqs: { count: requests }, http_req_failed: { passes: failed }, checks } });
+/** An invocation's three rows, the first as given and the other two valid. */
+const three = (row) => [row, goodRow(), goodRow()];
+/** An invocation's three loads' k6 summaries, the first as given and the other two valid. */
+const firstLoad = (summary) => [summary, sealedSummary(), sealedSummary()];
+/** Reasons the first load gives, as invalid() names them. */
+const first = (why) => why.map((w) => `load 1 of ${LOADS}: ${w}`);
 
 /**
  * A stand-in host: Docker images by name and ID, the tag count.mjs reads, the daemon and the
  * containers made on it, perf and the kernel, and count.mjs, which writes its round's records as
- * the real one does. `row(round, image, target)` gives each count's row (cycles 6% more on the
- * head's image by default), `rc` its exit status, `signal` the signal that stopped it (none by
+ * the real one does, a row and two k6 summaries for each of its three loads. `row(round, image,
+ * target, load)` gives each load's row (cycles 6% more on the head's image by default, the first
+ * load the least, the second 3% above it and the third 20%, so slow), `rc` its exit status,
+ * `signal` the signal that stopped it (none by
  * default), `tagRc` the tag's, and `launch(round)` the image the counted container was started
  * from (the tagged one by default).
  */
@@ -89,10 +97,12 @@ function host(results, { row = () => ({}), rc = () => 0, signal = () => null, ta
     mkdirSync(dir, { recursive: true });
     const image = state.tagged;
     const n = state.counted.length;
-    const r = goodRow({ userCyclesPerRequest: Math.round((image === "sha256:head" ? 106000 : 100000) * (1 + 0.001 * ((n % 5) - 2))), kernelCyclesPerRequest: 0, ...row(round, image, target) });
-    writeFileSync(join(dir, "instructions.json"), JSON.stringify({ [`corten/${target}`]: [r] }));
-    writeFileSync(join(dir, `count-corten-${target}-0.json`), JSON.stringify(sealedSummary(r.requests, r.failed)));
-    writeFileSync(join(dir, `count-corten-${target}-0-kernel.json`), JSON.stringify(sealedSummary(r.kernelPass?.requests, r.kernelPass?.failed)));
+    const rows = [1, 1.03, 1.2].map((slower, load) => goodRow({ userCyclesPerRequest: Math.round((image === "sha256:head" ? 106000 : 100000) * (1 + 0.001 * ((n % 5) - 2)) * slower), kernelCyclesPerRequest: 0, ...row(round, image, target, load) }));
+    writeFileSync(join(dir, "instructions.json"), JSON.stringify({ [`corten/${target}`]: rows }));
+    rows.forEach((r, load) => {
+      writeFileSync(join(dir, `count-corten-${target}-${load}.json`), JSON.stringify(sealedSummary(r.requests, r.failed)));
+      writeFileSync(join(dir, `count-corten-${target}-${load}-kernel.json`), JSON.stringify(sealedSummary(r.kernelPass?.requests, r.kernelPass?.failed)));
+    });
     writeFileSync(join(dir, "count-images.json"), JSON.stringify({ [`corten/${target}`]: { container: hex(1000 + n), image: launch(round) ?? image } }));
     const stopped = signal(round);
     return stopped ? { status: null, signal: stopped } : { status: rc(round) };
@@ -183,9 +193,9 @@ test("a run is four invocations a pair and target, the A/A the change with the b
   assert.equal(plan[0].name, "p1-page-ab-000-head");
 });
 
-test("an invocation is valid only with a clean tag, exit 0, 5,000 requests in each of its two loads, none failed, every count a number at 100%, both loads' k6 checks and the side's image", () => {
+test("an invocation is valid only with a clean tag, exit 0, three counted loads each with 5,000 requests in each of its two loads, none failed, every count a number at 100%, both loads' k6 checks and the side's image", () => {
   const summary = sealedSummary();
-  const ok = { row: [goodRow()], summary, kernelSummary: summary, want: "sha256:a", before: "sha256:a", after: "sha256:a", launched: { container: "c".repeat(64), image: "sha256:a" }, rc: 0, tagRc: 0, fresh: true };
+  const ok = { row: three(goodRow()), summary: firstLoad(summary), kernelSummary: firstLoad(summary), want: "sha256:a", before: "sha256:a", after: "sha256:a", launched: { container: "c".repeat(64), image: "sha256:a" }, rc: 0, tagRc: 0, fresh: true };
   assert.deepEqual(invalid(ok), []);
   assert.deepEqual(invalid({ ...ok, after: "sha256:b" }), ["the image counted was not the side's"]);
   assert.deepEqual(invalid({ ...ok, rc: 1 }), ["count.mjs exited 1"]);
@@ -193,36 +203,216 @@ test("an invocation is valid only with a clean tag, exit 0, 5,000 requests in ea
   assert.deepEqual(invalid({ ...ok, rc: null, signal: "SIGINT" }), ["count.mjs was stopped by SIGINT"]);
   assert.deepEqual(invalid({ ...ok, tagRc: 1 }), ["docker tag exited 1, so count.mjs was not run"]);
   assert.deepEqual(invalid({ ...ok, fresh: false }), ["its output path existed before it ran, so count.mjs was not run"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ failed: 2, userCyclesPerRequest: null })] }), ["2 failed requests", "userCyclesPerRequest is null, not a number", "its k6 summary gives 0 failed requests where the row has 2"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ userCyclesPerRequest: "100000" })] }), ["userCyclesPerRequest is \"100000\", not a number"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ kernelPerRequest: Infinity })] }), ["kernelPerRequest is Infinity, not a number"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ perfRunningPct: { ...running, "cycles:k": 88 } })] }), ["perf ran cycles:k 88% of its enabled time, not 100%"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ perfRunningPct: undefined })] }), Object.values(COUNTS).map((e) => `perf's running percentage for ${e} is not recorded`));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ failed: 2, userCyclesPerRequest: null })) }), first(["2 failed requests", "userCyclesPerRequest is null, not a number", "its k6 summary gives 0 failed requests where the row has 2"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ userCyclesPerRequest: "100000" })) }), first(["userCyclesPerRequest is \"100000\", not a number"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ kernelPerRequest: Infinity })) }), first(["kernelPerRequest is Infinity, not a number"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ perfRunningPct: { ...running, "cycles:k": 88 } })) }), first(["perf ran cycles:k 88% of its enabled time, not 100%"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ perfRunningPct: undefined })) }), first(Object.values(COUNTS).map((e) => `perf's running percentage for ${e} is not recorded`)));
   assert.deepEqual(invalid({ ...ok, row: { failed: "never answered" } }), ["count.mjs recorded failed: never answered"]);
-  assert.deepEqual(invalid({ ...ok, summary: sealedSummary(5000, 0, { passes: 4999, fails: 1 }) }), ["1 failed status checks", "4999 passed status checks, not 5000"]);
+  assert.deepEqual(invalid({ ...ok, summary: firstLoad(sealedSummary(5000, 0, { passes: 4999, fails: 1 })) }), first(["1 failed status checks", "4999 passed status checks, not 5000"]));
   // Kernel instructions come from a second load (#2151): it must be whole too, by its row and its summary.
-  assert.deepEqual(invalid({ ...ok, kernelSummary: sealedSummary(5000, 0, { passes: 4999, fails: 1 }) }), ["1 failed status checks in the kernel instructions' load", "4999 passed status checks in the kernel instructions' load, not 5000"]);
+  assert.deepEqual(invalid({ ...ok, kernelSummary: firstLoad(sealedSummary(5000, 0, { passes: 4999, fails: 1 })) }), first(["1 failed status checks in the kernel instructions' load", "4999 passed status checks in the kernel instructions' load, not 5000"]));
   // A sealed summary that disagrees with a clean row, in either load: its requests or its failures.
-  assert.deepEqual(invalid({ ...ok, summary: sealedSummary(4999) }), ["its k6 summary gives 4999 requests where the row has 5000"]);
-  assert.deepEqual(invalid({ ...ok, kernelSummary: sealedSummary(4999) }), ["its k6 summary gives 4999 requests in the kernel instructions' load where the row has 5000"]);
-  assert.deepEqual(invalid({ ...ok, summary: sealedSummary(5000, 3) }), ["its k6 summary gives 3 failed requests where the row has 0"]);
-  assert.deepEqual(invalid({ ...ok, kernelSummary: sealedSummary(5000, 2) }), ["its k6 summary gives 2 failed requests in the kernel instructions' load where the row has 0"]);
-  assert.deepEqual(invalid({ ...ok, kernelSummary: { metrics: { checks: { passes: 5000, fails: 0 } } } }), ["its k6 summary gives no requests in the kernel instructions' load where the row has 5000", "its k6 summary gives no failed requests in the kernel instructions' load where the row has 0"]);
+  assert.deepEqual(invalid({ ...ok, summary: firstLoad(sealedSummary(4999)) }), first(["its k6 summary gives 4999 requests where the row has 5000"]));
+  assert.deepEqual(invalid({ ...ok, kernelSummary: firstLoad(sealedSummary(4999)) }), first(["its k6 summary gives 4999 requests in the kernel instructions' load where the row has 5000"]));
+  assert.deepEqual(invalid({ ...ok, summary: firstLoad(sealedSummary(5000, 3)) }), first(["its k6 summary gives 3 failed requests where the row has 0"]));
+  assert.deepEqual(invalid({ ...ok, kernelSummary: firstLoad(sealedSummary(5000, 2)) }), first(["its k6 summary gives 2 failed requests in the kernel instructions' load where the row has 0"]));
+  assert.deepEqual(invalid({ ...ok, kernelSummary: firstLoad({ metrics: { checks: { passes: 5000, fails: 0 } } }) }), first(["its k6 summary gives no requests in the kernel instructions' load where the row has 5000", "its k6 summary gives no failed requests in the kernel instructions' load where the row has 0"]));
   // A kernel load of 4,999 requests with failures, its row and summary agreeing: not valid.
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ kernelPass: { requests: 4999, failed: 2 } })], kernelSummary: sealedSummary(4999, 2, { passes: 4997, fails: 2 }) }), ["4999 requests in the kernel instructions' load, not 5000", "2 failed requests in the kernel instructions' load", "2 failed status checks in the kernel instructions' load", "4997 passed status checks in the kernel instructions' load, not 5000"]);
-  assert.deepEqual(invalid({ ...ok, kernelSummary: undefined }), ["no k6 summary of the counted load in the kernel instructions' load"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ kernelPass: { requests: 4990, failed: 3 } })] }), ["4990 requests in the kernel instructions' load, not 5000", "3 failed requests in the kernel instructions' load", "its k6 summary gives 5000 requests in the kernel instructions' load where the row has 4990", "its k6 summary gives 0 failed requests in the kernel instructions' load where the row has 3"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ kernelPass: undefined })] }), ["undefined requests in the kernel instructions' load, not 5000", "undefined failed requests in the kernel instructions' load", "its k6 summary gives 5000 requests in the kernel instructions' load where the row has undefined", "its k6 summary gives 0 failed requests in the kernel instructions' load where the row has undefined"]);
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ kernelPass: { requests: 4999, failed: 2 } })), kernelSummary: firstLoad(sealedSummary(4999, 2, { passes: 4997, fails: 2 })) }), first(["4999 requests in the kernel instructions' load, not 5000", "2 failed requests in the kernel instructions' load", "2 failed status checks in the kernel instructions' load", "4997 passed status checks in the kernel instructions' load, not 5000"]));
+  assert.deepEqual(invalid({ ...ok, kernelSummary: firstLoad(undefined) }), first(["no k6 summary of the counted load in the kernel instructions' load"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ kernelPass: { requests: 4990, failed: 3 } })) }), first(["4990 requests in the kernel instructions' load, not 5000", "3 failed requests in the kernel instructions' load", "its k6 summary gives 5000 requests in the kernel instructions' load where the row has 4990", "its k6 summary gives 0 failed requests in the kernel instructions' load where the row has 3"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ kernelPass: undefined })) }), first(["undefined requests in the kernel instructions' load, not 5000", "undefined failed requests in the kernel instructions' load", "its k6 summary gives 5000 requests in the kernel instructions' load where the row has undefined", "its k6 summary gives 0 failed requests in the kernel instructions' load where the row has undefined"]));
   assert.deepEqual(invalid({ ...ok, interrupted: true }), ["started and never ended; not run again"]);
+  // Every load must be valid, each named by its place; one row too few or too many is not valid.
+  assert.deepEqual(invalid({ ...ok, row: [goodRow(), goodRow(), goodRow({ failed: 1 })], summary: [summary, summary, sealedSummary(5000, 1)] }), ["load 3 of 3: 1 failed requests"]);
+  assert.deepEqual(invalid({ ...ok, kernelSummary: [summary, sealedSummary(4999), summary] }), ["load 2 of 3: its k6 summary gives 4999 requests in the kernel instructions' load where the row has 5000"]);
+  assert.deepEqual(invalid({ ...ok, summary: [summary, summary] }), ["load 3 of 3: no k6 summary of the counted load"]);
+  assert.deepEqual(invalid({ ...ok, row: [goodRow()] }), ["1 rows, not 3"]);
+  assert.deepEqual(invalid({ ...ok, row: [goodRow(), goodRow(), goodRow(), goodRow()] }), ["4 rows, not 3"]);
+});
+
+test("an invocation is read from its least load in user plus kernel cycles, the first of equal ones, and a load more than 10% above it is slow, read exactly", () => {
+  const at = (/** @type {number} */ user, /** @type {number} */ kernel) => ({ userCyclesPerRequest: user, kernelCyclesPerRequest: kernel });
+  assert.equal(LOADS, 3);
+  assert.equal(SLOW_PCT, 10);
+  // The sum decides, not either part: 90,000 + 70,000 is more than 100,000 + 50,000.
+  assert.equal(leastLoad([at(90000, 70000), at(100000, 50000), at(95000, 60000)]), 1);
+  assert.equal(leastLoad([at(100000, 50000), at(100000, 50000), at(90000, 60000)]), 0);
+  assert.equal(leastLoad([at(100, 50), at(100, 49), at(100, 49)]), 1);
+  // Exactly 10% above the least is not slow; one count more is.
+  assert.equal(slowLoads([at(100000, 0), at(110000, 0), at(109999, 0)]), 0);
+  assert.equal(slowLoads([at(100000, 0), at(110001, 0), at(110000, 0)]), 1);
+  assert.equal(slowLoads([at(150000, 0), at(100000, 0), at(160000, 0)]), 2);
+  // Past what doubles hold exactly: 10% above 2^52 + 1 is read from the whole counts.
+  const big = 2 ** 52 + 1, edge = (BigInt(big) * 11n) / 10n;
+  assert.equal(slowLoads([at(big, 0), at(Number(edge), 0)]), 0);
+  assert.equal(slowLoads([at(big, 0), at(Number(edge) + 1, 0)]), 1);
+});
+
+test("a run reads each invocation from its least load, keeps all three rows with the least's place and its slow loads, and reports each side's slow loads", async () => {
+  const s = scratch();
+  try {
+    // The A/A's head in pairs 1 to 3 has its first load 50% slow and its least last: read from the least, the A/A resolves.
+    const order = (/** @type {string} */ round, /** @type {string} */ _image, /** @type {string} */ _target, /** @type {number} */ load) => {
+      const m = /-aa-00([1-3])-head$/.exec(round);
+      return m ? { userCyclesPerRequest: [150000, 101000, 100000][load] } : {};
+    };
+    const h = host(s.results, { row: order });
+    const { targets, md } = await runPairs(options(s, h));
+    const aa = targets.json.pairs.aa.find((p) => p.pair === 2);
+    assert.equal(aa.head, 100000);
+    assert.deepEqual([aa.loads.head.least, aa.loads.head.slow, aa.loads.head.rows.map((r) => r.userCyclesPerRequest)], [2, 1, [150000, 101000, 100000]]);
+    assert.deepEqual(aa.rows.head, aa.loads.head.rows[2]);
+    // Every other invocation: its first load the least, its third 20% above it and so slow.
+    assert.deepEqual([aa.loads.base.least, aa.loads.base.slow, aa.loads.base.rows.length], [0, 1, 3]);
+    assert.equal(resolution(targets.json.aa), "resolved");
+    assert.equal(targets.json.reading.verdict, "a miss");
+    // Six recorded pairs a side: 18 loads each, one slow in each invocation.
+    const side = { slow: 6, loads: 18, invocations: 6, slowInvocations: 0 };
+    assert.deepEqual(targets.json.slow, { ab: { base: side, head: side }, aa: { base: side, head: side } });
+    assert.match(md, /\| its A\/A \| 6 of 18 loads \(6 invocations\) \| 6 of 18 loads \(6 invocations\) \| 0 of 6 \| 0 of 6 \|/);
+    // The change's sides have as many slow loads, so the verdict stands as read.
+    assert.deepEqual([targets.json.slowSplit, targets.json.reading.maintainer], [{ change: 0, margin: 5, pairs: 6, referred: false }, false]);
+    assert.match(md, /The change's slow loads, `head` less `base`: \+0 loads, against a margin of 5 at 6 pairs: not more, so not referred\./);
+    // The run's slow invocations, every target and side together, against the one in eight of docs/design.md#choice-placement-runs.
+    const all = Object.values(targets).flatMap((t) => Object.values(t.slow).flatMap((c) => [c.base, c.head]));
+    const total = all.reduce((n, x) => n + x.invocations, 0);
+    assert.ok(total >= 24, String(total));
+    assert.match(md, new RegExp(`^Slow invocations, every target and side together: 0 of ${total} valid recorded invocations, not more than one in eight\\. More than one in eight in a complete run reopens`, "m"));
+    assert.match(md, /the least of each invocation's 3 counted loads/);
+    assert.match(md, /more than 10% above their own invocation's least/);
+    const report = JSON.parse(readFileSync(join(s.results, "t1", "report.json"), "utf8"));
+    assert.deepEqual([report.loads, report.slowPct], [3, 10]);
+    assert.deepEqual(report.targets.json.pairs.aa.find((p) => p.pair === 2).loads.head.rows.map((r) => r.userCyclesPerRequest), [150000, 101000, 100000]);
+    assert.equal(JSON.parse(readFileSync(join(s.results, "t1", "run.json"), "utf8")).version, 3);
+  } finally {
+    s.done();
+  }
+});
+
+test("an invocation whose least is more than 10% above its side's median least is slow though none of its loads is above its own least, read exactly", () => {
+  // Odd: the median is the middle least. 110,000 is exactly 10% above 100,000, so not slow.
+  assert.equal(slowInvocations([100000, 99000, 110000, 100000, 110001]), 1);
+  assert.equal(slowInvocations([100000, 110000, 90000]), 0);
+  // Even: the median is the mean of the middle two, 100,000.5 here, so 110,000.55 is its 10%.
+  assert.equal(slowInvocations([100000, 100001, 110000, 99000]), 0);
+  assert.equal(slowInvocations([100000, 100001, 110001, 99000]), 1);
+  assert.equal(slowInvocations([]), 0);
+  // An invocation with all three loads slow reads none slow against its own least, and is one here.
+  const at = (/** @type {number} */ c) => ({ userCyclesPerRequest: c, kernelCyclesPerRequest: 0 });
+  const allSlow = [at(150000), at(151000), at(152000)];
+  assert.equal(slowLoads(allSlow), 0);
+  assert.equal(slowInvocations([100000, 100000, 101000, cycles(allSlow[leastLoad(allSlow)])]), 1);
+});
+
+test("the report says whether the run's slow invocations are more than one in eight, not at one in eight", () => {
+  // Four sides of n invocations each, their slow invocations as given: the total against all 4n.
+  const target = (/** @type {number} */ n, /** @type {number[]} */ slow) => {
+    const side = (/** @type {number} */ k) => ({ slow: 0, loads: n * LOADS, invocations: n, slowInvocations: k });
+    return { change: of(-0.01, 0.01), aa: of(-0.01, 0.01), resolution: "resolved", reading: { verdict: "inside the default band: not decided" }, diagnostics: {}, slow: { ab: { base: side(slow[0]), head: side(slow[1]) }, aa: { base: side(slow[2]), head: side(slow[3]) } }, medianLoad: {}, slowSplit: null, pairs: {} };
+  };
+  const line = (/** @type {number} */ n, /** @type {number[]} */ slow) => markdown({ json: target(n, slow) }, { prefix: "t", base: "b", head: "h" }).split("\n").find((l) => l.startsWith("Slow invocations, every target and side together"));
+  // One in eight of 48 is 6: not more. 8 of 48 is.
+  assert.match(line(12, [2, 2, 1, 1]) ?? "", /: 6 of 48 valid recorded invocations, not more than one in eight\./);
+  assert.match(line(12, [2, 2, 2, 2]) ?? "", /: 8 of 48 valid recorded invocations, more than one in eight\./);
+  // 7 of 52 is more than one in eight and not more than one in seven.
+  assert.match(line(13, [2, 2, 2, 1]) ?? "", /: 7 of 52 valid recorded invocations, more than one in eight\./);
+});
+
+test("the slow-load margin is 1.75 sqrt(pairs) loads rounded up, read in whole numbers", () => {
+  assert.deepEqual([5, 6, 16, 30, 100, 999].map(slowMargin), [4, 5, 7, 10, 18, 56]);
+  // 1.75 sqrt(n) is whole at n = 16, 64 and 144: 7, 14 and 21, not one more.
+  assert.deepEqual([slowMargin(16), slowMargin(64), slowMargin(144)], [7, 14, 21]);
+  for (let n = 1; n <= 999; n++) {
+    const m = BigInt(slowMargin(n));
+    assert.ok(16n * m * m >= 49n * BigInt(n) && 16n * (m - 1n) * (m - 1n) < 49n * BigInt(n), String(n));
+  }
+});
+
+test("a change whose own slow loads, head less base, are more than the margin goes to the maintainer with its verdict: a pass is not decided, a miss holds", () => {
+  const side = (/** @type {number} */ slow, n = 30) => ({ slow, loads: n * 3, invocations: n });
+  const slow = (/** @type {number[]} */ ab, /** @type {number[]} */ aa = [0, 40]) => ({ ab: { base: side(ab[0]), head: side(ab[1]) }, aa: { base: side(aa[0]), head: side(aa[1]) } });
+  // At 30 pairs the margin is 10: 11 more slow loads on the change's head is sent, whatever its A/A's.
+  const sent = slowSplit(slow([20, 31]), 30);
+  assert.deepEqual(sent, { change: 11, margin: 10, pairs: 30, referred: true });
+  assert.deepEqual(slowSplit(slow([20, 31], [40, 0]), 30), sent);
+  // 10 more is not more than the margin; fewer on the head is never sent, however many.
+  assert.equal(slowSplit(slow([20, 30]), 30)?.referred, false);
+  assert.equal(slowSplit(slow([60, 0], [40, 0]), 30)?.referred, false);
+  // Read in loads, so only where both of the change's sides read every recorded pair, three loads each.
+  assert.equal(slowSplit({ ...slow([20, 31]), ab: { base: side(20), head: { slow: 31, loads: 87, invocations: 29 } } }, 30), null);
+  assert.equal(slowSplit({ ab: { base: side(20, 29), head: side(31, 29) } }, 30), null);
+  assert.equal(slowSplit({ ab: { base: { slow: 20, loads: 89, invocations: 30 }, head: side(31) } }, 30), null);
+  assert.equal(slowSplit({ aa: { base: side(1), head: side(1) } }, 30), null);
+  assert.equal(slowSplit(slow([20, 31]), 0), null);
+  const meets = reading(of(-0.05, -0.04), of(-0.01, 0.01));
+  assert.equal(meets.clears, true);
+  const referred = withSlowSplit(meets, sent);
+  assert.deepEqual([referred.clears, referred.holds, referred.decided, referred.failed, referred.maintainer], [false, false, false, false, true]);
+  assert.equal(referred.verdict, "meets +1%; its slow loads, `head` less `base`, rose by 11, more than the margin of 10 at 30 pairs, so it goes to the maintainer and is not decided: it does not pass on its own");
+  // A miss still holds; a reading not decided or failed stays so; one not past the margin is left as it was.
+  const miss = withSlowSplit(reading(of(0.06, 0.07), of(-0.01, 0.01)), sent);
+  assert.deepEqual([miss.holds, miss.decided, miss.clears, miss.maintainer], [true, true, false, true]);
+  assert.match(miss.verdict, /^a miss; .*, so it goes to the maintainer, and the miss holds$/);
+  const inside = withSlowSplit(reading(of(-0.01, 0.03), of(-0.01, 0.01)), sent);
+  assert.deepEqual([inside.decided, inside.holds, inside.clears, inside.maintainer], [false, false, false, true]);
+  const broken = withSlowSplit(reading(compare([]), of(-0.01, 0.01)), sent);
+  assert.deepEqual([broken.failed, broken.clears, broken.maintainer], [true, false, true]);
+  assert.equal(withSlowSplit(meets, slowSplit(slow([20, 30]), 30)), meets);
+  assert.equal(withSlowSplit(meets, null), meets);
+});
+
+test("a run whose change's head has more slow loads than its base by more than the margin reports it with the verdict, the slow invocations and the change read from the median load", async () => {
+  const s = scratch();
+  try {
+    // The change's base: no load 10% above its least. Its head: the second load 20% and the third 30% above,
+    // so two slow loads an invocation, 12 in six pairs: 12 more on the change's head, the margin at 6 pairs 5.
+    const at = (/** @type {number} */ level, /** @type {number[]} */ by, /** @type {number} */ load) => ({ userCyclesPerRequest: Math.round(level * by[load]) });
+    const h = host(s.results, { row: (round, _image, _target, load) => (/-ab-\d+-head$/.test(round) ? at(106000, [1, 1.2, 1.3], load) : /-ab-\d+-base$/.test(round) ? at(100000, [1, 1.03, 1.05], load) : {}) });
+    const { targets, md } = await runPairs(options(s, h));
+    const t = targets.json;
+    assert.deepEqual([t.slow.ab.head.slow, t.slow.ab.base.slow, t.slow.aa.head.slow, t.slow.aa.base.slow], [12, 0, 6, 6]);
+    assert.deepEqual(t.slowSplit, { change: 12, margin: 5, pairs: 6, referred: true });
+    assert.equal(t.reading.maintainer, true);
+    assert.equal(t.reading.verdict, "a miss; its slow loads, `head` less `base`, rose by 12, more than the margin of 5 at 6 pairs, so it goes to the maintainer, and the miss holds");
+    assert.match(md, /^## `json`: a miss; its slow loads, `head` less `base`, rose by 12/m);
+    // Read from the median load the change is 6% x 1.2 / 1.03 - 1 = +23.5%; its A/A's about none.
+    assert.ok(Math.abs(t.medianLoad.ab.change - (1.06 * 1.2) / 1.03 + 1) < 0.0005, String(t.medianLoad.ab.change));
+    assert.ok(Math.abs(t.medianLoad.aa.change) < 0.005, String(t.medianLoad.aa.change));
+    assert.equal(t.medianLoad.ab.pairs, 6);
+    assert.match(md, /The change's slow loads, `head` less `base`: \+12 loads, against a margin of 5 at 6 pairs: more, so the count goes to the maintainer\./);
+    const report = JSON.parse(readFileSync(join(s.results, "t1", "report.json"), "utf8"));
+    assert.equal(report.targets.json.slowSplit.referred, true);
+    assert.equal(report.targets.json.slow.ab.head.slowInvocations, 0);
+  } finally {
+    s.done();
+  }
+});
+
+test("one load not valid leaves its invocation not valid, named by the load, though its least would read: no load is dropped", async () => {
+  const s = scratch();
+  try {
+    const h = host(s.results, { row: (round, _image, _target, load) => (round === "t1-json-aa-002-base" && load === 1 ? { perfRunningPct: { ...running, "cycles:u": 97 } } : {}) });
+    const { targets } = await runPairs(options(s, h));
+    const p = targets.json.pairs.aa.find((x) => x.pair === 2);
+    assert.equal(p.base, null);
+    assert.equal(p.loads.base, null);
+    assert.ok(p.why.includes("its A/A, pair 2, side base: load 2 of 3: perf ran cycles:u 97% of its enabled time, not 100%"), JSON.stringify(p.why));
+    assert.equal(targets.json.reading.verdict, aaFailed);
+    assert.deepEqual(targets.json.slow.aa.base, { slow: 5, loads: 15, invocations: 5, slowInvocations: 0 });
+  } finally {
+    s.done();
+  }
 });
 
 test("a change is read by the default band where its A/A's two bounds less +1% are inside it", () => {
   const aa = of(-0.02, 0.02);
   assert.equal(resolution(aa), "resolved");
   assert.ok(inside(/** @type {number} */ (aa.bound)) && inside(/** @type {number} */ (aa.swappedBound)));
-  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: "a miss", decided: true, holds: true, clears: false, failed: false });
-  assert.deepEqual(reading(of(-0.08, -0.05), aa), { verdict: "meets +1%", decided: true, holds: false, clears: true, failed: false });
-  assert.deepEqual(reading(of(-0.01, 0.03), aa), { verdict: "inside the default band: not decided", decided: false, holds: false, clears: false, failed: false });
+  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: "a miss", decided: true, holds: true, clears: false, failed: false, maintainer: false });
+  assert.deepEqual(reading(of(-0.08, -0.05), aa), { verdict: "meets +1%", decided: true, holds: false, clears: true, failed: false, maintainer: false });
+  assert.deepEqual(reading(of(-0.01, 0.03), aa), { verdict: "inside the default band: not decided", decided: false, holds: false, clears: false, failed: false, maintainer: false });
   // The band's ends are inside.
   assert.ok(inside(BAND.high + MARGIN - 1e-12) && inside(BAND.low + MARGIN + 1e-12));
   assert.ok(!inside(BAND.high + MARGIN + 1e-9) && !inside(BAND.low + MARGIN - 1e-9));
@@ -244,8 +434,8 @@ test("an A/A or a change with a pair not valid, or too few pairs, has no bound: 
   const aa = compare(broken);
   assert.equal(aa.bound, null);
   assert.equal(resolution(aa), "no bound");
-  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: aaFailed, decided: false, holds: false, clears: false, failed: true });
-  assert.deepEqual(reading(compare(broken), of(-0.02, 0.02)), { verdict: changeFailed, decided: false, holds: false, clears: false, failed: true });
+  assert.deepEqual(reading(of(0.04, 0.08), aa), { verdict: aaFailed, decided: false, holds: false, clears: false, failed: true, maintainer: true });
+  assert.deepEqual(reading(compare(broken), of(-0.02, 0.02)), { verdict: changeFailed, decided: false, holds: false, clears: false, failed: true, maintainer: true });
   assert.equal(resolution(compare(pairsOf(spread(-0.02, 0.02, 4)))), "no bound");
   // A string where a count should be is not a value.
   assert.equal(compare([{ pair: 1, base: "100000", head: 100000 }, ...pairsOf(spread(-0.02, 0.02, 9))]).bound, null);
@@ -299,7 +489,7 @@ test("the runner pins each image's ID, tags by it, runs each invocation once and
     assert.equal(report.targets.json.aa.n, 6);
     const ledger = JSON.parse(readFileSync(join(s.results, "t1", "run.json"), "utf8"));
     assert.deepEqual(ledger.ids, { base: "sha256:base", head: "sha256:head" });
-    assert.deepEqual([ledger.pairs, ledger.targets, ledger.env.BENCH_APP_CPUS, ledger.env.BENCH_LOAD_CPUS, ledger.env.BENCH_TIER, ledger.count.args], [6, ["json"], "1", "4-7", null, ["<round>", "1", "corten", "<target>"]]);
+    assert.deepEqual([ledger.pairs, ledger.targets, ledger.env.BENCH_APP_CPUS, ledger.env.BENCH_LOAD_CPUS, ledger.env.BENCH_TIER, ledger.count.args], [6, ["json"], "1", "4-7", null, ["<round>", "3", "corten", "<target>"]]);
     assert.equal(ledger.env[EVERY_EVENT], "1", "the ledger records the value passed to count.mjs, not the caller's");
     assert.equal(ledger.schedule.length, 7 * 4);
     // Both locks are gone once it ends.
@@ -710,6 +900,14 @@ test("a run going on refuses another experiment's ledger: other images, pairs, t
     await assert.rejects(runPairs(options(s, h)), /the images' IDs now \(cb-corten-base sha256:base, cb-corten-head sha256:other\)/);
     assert.equal(h.state.counted.length, before);
     h.ids["cb-corten-head"] = "sha256:head";
+    // A ledger the one-load kit started (version 2, `count.mjs <round> 1 corten <target>`) is another
+    // experiment's: refused before any invocation, so no run mixes one-load and three-load readings.
+    const runFile = join(s.results, "t1", "run.json"), saved = readFileSync(runFile, "utf8");
+    const old = JSON.parse(saved);
+    writeFileSync(runFile, JSON.stringify({ ...old, version: 2, count: { ...old.count, args: ["<round>", "1", "corten", "<target>"] } }));
+    await assert.rejects(runPairs(options(s, h)), /is another experiment's: version, count differ from it/);
+    assert.equal(h.state.counted.length, before);
+    writeFileSync(runFile, saved);
     // A ledger with invocations and no settings is not gone on with either.
     rmSync(join(s.results, "t1", "run.json"));
     await assert.rejects(runPairs(options(s, h)), /has no run\.json beside it/);
@@ -867,7 +1065,7 @@ test("an invocation's row, summary and launched image are sealed when it ends: b
     assert.equal(first.targets.json.reading.verdict, "a miss");
     const counted = h.state.counted.length;
     const end = [...readFileSync(join(s.results, "t1", "invocations.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))].find((r) => r.name === "t1-json-ab-002-head" && r.ended != null);
-    assert.deepEqual(Object.keys(end.artifacts).sort(), ["count-corten-json-0-kernel.json", "count-corten-json-0.json", "count-images.json", "instructions.json"]);
+    assert.deepEqual(Object.keys(end.artifacts).sort(), ["count-corten-json-0-kernel.json", "count-corten-json-0.json", "count-corten-json-1-kernel.json", "count-corten-json-1.json", "count-corten-json-2-kernel.json", "count-corten-json-2.json", "count-images.json", "instructions.json"]);
     assert.match(end.artifacts["instructions.json"].sha256, /^[0-9a-f]{64}$/);
     // Every change's head row replaced by one at the base's level: a run that read them would clear the change.
     for (let pair = 1; pair <= 6; pair++) {
@@ -1032,8 +1230,8 @@ test("the band's ends are read exactly from the cycle counts: a bound at an end 
   assert.equal(reading(split, aa).verdict, "inside the default band: not decided");
   // A count that is not a whole number is not valid.
   const summary = sealedSummary();
-  const ok = { summary, kernelSummary: summary, want: "sha256:a", before: "sha256:a", after: "sha256:a", launched: { container: "c".repeat(64), image: "sha256:a" }, rc: 0, tagRc: 0, fresh: true };
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ kernelCyclesPerRequest: 60000.5 })] }), ["kernelCyclesPerRequest is 60000.5, not a whole count"]);
+  const ok = { summary: firstLoad(summary), kernelSummary: firstLoad(summary), want: "sha256:a", before: "sha256:a", after: "sha256:a", launched: { container: "c".repeat(64), image: "sha256:a" }, rc: 0, tagRc: 0, fresh: true };
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ kernelCyclesPerRequest: 60000.5 })) }), first(["kernelCyclesPerRequest is 60000.5, not a whole count"]));
 });
 
 test("a file the count runs that changes while the run goes on stops it, naming the file, with no report, and the invocation it changed under is not valid", async () => {
@@ -1097,9 +1295,9 @@ test("a replay reads each invocation against the image run.json pins for its slo
 
 test("user plus kernel cycles past 2^53 - 1 are not an exact count, so a sum that would round to the band's end is not valid rather than read inside it", async () => {
   const summary = sealedSummary();
-  const ok = { summary, kernelSummary: summary, want: "sha256:a", before: "sha256:a", after: "sha256:a", launched: { container: "c".repeat(64), image: "sha256:a" }, rc: 0, tagRc: 0, fresh: true };
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ userCyclesPerRequest: 5216500000000000, kernelCyclesPerRequest: 5216500000000001 })] }), ["user plus kernel cycles a request is above 2^53 - 1, so not an exact count"]);
-  assert.deepEqual(invalid({ ...ok, row: [goodRow({ userCyclesPerRequest: Number.MAX_SAFE_INTEGER - 1, kernelCyclesPerRequest: 1 })] }), []);
+  const ok = { summary: firstLoad(summary), kernelSummary: firstLoad(summary), want: "sha256:a", before: "sha256:a", after: "sha256:a", launched: { container: "c".repeat(64), image: "sha256:a" }, rc: 0, tagRc: 0, fresh: true };
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ userCyclesPerRequest: 5216500000000000, kernelCyclesPerRequest: 5216500000000001 })) }), first(["user plus kernel cycles a request is above 2^53 - 1, so not an exact count"]));
+  assert.deepEqual(invalid({ ...ok, row: three(goodRow({ userCyclesPerRequest: Number.MAX_SAFE_INTEGER - 1, kernelCyclesPerRequest: 1 })) }), []);
   // 10433000000000001 / 10000000000000000 - 1 is past the band's high end less +1%; added as doubles it is 10433000000000000, at that end.
   const s = scratch();
   try {

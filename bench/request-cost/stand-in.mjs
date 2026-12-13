@@ -130,6 +130,7 @@ function serve() {
   if (trace) writeFileSync(trace, "");
   const hang = configuration === "switch" && process.env.STAND_IN_HUNG_TURNOVER;
   const byteFile = process.env.PROBE_REQUESTED_BYTES;
+  const worker = byteFile && configuration === "static" ? 1 : 0;
   const connectAnswer = configuration === "api" && process.env.STAND_IN_CONNECT;
   if (process.env.STAND_IN_CAPTURE_LOG) appendFileSync(process.env.STAND_IN_CAPTURE_LOG, `${configuration} ${process.env.PROBE_OWN_HTTP1 ? "on" : "off"}\n`);
   writeFileSync(
@@ -148,7 +149,7 @@ function serve() {
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
   }
   /** @type {Record<string, Record<string, string>>} */
-  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, pages: { "GET /text": "ok" } };
+  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "planned-text": { "GET /baseline11?a=1&b=2": "3" }, pages: { "GET /text": "ok" } };
   const notFoundFrom = Number(process.env.STAND_IN_NOT_FOUND_FROM ?? Infinity);
 
   const fresh = () => ({ requests: 0, opened: 0, closed: 0, mostInARead: 0 });
@@ -190,7 +191,8 @@ function serve() {
     const growth = !end && n === 2 && (process.env.STAND_IN_GROWS === probe ||
       (process.env.STAND_IN_GROWS_ONCE === probe && !existsSync(grew)));
     if (growth) writeFileSync(grew, "1");
-    const otherMallocs = n === 2 ? Number(process.env.STAND_IN_OTHER_MALLOCS ?? 0) : 0;
+    const otherMallocs = n === 2 && process.env.STAND_IN_OTHER_MALLOCS !== undefined
+      ? Number(process.env.STAND_IN_OTHER_MALLOCS) : worker * part.requests;
     const profile = (/** @type {number} */ thread, /** @type {number} */ total, /** @type {number} */ allocations, frees = 0) =>
       `# callgrind format\nversion: 1\ncreator: stand-in\npart: ${n}\nthread: ${thread}\nevents: Ir\nsummary: ${total}\n\nob=/stand-in/probe\nfn=serve\n` +
       call(malloc, allocations) + (thread === 1 && growth ? call("realloc", 1) : "") +
@@ -287,13 +289,16 @@ function serve() {
         if (parts.length === 1 && part.requests > 0 && part.requests % batch === 0 && answered - lastAnswer < 1200) missingPause = true;
         part.requests += 1;
         requests += 1;
-        if (byteFile) writeFileSync(byteFile, Buffer.from(BigUint64Array.of(BigInt(16 * requests), BigInt(96 * requests), 0n, 0n, 0n).buffer));
+        if (byteFile) {
+          const counters = [16, 96, 128, worker, 16 * worker, 32 * worker, 0];
+          writeFileSync(byteFile, Buffer.from(BigUint64Array.from(counters, n => BigInt(n * requests)).buffer));
+        }
         lastAnswer = answered;
         const first = /** @type {string} */ (head.split("\r\n")[0]);
         const http10 = first.endsWith(" HTTP/1.0");
         const line = first.replace(/ HTTP\/1\.[01]$/, "");
         if (configuration === "static" && line === "GET /assets/000000000000/track.vtt") {
-          socket.write(answer("static-range"));
+          socket.write(answer(head.includes('If-Match: "stale"') ? "static-stale-range" : "static-range"));
           continue;
         }
         if (line.startsWith("CONNECT ") && connectAnswer) {
@@ -328,12 +333,17 @@ function serve() {
           return;
         }
         let body = bodies[configuration]?.[line];
+        if (configuration === "api" && line === `POST http://localhost:${port}/baseline11?a=1&b=2`) body = "23";
         let type = "";
         let found = "200 OK";
         let fields = "";
         if (configuration === "answers") {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
           if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
+        }
+        if (configuration === "json-read" && line === "GET /read/7") {
+          body = "7";
+          type = "content-type: application/json\r\n";
         }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
           body = "42";

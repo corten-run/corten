@@ -897,8 +897,8 @@ export function subscribe(url, handlers, { signal } = {}) {
   }
 
   /** Runs `next` after a backoff that grows with `times`. @param {() => void} next @param {number} times */
-  function wait(next, times) {
-    later(next, Math.min(30_000, 500 * 2 ** times));
+  function wait(next, times, jitter = 0) {
+    later(next, Math.min(30_000, 500 * 2 ** times + jitter));
   }
 
   /**
@@ -907,7 +907,8 @@ export function subscribe(url, handlers, { signal } = {}) {
    * @param {() => void} next
    */
   function retry(next) {
-    wait(next, Math.max(1, (failures += 1) >> 1));
+    // A restart can drop everyone together. Spread retries only after the immediate one.
+    wait(next, Math.max(1, (failures += 1) >> 1), quick ? 0 : Math.random() * 250);
   }
 
   /** Keep credit for quiet live time when a new snapshot is needed. @param {number} age */
@@ -925,6 +926,7 @@ export function subscribe(url, handlers, { signal } = {}) {
     request?.abort();
     if (signal?.aborted) return;
     if (!shown) status("syncing");
+    if (signal?.aborted) return;
     const current = (request = new AbortController());
     try {
       const res = await fetch(new URL(url, base), { headers: { accept: "application/json" }, signal: current.signal });
@@ -969,7 +971,7 @@ export function subscribe(url, handlers, { signal } = {}) {
       if (opened !== undefined && (quick || performance.now() - opened >= 1000)) {
         quick = false;
         failures = 0;
-        later(resume, 20 + Math.random() * 60);
+        later(resume, 0);
       } else retry(resume);
       status("reconnecting");
     });

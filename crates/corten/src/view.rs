@@ -828,6 +828,20 @@ pub use corten_macros::html;
 /// Parameters that are `Copy` (references, numbers, `bool`) arrive with their declared type;
 /// others arrive by reference. The function body runs when the component renders.
 ///
+/// A single tag is a view holding its props and construction scope. Borrow it as a view
+/// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
+/// `&view.props` when you explicitly want the fields rather than the view.
+///
+/// ```compile_fail,E0308
+/// # use corten::prelude::*;
+/// #[component]
+/// fn Plain() -> impl Render {
+///     html! { <i></i> }
+/// }
+/// let view = html! { <Plain /> };
+/// let props: &Plain = &view;
+/// ```
+///
 /// Every prop is written where the component is used, even an empty one (`head=""`, an
 /// `Option` as `None`), so the markup says what the component gets. A prop left out does not
 /// compile:
@@ -866,12 +880,29 @@ pub trait Render {
     }
 }
 
+/// The view and its owner travel together. Even an absent owner must replace the
+/// caller's while the view runs, including for factories that build another view.
+struct Deferred<F>(Cell<Option<(crate::script::__private::Owner, F)>>);
+
+impl<F> Deferred<F> {
+    #[inline]
+    fn new(render: F) -> Self {
+        Self(Cell::new(Some((crate::script::__private::markup_scope(), render))))
+    }
+
+    #[inline]
+    fn draw(&self, draw: impl FnOnce(F)) {
+        let (owner, render) = self.0.take().expect("a view from html! renders once; call the function that builds it again");
+        crate::script::__private::with_markup_scope(owner, || draw(render));
+    }
+}
+
 /// A view from `html!`: markup that renders when it is used, once. It owns what it captured
 /// (references are copied in), so markup can move and match those values freely, except a view
 /// lent to a prop or a call inside another (`action={&html! { .. }}`, `{f(&html! { .. })}`), which
 /// borrows from the view around it; build the view again to render it again.
 pub struct Html<F> {
-    render: Cell<Option<F>>,
+    render: Deferred<F>,
     /// The size this `html!` call last rendered to on its own, so the next string it renders into
     /// is allocated once at the right size.
     size: &'static AtomicUsize,
@@ -882,12 +913,12 @@ static NO_SIZE: AtomicUsize = AtomicUsize::new(0);
 impl<F> Html<F> {
     /// Used by `html!`, which gives every call site its own `size`.
     pub fn new(size: &'static AtomicUsize, render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size }
+        Html { render: Deferred::new(render), size }
     }
 
     /// Markup that only ever renders into its parent's string (a component's children).
     pub fn child(render: F) -> Self {
-        Html { render: Cell::new(Some(render)), size: &NO_SIZE }
+        Html { render: Deferred::new(render), size: &NO_SIZE }
     }
 }
 
@@ -895,12 +926,9 @@ impl<F> Html<F> {
 impl<F: FnOnce(&mut String) -> S, S> Render for Html<F> {
     #[inline]
     fn render(&self, out: &mut String) {
-        match self.render.take() {
-            Some(render) => {
-                render(out);
-            }
-            None => panic!("a view from html! renders once; call the function that builds it again"),
-        }
+        self.render.draw(|render| {
+            render(out);
+        });
     }
 
     fn to_html(&self) -> String {
@@ -1101,7 +1129,7 @@ impl<T: Document + ?Sized> Document for &T {
 
 /// A document view from `html!` (see [`Document`]).
 pub struct DocHtml<F> {
-    render: Cell<Option<F>>,
+    render: Deferred<F>,
     size: &'static AtomicUsize,
     shell: u64,
 }
@@ -1110,7 +1138,7 @@ impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
     /// Used by `html!`, which gives every call site its own `size`, and `shell`, a hash of where
     /// the call site is: which layout rendered the page.
     pub fn new(size: &'static AtomicUsize, shell: u64, render: F) -> Self {
-        DocHtml { render: Cell::new(Some(render)), size, shell }
+        DocHtml { render: Deferred::new(render), size, shell }
     }
 }
 
@@ -1139,10 +1167,7 @@ impl<F: FnOnce(&mut String, Part)> Document for DocHtml<F> {
     #[inline]
     fn render_part(&self, out: &mut String, part: Part) {
         SHELL.set(self.shell);
-        match self.render.take() {
-            Some(render) => render(out, part),
-            None => panic!("a view from html! renders once; call the function that builds it again"),
-        }
+        self.render.draw(|render| render(out, part));
     }
 }
 
@@ -2769,12 +2794,60 @@ pub mod __private {
         view.render(out)
     }
 
+    /// Keep the scope guard in the caller. Inlining a whole child loop into it
+    /// made the request-cost table reload constants and spill pointers on every row.
+    #[inline(never)]
+    pub fn draw_child(render: impl FnOnce(&mut String), out: &mut String) {
+        render(out);
+    }
+
+    /// A single component's props are already built. Run its body with the same
+    /// construction scope as a component following a `let`, without deferring the props.
+    /// Do not dereference to `T`: coercing a borrowed view would discard its owner.
+    pub struct Built<T> {
+        pub props: T,
+        pub owner: crate::script::__private::Owner,
+    }
+
+    impl<T: Render> Render for Built<T> {
+        #[inline]
+        fn render(&self, out: &mut String) {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.render(out));
+        }
+
+        #[inline]
+        fn to_html(&self) -> String {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.to_html())
+        }
+    }
+
+    impl<T: super::Document> super::Document for Built<T> {
+        #[inline]
+        fn render_part(&self, out: &mut String, part: super::Part) {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.render_part(out, part));
+        }
+    }
+
+    impl<T: super::Patch> PatchSealed for Built<T> {
+        #[inline(always)]
+        fn __check_whole_patch(&self) {
+            self.props.__check_whole_patch();
+        }
+    }
+    impl<T: super::Patch> super::Patch for Built<T> {}
+
+    impl<T: crate::style::ClassList> crate::style::ClassList for Built<T> {
+        fn write_classes(&self, out: &mut String) {
+            crate::script::__private::with_markup_scope(self.owner, || self.props.write_classes(out));
+        }
+    }
+
     /// `html!` that is `let`s and then one component: built when it renders, as any view is, so
     /// its props may borrow what the `let`s made. The closure returns [`IsDoc`] when the
     /// component is a [`super::Document`] (a layout), so the view is one too, [`IsPatch`] when it
     /// is a [`super::Patch`], so the view is one too, and [`IsView`] otherwise.
     pub struct One<F> {
-        render: std::cell::Cell<Option<F>>,
+        render: super::Deferred<F>,
         size: &'static std::sync::atomic::AtomicUsize,
     }
 
@@ -2795,22 +2868,16 @@ pub mod __private {
         /// Used by `html!`, which gives every call site its own `size`.
         #[inline]
         pub fn new(size: &'static std::sync::atomic::AtomicUsize, render: F) -> Self {
-            One { render: std::cell::Cell::new(Some(render)), size }
-        }
-
-        #[inline]
-        fn take(&self) -> F {
-            match self.render.take() {
-                Some(render) => render,
-                None => panic!("a view from html! renders once; call the function that builds it again"),
-            }
+            One { render: super::Deferred::new(render), size }
         }
     }
 
     impl<F: FnOnce(&mut String, Option<super::Part>) -> K, K> Render for One<F> {
         #[inline]
         fn render(&self, out: &mut String) {
-            (self.take())(out, None);
+            self.render.draw(|render| {
+                render(out, None);
+            });
         }
 
         fn to_html(&self) -> String {
@@ -2825,7 +2892,9 @@ pub mod __private {
     impl<F: FnOnce(&mut String, Option<super::Part>) -> IsDoc> super::Document for One<F> {
         #[inline]
         fn render_part(&self, out: &mut String, part: super::Part) {
-            (self.take())(out, Some(part));
+            self.render.draw(|render| {
+                render(out, Some(part));
+            });
         }
     }
 

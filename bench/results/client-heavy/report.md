@@ -1,10 +1,10 @@
 # client-heavy
 
-Measured commit: `ac299f4fc886d8e12647da8fa54fef367fa46f9d`
+Measured commit: `d3053ab76bf9c493b4275f8283052487fa230dbf`
 
 Host: `c-8` (sfo2)
 
-Started (UTC): 2026-12-11T13:28:22Z
+Started (UTC): 2026-12-12T05:00:19Z
 
 Runner exit: 2
 
@@ -12,9 +12,9 @@ Comparison profile: `client-heavy-comparison-v1` (100 initial rows; 1000-row cre
 
 | Adapter | Functional result | Passing samples | Mount-ready (ms) | Create 1000 rows (ms) |
 |---|---|---|---|---|
-| corten | passed | 3/3 | 29.2 [28.4–53.0] | 69.2 [68.7–70.0] |
-| react | passed | 3/3 | 45.5 [39.0–48.9] | 80.9 [79.2–82.3] |
-| vue | passed | 3/3 | 51.3 [50.1–52.2] | 139.2 [130.7–139.4] |
-| solid | passed | 3/3 | 46.7 [45.6–57.2] | 72.9 [71.1–73.9] |
-| svelte | passed | 3/3 | 67.0 [48.4–74.8] | 79.4 [75.4–79.8] |
-| remix | passed | 3/3 | 79.4 [66.0–79.4] | 172.6 [164.6–175.1] |
+| corten | passed | 3/3 | 55.7 [49.2–56.0] | 71.0 [68.8–72.9] |
+| react | passed | 3/3 | 40.7 [40.2–54.2] | 79.3 [77.8–80.9] |
+| vue | passed | 3/3 | 55.1 [54.1–60.5] | 138.8 [132.5–142.8] |
+| solid | passed | 3/3 | 55.2 [45.8–70.8] | 74.0 [73.1–81.7] |
+| svelte | passed | 3/3 | 68.1 [65.0–70.3] | 75.5 [75.4–83.3] |
+| remix | passed | 3/3 | 78.1 [66.5–84.0] | 173.7 [171.7–189.5] |

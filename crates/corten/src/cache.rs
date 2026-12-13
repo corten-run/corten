@@ -40,8 +40,8 @@
 //! whose handler or middleware read a [`crate::Caller`]. They get `private, no-cache`, and
 //! `corten dev` logs the first three. Such an answer, and a `Public` answer to a request with
 //! credentials, is personal: whatever its `Cache-Control` says (none, `private`, `no-store`), it
-//! also loses the caching headers a CDN reads first, by name ([`CDN_CACHING`]:
-//! `CDN-Cache-Control`, `Surrogate-Control`, ...), and a `no-store` on it goes out
+//! also loses the caching headers a CDN reads first, by name (such as `CDN-Cache-Control`
+//! and `Surrogate-Control`), and a `no-store` on it goes out
 //! `private, no-store`, for a CDN that ignores a bare one. A `NoStore` answer says
 //! `private, no-store` itself, and goes out so whatever a middleware made of its header since (the
 //! error page that replaces a failure it returns too); it and a `Public` one sent as the browser's
@@ -859,7 +859,7 @@ pub(crate) fn accepts_a_coding(headers: &HeaderMap) -> bool {
 
 /// The key a page's tag is made with ([`tag`]): random for each process, so nobody outside it can
 /// make two bodies share a tag.
-static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
+pub(crate) static TAG_KEY: std::sync::LazyLock<std::hash::RandomState> = std::sync::LazyLock::new(std::hash::RandomState::new);
 
 /// Marks `res` as an answer that drew a form's new submit key ([`Unrepeatable`]), where the mark
 /// is not on it already: a second insert into a full map would grow it. The stages call it too
@@ -935,11 +935,14 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         return res;
     }
     let (mut parts, body) = res.into_parts();
-    // A kept answer's body is read once, for its first tag.
-    let hash = |extensions: &http::Extensions, bytes: &bytes::Bytes| crate::kept::Kept::hashed(extensions, bytes, &*TAG_KEY);
+    let validator = |parts: &http::response::Parts, bytes: &bytes::Bytes| {
+        let opted_out = cfg!(feature = "compress")
+            && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
+        (crate::kept::Kept::validator(&parts.extensions, bytes, &parts.headers, ready, opted_out), opted_out)
+    };
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
-    let (hashed, body, collected) = if let Some(bytes) = body.held() {
-        (hash(&parts.extensions, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
+    let ((tag, _opted_out), body, collected) = if let Some(bytes) = body.held() {
+        (validator(&parts, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
     } else if !has.iter().any(|line| names_any(line.as_bytes()))
         || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
     {
@@ -949,27 +952,24 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
             return unread(parts);
         };
         parts.headers.remove(header::TRAILER);
-        (hash(&parts.extensions, &bytes), Body::empty(), Some(bytes))
+        (validator(&parts, &bytes), Body::empty(), Some(bytes))
     };
-    let opted_out = cfg!(feature = "compress")
-        && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
-    let tag = tagged(hashed, &parts.headers, ready, opted_out);
-    if has.iter().any(|line| names(line.as_bytes(), &tag[2..])) {
+    if has.iter().any(|line| names(line.as_bytes(), &tag.as_bytes()[2..])) {
         parts.status = StatusCode::NOT_MODIFIED;
         // What a cache updates its copy with (RFC 9110 15.4.5): not the body's type or length, and
         // the `Vary` compression would have given the `200`.
         #[cfg(feature = "compress")]
-        if !opted_out
+        if !_opted_out
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
             crate::compress::vary(&mut parts.headers);
         }
         parts.headers.remove(header::CONTENT_TYPE);
         parts.headers.remove(header::CONTENT_LENGTH);
-        parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
+        parts.headers.insert(header::ETAG, tag);
         return Response::from_parts(parts, Body::new(Unsized));
     }
-    parts.headers.insert(header::ETAG, HeaderValue::from_bytes(&tag).expect("hex is a header value"));
+    parts.headers.insert(header::ETAG, tag);
     // Bytes read here were not the app's to hand over whole: they stay out of compression.
     let body = match collected {
         None => body,
@@ -1014,7 +1014,7 @@ impl http_body::Body for Unsized {
 fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
     let body = bytes::Bytes::copy_from_slice(body);
     let opted_out = cfg!(feature = "compress") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
-    tagged(crate::kept::Kept::hashed(&http::Extensions::new(), &body, &*TAG_KEY), headers, false, opted_out)
+    crate::kept::Kept::validator(&http::Extensions::new(), &body, headers, false, opted_out).as_bytes().try_into().unwrap()
 }
 
 /// Whether a header line of an answer leaves it without a tag ([`tag`]): a tag or an encoding of
@@ -1039,7 +1039,7 @@ fn untagged(headers: &HeaderMap) -> bool {
 }
 
 /// Whether a header line of this name is part of an answer's tag ([`tagged`]).
-fn counts(name: &header::HeaderName) -> bool {
+pub(crate) fn counts(name: &header::HeaderName) -> bool {
     name == header::CONTENT_TYPE || name.as_str().starts_with("corten-")
 }
 
@@ -1068,10 +1068,10 @@ impl BesideATag {
 }
 
 /// The tag from `hasher`, which has read the body with its length
-/// ([`crate::kept::Kept::hashed`]), and the headers that count, in the order the answer has them:
+/// ([`crate::kept::Kept::validator`]), and the headers that count, in the order the answer has them:
 /// found among all of them, or, for an answer whose other lines are beside a tag (`ready`,
 /// [`tag`]), its `Content-Type` alone, the one line of such an answer that can count.
-fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, opted_out: bool) -> [u8; 20] {
+pub(crate) fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, opted_out: bool) -> [u8; 20] {
     use std::hash::Hasher;
     let mut line = |name: &header::HeaderName, value: &HeaderValue| {
         hasher.write_usize(name.as_str().len());
@@ -1242,12 +1242,22 @@ pub(crate) fn enforce_no_store(headers: &mut HeaderMap) {
 
 /// Make an answer private without dropping its storage or compression opt-out.
 pub(crate) fn restrict_private(headers: &mut HeaderMap, kept_out: bool) {
-    let no_store = kept_out || headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-    restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+    if kept_out {
+        restrict(headers, PRIVATE_NEVER);
+        return;
+    }
+    let entry = headers.entry(header::CACHE_CONTROL);
+    let no_store = matches!(&entry, header::Entry::Occupied(e) if e.iter().any(|line| mentions_no_store(line.as_bytes())));
+    restrict_entry(entry, if no_store { PRIVATE_NEVER } else { REVALIDATE });
 }
 
-fn restrict(headers: &mut HeaderMap, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
-    match headers.entry(header::CACHE_CONTROL) {
+fn restrict(headers: &mut HeaderMap, policy: (HeaderValue, HeaderValue)) {
+    restrict_entry(headers.entry(header::CACHE_CONTROL), policy);
+}
+
+#[inline]
+fn restrict_entry(entry: header::Entry<'_, HeaderValue>, (ordinary, opted_out): (HeaderValue, HeaderValue)) {
+    match entry {
         header::Entry::Vacant(entry) => {
             entry.insert(ordinary);
         }
@@ -1293,15 +1303,23 @@ fn forbids_transform(member: &[u8]) -> bool {
 }
 
 pub(crate) fn no_transform<'a>(lines: impl Iterator<Item = &'a HeaderValue>) -> bool {
-    let mut lines = lines.peekable();
-    let opted_out = |value: &[u8]| directives(value).any(forbids_transform);
-    while let Some(line) = lines.next() {
+    let mut quotes = Quotes::default();
+    for line in lines {
+        let continued = quotes.open;
         // A line without either spelling of the f in no-transform or a quote can neither
-        // name the directive nor open a quoted continuation on the next line.
-        if *line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none() {
+        // name the directive nor open a quoted continuation on the next line, unless the
+        // previous line already opened one.
+        if !continued && (*line == PRIVATE || memchr::memchr3(b'f', b'F', b'"', line.as_bytes()).is_none()) {
             continue;
         }
-        if opted_out(&field_value(line, &mut lines)) {
+        // The virtual ", " between lines consumes a pending escape without closing a quote.
+        quotes.escaped = false;
+        let mut members = line.as_bytes().split(|&b| quotes.separator(b, b','));
+        if continued {
+            // This member contains a quote from an earlier line, so it cannot be bare.
+            members.next();
+        }
+        if members.any(forbids_transform) {
             return true;
         }
     }
@@ -1360,6 +1378,24 @@ mod tests {
 
     fn seen() -> Seen {
         Seen { credentials: false, caller: false, partial: false, nonce: false, dev: false }
+    }
+
+    #[test]
+    fn making_an_answer_private_keeps_restrictions_from_every_cache_control_line() {
+        for (lines, kept_out, expected) in [
+            (&[][..], false, "private, no-cache"),
+            (&[][..], true, "private, no-store"),
+            (&["public, no-transform", "note=\"NO-STORE\""], false, "private, no-store, no-transform"),
+            (&["public", "max-age=60"], false, "private, no-cache"),
+        ] {
+            let mut headers = HeaderMap::new();
+            for &line in lines {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+            }
+            restrict_private(&mut headers, kept_out);
+            assert_eq!(headers.get_all(header::CACHE_CONTROL).iter().count(), 1);
+            assert_eq!(headers[header::CACHE_CONTROL], expected);
+        }
     }
 
     /// [`tag`] compares a `Cache-Control` line with the default before it searches the line for

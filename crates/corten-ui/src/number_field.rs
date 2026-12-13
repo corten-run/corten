@@ -24,7 +24,7 @@ pub struct Number<'a, I, T, S = T> {
     pub value: Entry<T>,
     /// Its `min`, `max` and `step`: a button adds one step; Page Up and Page Down add ten.
     /// A stored float can use a finer minimum's decimals or a different `f32` spelling to stay
-    /// on the native grid without changing its value. Native arrow keys use the input's own hints.
+    /// on the native grid without changing its value. Without script, arrows use the input's own hints.
     /// `Bounds::<f64>::any_step` has no step for a button to add: a number is shown
     /// as it is, both buttons are drawn disabled, so the field keeps its layout, and the arrow
     /// keys are the browser's, which add 1 and never step past the ends the input says.
@@ -133,9 +133,9 @@ impl<'a, I: Id, T: Numeric, S: Spacing<T>> Number<'a, I, T, S> {
 ///
 /// The input is a native `<input type="number">`, so without the script it still steps with the
 /// arrow keys, and the browser checks `min`, `max`, `step` and `required` when the form is
-/// sent. The script (`number_field.js`) adds the buttons (press and hold repeats), Page Up and
-/// Page Down, keeps the step's decimals, disables a button at its bound, and sends `input` and
-/// `change` events like typing does.
+/// sent. With a step, the script (`number_field.js`) moves by one decimal step on an arrow
+/// or button press (hold to repeat), ten on Page Up or Page Down, and to the first or last
+/// step on Home or End. A move sends `input` and `change`; a key at the limit keeps the draft.
 ///
 /// Parts: a `div` around `input` and `button[aria-controls]` twice, the first decreasing;
 /// `button:disabled` at a bound. Hide the input's own spin buttons in the design system's CSS
@@ -192,7 +192,7 @@ pub fn NumberField<'a, I: Id, T: Numeric, S: Spacing<T>>(field: &'a Number<'a, I
                 id={&f.id}
                 name={f.name}
                 value={shown}
-                {..f.bounds}
+                {..f.bounds.number_field_attrs()}
                 required={f.required}
                 disabled={f.disabled}
                 on:keydown={js::key(event, input)}
@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn only_wide_integer_ranges_ask_the_widget_for_exact_steps() {
+    fn only_wide_integer_ranges_set_the_wide_flag() {
         #[derive(Fields)]
         #[allow(dead_code)]
         struct Form {

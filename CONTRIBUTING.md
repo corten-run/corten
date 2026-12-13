@@ -242,6 +242,9 @@ the check names a commit, run
 `git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"`
 (in a shallow clone, with `--unshallow`).
 
+The hosted Rust checks also build the public API docs with warnings denied. Run the same check
+on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features`.
+
 ```powershell
 $checkout = Split-Path -Leaf $PWD
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
@@ -877,6 +880,8 @@ establish a general ranking.
       [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097)
       lands, measured cycles decide this inconclusive instruction row as before. This is not a
       waiver for a decided counted miss.
+      Requested and usable allocator bytes and native syscall counts by name are separate,
+      report-only readings after the verdict. None adds a budget or changes a retry.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
@@ -1032,8 +1037,12 @@ establish a general ranking.
 
       For changes exercised by the catalog item page or item JSON, use
       [`bench/fullstack/count-pairs.mjs`](bench/fullstack/count-pairs.mjs). It runs
-      [`bench/fullstack/count.mjs`](bench/fullstack/count.mjs) with target `page` or `json`, one
-      repeat per invocation and a fresh round name each time, tags each build in turn with the
+      [`bench/fullstack/count.mjs`](bench/fullstack/count.mjs) with target `page` or `json`, three
+      counted loads per invocation in one container and a fresh round name each time, reads each
+      invocation from the least of its three loads in user plus kernel cycles a request, records
+      all three and reports, for each side, how many loads were more than 10% above their own
+      invocation's least and how many invocations' least was more than 10% above the side's
+      median least, tags each build in turn with the
       image name that script expects, and runs, beside the change's pairs and in the same run, an
       A/A of the count's own: the base's image against itself under the same two names. Until a
       run's own A/A resolves, the count neither holds nor clears. The A/A resolves when both of
@@ -1049,6 +1058,16 @@ establish a general ranking.
       ([The catalog count and its A/A](bench/fullstack/README.md#the-catalog-count-and-its-aa))
       says why: the count read `json` a miss for an image against itself
       ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)).
+      Each invocation is read from the least of three loads because a whole load now and then
+      runs far slower than the rest, and one such load in one invocation could decide a pair
+      ([design Choice 72](docs/design.md#choice-placement-runs)); a count a plan declared
+      before this was on `main` is taken with one load, as declared. The least does not see a
+      change that only makes slow loads more frequent, so where the change's slow loads, `head`
+      less `base`, are more than 1.75 times the square root of the recorded pairs, rounded up
+      (10 loads at 30 pairs; derived in
+      [`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2)),
+      the count reports that with its verdict and goes to the maintainer: a reading that would
+      pass is not decided and does not pass on its own, and a miss still holds.
       How the two targets are read under a plan that reads the change across placements on a
       probe is said with the default band, below. Otherwise, measure the affected route with an
       equivalent under-load test; an unaffected route does not count. Alternate the two

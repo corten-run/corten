@@ -377,8 +377,17 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 
 ## Components and their roots
 
-A component with refs, whose handlers take `scope`, or whose script imports `keep` has one root
-element. The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
+A component with refs, a handler that takes `scope`, or a script that imports `keep` has one root
+element. For handlers written directly in the component's markup, the name after `on:` can be
+one identifier or several joined by `-` or `:`. So `on:document:keydown`, `on:corten:error`,
+`on:corten:progress`, `on:document:corten:notice` and `on:sl-change` work like `on:click`.
+
+The check sees tokens before other macros expand. Handlers in a nested `#[component]`
+definition count toward the enclosing component too. Define the child outside the parent
+to avoid that. Even a quote like `stringify!(on:click={js::remove(scope)})` counts.
+Use a string literal for an example. See [#3220 A handler quoted inside another macro counts toward a component's root](https://github.com/corten-run/corten/issues/3220).
+
+The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
 nested copy of itself resolves to the nearest copy). The root can be any element, so a component
@@ -391,12 +400,29 @@ can see its HTML context, so a ref cannot silently move out of that root. Nestin
 component, expression or `raw` is not checked; nor is table foster parenting. Keep the rendered
 tree inside its root ([views](views.md)).
 
-When markup built in a component is passed as `impl Render` and rendered under a different
-component's scope, a shared handler's `scope` names the component that built the markup. It
-finds the nearest ancestor root of that name, so nested copies of the same component still
-resolve to the nearest copy. Markup built outside any active scope uses the scope where it
-renders. A component script with its own scope, including one called from a part, still uses
-its declared owner.
+A view from `html!` keeps the component scope in which it was built. That scope belongs to the view's
+shared handlers and to any markup it builds later, including in a loop or a branch.
+Rendering the view under another root does not change its owner. A view built outside
+any component scope has no owner. Its shared handlers use the nearest root, except that
+a handler passed as a prop can supply its own home: an unowned `scope` then uses the
+root where the handler call was bound.
+
+For example, if `Outside` builds `<Pane>{button()}</Pane>`, the button's shared handler
+gets `Outside`'s root, just as if you wrote the button inline. This holds even if
+`button()` returns a view that builds the button later. If the expression returns a
+view already built in `First`, that view's handlers and deferred markup belong to
+`First`. This includes a single tag such as `<Plain f={button} />` whose component has
+no root of its own. If you cache that view and render it under another root, the handler
+names `First` (`$c/first`), so the destination must still have a `First` ancestor.
+A scoped component such as `Pane` still builds its own markup in its own scope.
+The handler finds the nearest ancestor root of the owner's name, so nested copies of the
+same component resolve to the nearest copy. A component script with its own scope,
+including one called from a part, still uses its declared owner.
+
+`req.rendered(view)` renders the view **now**. The result is HTML, not a view that
+can choose an address again. When `First` renders its own button, the address is
+relative (`$c`, not `$c/first`). Moving that HTML under `Pane` makes the button address
+`Pane`. Pass the view instead and render it in its destination to keep targeting `First`.
 
 ## Handlers as props
 
@@ -424,6 +450,17 @@ fn CartLine<'a>(item: &'a Item) -> impl Render {
 
 The handler keeps the parent's refs and scope wherever the child renders it:
 `data-on='click:cart_line.submit(@cart-line/form)'`. `None::<Handler>` leaves the `on:` out.
+If the prop takes a callback, as in `<Pane on:go={|| shared::run(scope)} />`,
+the explicit `scope` still names the caller's root, even when `Pane` calls the
+callback from inside its own root. The same holds for a `Bind` that defers the call.
+
+There is one exception to the rule that a view keeps the scope where it was built.
+If you write `html!` inside the closure you pass as a handler prop, a `scope` keyword
+in that nested markup still names the component that supplied the closure, not
+`Pane`. To target `Pane` when it calls the closure, put the markup in a helper
+function and call it from the closure. See
+[#3240 A nested html! inside a closure handler prop binds its scope keyword to the supplier](https://github.com/corten-run/corten/issues/3240).
+
 A handler passed as a prop is typed by the prop, not by the element the child puts it on: its
 `event` is an `Event` and its `target` an `HTMLElement`, whatever the `on:` name, so its JSDoc
 takes those (`@param {Event} event`) and narrows inside where it needs more
@@ -646,6 +683,11 @@ an owner's handler takes is the owner's root, so the owner needs one (a ref, a h
 `scope`, or a script that keeps state; a part whose owner has none does not compile), and a part
 whose handlers take `scope` or keep state renders inside its owner. An owner without a script
 does not compile (E0432, naming the owner's hidden handler module).
+
+As with `on:click`, write the owner's handler directly as `js::name(..)`. The check looks
+for a leading `js::`, not the resolved function. Wrapping the call or callee in parentheses
+or the call in an extra pair of braces counts `scope` toward the part instead. A chain
+starting with `js::` counts toward the owner even if it returns a shared handler.
 
 ```rust,ignore
 #[component(js = TermsPage, css = TermsPage)]

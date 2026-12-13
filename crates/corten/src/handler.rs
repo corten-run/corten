@@ -234,7 +234,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
-        let limit = crate::extract::body_limit(req.extensions());
+        let limit = crate::extract::body_limit(req.extensions())?;
         crate::extract::whole(req.into_body(), limit).await
     }
 }
@@ -246,7 +246,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
     type Rejection = BodyRejection;
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
-        let limit = crate::extract::body_limit(req.extensions());
+        let limit = crate::extract::body_limit(req.extensions())?;
         let bytes = crate::extract::whole(req.into_body(), limit).await?;
         String::from_utf8(bytes.into()).map_err(|error| {
             BodyRejection::new(
@@ -261,9 +261,10 @@ impl<S: Send + Sync> FromRequest<S> for String {
 /// ([`crate::extract::pieces_up_to`]).
 impl<S: Send + Sync> FromRequest<S> for crate::http::Body {
     const __FILLED: Filled = Filled::BY_CORTEN;
-    type Rejection = Infallible;
+    type Rejection = BodyRejection;
 
-    async fn from_request(req: Request, _: &S) -> Result<Self, Infallible> {
+    async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
+        crate::extract::body_signal(req.extensions())?;
         Ok(req.into_body())
     }
 }
@@ -320,7 +321,7 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
     type Output: IntoResponse;
 
     const URL_ONLY: bool = false;
-    const JSON_READ: bool = false;
+    const READ: crate::answer::sealed::Read = crate::answer::sealed::Read::Ordinary;
 
     /// The typed route's answer is a patch in action mode.
     const ACTION_PATCHES: bool = false;
@@ -347,8 +348,8 @@ pub trait Handler<T, S>: Clone + Send + Sync + Sized + 'static {
         None
     }
 
-    /// Called only for a startup-proved JSON route with URL-only arguments.
-    fn read(self, req: Request, state: S, _: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
+    /// Called only for a startup-proved fixed answer with URL-only arguments.
+    fn read(self, req: Request, state: S, _: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
         self.call(req, state)
     }
 
@@ -432,8 +433,8 @@ where
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
-    fn read(self, _: Request, _: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
-        async move { self().await.__json_read(fields) }
+    fn read(self, _: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        async move { self().await.__planned_read(fields) }
     }
 
     // Not an `async fn`: it would hold the request and the state in the future for nothing.
@@ -499,8 +500,8 @@ macro_rules! handlers {
                 handlers!(@read self, req, state, [$($ty),*], $last, answer => headers.convert(answer))
             }
 
-            fn read(self, req: Request, state: S, fields: crate::app::JsonOutput) -> impl Future<Output = Response> + Send + 'static {
-                handlers!(@read self, req, state, [$($ty),*], $last, answer => answer.__json_read(fields))
+            fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+                handlers!(@read self, req, state, [$($ty),*], $last, answer => answer.__planned_read(fields))
             }
         }
     };

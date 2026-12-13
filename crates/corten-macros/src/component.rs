@@ -526,7 +526,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
     let draw = if scoped {
         q(
-            &format!("::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
+            &format!("::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
             &[TokenTree::Group(body).into(), literal(&scope_name)],
         )
     } else {
@@ -556,7 +556,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         let draw = if scoped {
             q(
                 &format!(
-                    "::corten::script::__private::scoped_into(__A1, __corten_component_out, |__corten_component_out| {draw});"
+                    "::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {draw});"
                 ),
                 &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
             )
@@ -788,11 +788,12 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
 fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
     let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
     tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(on) if on.to_string() == "on" => {
-            is_punct(tokens.get(i + 1), ':')
-                && matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
-                && is_punct(tokens.get(i + 3), '=')
-                && matches!(tokens.get(i + 4), Some(TokenTree::Group(value))
+        TokenTree::Ident(on) if on.to_string() == "on" && is_punct(tokens.get(i + 1), ':') => {
+            // A preceding separator can belong to a macro passing the handler to html!.
+            let end = crate::html::attr_name_end(&tokens, i);
+            matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
+                && is_punct(tokens.get(end), '=')
+                && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
                     if crate::html::passes_keyword(value.stream(), "scope")
                         && js.is_none_or(|js| js == through_js(&value.stream())))
         }

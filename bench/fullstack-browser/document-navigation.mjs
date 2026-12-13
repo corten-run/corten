@@ -53,8 +53,8 @@ export function exactReplacementHome(journal, requests, retiring, path, at, land
 // CDP uses byte offsets for Wasm and zero-based line/column for JavaScript.
 const leptosBootstrap = {
   glue: "6f5de0257901a4e571ebcb700ed2fde6cc302763a421b97bb31526446194766e",
-  wasm: "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c",
-  sites: [1497, 20694, 1475, 799028, 531543, 470406, 470755, 1071740, 1676],
+  wasm: "4757d5c84e54fce51cd5fd5b0872f0f89ddbfa04d7d0005fd5ed79f94a671b51",
+  sites: [1497, 20694, 1475, 799160, 531550, 470412, 470761, 1071888, 1676],
 };
 export const unattributedCleanup = "Unattributed native resources prevent page-ownership qualification";
 
@@ -824,19 +824,19 @@ function canceledHomeRequest({ dispatch: d, response: r, terminal: t, body, hop 
 
 // Native (zero-based) call sites of the stable registrations in this exact
 // Corten runtime body. A new body is unknown until its own sites are reviewed.
-const cortenRuntime = "a6200c87d0fd4938f3c701a7a08f15e31a1e20bd9161ee8af658af10b053c212";
+const cortenRuntime = "ecacf31676974da2ff936dd4033ef1054fb88cc6651789c0f0c1ded9ba7bb515";
 const cortenHoverClock = ([kind, , , target, line, column]) =>
-  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 33691;
+  kind === "timers" && target === "one-shot-clock" && line === 1 && column === 33715;
 export function cortenHoverReleaseAt(sample, receipt) {
   if (receipt?.scriptSha256 === cortenRuntime && sample.unattributed.timers === 1
     && receipt.registrations.filter(([kind]) => kind === "timers").length === 1
     && receipt.registrations.some(cortenHoverClock)) return sample.at + 65;
 }
 const cortenSites = Object.entries({
-  document: [2162, 2796, 27400, 33636, 33734, 33795, 39521, 39521],
-  window: [40970, 46566, 46596],
-  navigation: [35604, 39356],
-  "document-element": [13914],
+  document: [2162, 2796, 27424, 33660, 33758, 33819, 39545, 39545],
+  window: [40994, 46590, 46620],
+  navigation: [35628, 39380],
+  "document-element": [13938],
 }).flatMap(([target, columns]) => columns.map((column) => JSON.stringify([
   target === "document-element" ? "subscriptions" : "listeners", target, 1, column,
 ]))).sort();
@@ -1152,7 +1152,7 @@ export function replayCortenActionResources(journal, cleanup, rows, network, act
             && (!targetKinds.has(target) || targetKinds.get(target) === type), "Reused Corten registration identity");
           ids.add(id); targetKinds.set(target, type);
           if (type === "history-entry") {
-            need(kind === "listeners" && line === 1 && column === 20179 && !historyTargets.has(target)
+            need(kind === "listeners" && line === 1 && column === 20203 && !historyTargets.has(target)
               && (!historyIds.has(target) || historyIds.get(target) === id), "Unmatched Corten history listener");
             historyTargets.add(target); history.set(id, target); historyIds.set(target, id);
           } else if (type === "one-shot-clock") {

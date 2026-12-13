@@ -810,6 +810,16 @@ fn opaque_markup(view: impl Render) -> impl Render {
     view
 }
 
+macro_rules! scope_button {
+    ($label:literal) => {
+        html! { <button type="button" on:click={shared_ref_scope::run(scope)}>{$label}</button> }
+    };
+}
+
+fn scope_button() -> impl Render {
+    scope_button!("Check function handler scope")
+}
+
 #[component(js)]
 fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     let out = refs();
@@ -817,6 +827,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     let opaque = opaque_markup(html! {
         <button type="button" on:click={shared_ref_scope::run(scope)}>"Check opaque handler scope"</button>
     });
+    let factory = || scope_button!("Check closure handler scope");
     html! {
         <section>
             <output ref={out}></output>
@@ -825,7 +836,11 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
             if instance == 2 {
                 <PartBoundary on:change={shared_ref_scope::run(scope)}>
                     <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
+                    <button type="button" on:click={shared_ref_scope::run(scope)}>"Check inline handler scope"</button>
                     {opaque}
+                    {scope_button!("Check macro handler scope")}
+                    {scope_button()}
+                    {factory()}
                 </PartBoundary>
             } else {
                 <SharedRefPart bundle={SharedRefsPageRefs} instance={instance} replaced={replaced} />
@@ -835,11 +850,17 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
 }
 
 #[component]
+fn DocumentKey() -> impl Render {
+    html! { <span on:document:keydown={shared_ref_scope::run(scope)}></span> }
+}
+
+#[component]
 fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Render {
     let boundary = refs();
     html! {
         <div ref={boundary}>
             <input aria-label="Check shared handler scope" on:change={on_change}>
+            <DocumentKey />
             {children}
         </div>
     }

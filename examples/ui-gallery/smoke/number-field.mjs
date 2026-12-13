@@ -220,7 +220,7 @@ export async function numberField(page) {
   check("decrease is enabled above the minimum", !(await qtyButtons.nth(0).isDisabled()));
   await qty.focus();
   await page.keyboard.press("ArrowUp");
-  check("the arrow keys step (native)", (await qty.inputValue()) === "3");
+  check("the arrow keys step by one", (await qty.inputValue()) === "3");
   await page.keyboard.press("PageUp");
   check("Page Up adds ten steps, up to the maximum", (await qty.inputValue()) === "10" && (await qtyButtons.nth(1).isDisabled()));
   await page.keyboard.press("Home");

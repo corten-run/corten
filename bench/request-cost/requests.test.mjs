@@ -426,6 +426,22 @@ test("each case is its request, byte for byte, to its configuration", () => {
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],
+    "json-read-host": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}\r\n`],
+    "json-read-curl": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
+    "json-read-nginx": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n\r\n`],
+    "json-read-node": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}Connection: keep-alive\r\nAccept: */*\r\nAccept-Language: *\r\nSec-Fetch-Mode: cors\r\nUser-Agent: node\r\nAccept-Encoding: gzip, deflate\r\n\r\n`],
+    ...Object.fromEntries([
+      ["browser", "*/*", "gzip, deflate, br, zstd", "u=0"],
+      ["corten", "application/json", "gzip, deflate, br, zstd", "u=4"],
+      ["identity", "application/json", "identity", "u=4"],
+    ].map(([client, accept, encoding, priority]) => [`json-read-${client}`, ["json-read", `GET /read/7 HTTP/1.1\r\n${host}` +
+      `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0\r\nAccept: ${accept}\r\nAccept-Language: en-US\r\nAccept-Encoding: ${encoding}\r\n` +
+      `Referer: http://localhost:8123/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: ${priority}\r\n\r\n`]])),
+    "json-read-api-key": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nX-Api-Key: probe\r\n\r\n`],
+    "json-read-wide": ["json-read", `GET /read/7 HTTP/1.1\r\n${host}User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\n` +
+      `Cache-Control: no-cache\r\nPragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n` +
+      `Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: "Chromium"\r\n` +
+      `Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: "Windows"\r\nX-Forwarded-For: 192.0.2.7\r\n\r\n`],
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
@@ -476,6 +492,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
+    "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "text-planned-cookie": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Cookie: probe=1\r\n\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(

@@ -223,6 +223,105 @@
 //! }
 //! ```
 //!
+//! The same check applies to a document handler:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     html! { <button type="button" on:document:keydown={js::remove(scope)}>"Remove"</button> }
+//! }
+//! ```
+//!
+//! Passing the handler through a macro after a `:` still requires the owner's root:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//!
+//! macro_rules! control {
+//!     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><RemoveButton /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:document:keydown={js::remove(scope)})
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! # use corten::prelude::*;
+//!
+//! # macro_rules! control {
+//! #     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! # }
+//!
+//! # #[component(js)]
+//! # pub fn CartLine() -> impl Render {
+//! #     html! { <li><RemoveButton /></li> }
+//! # }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:corten-x={js::remove(scope)})
+//! }
+//! ```
+//!
+//! ```compile_fail,E0080
+//! # use corten::prelude::*;
+//!
+//! # macro_rules! control {
+//! #     (($label:literal): $($attr:tt)+) => { html! { <button type="button" $($attr)+>{$label}</button> } };
+//! # }
+//!
+//! # #[component(js)]
+//! # pub fn CartLine() -> impl Render {
+//! #     html! { <li><RemoveButton /></li> }
+//! # }
+//!
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Render {
+//!     control!(("Remove"): on:my-event={js::remove(scope)})
+//! }
+//! ```
+//!
+//! The scan sees even a nested component's direct `js::` call in the part. Define the
+//! component outside the part to keep its handlers out of the owner's check:
+//!
+//! ```compile_fail,E0080
+//! use corten::prelude::*;
+//! # #[corten::script::event]
+//! # pub struct RowToggled {
+//! #     pub id: String,
+//! #     pub selected: bool,
+//! # }
+//!
+//! #[component(js)]
+//! pub fn CartLine() -> impl Render {
+//!     html! { <li><Stock /></li> }
+//! }
+//!
+//! #[component(js = CartLine)]
+//! fn Stock() -> impl Render {
+//!     #[component(js)]
+//!     fn StockGrid() -> impl Render {
+//!         let grid = refs();
+//!         html! { <div ref={grid} on:x-y={js::clear(scope)}></div> }
+//!     }
+//!     html! { <StockGrid /> }
+//! }
+//! ```
+//!
 //! The owner has a script, or `js = Owner` does not compile:
 //!
 //! ```compile_fail,E0432
@@ -2949,9 +3048,16 @@ const fn less(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 
+#[derive(Clone, Copy)]
+struct Scopes {
+    /// The nearest root in the output, for refs and handler qualification.
+    rendering: __private::Owner,
+    /// The owner of the view building markup, which may differ from the nearest root.
+    building: __private::Owner,
+}
+
 thread_local! {
-    /// The component whose markup is rendering (one with refs), for refs and handlers.
-    static SCOPE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static SCOPES: Cell<Scopes> = const { Cell::new(Scopes { rendering: &None, building: &None }) };
     /// The script modules the page's handlers use, while a page renders.
     static MODULES: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
 }
@@ -3344,7 +3450,40 @@ pub mod __private {
     /// belong to it.
     #[inline]
     pub fn current_scope() -> Option<&'static str> {
-        SCOPE.with(Cell::get)
+        *SCOPES.get().rendering
+    }
+
+    /// The macro supplies a promoted constant. A snapshot, including the absence of an
+    /// owner, takes one non-null pointer rather than a full string slice.
+    pub type Owner = &'static Option<&'static str>;
+
+    #[inline]
+    pub fn markup_scope() -> Owner {
+        SCOPES.get().building
+    }
+
+    /// Restore only the construction context. Refs and relative handler addresses still
+    /// resolve against the nearest root in the output.
+    #[inline]
+    pub(crate) fn with_markup_scope<T>(owner: Owner, draw: impl FnOnce() -> T) -> T {
+        struct Restore(Owner);
+        impl Drop for Restore {
+            #[inline]
+            fn drop(&mut self) {
+                SCOPES.set(Scopes { building: self.0, ..SCOPES.get() });
+            }
+        }
+        // When a component builds and renders a view together, inlining can prove
+        // the owner is already installed. Equal names at distinct addresses just
+        // take the guarded path. Keep one call site for the renderer either way.
+        let previous = SCOPES.get();
+        let _restore = if std::ptr::eq(owner, previous.building) {
+            None
+        } else {
+            SCOPES.set(Scopes { building: owner, ..previous });
+            Some(Restore(previous.building))
+        };
+        draw()
     }
 
     impl<A: Args> Bind for Call<A> {
@@ -3358,7 +3497,7 @@ pub mod __private {
             out.push('.');
             out.push_str(self.name);
             out.push('(');
-            let current = SCOPE.with(Cell::get);
+            let current = current_scope();
             self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
@@ -3375,7 +3514,7 @@ pub mod __private {
 
     /// Marks the component whose markup renders while `f` runs.
     #[inline]
-    pub fn scoped<T>(scope: &'static str, f: impl FnOnce() -> T) -> T {
+    pub fn scoped<T>(scope: Owner, f: impl FnOnce() -> T) -> T {
         scoped_at(scope, None, f)
     }
 
@@ -3384,7 +3523,7 @@ pub mod __private {
     /// string of its own (`html! { .. }.to_html()` in an attribute). In a release build it is
     /// [`scoped`].
     #[inline]
-    pub fn scoped_into<T>(scope: &'static str, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
+    pub fn scoped_into<T>(scope: Owner, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
         let into = buffer(out);
         scoped_at(scope, Some(into), || f(out))
     }
@@ -3396,18 +3535,18 @@ pub mod __private {
     }
 
     #[inline]
-    fn scoped_at<T>(scope: &'static str, _into: Option<usize>, f: impl FnOnce() -> T) -> T {
-        struct Restore(Option<&'static str>);
+    fn scoped_at<T>(scope: Owner, _into: Option<usize>, f: impl FnOnce() -> T) -> T {
+        struct Restore(Scopes);
         impl Drop for Restore {
             fn drop(&mut self) {
-                SCOPE.with(|s| s.set(self.0));
+                SCOPES.set(self.0);
                 #[cfg(debug_assertions)]
                 keys::leave();
             }
         }
         #[cfg(debug_assertions)]
-        keys::enter(scope, _into);
-        let _restore = Restore(SCOPE.with(|s| s.replace(Some(scope))));
+        keys::enter(scope.expect("a component scope has a name"), _into);
+        let _restore = Restore(SCOPES.replace(Scopes { rendering: scope, building: scope }));
         f()
     }
 
@@ -3455,7 +3594,7 @@ pub mod __private {
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
         out.push_str(" data-ref=\"");
-        qualified(out, r.scope, if EXPORTED { None } else { SCOPE.with(Cell::get) });
+        qualified(out, r.scope, if EXPORTED { None } else { current_scope() });
         out.push_str(r.name);
         out.push('"');
         K::written(r.scope, r.name);
@@ -3632,8 +3771,8 @@ pub mod __private {
 
     impl ScopeKw {
         #[inline]
-        pub const fn new(owner: Option<&'static str>) -> Self {
-            Self(owner)
+        pub fn capture() -> Self {
+            Self(*markup_scope())
         }
     }
 

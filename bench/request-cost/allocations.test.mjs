@@ -3,26 +3,54 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { allocatorCalls, instructions, requestedPerRequest, requestedSnapshot } from "./allocations.mjs";
 
-test("requested bytes use the same threads and the delta between two quiet dump boundaries", () => {
-  const before = [41, 531, 6, 79], after = [61, 861, 16, 129];
+test("byte snapshots require both native size counters, safe integers and a clean hook", () => {
+  const snapshot = (...words) => requestedSnapshot(Buffer.from(new BigUint64Array(words.map(BigInt)).buffer));
+  assert.deepEqual(snapshot(7, 31, 56, 2, 9, 16, 0), [7, 31, 56, 2, 9, 16]);
+  assert.equal(snapshot(7, 31, 56, 2, 9, 16, 1), null);
+  assert.equal(snapshot(7, 2n ** 53n, 56, 2, 9, 16, 0), null);
+  assert.equal(snapshot(7, 31, 2n ** 53n, 2, 9, 16, 0), null);
+  assert.equal(snapshot(7, 31, 2, 9, 0), null);
+  assert.equal(snapshot(7, 31), null);
+});
+
+test("impossible cumulative counters cannot cancel out across a byte window", () => {
+  const final = [19840, 119040, 158720, 0, 0, 0];
+  const row = { requests: 1000, allocations: 16000 };
+  for (const warm of [[3840, 63040, 30720, 0, 0, 0], [3840, 0, 3839, 0, 0, 0], [3840, 0, 30720, 0, 0, 1],
+    [3840, 0, 30720, 1, 17, 16]]) {
+    const window = { ...row, requestedBytes: [warm, warm, final, final] };
+    assert.equal(requestedPerRequest(window, false), "missing or invalid byte counters");
+    assert.equal(requestedSnapshot(Buffer.from(BigUint64Array.from([...warm, 0], BigInt).buffer)), null);
+  }
+  const zero = [3840, 0, 30720, 0, 0, 0], end = [19840, 0, 158720, 0, 0, 0];
+  assert.deepEqual(requestedPerRequest({ ...row, requestedBytes: [zero, zero, end, end] }, false), { requested: 0, usable: 128 });
+});
+
+test("requested and usable bytes use the same threads and two quiet dump boundaries", () => {
+  const before = [41, 531, 808, 6, 79, 96], after = [61, 861, 1208, 16, 129, 176];
   const row = { requests: 10, allocations: 20, serving: { allocations: 20 }, others: { allocations: 10 },
     requestedBytes: [before, before, after, after] };
-  assert.equal(requestedPerRequest(row, false), 33);
-  assert.equal(requestedPerRequest({ ...row, allocations: 30 }, true), 38);
+  assert.deepEqual(requestedPerRequest(row, false), { requested: 33, usable: 40 });
+  assert.deepEqual(requestedPerRequest({ ...row, allocations: 30 }, true), { requested: 38, usable: 48 });
   for (const [last, why] of [
-    [[61, 862, 16, 129], "bytes not a whole multiple"],
-    [[60, 861, 16, 129], "observer and profile call totals differ"],
-    [[61, 530, 16, 129], "counters went backwards"],
+    [[61, 862, 1208, 16, 129, 176], "bytes not a whole multiple"],
+    [[61, 861, 1209, 16, 129, 176], "bytes not a whole multiple"],
+    [[60, 861, 1208, 16, 129, 176], "observer and profile call totals differ"],
+    [[61, 530, 1208, 16, 129, 176], "counters went backwards"],
+    [[61, 761, 798, 16, 129, 176], "counters went backwards"],
+    [[61, 861, 798, 16, 129, 176], "missing or invalid byte counters"],
+    [[61, 861, 1128, 16, 129, 176], "invalid usable size"],
   ]) assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, last, last] }, false), why);
-  assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, after, [62, 870, 16, 129]] }, false), "counters moved during a dump");
+  for (const last of [[62, 870, 1208, 16, 129, 176], [61, 861, 1216, 16, 129, 176]]) {
+    assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, after, last] }, false), "counters moved during a dump");
+  }
   for (const cuts of [undefined, [null, null, null, null], [before, before, after], [before, before, [], []]]) {
     assert.equal(requestedPerRequest({ ...row, requestedBytes: cuts }, false), "missing or invalid byte counters");
   }
-  const snapshot = (...words) => requestedSnapshot(Buffer.from(new BigUint64Array(words.map(BigInt)).buffer));
-  assert.deepEqual(snapshot(7, 31, 2, 9, 0), [7, 31, 2, 9]);
-  assert.equal(snapshot(7, 31, 2, 9, 1), null);
-  assert.equal(snapshot(7, 2n ** 53n, 2, 9, 0), null);
-  assert.equal(snapshot(7, 31), null);
+  const zero = [61, 531, 968, 6, 79, 96];
+  assert.deepEqual(requestedPerRequest({ ...row, requestedBytes: [before, before, zero, zero] }, false), { requested: 0, usable: 16 });
+  const missing = [61, 531, 808, 6, 79, 96];
+  assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, missing, missing] }, false), "invalid usable size");
 });
 
 // The shape of a callgrind profile written with --compress-strings=no: a caller's object and

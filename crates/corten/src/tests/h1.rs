@@ -81,6 +81,133 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
     (String::from_utf8_lossy(&got).into_owned(), closed)
 }
 
+/// Freeze only Date, not the order or spelling of any other wire field, or the raw body.
+#[tokio::test]
+async fn planned_text_matches_staged_wire_answers() {
+    use crate::h1::head::PLANNED_WRITES;
+    use crate::security::{Policy, Referrer};
+    paths! {
+        PlannedArea = "/planned",
+        PlannedApi = "/planned/api",
+        ExplicitHead = "/planned/api/explicit-head",
+        WithState = "/planned/api/with-state",
+        Fallible = "/planned/api/fallible",
+        Unstored = "/planned/api/no-store",
+        PlannedEmpty = "/planned/api/empty",
+        PlannedWithBody = "/planned/api/with-body",
+    }
+    #[derive(crate::Route)]
+    #[route("/planned/api/text/{id}")]
+    struct TypedText {
+        id: u32,
+    }
+    async fn typed_text(crate::Params(at): crate::Params<TypedText>) -> String {
+        match at.id {
+            0 => std::future::pending().await,
+            1 => panic!("planned text failed"),
+            id => id.to_string(),
+        }
+    }
+    let policy = || Policy::new().host("localhost");
+    let reports = crate::http::Uri::from_static("https://example.test/csp");
+    for (policy, inherit) in [
+        (policy(), false),
+        (policy().hsts(), false),
+        (policy().report_only().report_to(&reports), false),
+        (policy().allow_popups().referrer(Referrer::SameOrigin), false),
+        (policy().hsts().report_only().allow_popups(), true),
+    ] {
+        let app = || {
+            // POST is known to the app, but not to the planned GET route.
+            let outside = crate::route::get(|| async { "outside" }).__merge(crate::route::post(|| async { "outside" }));
+            let routes = Table::new().route("/outside", outside.0);
+            let app = App::new(Routes::from(routes)).dev(false).policy(policy.clone());
+            let app = if inherit {
+                app.area::<PlannedArea>(|area| {
+                    area.policy(|sources| sources.referrer(Referrer::NoReferrer).frame_ancestors("https://example.test"))
+                })
+            } else {
+                app
+            };
+            app.api::<PlannedApi>(|api| {
+                let api = api
+                    .deadline(Duration::ZERO)
+                    .body_limit(0)
+                    .route::<TypedText>(crate::route::get(typed_text))
+                    .route::<ExplicitHead>(
+                        crate::route::get(|| async { "the GET" }).__merge(crate::route::head(|| async { "separate head" })),
+                    )
+                    .route::<PlannedEmpty>(crate::route::get(|| async { "" }))
+                    .route::<PlannedWithBody>(crate::route::get(|_: String| async { "body reader" }))
+                    .route::<WithState>(crate::route::get(|_: crate::extract::State<()>| async { "app state" }))
+                    .route::<Fallible>(crate::route::get(|| async { Ok::<String, crate::Error>(String::from("fallible")) }))
+                    .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(String::from("no store")) }));
+                #[cfg(feature = "json")]
+                let api = if inherit { api.errors(|status, _| status.as_u16().to_string()) } else { api };
+                api
+            })
+        };
+        let native = Served::start(app(), true).await;
+        let eager = Served::start(
+            app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        for (method, suffix, host, extra, status, count, expected_body) in [
+            ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
+            ("POST", "text/7", "localhost", "", 405, 0, None),
+            ("GET", "explicit-head", "localhost", "", 200, 1, Some(&b"the GET"[..])),
+            ("HEAD", "explicit-head", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "empty", "localhost", "", 200, 1, Some(&b""[..])),
+            ("HEAD", "empty", "localhost", "", 200, 1, Some(&b""[..])),
+            ("GET", "text/0", "localhost", "", 503, 0, None),
+            ("GET", "text/1", "localhost", "", 500, 0, None),
+            ("GET", "text/x", "localhost", "", 400, 0, None),
+            ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
+            ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
+            // The JSON read's admitted client fields apply to fixed text as well.
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
+            ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
+            ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
+            ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
+            ("GET", "fallible", "localhost", "", 200, 0, Some(&b"fallible"[..])),
+            ("GET", "no-store", "localhost", "", 200, 0, Some(&b"no store"[..])),
+            ("GET", "/outside", "localhost", "", 200, 0, Some(&b"outside"[..])),
+        ] {
+            let path = if suffix.starts_with('/') { suffix.to_owned() } else { format!("/planned/api/{suffix}") };
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n");
+            let mut replies = Vec::new();
+            for (server, expected_writes) in [(&native, count), (&eager, 0)] {
+                let before = PLANNED_WRITES.get();
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
+                client.shutdown().await.unwrap();
+                let mut reply = Vec::new();
+                tokio::time::timeout(SOON, client.read_to_end(&mut reply)).await.unwrap().unwrap();
+                assert_eq!(PLANNED_WRITES.get() - before, expected_writes, "{request:?}");
+                assert!(reply.starts_with(format!("HTTP/1.1 {status} ").as_bytes()), "{request:?}: {reply:?}");
+                if let Some(expected_body) = expected_body {
+                    let cut = find(&reply, b"\r\n\r\n").unwrap();
+                    assert_eq!(&reply[cut + 4..], expected_body, "{request:?}");
+                }
+                replies.push(undated(&reply));
+            }
+            assert_eq!(replies[0], replies[1], "{request:?}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
 /// A planned HEAD carries the GET's length but no body, even in the middle of a pipeline.
 /// The next GET must retain its own framing and no recycled request fields.
 #[cfg(feature = "json")]
@@ -104,9 +231,9 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
     use crate::h1::head::PLANNED_WRITES;
     let before = PLANNED_WRITES.get();
     let got = planned.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3);
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
     let expected = eager.closed(request).await;
-    assert_eq!(PLANNED_WRITES.get() - before, 3, "the layer saw ordinary headers on all four");
+    assert_eq!(PLANNED_WRITES.get() - before, 4, "the layer saw ordinary headers on all four");
     assert_eq!(statuses(&got), [200; 4]);
     assert_eq!(got.matches("content-length: 2\r\n").count(), 4);
     assert_eq!(got.matches("\r\n\r\n42").count(), 3);
@@ -145,7 +272,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         };
         let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
         let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
-        let fields = body.json_fields().expect("fixture used the planned handler");
+        let fields = body.read_fields().expect("fixture used the planned handler");
         for parts in [&mut actual, &mut expected] {
             parts.status = status;
             parts.version = version;
@@ -159,9 +286,9 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
         let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
         let (mut got, mut want) = (Vec::new(), Vec::new());
         let before = PLANNED_WRITES.get();
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(fields, if is_head { 0 } else { 2 }).unwrap();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(fields, if is_head { 0 } else { 2 }).unwrap();
         let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
-        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked).unwrap());
+        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked, None).unwrap());
         assert_eq!(PLANNED_WRITES.get(), before);
         assert_eq!(undated(&got), undated(&want));
     }
@@ -191,9 +318,9 @@ async fn planned_json_head_uses_only_an_isolated_numeric_length_and_never_sends_
         let (mut got, mut want) = (Vec::new(), Vec::new());
         let before = PLANNED_WRITES.get();
         // Supply a positive body length deliberately: only the header can describe those bytes.
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.json(body.json_fields().unwrap(), 2).ok();
+        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(body.read_fields().unwrap(), 2).ok();
         let ordinary =
-            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked).ok();
+            head::write(&mut want, expected.status, expected.version, &mut expected.headers, Known::Exactly(2), asked, None).ok();
         assert_eq!(wrote, ordinary);
         if planned {
             assert_eq!(wrote, Some((Coding::Length(0), false)));
@@ -222,7 +349,61 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let many = format!("Host: localhost\r\n{}", (0..64).map(|i| format!("X-Test-{i}: v\r\n")).collect::<String>());
     let host = "Host: localhost\r\n";
     let get = "GET /api/slow HTTP/1.1";
-    for (label, line, fields, body, planned) in [
+    let curl = "User-Agent: curl/8.23.0\r\nAccept: */*\r\n";
+    let runtime_read = "User-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\nConnection: keep-alive\r\nSec-Fetch-Dest: empty\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=4\r\n";
+    let admitted = [
+        "User-Agent: curl/8.23.0\r\n",
+        "Accept: */*\r\n",
+        "Accept: Application/JSON\r\n",
+        "Accept: */*\r\nAccept: application/json\r\n",
+        "Accept-Language: en-US,fr;q=0.5\r\n",
+        "Accept-Encoding: Identity\r\n",
+        "Connection: Keep-Alive\r\n",
+        "Connection: close\r\n",
+        "Connection: Close\r\n",
+        "X-Forwarded-For: 192.0.2.7\r\nUser-Agent: curl/8.23.0\r\nAccept: */*\r\n",
+        "Cache-Control: no-cache, no-transform\r\n",
+        "Pragma: no-cache\r\n",
+        "Referer: https://elsewhere.test/\r\n",
+        "Priority: u=4\r\n",
+        "Sec-Fetch-Dest: empty\r\n",
+        "Sec-Fetch-Mode: cors\r\n",
+        "Sec-Fetch-Site: cross-site\r\n",
+        "Sec-Fetch-User: ?1\r\n",
+        "Sec-CH-UA: \"Chromium\";v=\"159\"\r\n",
+        "Sec-CH-UA-Mobile: ?0\r\n",
+        "Sec-CH-UA-Platform: \"Windows\"\r\n",
+        curl,
+        runtime_read,
+    ];
+    let staged = [
+        "Cookie: session=test\r\n",
+        "Authorization: Bearer test\r\n",
+        "Origin: https://elsewhere.test\r\n",
+        "If-Match: *\r\n",
+        "If-None-Match: *\r\n",
+        "If-Modified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
+        "If-Unmodified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
+        "If-Range: \"test\"\r\n",
+        "Range: bytes=0-0\r\n",
+        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
+        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
+        "Accept-Encoding: identity, gzip\r\n",
+        "Accept-Encoding: gzip;q=0\r\n",
+        "Accept: text/html\r\n",
+        "Accept: */*\r\nAccept: application/json;q=0\r\n",
+        "Connection: keep-alive, X-Marker\r\n",
+        "Connection: keep-alive\r\nConnection: close\r\n",
+        "Connection: close, keep-alive\r\n",
+        "X-Forwarded-Proto: https\r\n",
+        "X-Forwarded-Host: localhost\r\n",
+        "Forwarded: for=192.0.2.7\r\n",
+        "Trailer: X-Final\r\n",
+        "Corten: patch\r\n",
+        "X-Unknown: test\r\n",
+        "Sec-Fetch-Other: test\r\n",
+    ];
+    let usual = [
         ("admitted GET", get, host, "", 1),
         ("admitted HEAD", "HEAD /api/slow HTTP/1.1", host, "", 1),
         ("older version", "GET /api/slow HTTP/1.0", host, "", 0),
@@ -238,8 +419,27 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("chunked", get, "Host: localhost\r\nTransfer-Encoding: chunked\r\n", "0\r\n\r\n", 0),
         ("expect", get, "Host: localhost\r\nExpect: 100-continue\r\n", "", 0),
         ("upgrade", get, "Host: localhost\r\nConnection: upgrade\r\nUpgrade: example\r\n", "", 0),
-        ("many fields", get, &many, "", 0),
-    ] {
+        ("many fields", get, many.as_str(), "", 0),
+    ];
+    let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
+    let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
+    let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
+    let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
+    let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
+    // More admitted names than a staged answer's map has room for: the reply leaves that map with
+    // the request, and the next request on the connection is decoded in a new one.
+    let wide = concat!(
+        "User-Agent: curl/8.23.0\r\nAccept: */*\r\nAccept-Language: en\r\nCache-Control: no-cache\r\n",
+        "Pragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n",
+        "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: \"Chromium\"\r\n",
+        "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
+    );
+    let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let wide = [
+        ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
+        ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+    ];
+    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]).chain(wide) {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
@@ -269,15 +469,17 @@ async fn planned_json_failure_bytes_match_the_layered_service() {
         true,
     )
     .await;
-    for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
-        // Close on the second request, leaving the first eligible even when the handler waits.
-        let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        let before = PLANNED_WRITES.get();
-        let got = native.closed(&req).await;
-        let expected = eager.closed(&req).await;
-        assert_eq!(statuses(&got), [status, 200], "{id}");
-        assert_eq!(PLANNED_WRITES.get() - before, usize::from(status == 200));
-        assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}");
+    for fields in ["", "Accept: application/json\r\nAccept-Encoding: identity\r\nAccept-Language: fr\r\n"] {
+        for (id, status) in [("7", 200), ("0", 503), ("1", 500), ("x", 400)] {
+            // Close on the second request, leaving the first eligible even when the handler waits.
+            let req = format!("GET /api/read/{id} HTTP/1.1\r\nHost: localhost\r\n{fields}\r\nGET /api/read/7 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let before = PLANNED_WRITES.get();
+            let got = native.closed(&req).await;
+            let expected = eager.closed(&req).await;
+            assert_eq!(statuses(&got), [status, 200], "{id}: {fields:?}");
+            assert_eq!(PLANNED_WRITES.get() - before, 1 + usize::from(status == 200), "{id}: {fields:?}");
+            assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()), "{id}: {fields:?}");
+        }
     }
     native.stop().await;
     eager.stop().await;
@@ -488,6 +690,29 @@ pub(super) fn undated_at(got: &[u8], cut: usize) -> (Vec<u8>, usize) {
 /// [`undated`], for what a test holds as text.
 pub(super) fn dateless(got: &str) -> String {
     String::from_utf8_lossy(&undated(got.as_bytes())).into_owned()
+}
+
+#[tokio::test]
+#[should_panic(expected = "the answer lost its deferred security policy")]
+async fn the_native_writer_rejects_a_missing_deferred_policy() {
+    use crate::security::{Applied, Lines, Policy, Wire};
+    let (mut client, server) = tokio::io::duplex(4096);
+    client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let service = tower::service_fn(|_: Request<Body>| {
+        let inner = Box::pin(async {
+            let applied = Applied::new(Policy::new(), "", &[]);
+            let lines = Lines::from(&applied.lines(&applied.csp, false));
+            let wire = Wire::of(&lines, &mut Default::default()).unwrap();
+            let mut res = "original".into_response();
+            assert!(applied.ready(&mut res, &lines, None, &applied.csp, false, Some(&wire)));
+            assert!(res.body().policy().is_some());
+            *res.body_mut() = Body::from("replacement");
+            Ok::<_, std::convert::Infallible>(res)
+        });
+        crate::watch::Answer { inner, watch: None, connect: false }
+    });
+    let ending = AtomicBool::new(false);
+    assert!(crate::h1::serve(server, service, HTTP, None, false, &ending).await.is_none());
 }
 
 /// A `Date` is taken out of an answer's head and from nowhere else.
@@ -1190,6 +1415,7 @@ fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
             &mut headers,
             Known::Exactly(2),
             Asked { head: false, http11: false, keep_alive: keeps },
+            None,
         )
         .unwrap();
         assert_eq!(framing, (Coding::Length(2), true));
@@ -1211,9 +1437,16 @@ fn http_1_0_advertises_persistence_only_when_the_reply_can_keep_the_socket() {
             headers.append(header::CONNECTION, HeaderValue::from_static(value));
         }
         let mut bytes = Vec::new();
-        let framing =
-            head::write(&mut bytes, status, Version::HTTP_11, &mut headers, known, Asked { head, http11, keep_alive: keeps })
-                .unwrap();
+        let framing = head::write(
+            &mut bytes,
+            status,
+            Version::HTTP_11,
+            &mut headers,
+            known,
+            Asked { head, http11, keep_alive: keeps },
+            None,
+        )
+        .unwrap();
         (dateless(std::str::from_utf8(&bytes).unwrap()), framing)
     };
     let ok = StatusCode::OK;
@@ -1498,7 +1731,7 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
         let mut wire = Vec::new();
         let mut headers = ::http::HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static("1"));
-        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+        let coded = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
         (coded, String::from_utf8(wire).unwrap())
     };
     let (coded, wire) = encode(StatusCode::OK);
@@ -1520,7 +1753,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 let mut headers = ::http::HeaderMap::new();
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
-                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked);
+                let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
                 if http11 || decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();
@@ -1571,7 +1804,7 @@ fn native_head_groups_interleaved_values_by_name() {
             headers.append(name, ::http::HeaderValue::from_static(value));
         }
         let mut wire = Vec::new();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Unknown, asked, None);
         assert_eq!(coded.unwrap(), (Coding::Chunked, false));
         assert!(headers.is_empty());
         let wire = dateless(&String::from_utf8(wire).unwrap());
@@ -1608,7 +1841,7 @@ fn native_field_prefixes_preserve_arbitrary_values_and_repeated_lines() {
     expected.extend_from_slice(b"\r\n");
     let mut wire = Vec::new();
     let asked = Asked { head: true, http11: true, keep_alive: true };
-    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked).unwrap();
+    write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Nothing, asked, None).unwrap();
     assert_eq!(wire, expected);
 }
 
@@ -1635,7 +1868,7 @@ fn refused_native_head_rolls_back_and_empties_the_map() {
         headers.append(x.clone(), ::http::HeaderValue::from_static("2"));
         let capacity = headers.capacity();
         let mut wire = b"before".to_vec();
-        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked);
+        let coded = write(&mut wire, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, body, asked, None);
         assert!(coded.is_err(), "{fields:?}");
         assert_eq!(wire, b"before", "{fields:?}");
         assert!(headers.is_empty(), "{fields:?}");
@@ -4194,6 +4427,201 @@ async fn a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room()
     assert!(most <= KEPT_READ + OUT_KEPT, "{most} bytes of room after long heads");
     assert!(lines <= LINES_KEPT, "room for the places of {lines} lines after a head of a hundred");
     own.stop().await;
+}
+
+/// A client sends heads that grow the first buffer past what a waiting connection keeps but fit
+/// hyper's first read. Sent one at a time after the first, each is read and parsed once, in a read
+/// buffer that is not moved for it, as hyper reads one. (From a first read's room each took three
+/// reads, two moves and three parses from its first byte.)
+#[tokio::test]
+async fn repeated_cookie_heads_are_parsed_once_after_the_first_read_grows() {
+    use crate::h1::{FIRST, HELD, KEPT_READ, MOVED, PARSED};
+    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let long = format!("GET / HTTP/1.1\r\n{HOST}cookie: {}\r\n\r\n", "a=1; ".repeat(1_300));
+    assert!((FIRST..KEPT_READ).contains(&long.len()), "{}", long.len());
+    HELD.set(0);
+    client.write_all(long.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    // The first grew the read buffer past what a waiting connection keeps.
+    assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
+    PARSED.set(0);
+    MOVED.set((0, 0));
+    for _ in 0..8 {
+        client.write_all(long.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+    }
+    assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
+    own.stop().await;
+}
+
+/// A head can exceed the first read without growing past what an empty wait keeps. The next
+/// head starts in the space left by the first, even when that means another read and move.
+#[tokio::test]
+async fn intermediate_heads_reuse_space_left_in_the_first_read_buffer() {
+    use crate::h1::{Inbox, FIRST, MOVED};
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 3_000];
+    for (room, reads) in [(0, [FIRST, 440]), (5_888 - head.len(), [2_888, 112])] {
+        assert_eq!(inbox.room(), room);
+        let mut sent = &head[..];
+        MOVED.set((0, 0));
+        for expected in reads {
+            let read = std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+            assert_eq!(read, expected);
+        }
+        assert_eq!(MOVED.get(), (1, reads[0]));
+        assert_eq!(&inbox.take_head(head.len())[..], &head);
+        inbox.settle();
+    }
+}
+
+#[tokio::test]
+async fn one_byte_after_a_long_head_keeps_the_larger_first_read_while_waiting() {
+    use crate::h1::{Inbox, FIRST};
+    async fn paused_room(mut inbox: Inbox) -> usize {
+        let mut next = &b"G"[..];
+        assert_eq!(std::future::poll_fn(|cx| inbox.poll_fill(&mut next, cx, usize::MAX)).await.unwrap(), 1);
+        inbox.settle();
+        inbox.room()
+    }
+    assert_eq!(paused_room(Inbox::new()).await, FIRST);
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 6_500];
+    let mut sent = &head[..];
+    while !sent.is_empty() {
+        std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+    }
+    drop(inbox.take_head(head.len()));
+    inbox.settle();
+    assert_eq!(inbox.room(), 0);
+    assert_eq!(paused_room(inbox).await, 8_192);
+}
+
+/// Once a buffer grows past what an empty wait keeps, the larger first read lasts while the
+/// heads stay long, through a pipeline of them and a body that grew the buffer. An empty wait
+/// releases the allocation; a wait partway through the next head does not.
+#[tokio::test]
+async fn the_read_room_after_a_long_head_lasts_while_the_heads_stay_long() {
+    use crate::h1::{Inbox, FIRST};
+    /// Reads `sent` into `inbox` until it holds `length` bytes, the size of each read.
+    async fn fill(inbox: &mut Inbox, sent: &mut &[u8], length: usize) -> Vec<usize> {
+        let mut reads = Vec::new();
+        while inbox.len() < length {
+            reads.push(std::future::poll_fn(|cx| inbox.poll_fill(sent, cx, usize::MAX)).await.unwrap());
+        }
+        reads
+    }
+    /// Takes heads of these lengths, each dropped as a request's are when it is answered, and
+    /// waits for the next request.
+    fn answer(inbox: &mut Inbox, heads: &[usize]) {
+        for &length in heads {
+            drop(inbox.take_head(length));
+        }
+        inbox.settle();
+    }
+    /// Takes the body `sent` behind a head, in the pieces it is read in.
+    async fn body(inbox: &mut Inbox, mut sent: &[u8]) {
+        while !sent.is_empty() {
+            fill(inbox, &mut sent, 1).await;
+            drop(inbox.take(inbox.len()));
+        }
+    }
+    let (long, short) = (6_500, 300);
+    let (bytes, payload) = (vec![b'h'; 4 * long], vec![b'b'; 100_000]);
+    // A connection's first long head grows the buffer past what a waiting connection keeps, which
+    // is given up when it waits.
+    let mut inbox = Inbox::new();
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [FIRST, 3_328, 612]);
+    answer(&mut inbox, &[long]);
+    assert_eq!(inbox.room(), 0, "given up");
+    // The next long head is read whole, and its allocation is given up when the connection waits.
+    for _ in 0..3 {
+        assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await, [long]);
+        answer(&mut inbox, &[long]);
+        assert_eq!(inbox.room(), 0, "given up after a long head");
+    }
+    // A short head is offered that room too; the next read after it is a first read's.
+    assert_eq!(fill(&mut inbox, &mut &bytes[..short], short).await, [short]);
+    answer(&mut inbox, &[short]);
+    assert_eq!(inbox.room(), 0, "given up after a short head");
+    assert_eq!(fill(&mut inbox, &mut &bytes[..long], long).await[0], FIRST);
+    answer(&mut inbox, &[long]);
+    // A pipeline of long heads keeps the room while it ends with one, and gives it up when it ends
+    // with a short one.
+    for (heads, raised) in [(&[long, long][..], true), (&[long, long, short][..], false), (&[long, short, long][..], true)] {
+        // From the room a long head leaves.
+        fill(&mut inbox, &mut &bytes[..long], long).await;
+        answer(&mut inbox, &[long]);
+        let total = heads.iter().sum();
+        fill(&mut inbox, &mut &bytes[..total], total).await;
+        answer(&mut inbox, heads);
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "{heads:?}");
+        answer(&mut inbox, &[long]);
+    }
+    // A body that grows the buffer behind a head: the room follows the head it came behind.
+    for (head, raised) in [(long, true), (short, false)] {
+        fill(&mut inbox, &mut &bytes[..head], head).await;
+        drop(inbox.take_head(head));
+        body(&mut inbox, &payload).await;
+        inbox.settle();
+        assert_eq!(inbox.room(), 0, "a grown buffer is given up behind a {head}-byte head");
+        let first = fill(&mut inbox, &mut &bytes[..long], long).await[0];
+        assert_eq!(first, if raised { long } else { FIRST }, "behind a {head}-byte head");
+        answer(&mut inbox, &[long]);
+    }
+}
+
+/// A connection whose heads are longer than a first read answers as hyper's does whatever comes
+/// after them: pipelines of long heads and short ones, a body that grows the read buffer behind a
+/// long head and behind a short one, short heads again, and last a long head with a byte no value
+/// may have past a first read's room and inside hyper's first read, which both refuse alike and
+/// close on. Each write waits for the answers to the one before it.
+#[tokio::test]
+async fn a_connection_after_long_heads_answers_as_hypers() {
+    use crate::h1::{FIRST, KEPT_READ};
+    let cookie = format!("cookie: {}\r\n", "a=1; ".repeat(1_300));
+    let long = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{cookie}\r\n");
+    let short = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}\r\n");
+    let post = |extra: &str| format!("POST /read HTTP/1.1\r\n{HOST}{extra}content-length: 100000\r\n\r\n{}", "b".repeat(100_000));
+    let steps = [
+        (long("/"), 1),
+        (long("/json") + &long("/") + &short("/json"), 3),
+        (long("/"), 1),
+        (long("/") + &long("/json"), 2),
+        (short("/") + &long("/json"), 2),
+        (post(&cookie), 1),
+        (long("/"), 1),
+        (post(""), 1),
+        (long("/"), 1),
+        (short("/json"), 1),
+        (long("/"), 1),
+    ];
+    let mut refused = long("/").into_bytes();
+    let at = 4_000;
+    assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
+    assert!(FIRST < at && at < KEPT_READ);
+    refused[at] = 0;
+    let mut answers = Vec::new();
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let mut got = Vec::new();
+        for (step, count) in &steps {
+            client.write_all(step.as_bytes()).await.unwrap();
+            let answer = several(&mut client, *count).await;
+            assert_eq!(statuses(&answer), vec![200; *count], "own: {own}: {step:.40}");
+            got.push(dateless(&answer));
+        }
+        client.write_all(&refused).await.unwrap();
+        let (answer, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answer) == [400], "own: {own}: {answer}");
+        got.push(dateless(&answer));
+        answers.push(got);
+        served.stop().await;
+    }
+    assert_eq!(answers[0], answers[1]);
 }
 
 /// A read buffer that grew is freed when its connection waits for a request, however little of

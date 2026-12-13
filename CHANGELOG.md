@@ -7,13 +7,17 @@ Corten is pre-1.0, so any minor version may change the API.
 
 Pending entries are in [changelog.d/](changelog.d/).
 
-## 0.4.0 (2026-12-12)
+## 0.4.0 (2026-12-13)
 
 - **Breaking:** When updating the copied kit, add `surface: CardSurface::Raised` to existing `Card` and `CardPanel` values. Custom themes must supply `--muted` even for raised cards. Use `Outline` for a border without a shadow or `Muted` for a tint without either. [#2101 Kit Card and CardPanel cannot express a quiet surface independently of density](https://github.com/corten-run/corten/issues/2101).
 
 - **Breaking:** HTTP/1 `CONNECT` accepts only a host and port as its target. A path or absolute URL
   gets `400 Bad Request` before a route handler runs. Use `App::connect`
   for tunnels. [#2637 Decide whether a CONNECT with a path target is refused before routing on hyper's connection](https://github.com/corten-run/corten/issues/2637)
+
+- **Breaking:** Rebuilding a request without extensions now causes 500s for `Req`, `Signal`, body, address and zone readers;
+  `Nonce` rejects under `App::api`. `Req`, `Signal`, `Nonce` and `Option<ClientIp>` now reject with `Response`, `Body` with
+  `BodyRejection`; `ClientIp::of` returns `Result`. Use `app.test()`. [#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)
 
 - **Breaking:** `Feed::backfill` requires deserializable rows. Exhaustive matches need `ApplyError::RowIdMismatch`. After upgrade, refresh replicas that may have loaded bad snapshots or patches. [#2897 A feed write that changes a row's id through Tx::get_mut keeps it under the old key, so a client that loads the next snapshot keeps a row the server removed](https://github.com/corten-run/corten/issues/2897).
 
@@ -22,6 +26,14 @@ Pending entries are in [changelog.d/](changelog.d/).
   ([#2954 corten_ui::dialog::modal(target) passes the element's signal through corten::script::__private, so its call hides what it holds and no app could write the same wrapper](https://github.com/corten-run/corten/issues/2954)).
 
 - **Breaking:** `SetCookie::path` percent-encodes a non-ASCII path as browsers request it, so the cookie comes back. It panics on a path no request matches (`?`, `#`, `|`, `%2e`, over 1,024 bytes); `try_path` returns an error. [#3051 SetCookie::path sends a non-ASCII path as raw UTF-8, which RFC 6265 does not allow and Chromium never matches, so the cookie is stored but never sent back](https://github.com/corten-run/corten/issues/3051)
+
+- **Breaking:** A single component tag in `html!` now keeps the caller's scope, even
+  when a macro or factory builds a button for another component's children. If returning
+  that tag as a concrete type such as `Label<'static>` gives E0308, return `impl Render`
+  instead. Borrow the view as `&dyn Render`, not `&Label`. `Built<T>` no longer implements
+  `Deref`: use `&view.props` for the fields alone, or construct `Label { text }` directly
+  if the function should return props rather than a view.
+  [#3231 A button built by a macro or factory in component children takes the receiving component's scope](https://github.com/corten-run/corten/issues/3231)
 
 - **Breaking:** [Corten now serves every HTTP/1 connection itself](https://github.com/corten-run/corten/issues/2846). Remove `App::own_http1` calls; use `App::strict_pipelining(true)` for flush-before-next-request ordering.
   Response trailers and `Trailer` are omitted, and Corten writes standard reason phrases. Move metadata to a header or body. See the [upgrade and tunnel migration](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection).
@@ -35,12 +47,27 @@ Pending entries are in [changelog.d/](changelog.d/).
 
 - **Breaking:** `corten dev` refuses a `--port` that is not 1 to 65535, where `--port 0` reached the app, and any argument but `--port`, which it passed over; it now also reads `--port=<port>`, as `corten build` does ([#2153 Read corten dev's --port as corten build reads it, and refuse what dev does not take](https://github.com/corten-run/corten/pull/2153)).
 
-**Upgrading from 0.3.** Upgrade the `corten` CLI and all Corten crates together to 0.4.0,
-including any CLI version pinned in an existing Dockerfile. Update and commit the app's
-`Cargo.lock`, then run `corten check`. If you customized HTTP/1 handling, review
-[Corten's own connection](docs/guide/app.md#cortens-own-connection) and retest proxy writes,
-protocol switches and tunnels. Apply the API and copied-kit changes above where used, and
-refresh feed replicas that may contain mismatched row IDs.
+### Upgrading from 0.3
+
+Upgrade the `corten` CLI and all Corten crates together to 0.4.0, including any CLI
+version pinned in a Dockerfile. Apply the API and copied-kit changes above, update
+and commit the app's `Cargo.lock`, then run `corten check`. Preserve request extensions
+in middleware and test through `app.test()`. Refresh feed replicas that may contain
+mismatched row IDs.
+
+Review [Corten's own connection](docs/guide/app.md#cortens-own-connection) and retest
+proxy writes, protocol switches and tunnels. If a client sends `Transfer-Encoding: gzip, chunked`,
+send the uncompressed body with plain `chunked` framing instead. The server now returns
+`501` and closes the connection before dispatching an unsupported transfer coding.
+
+### Known issues
+
+With the opt-in `App::per_core()` runtime, a burst of new TCP connections can briefly
+delay requests on established connections during the first wave of arrivals. If that
+latency matters, omit `.per_core()` and use the default runtime.
+See [#3147 A burst of new connections stalls in-flight requests on per_core() workers for 44 to 88 ms](https://github.com/corten-run/corten/issues/3147).
+
+### Other changes
 
 - Catalog group rounds now retain runtime versions observed in the built images after timing. Earlier rounds keep their original evidence.
   [#1393 bench/fullstack builds on .NET 10, Java 25, Ruby 3.4, PHP 8.4, Python 3.14, Elixir 1.19/OTP 28 and Node 24 while each runtime's newest stable is a line ahead](https://github.com/corten-run/corten/issues/1393)
@@ -76,6 +103,9 @@ refresh feed replicas that may contain mismatched row IDs.
 - [Fullstack Browser](https://github.com/corten-run/corten/tree/main/bench/fullstack-browser) can report a canceled Corten Home request as a complete failure when the exact browser context closes without additional work or errors. A canceled request still cannot qualify.
 
 - Fullstack Browser can bundle a completed cell's compressed evidence pages without changing raw page bytes or measurement criteria. Older evidence still replays. [#2349 Fullstack Browser r122 exhausts the 50,000-file native evidence budget](https://github.com/corten-run/corten/issues/2349).
+
+- The catalog count (`bench/fullstack/count-pairs.mjs`) counts three loads in each invocation and reads the least, reports each side's slow loads, and sends a count to the maintainer when its change's slow loads, `head` less `base`, rise by more than a margin.
+  [#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)
 
 - The benchmark observer can record a container that stops during its process census when the first census is empty and Docker confirms the same container stopped. This follows [#2188 Record a Docker exit proved by the closing benchmark inspect](https://github.com/corten-run/corten/pull/2188).
 
@@ -367,6 +397,8 @@ refresh feed replicas that may contain mismatched row IDs.
 - The [request-cost kit](https://github.com/corten-run/corten/blob/main/bench/request-cost/README.md#the-cases) counts the successful reply after a client half-closes, and verifies that Corten's own HTTP/1.1 connection read EOF before writing it.
   ([#2724 Count the half-close paths of Corten's own HTTP/1.1 connection in the request-cost kit](https://github.com/corten-run/corten/issues/2724))
 
+- Tasks that keep a WebSocket or protocol switch callback's `Signal` now observe `Abort::Shutdown` even after the callback returns, just as with CONNECT tunnels. [#3197 A protocol switch's shutdown Signal and a CONNECT tunnel's come from two mechanisms, so a switch's retained clone never aborts while a tunnel's does](https://github.com/corten-run/corten/issues/3197)
+
 - Catalog CI checks run on Ubuntu 26.04. Benchmark guests and app images are unchanged.
   [#1820 CI and the release build run on Ubuntu 24.04 runners while Ubuntu 26.04 LTS runners are generally available](https://github.com/corten-run/corten/issues/1820).
 
@@ -501,6 +533,11 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - Benchmarks: add a read-only CPU sibling preflight for a future Catalog multicore calibration ([#1446 Benchmark: calibrate multicore Droplet capacity, cost and cadence](https://github.com/corten-run/corten/issues/1446)).
 
+- An implicit `HEAD` for a kept public page, JSON, text or file skips its handler on a hit.
+  It sends the negotiated `GET` length without the body and keeps its validator even for
+  identity. A `GET` that asks for neither a coding nor a tag still gets no generated tag.
+  ([#1797 A HEAD for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797))
+
 - The Corten site's deploy job runs on an Ubuntu 26.04 runner and builds in a pinned Ubuntu 24.04 container, the release its machine runs. [#1820 CI and the release build run on Ubuntu 24.04 runners while Ubuntu 26.04 LTS runners are generally available](https://github.com/corten-run/corten/issues/1820)
 
 - Corten skips a cache-header shape check when it cannot affect a staged response's cache policy.
@@ -585,6 +622,9 @@ refresh feed replicas that may contain mismatched row IDs.
   A component connecting during the visit can still queue a write on a form the new page keeps.
   [#2267 A write's waiting submit, sent again after a visit drew another page, posts that page's form of the same id](https://github.com/corten-run/corten/issues/2267)
 
+- With JavaScript, NumberField's arrows, buttons and page keys follow the decimal step. End stops at the last legal step even on fine grids. At a limit, the field keeps the draft without sending a change event.
+  [#2339 NumberField End and PageUp can miss the last submittable step below an unaligned maximum](https://github.com/corten-run/corten/issues/2339)
+
 - Fullstack Browser saved replay on Windows checks reparse points as it lists evidence files instead of looking up every file twice. [#2349 Fullstack Browser r122 exhausts the 50,000-file native evidence budget](https://github.com/corten-run/corten/issues/2349).
 
 - A stepped `f32` input can submit its inclusive maximum without JavaScript when the grid's decimal spelling reads as the same maximum but was blocked by the old native hint. The server's bound is unchanged. [#2359 A stepped f32 field's native maximum rejects a decimal grid point the server accepts as its inclusive maximum](https://github.com/corten-run/corten/issues/2359)
@@ -595,6 +635,9 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - Native JSON benchmarks stop affected record clients from retrying upstream reads and reject unfinished responses.
   [#2412 JSON API r135 cannot pass its native audit for upstream retries and response completion](https://github.com/corten-run/corten/issues/2412)
+
+- Checking `Cache-Control: no-transform` no longer copies field lines when a quoted extension spans them. Compression and conditional responses follow the same policy.
+  [#2416 Checking no-transform copies the remaining Cache-Control lines when a quoted extension spans a field boundary](https://github.com/corten-run/corten/issues/2416).
 
 - When the HTTP/1.1 differential test compares a 400 with a 431, it checks the head limit
   when the 431 begins. App behavior is unchanged. [#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446).
@@ -828,6 +871,10 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - Request Cost keeps the close sequence consistent across four Corten refusal cases so unrelated changes are less likely to fail on scheduling noise. See [#2816 Own-connection refusal cases in request-cost vary more between windows than the counted budget](https://github.com/corten-run/corten/issues/2816).
 
+- Document, Corten and dashed handlers now count like `on:click`. Previously missed `scope` calls now give the same E0080 for a rootless owner. Use direct `js::name(..)` calls.
+  Nested definitions and quotes count too. [#3220 A handler quoted inside another macro counts toward a component's root](https://github.com/corten-run/corten/issues/3220)
+  [#3218 Give document, Corten and dashed on: handlers the same component root as on:click](https://github.com/corten-run/corten/pull/3218)
+
 - Future Nuxt benchmark builds use the fixed minimatch 11.0.10 under glob 14; saved results keep their recorded inputs.
   [#2827 Nuxt's benchmark lock keeps minimatch 11.0.9 under glob 14 after GHSA-3924-r96c-gp9w, while the fixed 11.0.10 is inside glob's range](https://github.com/corten-run/corten/issues/2827)
 
@@ -927,6 +974,8 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - Fullstack Browser binds the Leptos hydration listeners to the exact JavaScript and Wasm emitted by the current locked build. Older results still use their measured source. ([#2999 Fullstack Browser Leptos listener pins no longer match the locked build](https://github.com/corten-run/corten/issues/2999))
 
+- Fullstack Browser recognizes Leptos hydration listeners at the exact call sites in the Wasm emitted by the updated Serde lock. Earlier runs still use their measured source. ([#2999 Fullstack Browser Leptos listener pins no longer match the locked build](https://github.com/corten-run/corten/issues/2999))
+
 - Benchmark collection can retry an exact host lookup before a mutation if a transient transport error occurs before any response and the request is proved closed. It keeps the original deadline. ([#3012 Retry a proved-closed exact-host read before benchmark collection](https://github.com/corten-run/corten/issues/3012))
 
 - The hosted Fullstack Browser smoke reports coarse Chromium target observations when worker-absence proof refuses an uncovered target, without printing URLs or identities. See [#3019 Benchmark Evidence browser row fails on an uncovered Chromium target type again](https://github.com/corten-run/corten/issues/3019).
@@ -984,6 +1033,10 @@ refresh feed replicas that may contain mismatched row IDs.
   exact-size body it does not hold: a larger one is sent untagged and unread, as without the condition
   ([#3120 Bound the memory a conditional request makes Corten read from an exact-size body it does not hold](https://github.com/corten-run/corten/issues/3120)).
 
+- Request Cost now shows both the bytes an allocation asks for and the space jemalloc gives it
+  across eight request cases, without changing the verdict.
+  [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123)
+
 - Weekly placement reports now compare the current head with the previous row's exact head as well as the last release, so earlier savings cannot hide a new release-readiness flag. This adds no pull request gate.
   [#3124 Read the weekly placement trend against its previous head so release-relative savings cannot hide a new cost](https://github.com/corten-run/corten/issues/3124)
 
@@ -995,8 +1048,41 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - An `App::connect` handler's `2xx` opens a tunnel only if it is the response from `upgrade::tunnel`. Any other success becomes a closing `501`, so a client is never told a tunnel opened when none did. [#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176)
 
+- When an HTTP/1.1 request head grows the read buffer past 8 KiB, Corten releases it while waiting with nothing unread and offers up to 8 KiB for the next read instead of 2,560 bytes.
+  ([#3187 A new client waits 9 to 14% longer under CPU-bound header floods on Corten's own connection than on hyper's](https://github.com/corten-run/corten/issues/3187))
+
 - Builds using Corten's workspace or benchmark lockfiles now use Serde 1.0.230 instead of the yanked 1.0.229.
   [#3189 Move the workspace and benchmark locks off the yanked serde 1.0.229](https://github.com/corten-run/corten/issues/3189)
+
+- The API docs now explain which shutdown signals CONNECT and protocol switch callbacks can rely on.
+  [#3196 rustdoc warns 37 times on the workspace: public docs link ten private items, including a CONNECT claim #3172 made false, and no check builds the docs](https://github.com/corten-run/corten/issues/3196)
+
+- Fresh default Mixed Production builds use cancellable Spring WebFlux and Django ASGI reads, and Topcoat enforces its request deadline in both Mixed profiles, not in ordinary defaults. The workload and functional gate are unchanged ([#3203 Mixed Production fails its functional gate because Spring, Django and Topcoat miss cancellation or deadline cells](https://github.com/corten-run/corten/issues/3203)).
+
+- Use `--collect` to download a standalone remote benchmark and retire its droplet after the launcher dies.
+  See [#3204 bench/remote.mjs cannot collect a run after its launcher dies, leaving a finished droplet running](https://github.com/corten-run/corten/issues/3204).
+
+- The optional Request Cost syscall report stops its tracer and probe even if the supervisor dies.
+  [#3222 The Request Cost syscall report leaves its traced probe running if its supervisor is killed](https://github.com/corten-run/corten/issues/3222)
+
+- The UI guide explains why native NumberField arrows can pass a negative maximum without JavaScript and why the handler refuses that step.
+  [#3224 Keep NumberField from stepping past a negative cap rounded toward zero](https://github.com/corten-run/corten/issues/3224)
+
+- `subscribe()` retries a dropped live feed immediately, then spreads later retries if the outage continues.
+  [#3234 Corten's live feed still recovers from a disconnect 3 to 6 times slower than Leptos because its quick reconnect waits 20 to 80 ms](https://github.com/corten-run/corten/issues/3234)
+
+- The HTTP/1 server now answers `501` and closes before calling your handler for an unsupported request transfer coding before `chunked`, such as `Transfer-Encoding: gzip, chunked`. Plain `chunked` still works.
+  [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238)
+
+- A view rendered in the scope where it was built skips a redundant scope change.
+  Moving the view under another component still preserves its original owner.
+  [#3241 Win back the render cost of keeping each view's construction scope](https://github.com/corten-run/corten/issues/3241)
+
+- Eligible buffered API answers on the native HTTP/1 server keep their original body allocation when deferring security headers.
+  [#3243 Carry a deferred API policy in the whole body's own box, without a second allocation or a shared reference count](https://github.com/corten-run/corten/issues/3243)
+
+- Aborting a feed in its `"syncing"` status callback now stops `subscribe()` before it requests or delivers the snapshot.
+  [#3248 A feed aborted from its syncing status callback still requests and delivers its snapshot](https://github.com/corten-run/corten/issues/3248)
 
 - Staged routes reuse precomputed scope defaults to skip redundant compression checks on simple buffered answers, without changing their bytes or `Vary` headers.
   [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037)
@@ -1043,6 +1129,10 @@ refresh feed replicas that may contain mismatched row IDs.
   [Requests and forms](https://github.com/corten-run/corten/blob/main/docs/guide/requests-and-forms.md)
 
 - The watchlist browser smoke now verifies that leaving a page stops it from starting another read, without depending on when a write lands. [#2217 The News leave smoke case needs a deterministic press and a request-identity check](https://github.com/corten-run/corten/issues/2217).
+
+- Stepped `NumberField` inputs take less work to render on fine decimal grids, with the same
+  native hints, stored values and keyboard steps.
+  [#3227 Reduce the render cost of NumberField's fine decimal grid without losing a legal step](https://github.com/corten-run/corten/issues/3227)
 
 - [#2311 A NumberField whose min has more decimals than its step draws and steps values off their step, so the form cannot be sent (min 0.5, step 1: 1.5 becomes 2)](https://github.com/corten-run/corten/issues/2311): Home keeps a stepped NumberField's exact minimum instead of rounding it off its grid.
 
@@ -1100,6 +1190,8 @@ refresh feed replicas that may contain mismatched row IDs.
 - Placement benchmark reports show when the declared gate outcomes became fixed if the remaining placements are valid, without stopping the run or changing its verdict.
   Related: [#2987 Cycle readings: evidence from the recent campaign and lighter options to decide on](https://github.com/corten-run/corten/issues/2987).
 
+- A native API read that takes only `Params` or no arguments can send its fixed text answer without allocating response headers. See [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
+
 - New portable smoke tests run in the ordinary checks without a root manifest edit that would select every Catalog adapter. See [#2481 Registering one portable smoke test in package.json selects all 20 Catalog parity jobs](https://github.com/corten-run/corten/issues/2481).
 
 - The server dependency refresh note no longer sends unrelated adapters through Catalog parity. The apps whose pins change still run. See [#2483 A dependency refresh note turns a two-adapter Catalog check into all 20 adapters](https://github.com/corten-run/corten/issues/2483).
@@ -1148,6 +1240,8 @@ refresh feed replicas that may contain mismatched row IDs.
 - Request Cost checks the percent-encoded cookie path that Corten now sends and keeps
   older release comparisons exact. [#3075 Percent-encode a cookie path as a browser requests it](https://github.com/corten-run/corten/pull/3075)
 
+- Request Cost reports native Linux syscall counts by name for three kept-connection cases after the verdict, without changing the request-cost budgets. See [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123).
+
 - Scoped Request Cost tooling changes can reuse the exact base's passing Rust release tests while keeping the other checks.
   ([#2820 Request Cost tooling-only pull requests wait for the unchanged Rust release suite](https://github.com/corten-run/corten/issues/2820))
 
@@ -1167,6 +1261,11 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - CI skips benchmark workload fixtures for a small set of test-driver-only pull requests.
   Other checks still run. [#2509 Required browser CI runs the benchmark workload fixtures for unrelated changes](https://github.com/corten-run/corten/issues/2509)
+
+- Under `Policy::hsts`, a route that says `unstaged` now sends `Strict-Transport-Security` on
+  every answer the router makes at its path (its handler's, the host check's `421` and `400`,
+  `404`, `405`, `501` and a panic's `500`), as staged answers did.
+  [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)
 
 - Typed route queries with up to two name-value pairs no longer allocate storage for the pairs. Values, ordering, and errors are unchanged ([#2169 A route's query is run through the form decoder even when it holds nothing to decode, about 260 instructions a request](https://github.com/corten-run/corten/issues/2169)).
 
@@ -1405,6 +1504,8 @@ refresh feed replicas that may contain mismatched row IDs.
 
 - Each ordinary request does a little less work to dispatch its handler under the app's deadline; deadlines, timeouts and cancellation behave as before ([#3008 Poll ordinary dispatch and its deadline in one future](https://github.com/corten-run/corten/pull/3008)).
 
+- An eligible buffered private API answer served by Corten's own HTTP/1 connection writes its scope's security headers from bytes compiled at startup; the headers clients receive are unchanged, and outer Tower layers and public routers still see every header ([#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)).
+
 - Let [an independently retired failed benchmark](https://github.com/corten-run/corten/issues/3031) admit a fresh attempt without reopening its archived results at launch.
 
 - Dynamic Brotli answers up to 16 KiB finish in one encoder call, with fewer allocations ([#3055 Finish small Brotli bodies in a single encoder call](https://github.com/corten-run/corten/pull/3055)). The compressed bytes and [encoding preferences](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md#response-compression) are unchanged.
@@ -1422,6 +1523,9 @@ refresh feed replicas that may contain mismatched row IDs.
 - Give HTTP-source Marketplace benchmark containers more outbound TCP ports and enable
   TIME_WAIT reuse so short-lived upstream connections do not exhaust the default range.
   See [Outbound sockets for the HTTP source](https://github.com/corten-run/corten/blob/main/bench/marketplace/nightly.md#outbound-sockets-for-the-http-source).
+
+- Eligible buffered JSON and text API reads can use the planned HTTP/1.1 path for ordinary curl requests, including through the deploy guide's nginx configuration, without changing the app or its replies.
+  [#3138 Let planned text and JSON reads serve ordinary client requests](https://github.com/corten-run/corten/pull/3138).
 
 ## Release archive
 
