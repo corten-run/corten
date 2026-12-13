@@ -13667,40 +13667,42 @@ rules something out.
     supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
     probe and found the supervisor's socket usable after both shutdown and cancellation.
 
-80. <a id="choice-feed-reconnect"></a>**A live feed gets one prompt retry; failed attempts back off.**
+80. <a id="choice-feed-reconnect"></a>**A live feed gets one immediate retry; spread the retries that follow.**
     `subscribe()` uses `EventSource` to parse SSE, but closes the failed source and reopens at
     its last applied cursor. The native retry waits for the server's `retry: 1000` even on an
     isolated drop. The server still sends that hint for consumers that use native reconnect.
-    A stream that opened gets a prompt retry once. A new patch or at least one second open
-    restores it, so a run of short empty streams cannot keep retrying promptly. An attempt
-    that never opens, and subsequent failures, use the existing 1, 1, 1, 2, 2, 4, 4 s schedule
-    capped at 30 s. A failed snapshot still uses that schedule. A snapshot that loads resets the
-    count before the prompt retry, but does not rearm the prompt retry or reset the backoff after
-    it: an empty stream that drops and reconnects to `sync` cannot start a fast snapshot loop.
-    The subscription's signal owns both the source and the timer.
+    Once a stream has opened, its first drop schedules a zero-delay timer. A new patch or at
+    least one second open restores that retry. A loaded snapshot resets the failure count
+    before the immediate retry, but neither restores that retry nor resets the count after it:
+    empty streams alternating with `sync` cannot start a fast snapshot loop. The subscription's
+    signal owns both the source and the timer.
 
-    The prompt timer is uniform over 20 to 80 ms: its modeled median is 50 ms, not a promise
-    of 50 ms to recovery. A single small spread avoids asking all clients disconnected by a
-    restart to reconnect on the same timer tick. It is not a server load bound: browser timers
-    may be coalesced, and the later waits are still fixed, though they start from the spread
-    first attempts. Not chosen: a zero-delay retry (no spreading), jittering every wait
-    (less predictable outage recovery), or an app option before there is evidence that the
-    default needs tuning.
+    The old 20 to 80 ms spread charged even an isolated drop a median 50 ms of requested
+    delay. We cannot keep it just for restarts: shutdown ends the stream without a distinct
+    event. A `sync` instead means the cursor needs a fresh snapshot and keeps its own handling.
+    If a restart drops N healthy subscriptions, all N can now retry together. If those requests
+    fail, spread the second attempt over 1,000 to 1,250 ms after failure. Keep the existing
+    1, 1, 1, 2, 2, 4, 4 s backoff for stream and snapshot failures, adding a fresh uniform
+    0 to 250 ms only after the immediate retry is spent. Cap the sum at 30 s. This leaves
+    cold starts alone and gives retries a wider spread without adding another fast attempt.
+    Browser timers can coalesce and the cap removes jitter: this is not a server load bound.
 
-    Stands on: measured (the Recoverable Live run in
-    [#3096 Corten's live feed waits about 1 s before its first reconnect, where every other Recoverable Live adapter recovers in 11 to 82 ms](https://github.com/corten-run/corten/issues/3096)
-    reported 1,004.7 ms median recovery at `7a048b8688`. From the stream error to the
-    replayed patch, the local Chromium watchlist smoke took 1,007 ms before and 71 ms
-    after (one drop each, same fixture; not a grouped benchmark). The checked-in smoke verifies
-    that the prompt timer resumes the last applied cursor, and that HTTP failures and a
-    short empty stream keep the longer schedule); reasoned
-    (independent draws spread the first attempts instead of intentionally aligning them).
+    Stands on: measured (12 alternating drops per build in Chromium with a routed Watchlist
+    feed, from stream error to replayed patch: median 51.85 ms at `9c1f109edc` (24.4 to
+    77.3), 0.9 ms at `02cdc5bf7` (0.6 to 1.2). In one simulated shared drop per build,
+    500 subscriptions with stub sources and timers requested at most 93 first retries in a
+    10 ms bin before, all 500 at zero after. With all immediate attempts failing together,
+    the busiest 10 ms bin held 27 second retries. These are requested delays, not arrivals.
+    Separately, one Node process opened 500 idle Watchlist feeds at once over loopback at
+    `02cdc5bf7`. All 500 readers registered in each of three bursts; median time to the
+    last opening frame was 42 ms (38 to 120). This tests local acceptance, not a production
+    restart, snapshot load or a new Recoverable Live result); bet (one burst is worth
+    avoiding the wait on every isolated drop).
 
-    Revisit when: measured first-retry bursts still overwhelm recovery, or real quiet streams
-    repeatedly hit the slow retry despite the server being available for replay.
+    Revisit when: a shared drop overloads a recovering server, shutdown acquires a distinct
+    signal, or quiet streams repeatedly back off despite replay being available.
 
-    Last checked: 2026-12-11, the Chromium watchlist recovery smoke on `de9d1e5108` before
-    and `27b604297` after, with Playwright 1.65.1.
+    Last checked: 2026-12-13, Watchlist at `9c1f109edc` and `02cdc5bf7`, Playwright 1.65.1.
 
 81. <a id="choice-api-security-headers"></a>**An API answer omits framing and referrer headers that need not repeat the browser's policy.**
     A staged API answer (also an early staged Host refusal such as `421`) has no nonce. It
