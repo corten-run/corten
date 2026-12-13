@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { parse } from "yaml";
 import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
-import { sourceRoots } from "../bench/fullstack-browser/source-binding.mjs";
+import { sourceRoots } from "../bench/client-heavy/contract.mjs";
 import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
 import { selectCatalog } from "./catalog-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
@@ -35,8 +35,6 @@ for (const [name, paths, apps, json] of [
   ["shared trace harness", ["bench/fullstack/native-trace-cost.mjs"], allApps, true],
   ["shared trace harness tests", ["bench/fullstack/native-trace-cost.test.mjs"], allApps, true],
   ["shared checker styles", ["bench/fullstack/apps/axum-maud/static/style.css"], allApps, true],
-  ["bench classic compiler package", ["bench/package-lock.json"], allApps, true],
-  ["bench classic compiler entry", ["bench/typescript.mjs"], allApps, true],
   ["Express driver used by FastAPI", ["bench/fullstack/apps/express/check-native.mjs"], ["fastapi", "express"], false],
   ["Express app without shared driver changes", ["bench/fullstack/apps/express/package.json"], ["express"], false],
   ["compiled alert helper", ["bench/fullstack/apps/gin/check-alerts.mjs"], ["leptos", "topcoat", "gin", "drogon"], false],
@@ -210,8 +208,8 @@ test("the Catalog Docker cleanup test stays in the harness without unrelated ada
   }
 });
 
-test("the workload guide, generator and read-only planner keep Corten and JSON checks only", () => {
-  const paths = ["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs"].map(name => `bench/workloads/${name}`);
+test("the workload guide keeps Corten and JSON checks only", () => {
+  const paths = ["bench/workloads/README.md"];
   const guideChange = [...paths, "changelog.d/branch-i1321-evidence-index-1.md"];
   for (const change of [...paths.map(path => [path]), guideChange]) {
     assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true }, change.join(", "));
@@ -221,29 +219,8 @@ test("the workload guide, generator and read-only planner keep Corten and JSON c
   assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
   assert.deepEqual(selectScope(allApps, [...guideChange, "bench/fullstack/apps/astro/package-lock.json"]),
     { apps: ["corten", "astro"], json: true });
-  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/plan.mjs.bak", "bench/workloads/docs.mjs.bak",
-    "bench/workloads/other/plan.test.mjs", "scripts/benchmark-scope.mjs"]) {
+  for (const shared of ["bench/workloads/registry.mjs", "bench/workloads/README.md.bak", "scripts/benchmark-scope.mjs"]) {
     assert.deepEqual(selectScope(allApps, [...guideChange, shared]), { apps: allApps, json: true }, shared);
-  }
-});
-
-test("the multicore guide and standalone checker keep Corten and JSON parity without rebuilding unrelated apps", () => {
-  const guide = "bench/workloads/multicore/README.md";
-  const checker = "bench/workloads/multicore/topology.mjs";
-  const checkerTest = "bench/workloads/multicore-topology.test.mjs";
-  const paths = [guide, checker, checkerTest, "changelog.d/branch-i2775-topology-scope-1.md"];
-  for (const change of [[guide], [checker], [checkerTest], paths]) {
-    assert.deepEqual(selectScope(allApps, change), { apps: ["corten"], json: true });
-    assert.equal(selectEvidence(change), true);
-    assert.equal(selectKernel(change), true);
-    assert.equal(selectRequestCost(change), false);
-  }
-  assert.match(packageScripts["check:workloads"], /(?:^| )bench\/workloads\/\*\.test\.mjs(?: |$)/);
-  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/gin/Dockerfile"]),
-    { apps: ["corten", "gin"], json: true });
-  for (const shared of ["bench/workloads/multicore/express.mjs", guide + ".bak", checker + ".bak", checkerTest + ".bak"]) {
-    assert.deepEqual(selectScope(allApps, [shared]), { apps: allApps, json: true });
-    assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true });
   }
 });
 
@@ -1003,62 +980,32 @@ async function localImports(entries, cwd = fileURLToPath(root)) {
     // Keep the install path used by the checkout even when it links to a shared install.
     preserveSymlinks: true, outdir: "unused", metafile: true, logLevel: "silent",
   });
-  // The bench package's installed files are its lock's, which must select the harness itself.
-  return [...new Set(Object.keys(metafile.inputs).filter(path => !path.startsWith("node_modules/"))
-    .map(path => path.startsWith("bench/node_modules/") ? "bench/package-lock.json" : path))];
+  return Object.keys(metafile.inputs).filter(path => !path.startsWith("node_modules/"));
 }
 
-test("linked installs leave the bench lock and repository inputs in scope", async (t) => {
+test("linked root dependencies are external but similarly named repository inputs stay in scope", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "corten-scope-imports-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
-  const cwd = join(temp, "checkout");
-  mkdirSync(join(cwd, "bench"), { recursive: true });
-  for (const [logical, target] of [["node_modules", "root-install"], ["bench/node_modules", "bench-install"]]) {
-    const install = join(temp, target);
-    mkdirSync(install);
-    writeFileSync(join(install, "dep.mjs"), "export {};\n");
-    symlinkSync(install, join(cwd, logical), process.platform === "win32" ? "junction" : "dir");
-  }
+  const cwd = join(temp, "checkout"), install = join(temp, "install");
+  mkdirSync(cwd);
+  mkdirSync(install);
+  writeFileSync(join(install, "dep.mjs"), "export {};\n");
+  symlinkSync(install, join(cwd, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   writeFileSync(join(cwd, "node_modules-helper.mjs"), "export {};\n");
-  writeFileSync(join(cwd, "entry.mjs"), 'import "./node_modules/dep.mjs"; import "./bench/node_modules/dep.mjs"; import "./node_modules-helper.mjs";\n');
-  assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["bench/package-lock.json", "entry.mjs", "node_modules-helper.mjs"]);
+  writeFileSync(join(cwd, "entry.mjs"), 'import "./node_modules/dep.mjs"; import "./node_modules-helper.mjs";\n');
+  assert.deepEqual((await localImports(["entry.mjs"], cwd)).sort(), ["entry.mjs", "node_modules-helper.mjs"]);
 });
 
-test("Browser DOM verifier changes retain their Next.js parity consumer without rebuilding other peers", () => {
-  const verifier = "bench/fullstack-browser/native-browser-dom.mjs";
-  const browserOnly = ["bench/fullstack-browser/native-responses.test.mjs", "bench/fullstack-browser/README.md"];
-  assert.deepEqual(selectScope(allApps, [verifier]), { apps: ["corten", "nextjs"], json: true });
-  for (const path of browserOnly) {
-    assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: true }, path);
-  }
-  for (const path of [verifier, ...browserOnly]) {
-    assert.equal(selectEvidence([path]), true, path);
-    assert.equal(selectKernel([path]), true, path);
-  }
-  const laravel = [
-    "bench/fullstack/apps/laravel/composer.lock", "bench/live/apps/laravel/composer.lock",
-    "bench/fullstack/README.md", "bench/fullstack/server-refresh.md", verifier, ...browserOnly,
-  ];
-  assert.equal(allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)).length, 3);
-  const expected = { apps: allApps.filter(app => ["corten", "nextjs", "laravel"].includes(app)), json: true };
-  for (const paths of [laravel, laravel.toReversed()]) {
-    assert.deepEqual(selectScope(allApps, paths), expected);
-    for (const shared of [`${verifier}.bak`, "bench/fullstack-browser/native-responses.mjs", "bench/fullstack-browser/run.mjs"]) {
-      assert.deepEqual(selectScope(allApps, [...paths, shared]), { apps: allApps, json: true }, shared);
-    }
-  }
-});
-
-test("Browser lifecycle fixture and guide keep Evidence without all Catalog adapter builds", () => {
-  const fixture = "bench/fullstack-browser/lifecycle-proof.test.mjs";
-  const guide = "bench/fullstack-browser/LIFECYCLE.md";
+test("Browser journey tests and guide keep Evidence without selecting unrelated Catalog builds", () => {
+  const fixture = "bench/fullstack-browser/runner.test.mjs";
+  const guide = "bench/fullstack-browser/README.md";
   assert.ok(packageScripts["check:groups:evidence:browser"].split(/\s+/).includes(fixture));
   for (const paths of [[fixture], [guide], [fixture, guide]]) {
-    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true }, paths.join(", "));
+    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
     assert.equal(selectEvidence(paths), true);
     assert.equal(selectKernel(paths), true);
   }
-  for (const neighbor of ["bench/fullstack-browser/lifecycle.mjs", fixture + ".bak"]) {
+  for (const neighbor of ["bench/fullstack-browser/run.mjs", "bench/fullstack-browser/journey.mjs", fixture + ".bak"]) {
     assert.deepEqual(selectScope(allApps, [fixture, guide, neighbor]), { apps: allApps, json: true }, neighbor);
   }
 });
@@ -1066,7 +1013,7 @@ test("Browser lifecycle fixture and guide keep Evidence without all Catalog adap
 test("every local module used by the Catalog harness starts the harness", async () => {
   const patterns = workflow.jobs.harness.steps.flatMap(({ name, run }) => {
     // Playwright's image takes its tag from package.json, which is shared tooling.
-    if (!run || name === "Playwright's image" || run.startsWith("npm ci ") || run.startsWith("npm --prefix bench ci ")) return [];
+    if (!run || name === "Playwright's image" || run.startsWith("npm ci ")) return [];
     // The mirror shell entry and its sudo environment are checked below; trace its Node module.
     if (run.includes("scripts/ci-docker-hub-mirror.sh")) return ["scripts/ci-docker-hub-mirror.mjs"];
     // A browser check runs the same command in that image.
@@ -1102,15 +1049,6 @@ test("Catalog configures its hosted Docker Hub mirror before the browser contain
   }
 });
 
-test("Catalog jobs whose replay parses bindings install the bench package's classic compiler", () => {
-  for (const job of ["harness", "json-harness"]) {
-    const runs = workflow.jobs[job].steps.map(({ run }) => run);
-    const install = runs.indexOf("npm --prefix bench ci --no-audit --no-fund");
-    assert.ok(install > runs.indexOf("npm ci --no-audit --no-fund") && runs.indexOf("npm ci --no-audit --no-fund") >= 0, job);
-    assert.ok(runs.slice(install + 1).some((run) => run?.startsWith("node ") || run?.startsWith("npm run ")), job);
-  }
-});
-
 function parityEntries(app) {
   return [...new Set(workflow.jobs.parity.steps.flatMap(({ if: condition, run, "working-directory": directory }) => {
     if (!run) return [];
@@ -1134,7 +1072,7 @@ function parityEntries(app) {
 test("every local module used by Catalog parity selects each consuming matrix app", async () => {
   const nextApp = "bench/fullstack/apps/nextjs/";
   assert.ok(parityEntries("nextjs").includes(nextApp + "production.test.mjs"),
-    "trace the app-relative test that imports the Browser DOM verifier");
+    "trace the app-relative Next.js production test");
   const missing = [];
   for (const app of allApps) {
     const entries = parityEntries(app);
@@ -1254,8 +1192,9 @@ test("the probe step skips only an image the failed gate did not build, and fail
   }
 });
 
-test("Evidence covers every real source-custody root and its descendants", () => {
-  for (const path of sourceRoots) {
+test("Evidence covers Client Heavy source roots, shared tooling and guides", () => {
+  for (const path of [...sourceRoots, "bench", "scripts", "docs", "examples/card-market", ".dockerignore", ".gitignore",
+    "README.md", "CONTRIBUTING.md", "AGENTS.md"]) {
     assert.equal(selectEvidence([path]), true, path);
     assert.equal(selectEvidence([path + "/new file"]), true, path);
   }
@@ -1478,7 +1417,7 @@ test("Rust reuse for standalone adapter pins requires an audited app group and a
   const route = tanstack + "src/routes/index.tsx";
   for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
   for (const path of [...python, ...go, fastapiReadme, djangoGuide, liveGin]) write(path);
-  for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
+  for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/browser/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
   const base = commit();
   const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
     git("switch", "--quiet", "--detach", base);
@@ -1530,7 +1469,7 @@ test("Rust reuse for standalone adapter pins requires an audited app group and a
     [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
     [[...pair, ".node-version"]],
     [pair, () => makeExecutable(react + "package-lock.json")],
-    ...["package.json", "package-lock.json", "bench/package-lock.json", "Cargo.lock", ".node-version",
+    ...["package.json", "package-lock.json", "bench/browser/package-lock.json", "Cargo.lock", ".node-version",
       ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
     [[lock], () => makeExecutable(lock)],
     [[lock], () => {
@@ -1851,7 +1790,7 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
   assert.match(workload.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
   assert.match(workload.run, /else\n[^\n]*\n  CORTEN_REQUIRE_PYTHON=1 npm run check:workloads\nfi/);
   for (const check of ["check:groups:host", "bench/load-tool.test.mjs", "bench/fullstack/load-tool.test.mjs",
-    "bench/marketplace", "bench/client-heavy/verify.test.mjs", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
+    "bench/marketplace", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
     assert.ok(remaining.run.includes(check), check);
   }
 });
@@ -2205,7 +2144,7 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   assert.equal(install.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
   assert.equal(install.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
   assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ] && [ "$EXAMPLE_DECISION" != skip ]; then\n  npm ci\nfi');
-  const omitted = ["npm --prefix bench ci", "Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
+  const omitted = ["Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
   for (const name of omitted) {
     const step = steps.find(step => (step.name ?? step.run) === name);
     assert.ok(steps.indexOf(step) > steps.indexOf(gate), name);

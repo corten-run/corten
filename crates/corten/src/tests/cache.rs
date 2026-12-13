@@ -4843,9 +4843,9 @@ async fn a_public_answer_takes_a_header_and_is_still_compressed() {
     assert_eq!(headers.get_all("link").iter().count(), 2, "{headers:?}");
     #[cfg(feature = "compress")]
     assert_eq!(headers["content-encoding"], "zstd", "{headers:?}");
-    // Without zstd (`compress-rust` alone), the next coding the request offers.
+    // Without zstd (`compress-rust` alone), gzip, which takes a tie with brotli for a short body.
     #[cfg(all(feature = "compress-rust", not(feature = "compress")))]
-    assert_eq!(headers["content-encoding"], "br", "{headers:?}");
+    assert_eq!(headers["content-encoding"], "gzip", "{headers:?}");
     assert_eq!(headers["cache-control"], "public, max-age=60", "{headers:?}");
     // An error is the error page, without the answer's headers.
     let res = router.clone().oneshot(Request::get("/gone").body(Body::empty()).unwrap()).await.unwrap();

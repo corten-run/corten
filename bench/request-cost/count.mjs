@@ -20,7 +20,7 @@
 // on each connection and report the cost per connection, not per individual request.
 // Each window has a callgrind dump before those 1,000 and one after (`counted` in probe.mjs).
 // Kept cases count the serving thread alone and refuse work off it beyond the clock's ticks.
-// Turnover cases count all threads, including the clock forgetting closed connections. A run
+// Turnover cases count all threads except the upload cap's task-only instruction count. A run
 // where the first thread did not serve is always refused. Some work is done once a second, so a
 // longer window counts a little more a request: the seconds are printed to compare (README.md).
 // `--allocations` reads the calls into the allocator from the same kind of dump.
@@ -37,7 +37,7 @@ import { allocatorCalls, nonRequestCalls } from "./allocations.mjs";
 import { COUNTED, WARM, each, median, sent } from "./figures.mjs";
 import { answerConnection } from "./own-http1.mjs";
 import { WithoutOwnHttp1, checkFileRepresentation, connect, counted, send, sendEach, start } from "./probe.mjs";
-import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
+import { historicalExpected, sourceExpected } from "./release-differences.mjs";
 import { cases, countCases, recorded, screenDocument, selectConnection, unexpectedScreenDocument } from "./requests.mjs";
 
 const nativeConnection = process.env.REQUEST_COST_NATIVE === "1";
@@ -77,8 +77,8 @@ if (strict && names.some((name) => name !== "get-own" && name !== "pipeline-own"
 // The paired collectors select from source history, never from a response.
 const historical = new Map((values["historical-v031"]?.split(",") ?? []).map((name) => [name, historicalExpected(name, nativeConnection)]));
 const source = process.env.REQUEST_COST_SOURCE_COMMIT;
-if (source !== undefined && names.includes("cookie-path") && hasHistoricalCookiePath(source)) {
-  historical.set("cookie-path", historicalExpected("cookie-path", nativeConnection));
+if (source !== undefined) {
+  for (const [name, expected] of sourceExpected(names, source, nativeConnection)) historical.set(name, expected);
 }
 // The 240 requests before the counted ones are written `depth` at a time too: above 240 none would be.
 if (depth > WARM) throw new Error(`--depth takes at most ${WARM}`);
@@ -118,10 +118,11 @@ async function count() {
       return;
     }
     const turnover = cases[name]?.turnover;
-    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
-      instructions: turnover ? serving + others : serving, seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
+    const readings = windows.map(({ serving, seconds, others, threads, watchFrees, watchProfiles, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads }) => ({
+      instructions: discardReads ? discardReads.counted.instructions : turnover ? serving + others : serving,
+      seconds, others, threads, ...(turnover && { serving, watchFrees, watchProfiles }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
-      ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
+      ...(feedClose && { feedClose }), ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }),
     }));
     const counts = readings.map(({ instructions }) => Math.round(each(instructions, depth)));
@@ -130,7 +131,8 @@ async function count() {
     const most = windows.reduce((a, b) => (b.others > a.others ? b : a));
     const measured = { ...of("instructions", name), counts, median: median(counts), windows: readings };
     const split = turnover ? ` (serving + others per window; warm/count watch frees: ${windows.map(({ serving, others, watchFrees }) => `${serving} + ${others}; ${watchFrees?.warm}/${watchFrees?.counted}`).join(", ")})` : "";
-    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + split);
+    const scope = cases[name]?.discardUpload ? " (task only; thread totals for context)" : "";
+    console.log(values.json ? JSON.stringify(measured) : row([label(name), median(counts), Math.min(...counts), Math.max(...counts), seconds, `${most.others} in ${most.threads}`, ...counts]) + scope + split);
   });
 }
 
@@ -174,10 +176,10 @@ async function allocations() {
     const frees = serving.frees + others.frees;
     // Every case allocates for each request: fewer means the profile is not of the requests.
     if (allocations < requests) throw new Error(`${name}: the profile holds ${allocations} allocations for ${requests} requests`);
-    const { watchFrees, watchProfiles, pace, postReads, refusalClose, finReply, discardReads, drainReads, resetReads, offerReads } = window;
+    const { watchFrees, watchProfiles, pace, postReads, refusalClose, feedClose, finReply, discardReads, drainReads, resetReads, offerReads } = window;
     const measured = { ...of("allocations", name), allocations, frees, calls, ...(wholeCalls && { serving, others }), ...(turnover && { watchFrees, watchProfiles, pace }),
       ...(postReads && { postReads }), ...(refusalClose && { refusalClose }),
-      ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
+      ...(feedClose && { feedClose }), ...(finReply && { finReply }), ...(discardReads && { discardReads }), ...(drainReads && { drainReads }),
       ...(resetReads && { resetReads }), ...(offerReads && { offerReads }) };
     const byCall = Object.entries(calls).sort().map(([call, count]) => `${call}=${two(count)}`).join(" ");
     const unit = postReads || offerReads ? "connection" : "request";

@@ -116,7 +116,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -124,7 +124,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -138,6 +138,21 @@ for (const [field, why] of [["Connection: close", /unexpected Connection: close/
     assert.match(String(recorded("reset-own", bytes).why), why);
   });
 }
+
+test("only a single opening SSE chunk, without the final chunk, is an idle feed capture", () => {
+  const name = "idle-feed-own";
+  const live = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\ndate: Sun, 13 Dec 2026 16:20:50 GMT\r\n\r\nD\r\nretry: 1000\n\n\r\n";
+  const saved = recorded(name, Buffer.from(live), undefined, { live: true });
+  assert.equal(saved.why, null);
+  assert.equal(recorded(name, saved.bytes).why, null);
+  assert.ok(recorded(name, saved.bytes, undefined, { live: true }).why);
+  for (const wrong of [live.slice(0, -1), live + "0\r\n\r\n", live + "3\r\n:\n\n\r\n", live.replace("1000", "1001"),
+    live.replace("200 OK", "204 No Content"), live.replace("event-stream", "plain"), live.replace("chunked", "gzip"),
+    ...["content-length: 13", "content-encoding: gzip", "connection: close", "transfer-encoding: chunked",
+      "content-type: text/event-stream", "bad field: x"].map(line => live.replace("date:", line + "\r\ndate:"))]) {
+    assert.ok(recorded(name, Buffer.from(wrong)).why);
+  }
+});
 
 test("the successful reply after a half-close is a single plain 200 without Connection: close", () => {
   const name = "half-close-reply-own";
@@ -449,6 +464,18 @@ test("each case is its request, byte for byte, to its configuration", () => {
       `Cache-Control: no-cache\r\nPragma: no-cache\r\nReferer: http://localhost/\r\nPriority: u=4\r\nSec-Fetch-Dest: empty\r\n` +
       `Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-User: ?1\r\nSec-CH-UA: "Chromium"\r\n` +
       `Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: "Windows"\r\nX-Forwarded-For: 192.0.2.7\r\n\r\n`],
+    ...Object.fromEntries([
+      ["json-write", ""],
+      ["json-write-origin", "Origin: http://localhost:8123\r\n"],
+      ["json-write-cross-site", "Origin: https://elsewhere.test\r\n"],
+      ["json-write-cookie", "Cookie: probe=1\r\n"],
+      ["json-write-api-key", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", "X-Api-Key: probe\r\n"],
+      ["json-write-browser", "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0\r\n" +
+        "Accept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nReferer: http://localhost:8123/\r\n",
+      "Origin: http://localhost:8123\r\nConnection: keep-alive\r\nCookie: probe=1\r\nSec-Fetch-Dest: empty\r\n" +
+        "Sec-Fetch-Mode: cors\r\nSec-Fetch-Site: same-origin\r\nPriority: u=0\r\n"],
+    ].map(([name, field, after = ""]) => [name, ["json-read",
+      `POST /read/sum/7 HTTP/1.1\r\n${host}${field}Content-Type: application/json\r\nContent-Length: 2\r\n${after}\r\n20`]])),
     "cookie-path": ["response-fields", `GET /cookie-path HTTP/1.1\r\n${host}\r\n`],
     "redirect-target": ["response-fields", `GET /redirect-target HTTP/1.1\r\n${host}\r\n`],
     "rebuilt-json": ["rebuilt", `GET /rebuilt-json HTTP/1.1\r\n${host}\r\n`],
@@ -495,6 +522,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unsendable-head-own": ["unsendable-head", `GET /unsendable-head HTTP/1.1\r\n${host}\r\n`, "no-answer", "own"],
     "quiet-timeout-own": ["quiet", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-1.1", "own"],
     "quiet-timeout-10-own": ["quiet", `GET /wait HTTP/1.0\r\n${host}\r\n`, "close", "fin-1.0", "own"],
+    "idle-feed-own": ["idle-feed", `GET /feed HTTP/1.1\r\n${host}\r\n`, "close", "own"],
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
@@ -635,17 +663,26 @@ test("unencoded means no Content-Encoding field, and compressed means one zstd c
   }
 });
 
-test("the planned JSON case requires a framed Brotli response and the exact decoded rows", () => {
+test("the planned JSON case requires a framed gzip response and the exact decoded rows", () => {
   const name = "json-compressed-own";
   const body = String(cases[name]?.body);
-  const coding = "Content-Encoding: br\r\n";
+  const coding = "Content-Encoding: gzip\r\n";
   const fields = `Content-Type: application/json\r\nVary: accept-encoding\r\n${coding}`;
+  const gzip = (/** @type {string} */ text) => zlib.gzipSync(Buffer.from(text)).latin1Slice();
   const br = (/** @type {string} */ text) => zlib.brotliCompressSync(Buffer.from(text)).latin1Slice();
-  assert.equal(unexpected(name, answer(br(body), fields)), null);
-  assert.match(String(unexpected(name, answer(br(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
-  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not br/);
-  assert.match(String(unexpected(name, answer(br(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
-  assert.match(String(unexpected(name, answer(body, fields))), /not a br body/);
+  assert.equal(unexpected(name, answer(gzip(body), fields)), null);
+  assert.match(String(unexpected(name, answer(gzip(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
+  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not gzip/);
+  assert.match(String(unexpected(name, answer(gzip(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
+  assert.match(String(unexpected(name, answer(body, fields))), /not a gzip body/);
+  // gzip took the tie in #3226; Brotli is that change's earlier answer, not this case's.
+  const brotli = fields.replace(coding, "Content-Encoding: br\r\n");
+  assert.match(String(unexpected(name, answer(br(body), brotli))), /^Content-Encoding br, not gzip$/);
+  // A build that predates the change is held to Brotli, chosen from its commit (release-differences.mjs).
+  const before = { ...cases[name], encoding: /** @type {const} */ ("br") };
+  assert.equal(unexpected(name, answer(br(body), brotli), before), null);
+  assert.match(String(unexpected(name, answer(gzip(body), fields), before)), /^Content-Encoding gzip, not br$/);
+  assert.match(String(unexpected(name, answer(body, brotli), before)), /not a br body/);
 });
 
 test("an answer is the case's only as a 200 with the case's body and encoding", () => {

@@ -58,13 +58,20 @@ pub(crate) trait Endpoint: Send + Sync + 'static {
     /// Select the compiled writer, or name the original handler for the ordinary stages.
     /// The writer takes the coding the stages already negotiated. `names` is what the connection
     /// found of the field names as it read the head ([`crate::h1::names`]), so the plan does not
-    /// read them again, or 0 for a request it did not read.
-    fn planned(&self, _: &Request, _names: u8) -> Result<&ReadWriter, Option<&Route>> {
+    /// read them again, or 0 for a request it did not read. `coded` says that negotiation found
+    /// a coding the stages would choose.
+    fn planned(&self, _: &Request, _names: u8, _coded: bool) -> Result<&ReadWriter, Option<&Route>> {
         Err(None)
     }
 
     /// Bind the concrete handler future to this scope's stages before type erasure.
     fn bind_read(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
+        None
+    }
+
+    /// The same for a `POST` whose last argument is Corten's buffered JSON body.
+    #[cfg(feature = "json")]
+    fn bind_write(self: Arc<Self>, _: &crate::app::ReadPlans) -> Option<Route> {
         None
     }
 
@@ -117,7 +124,36 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         Box::pin(self.handler.clone().call(req, self.state.clone()))
     }
 
+    // On a constant alone, so a handler startup never binds compiles neither planned future.
     fn bind_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        if H::BINDS_READ {
+            self.bind_planned_read(plans)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(feature = "json")]
+    fn bind_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        if H::BINDS_WRITE {
+            self.bind_planned_write(plans)
+        } else {
+            None
+        }
+    }
+
+    fn action_patches(&self) -> bool {
+        H::ACTION_PATCHES
+    }
+
+    fn discards_bare_request(&self) -> bool {
+        H::DISCARDS_BARE_REQUEST
+    }
+}
+
+impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Handled<H, T, S> {
+    /// [`Endpoint::bind_read`] for a handler with a fixed answer and URL readers.
+    fn bind_planned_read(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
         let plan = plans.for_answer(H::READ)?;
         let bound = Arc::new((self.clone(), plan.clone()));
         Some(Arc::new(ReadMethod {
@@ -132,12 +168,27 @@ impl<H: Handler<T, S>, T: 'static, S: Clone + Send + Sync + 'static> Endpoint fo
         }))
     }
 
-    fn action_patches(&self) -> bool {
-        H::ACTION_PATCHES
-    }
-
-    fn discards_bare_request(&self) -> bool {
-        H::DISCARDS_BARE_REQUEST
+    /// [`Endpoint::bind_write`] for a handler whose arguments the write plan can read.
+    #[cfg(feature = "json")]
+    fn bind_planned_write(self: Arc<Self>, plans: &crate::app::ReadPlans) -> Option<Route> {
+        let plan = plans.for_write(H::WRITE)?;
+        let bound = Arc::new((self.clone(), plan.clone()));
+        let refusing = plan.clone();
+        Some(Arc::new(WriteMethod {
+            plan: plan.clone(),
+            ordinary: self,
+            refused: move |req, _| refusing.refuse(req),
+            // Admitted only without a coding to apply (`WriteMethod::planned`).
+            planned: move |req, _| {
+                let bound = bound.clone();
+                Box::pin(async move {
+                    bound
+                        .1
+                        .run(req, |req, fields, limit| bound.0.handler.clone().write(req, bound.0.state.clone(), fields, limit))
+                        .await
+                }) as Answering
+            },
+        }))
     }
 }
 
@@ -995,6 +1046,13 @@ fn bind_reads(slots: &mut [Option<Route>; 9], plans: &crate::app::ReadPlans) -> 
             any = true;
         }
     }
+    #[cfg(feature = "json")]
+    if let Some(route) = &mut slots[POST] {
+        if let Some(planned) = route.clone().bind_write(plans) {
+            *route = planned;
+            any = true;
+        }
+    }
     any
 }
 
@@ -1009,11 +1067,44 @@ impl<F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static>
         self.ordinary.call(req)
     }
 
-    fn planned(&self, req: &Request, names: u8) -> Result<&ReadWriter, Option<&Route>> {
+    fn planned(&self, req: &Request, names: u8, _: bool) -> Result<&ReadWriter, Option<&Route>> {
         if self.plan.accepts(req, names) {
             Ok(&self.planned)
         } else {
             Err(Some(&self.ordinary))
+        }
+    }
+}
+
+/// A `POST` the write plan can answer: the stages' host and same-origin checks admit it, the
+/// same-origin check refuses it with the stages' refusal, or it takes the stages with the
+/// ordinary handler.
+#[cfg(feature = "json")]
+struct WriteMethod<F, G> {
+    plan: Arc<crate::app::PlannedWrite>,
+    planned: F,
+    refused: G,
+    ordinary: Route,
+}
+
+#[cfg(feature = "json")]
+impl<F, G> Endpoint for WriteMethod<F, G>
+where
+    F: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static,
+    G: Fn(Request, crate::app::ReadOffer) -> Answering + Send + Sync + 'static,
+{
+    fn call(&self, req: Request) -> Answering {
+        self.ordinary.call(req)
+    }
+
+    // A coding the stages would choose declines the write before its fields are read: the write
+    // plan never compresses. The connection's note of the names is a read's (`PlannedRead::names`),
+    // which declines a write's own framing and credentials, so the write reads its fields itself.
+    fn planned(&self, req: &Request, _: u8, coded: bool) -> Result<&ReadWriter, Option<&Route>> {
+        match (!coded).then(|| self.plan.admits(req)).flatten() {
+            Some(true) => Ok(&self.planned),
+            Some(false) => Ok(&self.refused),
+            None => Err(Some(&self.ordinary)),
         }
     }
 }

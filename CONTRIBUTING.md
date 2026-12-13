@@ -56,11 +56,6 @@ npm's `latest` verified on 2026-11-20, and also type-checks `jsconfig.json` with
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
 7.0.2's unstable native API ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
-The benchmark harness's classic compiler API consumers (`bench/fullstack-browser` and
-`bench/workloads`) use TypeScript 6.0.3 from `bench/package.json`, loaded only through
-`bench/typescript.mjs`: run `npm --prefix bench ci` before `npm run check:workloads`,
-`check:catalog`, `check:json-api` and the `check:groups` suites, which otherwise stop at import
-naming that command.
 
 After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
 type-check the browser benchmark's view apps with the repository's pinned
@@ -138,26 +133,25 @@ checks and portable evidence suites, but do not start the native benchmark fixtu
 A push that reaches scope with no usable base commit runs all Evidence jobs.
 Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
-the full repository history and the integrity-checked npm cache used by `npm ci` and
-`npm --prefix bench ci`.
+and the full repository history.
 The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
 existing Git-capable Noble Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. The separate native
 Linux job checks Mixed source mounts and JSON resource reads on disposable Docker fixtures.
 Editing the author-side Request Cost reader or its unit test selects portable evidence but not
-that native job. Browser CI excludes only the optional historical `retained real w28` capture.
+that native job. The browser suite runs a [Fullstack Browser](bench/fullstack-browser/README.md)
+journey against a local test page and checks Client Heavy.
 Neither portable nor kernel fixtures qualify a benchmark. Use the [remote runner guide](bench/REMOTE.md)
 for remote groups, or run each group’s own local entry point.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
-(`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
-(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the standalone Fullstack build script
+(`bench/fullstack/server-refresh.md`), the workload overview
+(`bench/workloads/README.md`), the standalone Fullstack build script
 (`bench/fullstack/build.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. The offline plan test still runs in
-`check:workloads`. Changes to the actual workload plan or registry still select all adapters.
+app builds. Changes to the workload registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
@@ -321,10 +315,8 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
 pull request's own would be readable by that pull request alone and would push `main`'s out of
 the repository's cache. The required checks `rust` and `browser` normally pass only when every
-job under them ran and passed. For a pull
-request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
-plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
-A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
+job under them ran and passed. A `codex/bench-input-` branch can ask CI to reuse Rust coverage
+for edits to existing regular dependency files
 in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
 for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
 `requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.

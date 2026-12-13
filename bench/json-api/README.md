@@ -5,132 +5,31 @@ Corten, ordinary ASP.NET, FastAPI, Express, Spring, axum/Maud, Drogon, Gin, ASP.
 No app is filtered, substituted or borrowed from another framework. Both `catalog-v1`
 (strings-only records) and `marketplace-v2` (rich machine-numeric records) are measured in
 fixture and API modes. The four cases have `target: "json"` and `locale: null`.
-The nine-app historical contract can still be read; strict qualification uses its
-measured checkout, not the ten-app roster.
 
-### Optional transport comparison
-
-For a small **fixture-only diagnostic**, use the already-running native JSON app rather
-than a new group. Publish its port 8080 only on loopback; pass the full container ID:
+Use the [remote runner](../REMOTE.md) for measurements:
 
 ```sh
-node bench/json-api/transport.mjs FULL_CONTAINER_ID marketplace-v2 "middleware and gzip level from the measured image, or unknown"
+node bench/remote.mjs --group json-api
 ```
 
-Three arms share the same three rotating records, four sequential HTTP/1.1 lanes and
-150 scheduled requests/second by default. On a constrained generator, specify 10, 30 or 75
-as the final argument for **every** adapter; never pool different rates. Compare persistent identity against persistent gzip to
-isolate compression; compare persistent identity against identity with a clean close
-every ten requests to isolate connection turnover. There is no fourth combined arm and
-no duplicate identity run per question. The driver warms each arm, rotates order over
-three passes, and reports each pass separately. Each received body is checked against
-the fixture after decoding. No validators, proxy, upstream or output cache should be in
-this experiment. Native source review is still required to rule out cached output.
-
-Read wire **body** bytes (not headers), successful throughput, p99, failures, dropped
-offers, observed connection counts and counted app CPU together. Wall latency stops at
-body receipt, before client decoding; validation still costs generator CPU. CPU brackets
-the pass using the container's cgroup v2 counter, including observer overhead. Compare
-codec CPU only for matching verified settings; the recorded operator declaration is not proof. Record
-the adapter, image, codec settings, host, CPU placement and resource budget when comparing
-deployments. A server ignoring gzip is unsupported for that arm; reconnects in a persistent
-arm or a generator that misses scheduled work invalidate the comparison. These short,
-fixed-rate observations do not establish maximum capacity or an official group result.
-The driver withholds ranges and paired deltas on missed offers, event-loop utilization
-of 80% or more, or p99 start lag of half a lane interval or more, including warmup.
-These checks can rule out a run; passing them does not prove the host was isolated.
-The pinned ntex adapter compresses the freshly serialized response in-process:
-`ntex 4.11.1`'s `src/http/encoding/encoder.rs` selects flate2's fast (level 1)
-for gzip (zlib-rs backend). Corten's dynamic `Json` response also uses in-process
-gzip level 1 (`crates/corten/src/compress.rs`), with flate2's default miniz_oxide
-backend. These are matched wire codecs and levels, not identical encoders:
-attribute a within-app delta to the deployment rather than ranking compressors.
-A framework-default axum adapter without a compression layer is unsupported,
-not a zero-cost compression result.
-The existing identity-only group and native-source gates remain unchanged in purpose.
-
-**Admission pilot, 2026-11-27.** The ntex 4.11.1 release adapter passed all four
-functional cases (500 records each, including numeric marketplace records and the
-upstream mutation/error checks). Source inspection confirmed fresh serde serialization
-and per-request in-process gzip, not pre-encoded fixture bytes. Keep ntex as a JSON
-peer, not an HTML or marketplace-page implementation.
-
-On one shared host we also tried the marketplace fixture with Corten and axum from
-`468264ace` and the new ntex adapter, each pinned to the same CPU with 1 GiB.
-At 30 offers/s (four lanes, 240 measured requests per arm per pass), complete
-persistent passes observed four sockets; complete turnover passes observed 24.
-The default axum image answered gzip negotiation with identity. Each adapter
-had at least one missing offer or inadequate generator headroom in an identity
-or comparison pass, so **none produced a three-pass paired estimate**. The pilot
-does not support ranking these apps by CPU or latency or quantifying the cost of
-reconnecting.
-
-**Paired follow-up, 2026-11-27.** The three release images from `a8ddd78d3`
-ran sequentially with the marketplace fixture, the same one-CPU pin and 1 GiB.
-Node 26.13.1 ran on two other logical CPUs in Linux (WSL2); the machine was
-shared. At 30 offers/s axum completed its supported arms, but Corten and ntex
-dropped eight and three identity offers respectively. At **10 offers/s**
-(`f8709c010`), all supported arms passed all three rotated passes, with no
-failures or drops in warmup or measurement. Each measured pass made 120 GETs:
-four sockets with 30 requests each for persistent identity/gzip, versus twelve
-with ten each for turnover. All opened sockets closed. The default axum gzip
-arm returned correct identity bodies in all 360 measured responses; it is
-unsupported, not zero-cost.
-
-Medians [min, max] across those three 10/s passes. Body bytes are per successful
-response, excluding headers; CPU is counted app microseconds per success.
-
-| App | Arm | Body bytes | App CPU µs | p99 ms | Successful requests/s |
-|---|---|---:|---:|---:|---:|
-| Corten | Identity | 5,948 | 530 [446, 552] | 90.0 [22.7, 252.1] | 10.08 [10.07, 10.08] |
-| Corten | Gzip | 1,361 | 512 [436, 528] | 139.6 [20.8, 298.4] | 10.07 [10.06, 10.08] |
-| Corten | Reconnect | 5,948 | 483 [418, 646] | 25.0 [22.6, 28.8] | 10.08 [10.07, 10.08] |
-| axum | Identity | 5,948 | 516 [446, 665] | 41.6 [25.4, 164.6] | 10.08 [10.04, 10.08] |
-| axum | Reconnect | 5,948 | 576 [552, 691] | 55.3 [44.5, 66.8] | 10.08 [10.08, 10.08] |
-| ntex | Identity | 5,948 | 827 [645, 1,021] | 23.4 [21.5, 44.9] | 10.08 [10.07, 10.08] |
-| ntex | Gzip | 1,542 | 855 [692, 864] | 20.1 [17.9, 65.7] | 10.08 [10.05, 10.08] |
-| ntex | Reconnect | 5,948 | 850 [800, 1,222] | 20.6 [19.0, 29.9] | 10.08 [10.08, 10.08] |
-
-Gzip saved **77%** of Corten's body bytes and **74%** of ntex's, unchanged
-across passes. Its within-pass app CPU differences were −18 [−116, +82] and
-+37 [−329, +210] µs/success respectively. Reconnecting instead of keeping the
-connection changed app CPU by −29 [−70, +116] for Corten, +105 [−89, +175]
-for axum and +155 [−171, +395] for ntex. Those intervals span both directions.
-This pilot shows bytes saved and the connections actually replaced; it does
-not establish a CPU advantage, a saturation rate or a framework ranking.
-The [per-pass summary](transport-pilot-2026-11-27.json) retains both rates,
-image identities, failures, paired inputs and generator headroom.
-
-```sh
-node --test bench/json-api/*.test.mjs
-node bench/json-api/run.mjs j1 --group json-api --build --check-only
-node bench/json-api/run.mjs j2 --group json-api --build
-# From a checkout of FULL_MEASURED_SHA; tool image references are checked against its pins:
-node bench/json-api/report.mjs bench/json-api/results/j2/summary.json --require-complete --commit FULL_MEASURED_SHA
-```
-
-Generate the existing fixtures first with `node bench/catalog/fixtures.mjs` and
-`node bench/marketplace/fixtures.mjs`. Node 24, Docker with cgroup v2, and the existing
-production Dockerfiles are required for actual native execution. No cloud host, nightly
-schedule, shared reservation or old runner is changed. Round names are `jN`; existing
-result directories are never overwritten. There is no implicit group or `--apps` subset.
-Ordinary ASP.NET and AOT always build/run independently. Corten uses its existing separate
-catalog and marketplace native binaries, never substitutes one payload for the other.
+Publish with [`bench/results/publish.mjs`](../results/publish.mjs). To inspect a current
+summary without running anything, use `node bench/json-api/report.mjs <summary.json>`.
+Add `--require-complete` to require a full baseline. The runner checks raw observations
+as it captures them. The report reads only the summary, not old Git trees or raw files.
 
 ## Functional Gate
 
 `check.mjs` calls the shared `bench/workloads/json-check.mjs::checkJsonApp` with a required
 observer. It retains actual application/control responses in `responses.jsonl`, including
-failed probes, and binds a portable observation snapshot by SHA-256 to the case identity.
-The report validates complete record sweeps, schemas, mutations, one read per request,
+failed probes. The runner checks complete sweeps, schemas, mutations, one read per request,
 404/error responses and control resets from those raw observations. No page, form, browser
 or visual check is required or launched. The shared checker's functional result always keeps
 `nativeSerializationVerified: false` and `readyForLoad: false`.
 
 For fixture cases the wrapper additionally resets the owned upstream before the shared gate
 and captures its counters afterward. The complete sweep plus missing-record request must
-produce zero upstream reads. These extra raw controls are replayed by the report; a functional
-result copied from the shared checker without the zero-read observations cannot qualify.
+produce zero upstream reads. These extra raw controls are checked at capture; a functional
+result without the zero-read observations cannot qualify.
 
 Functional JSON equality and whitespace do not prove native serialization: a
 passthrough implementation could pass the HTTP checker. This benchmark measures
@@ -147,9 +46,7 @@ Images use payload-specific `cb-json-api-<payload>-<app>` tags and immutable IDs
 app/payload/commit/cleanliness/contract/profile labels. Untagged historical images are not
 accepted as provenance. Timing requires a clean checkout; HEAD and cleanliness are captured
 again after cleanup, and a change fails the result. Payload fixtures, raw checks,
-cold results, k6 summaries, CPU counters and utilization samples have
-hash-bound portable artifact references. No extra request-time serialization/output cache
-is introduced by this runner.
+cold results, k6 summaries, CPU counters and utilization samples remain available for diagnosis.
 Runtime inspection captures the actual native image, container identity, source/fixture
 environment, empty default `PROFILE`, exact owned `API_BASE`, read-only fixture bind source,
 network/name/owner and app CPU/memory limits. Expected runtime context comes from the recorded
@@ -161,22 +58,6 @@ payload, duration, mode, rate and users. Every mount is retained and checked aga
 allowed set; additional root/executable/source overlays or image volumes are not ignored.
 Missing or contradictory observations fail closed.
 
-Actual image inspections retain `Entrypoint` and `Cmd`, without image environment values.
-Docker may omit either optional field; projections record that absence as explicit `null`. A missing `Config`, malformed command, or empty
-effective executable still fails. Container observations normalize the same optional absence
-only to `null`, never to a required nonempty command or entrypoint from the image or runner.
-Every app receipt must use that image's unmodified default execution; upstream, probe and
-load receipts must use their complete fixed native commands and inspected tool entrypoints.
-All roles retain and replay the container's actual `Config.Entrypoint`, `Config.Cmd`, `Path`
-and `Args`. A same-image replacement command or executable is invalid apparatus, not a
-complete observed framework failure. Historical captures without these fields remain incomplete.
-Timing execution metadata must match the observed immutable app and tool images.
-No default command is invented by the runner.
-Both tools are prepared before checks, including check-only and negative attempts. The
-pinned k6 executable runs only its version command during preparation, never load before
-the full functional/source gate. Missing tool provenance or execution observations block
-preparation rather than leaving a mutable entrypoint expectation for timing.
-
 Each pass starts a fresh native container and probes only `/api/catalog/record_1` or
 `/api/marketplace/item_1`. Cold time is Docker-host container-start to the first complete
 200, not process exec. Warmup defaults to 30 seconds, then 60-second fixed-rate (150/s),
@@ -185,12 +66,10 @@ Each pass starts a fresh native container and probes only `/api/catalog/record_1
 The official timing command on this checkout passes `--pace-api-warmup`. It keeps
 the 32 API warmup users but
 sets a 214 ms minimum iteration duration, about 150 iterations/s after the initial
-burst. The runner records and replays the setting against the inspected load container.
+burst. The runner checks the setting against the inspected load container.
 The count check uses the whole observed k6 interval; it cannot distinguish starts
 before the actual stop from time spent draining, and does not validate a nominal rate.
 Fixture warmup, all three measured phases and both upstream CPU checks are unchanged.
-Standalone runs without the flag retain the unpaced warmup. Replay older official
-groups at their measured checkout; a change to warmup does not establish steady state.
 API load phases verify one upstream read per measured request. Fixture cold, warmup and load
 phases require zero upstream read deltas; API cold reads must fit the successful probe's
 attempt count. Both sources retain before/after counter observations, never a null placeholder.
@@ -200,43 +79,16 @@ three-pass offsets for ten apps are 0, 3 and 6. Every pass covers all 40 cells.
 The runner saves and consumes the exact effective schedule in `summary.timingPlan`; the
 report rejects a missing or changed schedule. A saved plan alone is not execution evidence.
 
-CPU quotas are app 1, load 4, upstream 2 cores; memory limits are app 1 GiB, load 2 GiB,
+CPU quotas are app 1, load 4 before placement, upstream 2 cores; memory limits are app 1 GiB, load 2 GiB,
 each upstream 512 MiB. `JSON_API_APP_CPUS`, `JSON_API_LOAD_CPUS`, `JSON_API_API_CPUS` optionally
 pin disjoint CPU sets. Legacy tier/subset and catalog CPU selectors cannot change this group.
 The CPU sidecar reads cgroup v2 counters. Docker stats provide app and upstream
 CPU/memory samples. New load-generator samples read the live container's cgroup directly.
-Each payload's upstream is one Node process; its CPU limit does not imply parallelism.
+Each payload uses [Catalog's fixed pair of Node workers](../catalog/README.md#fixed-upstream-workers)
+and coordinator inside that same upstream budget. No extra runner flag is needed.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
-#### Opt-in c-16 load placement
-
-[#2057 JSON API r67 has insufficient apparatus headroom during fast adapters' warmups](https://github.com/corten-run/corten/issues/2057)
-found k6 at its headroom bound during warmup on a `c-8`. `placement.mjs` defines an
-opt-in layout, `JSON_API_LOAD_LAYOUT=json-c16-generator-v1`, for a 16-CPU host. It
-requires exactly `JSON_API_APP_CPUS=1`, `JSON_API_API_CPUS=2-3` and
-`JSON_API_LOAD_CPUS=4-15`, and the runner refuses it before creating a result folder
-on a host with fewer than 16 logical CPUs. Only k6 changes: quota 12 on CPUs 4-15.
-The app (quota 1 on CPU 1) and the upstream (quota 2 on CPUs 2-3) keep their pins and
-quotas. The untimed cold probe stays on CPUs 4-7 at quota 4, and the CPU counter
-reader runs at one CPU (`--cpus 1`) on the same CPUs 4-7. The load resource sampler
-accounts for all twelve k6 CPUs.
-
-The summary records the layout explicitly: `measurement.loadLayout` and
-`measurement.generatorPlacement` (cold probe `{ quota: 4, cpuset: "4-7" }`, load
-sampler `{ quota: 12, cpuset: "4-15" }`), beside the usual `measurement.cpus`. The
-report accepts a quota-12 load only with that marker and both exact records, checks
-the cold probe's participant receipts against the recorded 4-7 budget, and prints a
-fixed line naming the layout. An unmarked summary is the default placement, replayed
-exactly as before; neither field is ever written without the selector.
-
-No headroom fence changes. The load bound remains below 80% of k6's quota per
-allocated core, which is 320% on the default and 960% on c-16. The single-process
-upstream bounds stay below 80% of one core, sampled and counted. The layout changes
-apparatus placement for future runs only. It does not by itself resolve the separate
-upstream peak seen in the Corten API warmups, it is not a measured speedup, and
-timings across placements are not comparable. See [the remote runner](../REMOTE.md) for remote execution.
-
-#### Opt-in c-32 load placement
+#### Remote c-32 load placement
 
 The preserved r93 c-16 fixture warmups for Corten and axum reached k6 CPU upper
 bounds of 983.13% and 974.46%, respectively, against the 960% fence. The apps
@@ -247,20 +99,14 @@ those warmups. `JSON_API_LOAD_LAYOUT=json-c32-generator-v1` requires at least
 24-31 are not assigned to benchmark containers. The cold probe and counter reader
 stay on 4-7. The sampler accounts for all 20 load CPUs; the same 80%-per-core
 fence now requires below 1600%. Upstream bounds, rates, warmups and scenarios are
-unchanged. Replay requires the exact marker and its CPU and generator records.
-This is apparatus calibration, not a qualified result or a speedup.
-The layout is selected by the native runner, not by host size alone.
+unchanged. The report requires the exact marker and its CPU and generator records.
 
 #### Load resource acquisition
 
-[#2056 JSON API r67 rejects 91 timing attempts on late load-resource rows](https://github.com/corten-run/corten/issues/2056)
-tracks why the JSON API runner now brackets load-generator samples. The producer is
-`json-api-producer/v3`; older producer evidence keeps its original rules, and the
-change does not reclassify saved r67 rows. Run on the Linux Docker host itself,
-in the daemon's host PID/cgroup namespaces
+The scheduled sampler requires the Linux Docker host's PID and cgroup namespaces
 with the full cgroup v2 mount. A Docker socket mounted into a build container does
 not provide those namespaces. Live Docker inspection by exact container ID is the
-PID authority; replay never opens a path from saved data. The read-only sampler
+PID authority. The read-only sampler
 holds the process and cgroup directories open and compares device/inode, PID start
 ticks, exact membership path, and populated status across each read. All samples
 must belong to the same process and cgroup. This assumes a dedicated host without
@@ -272,10 +118,10 @@ monotonic read checks whether the pair was interrupted. If the bracket takes mor
 than 1 ms, the sampler tries again, at most three times in all. Even a pair too
 wide to save must agree with later readings within their observed brackets and
 the existing 2 ms clock tolerance. Failure to pair the clocks refuses the
-acquisition; the elapsed agreement and saved replay checks are unchanged. The upper bound
+acquisition. The upper bound
 includes the complete final millisecond and must fit in Docker's nanosecond
 lifetime, with no grace. Slots start one second after the rounded-up Docker start
-timestamp. Replay derives the schedule from the exact lifetime and requires a
+timestamp. The runner derives the schedule from the exact lifetime and requires a
 complete acquisition for each full slot. A final partial slot can contribute a
 sample only if the entire acquisition fits. A successful read that may have
 started before exit but whose bracket crosses it can be omitted only after its
@@ -301,82 +147,9 @@ rule, but uses unrounded bytes and separate reads, not an atomic snapshot.
 Memory must be positive and below budget. The CPU upper bound must stay strictly
 below 80% of quota for load headroom. No missing read is skipped.
 
-After approval for one disposable host probe, set `PROBE_IMAGE_ID` to a locally
-present immutable Node image ID. This short synthetic process has no network and
-does not run a benchmark. Create it without starting it. The probe checks its
-identity and limits, starts it by ID and joins the same sampler the runner uses.
-Then remove only that synthetic container.
-
-```sh
-docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
-id=$(docker_local create --pull=never --network none --cpus 1 --memory 128m \
-  --restart=no --label corten.json.resource-probe=1 --entrypoint node "${PROBE_IMAGE_ID:?}" \
-  -e 'const mem = Buffer.alloc(8 * 1024 * 1024, 1);
-      const work = setInterval(() => {
-        const until = performance.now() + 10;
-        while (performance.now() < until) mem[0] ^= 1;
-      }, 100);
-      setTimeout(() => clearInterval(work), 9000);') &&
-timeout --kill-after=2s 30s node bench/json-api/load-resource-probe.mjs "$id"
-```
-
-The probe replays the captured schedule after exit plus 120 ms. Success prints
-the observed sample and interval counts, positive CPU and memory, and
-`loadHasHeadroom: true`. Neither this synthetic probe nor fake tests establishes
-headroom for k6 in an official run or qualifies historical results.
-Hosted probe teardown retries an unavailable inspect of the same full container ID
-within its cleanup budget. It searches by the unique attempt label only if create
-returned no usable ID, and refuses removal on an ownership mismatch. If removal
-times out, a successful exact-ID census can prove absence. If the container is
-still listed, cleanup may retry once after rechecking ownership, only when the
-earlier inspection left enough budget. If the ownership recheck is unavailable,
-one final exact-ID census can confirm absence without sending another removal.
-The job fails on unresolved removal.
-
-Every load phase retains host start/end clocks and k6's measured `testRunDurationMs` via
-[`handleSummary`](https://grafana.com/docs/k6/latest/results-output/end-of-test/custom-summary/).
-The k6 duration must cover the configured interval without exceeding its existing 10-second
-graceful stop; the host bracket must contain that duration with at most 10 seconds of control
-overhead. Request count/rate must agree with that measured k6 clock. Historical v1 fixed
-phases must complete exactly the configured `rate * duration` requests, with no failures
-or dropped iterations, not merely report zero failures. V1 has no scheduling observations
-that could certify an extra arrival, so its original exact-count rule is unchanged.
-Counts below or above that offer fail, even if checks and upstream reads are rewritten
-consistently. V2 uses its separate raw scheduling replay, described below, rather than
-relaxing historical evidence. Every request still needs both passing named checks and,
-in API mode, exactly one upstream read. Retained `iterations` must match the request count
-and its rate (if supplied) must match the measured clock; retained dropped counters must be
-zero, including their rate if supplied. These optional standard k6 counters are cross-checked
-when present, not new mandatory evidence in `json-api-results/v1`. Historical v1 captures
-without them retain the request/check/clock/source accounting checks; no independent started
-iteration count is inferred from a metric that was not captured.
-Docker stats timestamps mark when the runner received a row, so multiple rows can share a
-timestamp. A batch, reordered rows or an interior gap does not fail a phase. Only usable rows
-inside the window contribute to CPU and memory statistics; there must be a sample within five
-seconds of each edge. Missing counters or participating runtime observations still make a run
-incomplete.
-
-`json-api-results/v1` and `json-api-group/v1` record the exact registry contract and full
-matrix. The read-only report replays raw functional and runtime observations,
-recomputes cold/phase metrics from raw artifacts, rejects duplicate/wrong identities and
-passes, and rederives every saved fixed/sat64/sat256 aggregate including `passes` and `asked`.
-Missing/corrupt/extra evidence cannot establish a complete baseline. Partial reports retain
-all selected apps and explicitly label unverified partial numbers rather than zero-filling.
-`--require-complete` fails incomplete reports. Check-only runs are not timed baselines.
-For an aborted v2 run, use
-`node bench/json-api/report.mjs path/to/summary.json --recheck-phases` to rederive each saved
-phase and list missing phases without changing the archive. The diagnostic checks the measured
-producer in local Git and the retained raw bytes. It sets aside only the retired Docker stats
-order/gap refusal; request, upstream and headroom checks still apply. A passing warmup is not
-a measured result or qualification.
-Functional replay prepares expected record bytes once per case: an exact response match is
-already the required JSON value; differing whitespace or key order still takes the full parsed
-structural comparison. Every app's identity, status, content type, sweep and source controls
-remain independently checked. This is report-side validation work, not application output caching.
-
 An initial record-sweep violation may instead produce `functional.json.failure.json`.
 Its `record-json-attempt/v1` observations bind the canonical fixture hash, ordered request
-intents, response bytes and complete request boundaries. Saved replay derives the violation
+intents, response bytes and complete request boundaries. The runner derives the violation
 from status/content type/JSON/value, never from the checker's assertion message. The runner
 retains the actual normal child exit one and clock alongside raw responses and existing
 image/source/CPU/upstream context. Missing responses, timeouts, control failures and errors
@@ -391,63 +164,34 @@ with empty runs/aggregates and retained owned-container/network cleanup inventor
 `inspectJson` returns `attemptComplete`, per-app `outcomes` and `comparisonEligibleApps`
 separately from `baseline`. A complete functional negative attempt has `baseline: false`, no eligible
 comparisons and process exit one. Check-only runs remain functional evidence, not timed baselines.
+## Timed Outcomes
 
-This implementation has unit/fake-operation and HTTP test coverage, not a measured full-group
-native baseline. It makes no independent-review, serialization-audit, deployment-parity,
-build-cost, instruction-count or browser-experience claim. The catalog upstream's functional
-gate cannot inject redirects; the marketplace gate does exercise refusal of redirects.
-
-## Production V2
-
-New `run.mjs` captures use `json-api-results/v2`. The reader explicitly dispatches
-that schema; the standalone reader keeps historical v1 readable with its original
-exact fixed-offer and zero-error checks. Current isolated campaigns require v2 evidence;
-a self-declared v1 schema cannot bypass the producer-to-measured-commit join.
-The current producer binds the load sampler and its replay source to the measured
-commit. That commit cannot fall back to the legacy Docker-stats load policy.
+The summary uses `json-api-results/v2`. Its producer record describes the scheduled
+load sampler and socket policy (`json-api-producer/v3`); it is not a summary version.
 For HTTP-upstream profiles, the current producer also sets the same two client
 socket overrides already used by k6: `net.ipv4.ip_local_port_range=1024 65535`
 and `net.ipv4.tcp_tw_reuse=1`. It sets them only in each app container's Docker
 network namespace, for every adapter and payload, including functional and cold runs.
-Fixture app containers get no overrides. Strict replay binds the
-`appUpstreamSockets` policy to the measured runner and app contract digests.
-The verifier requires the exact Docker-inspected sysctl map in the functional,
-cold and timed app receipts. The predecessor can still replay without new
-fields, but only on its exact runner and app contract pair. Older producers can
-replay on their measured checkout. The host settings, request schedules and
-HTTP client behavior do not change.
+Fixture app containers get no overrides. The runner checks the Docker-inspected sysctl
+map in functional, cold and timed receipts.
 
 The range offers at most 64,512 candidate local ports for one local address and
 upstream address/port, before reservations and other sockets. TIME_WAIT reuse is
 conditional on Linux's safety checks. This adds room for successive connections;
 it does not guarantee that the app cannot exhaust its ports.
 
-The standalone `--require-complete` report and `inspectJson(summary, { load, commit })`
-read the measured Git commit in the repository they run from; an unavailable commit
-refuses strict reporting. Report-only inspection without a commit does not consult Git.
-Isolated replay instead checks the producer against the campaign's bound source digests.
-Thresholds, rates, VUs, durations, budgets and pass rotation are unchanged.
-Each selected app still runs the same four profiles.
-
-Production fixed phases use the instrumented fixed script below and retain **all**
-original stock JSON stdout, not a selected-event replacement. Closed phases use
-`timed-load.js`. The producer receipt binds the verifier-known load source hashes,
-exact inspected native commands/environments, unchanged pinned tools and added generator
-I/O. Every fixed stream has an independently replayed path/hash/length/event/point/metric/
-timestamp receipt; summaries, custom clocks, starts/iterations/requests/classifications,
-named checks, thresholds and actual normal exit 0/99 must agree. Stderr UTF-8 byte length
-must equal the retained command count before log parsing. Raw fixed latency quantiles
-are independently sorted/interpolated using pinned k6 TrendSink semantics.
+Fixed phases stream the full stock JSON output. Closed phases use `timed-load.js`.
+The native command and inspected environment, starts, iterations, requests, checks,
+error counts, thresholds and normal exit 0/99 must agree. The runner computes latency
+quantiles from the complete fixed stream and checks stderr length before parsing.
 
 Normal 99 with coherent classified timeout/429/5xx evidence is saved, not automatically
 thrown away as a missing load phase. Later phases and matrix cells continue. Warmup
 failure, abnormal/signal/expired/interrupted exits, I/O/output/marshal faults, bad parity,
 source evidence, runtime or cleanup remain apparatus/incomplete failures, never app blame.
-Every saved metric, aggregate and pass-cell projection is recomputed. Reports retain
-failed and missing passes, response counts and min/median/max ranges. Each saved pass
-replays on its own, so an invalid pass cannot hide later ones. Phases that independently
-replay keep their request counts, including failures. When the report-wide checks pass,
-a row with incomplete app attribution or a saved timing mismatch excludes only its app,
+The report derives pass counts, aggregates and ranges from the retained phase metrics.
+When the report-wide checks pass, a row with incomplete app attribution or a
+saved timing mismatch excludes only its app,
 as does a supported timed target failure. The report names excluded apps and lists only
 apps whose every row passed in `comparisonEligibleApps`, even if the attempt itself is
 incomplete. Report-wide problems, including load-generator or upstream evidence,
@@ -463,15 +207,22 @@ captured before and after every phase. The upstream's cold identity and start li
 must continue through every phase and adjacent timing cell for the same payload. The load
 container's nanosecond lifetime must contain the measured k6 duration and all fixed-stream
 event timestamps. Docker stats use only rows inside that lifetime. The load generator must
-stay below its memory budget, using cgroup-based observations in newer rounds. App and upstream
+stay below its memory budget, using cgroup-based observations. App and upstream
 Docker stats report observed memory, not an extra memory-cap gate; Docker OOM failures still refuse.
 Counted app CPU and, for API mode, upstream CPU stay mandatory. Observed generator peak CPU
 must be below 80% of its configured quota.
-The existing upstream is **one Node process**, not a worker pool: API attribution requires
-both sampled peak and counted average below 80% of one core. A busy upstream row received
+For API attribution, each worker and the coordinator must stay below 80% of one core,
+both at the sampled peak and by counted CPU over k6's duration. The coordinator samples
+its own process and each worker samples itself every 500 ms. The runner requires all three
+identities across the load, with ticks 450 to 750 ms apart and continuous
+process counters across phases and cases. To prove CPU progress, two readings
+and the tick preceding them must fall inside the load lifetime. Very short runs
+can lack that evidence. Capture allows 1,800 ms after k6 exits for two delayed
+ticks and the recorder's short tail. The runner requires both ticks and at least 1,300 ms.
+The final, possibly merged interval must start after load so it cannot hide a peak.
+Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
+cannot offset a busy one. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
-The standalone `headroom.mjs` reader shows that same bound while keeping its peak and
-estimates based on samples inside the k6 lifetime.
 These observations include
 the instrumented load's added I/O; synthetic fixtures do not establish native headroom.
 Counter windows conservatively include observation overhead; these limits do not prove
@@ -490,10 +241,8 @@ bodies. Only a completed HTTP exchange can return its connection to the source's
 (up to 1,000 connections per source, checked for expiry after four seconds at checkout). A failed,
 cancelled or timed-out exchange drops its socket without waiting for a background task.
 A send that loses a race with a peer close is not retried. This does not prove the peer finished its own work. Page and
-form reads keep their existing pooled clients. Gin still opens a fresh connection for each native
-JSON read to avoid replay by its Go transport. Its HTTP-source cost therefore includes
-connection setup that these Rust adapters now amortize; fixture-source measurements do not.
-Remove this caveat once [#3140 Pool Gin's native JSON record client without replaying a fetch, as the other adapters now do](https://github.com/corten-run/corten/issues/3140) lands.
+form reads keep their existing pooled clients. Gin also pools native JSON record
+connections with a four-second idle limit at checkout and does not retry a lost GET.
 
 Express's native Catalog and Marketplace record routes discard an upstream 404's
 body without buffering it. Only a complete response denotes a missing record;
@@ -516,11 +265,10 @@ To check Drogon's exact transport behavior, run
 production build and check both API payloads. Catalog parity does not run
 that control.
 
-For v2 the runner preloads a JSON-only observer in the two upstream Node processes.
-The original control body reports request starts and configured status. On the same
-control GET the observer returns actual record responses finished by HTTP status, plus
-aborted responses; control and health requests are not counted. A successful control
-reset begins a new counter epoch. Before, after and settled phase observations must
+The workers count record starts, finished responses by HTTP status and aborts locally.
+Control and health requests are not counted. A control GET freezes both workers and
+sums their per-record counters. A successful reset begins a new epoch on both.
+The runner checks each worker as well as the sum. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
 Without a completed 200 for every API request, the failed load remains observed
 but unattributed.
@@ -528,11 +276,8 @@ Server-side finish is not a claim that the client received every byte.
 
 Read counters must join cold → warmup → all phases → teardown, across the actual ordered
 matrix, and to a final upstream observation. Fresh app containers, unchanged participating
-identities and no overlapping timing cells are replayed, not inferred from the saved plan.
+identities and no overlapping timing cells are checked, not inferred from the saved plan.
 Counter movement between phases/cases or during/after teardown invalidates the attempt.
-Check-only preparation replays the actual functional attempts and cleanup and requires
-empty runs, aggregates and projections with no observed phases. It does not assert that
-a timing schedule executed or admit a baseline.
 Client timeouts do not observe app-handler completion: their classification is retained,
 but attribution remains incomplete, as do later phases with an unresolved server tail.
 No quiet interval or favorable counter count is taken as a server-drain proof.
@@ -545,94 +290,15 @@ separate. A late ordinary start is not rejected at zero nanoseconds or nominal-p
 The conditional last-start count check is an evidence-consistency check, not a wall-to-
 monotonic conversion or scheduler-stop proof. Fixed drops lack stock monotonic last-offer/
 stop observations and remain incomplete/unattributed even with plausible load pressure.
-Completion grace is never an offered-arrival budget. Neither the standalone prototype nor
-the parent-operated tiny native capture alone enables production eligibility.
+Completion grace is never an offered-arrival budget.
 
 Capture hard-caps stdout at 512 MiB (fixed) / 2 MiB (closed), stderr at 4 MiB; any cap/write
 fault invalidates the retained prefix. Summary/clock admission caps are 2 MiB each after
 timing. At least 528 MiB free disk is checked before each phase; this is not a filesystem
-reservation. Fixed replay uses 64 KiB chunks/lines, at most 2,000,000 events / 128 metrics,
+reservation. Fixed capture uses 64 KiB chunks/lines, at most 2,000,000 events / 128 metrics,
 and a growing typed latency vector capped at 16 MiB final size (under 32 MiB across growth
 allocations). Original bytes are never decompressed: no gzip is accepted on this path.
 At defaults, 120 fixed captures can retain at most **60 GiB of admitted raw streams**;
 stderr/auxiliary/raw-JSON/stat/app logs are additional. This is an evidence cap, not an
-estimate of native output or generator/internal-k6 memory. Actual native output, added
-CPU, collector/disk behavior and headroom still need measurement with pinned k6 before
-any execution/readiness claim. Disk exhaustion or incomplete samples cannot qualify.
-
-## Standalone Experiment
-
-`fixed-probe.mjs ABSOLUTE_PINNED_K6_BINARY NEW_OUTPUT_DIRECTORY` is an operator-run,
-local-only stock-k6 clock experiment, **not** the production matrix runner. It verifies
-the binary's 2.4.0 version, retains its executable/source hashes, and performs one ordinary
-all-200 JSON fixed phase at 150/s for two seconds against an owned loopback fixture. The
-fixture is not a native framework or source audit. Production defaults, matrix selection,
-CPU allocations, thresholds, VUs and timeout/grace settings are unchanged. No binary is
-downloaded and no Docker/cloud/provider is started by the prototype.
-
-The instrumented script imports the original load options and request/check behavior.
-It adds exhaustive wire-outcome/start counters, Gauge clock extrema and stock
-`--out json=-` output. **This adds generator CPU, allocation, serialization and pipe/disk
-I/O.** Its headroom has not been measured under pinned native k6. New Gauges retain only
-extrema; they do not add a per-request Trend. Stock k6 still has its existing trends and
-output buffers, whose peak memory cannot be established by synthetic Node fixtures.
-
-`events.jsonl` retains the full, unfiltered original output bytes. `capture.json` binds
-its SHA-256, byte/event/point/metric counts and exact first/last timestamps, plus normal
-exit/host clocks and separate summary, custom-clock and stderr hashes/lengths. There is
-no gzip/decompression path. Replay is `node bench/json-api/fixed-prototype.mjs verify
-OUTPUT_DIRECTORY`. It streams at 64KiB, with a 64KiB line limit, 512MiB raw limit,
-2,000,000 event limit and 128-metric limit. Oversize/partial/malformed output, missing
-final newline, I/O errors, output/marshal/write log errors, abnormal exits and inconsistent
-count/rate/check/iteration/drop/clock joins invalidate the observation. Limits are evidence
-admission safeguards, not workload settings. Capture stops on stdout/stderr cap errors;
-any retained prefix is explicitly incomplete, never accepted as the full stream.
-
-The stdout writer cannot write beyond 512MiB; stderr cannot exceed 4MiB. Summary and
-clock admission limits are 2MiB each, checked after timing, not hard filesystem quotas.
-The collector reserves at least 528MiB free disk before launching. Exact native output
-volume/peak heap/CPU at the production defaults is **not measured**; 9000 nominal arrivals
-is not a physical scheduler maximum. The fixed caps bound admitted evidence independently
-of that unknown cost. The parent-operated tiny probe must retain measured volume and
-resource observations before any extrapolation or qualification.
-
-Instance duration is wall-clock based and has a different origin from scenario progress.
-Uncapped scenario progress brackets an origin interval; capped progress is not an exact
-elapsed time. Conversion uses explicit outward nanosecond enclosures, retaining the
-separate millisecond uncertainty of the scenario wall epoch. Built-in drop point times
-remain wall observations, **not** a monotonic scheduler-stop proof. Completion grace never
-becomes an offered-arrival budget. Nominal count, actual offers and last-start variation
-are reported separately; no nominal-plus-one or zero-nanosecond endpoint gate is imposed
-by this experiment. Ordinary endpoint variation is retained for native review, not labeled
-an application failure. A conditional last-start count check is only a consistency check.
-
-Every replay returns `json-api-fixed-prototype/v1`, `status: "unqualified"`,
-`attemptComplete: false`, `targetOutcome: null`, `comparisonEligible: null` and
-`scheduling.endpointEligible: null`. A coherent load exit99 preserves classified counts,
-not app-failure attribution. The production v1 reader stays zero-error strict; this
-prototype cannot opt into it or establish a baseline. Production v2 uses the separate
-joins above. This experiment and its synthetic tests do not establish native headroom.
-
-Replay requires the recorded executable's absolute path, SHA-256 and pinned version,
-the exact experiment source inventory/hashes and argv matching its fixed configuration,
-script and output paths. Source hashes are checked against the verifier's local source
-tree by default; portable callers may explicitly supply an independently trusted source
-manifest and executable digest to `verifyFixedPrototype`. No saved artifact chooses code
-or causes the recorded executable to run. A self-recorded digest is not an independent
-executable attestation. Every custom-clock counter count/rate must join the full raw stream,
-and latency average must match its raw sum/point count, not just its extrema.
-
-Replay results with the measured checkout so the verifier reads the original
-load assets and upstream observer rather than a mutable local producer. Historical
-v1 evidence stays on its original verifier.
-
-The disjoint successor `timed-outcomes.mjs` derives complete or incomplete load observations
-and projects all requested pass/phase cells with failure counts and ranges. Normal exit99
-can retain a complete classified no-drop load observation; it does not itself attribute a
-target failure. Fixed dropped work remains incomplete without an observed monotonic last
-offer/stop; wall timestamps and completion grace do not fill that gap. Ordinary coherent
-late starts are retained without a zero-nanosecond endpoint gate. The closed-only
-`timed-load.js` retains success/timeout/429/5xx counters without changing imported load
-options or thresholds. Production v2 wires these observations through the separate
-runtime/resource/source/cleanup joins described above; this observation module alone
-cannot grant app attribution or comparisons. Historical v1 gates remain strict.
+estimate of native output or generator memory. Disk exhaustion or incomplete samples
+cannot qualify.

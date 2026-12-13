@@ -31,7 +31,7 @@ test and a Dockerfile.
 The starter enables Corten's `compress` feature. A local build normally needs a C compiler for
 `zstd-sys`, the starter's only C dependency. To build without one, change `"compress"` to
 `"compress-rust"` in the `corten` dependency in `Cargo.toml`: the same compression without zstd,
-so a browser that offers zstd gets Brotli or gzip, which sends it more bytes and costs the server
+so a browser that offers zstd gets gzip or Brotli, which sends it more bytes and costs the server
 more CPU a page. See [Response compression](deploy.md#response-compression) for the measured costs,
 the Docker build and the codecs.
 

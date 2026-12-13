@@ -126,18 +126,6 @@ function replay(limits) {
   } };
 }
 
-export function verifyStreamReceipt(receipt) {
-  assert.ok(object(receipt), "complete raw stream receipt required");
-  sameKeys(receipt, ["encoding", "bytes", "sha256", "events", "points", "metrics", "firstNs", "lastNs"]);
-  assert.ok(receipt.encoding === "identity", "raw stream receipt encoding differs");
-  for (const key of ["bytes", "events", "points", "metrics"])
-    assert.ok(Number.isSafeInteger(receipt[key]) && receipt[key] > 0, "invalid raw stream receipt counts");
-  assert.ok(typeof receipt.sha256 === "string" && /^[a-f0-9]{64}$/.test(receipt.sha256), "raw stream receipt hash required");
-  for (const key of ["firstNs", "lastNs"])
-    assert.ok(typeof receipt[key] === "string" && /^\d+$/.test(receipt[key]), "raw stream receipt timestamps required");
-  assert.ok(BigInt(receipt.firstNs) <= BigInt(receipt.lastNs), "raw stream receipt timestamps reversed");
-}
-
 export async function readFixedStream(file, expected, limits = streamLimits) {
   const parser = replay(limits), info = await stat(file);
   assert.ok(info.isFile() && info.size > 0 && info.size <= limits.bytes, "raw stream empty/over byte cap");

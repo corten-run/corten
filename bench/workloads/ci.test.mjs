@@ -58,20 +58,15 @@ test("Evidence scopes the full diff on pull requests and main without fail-open 
   for (const suite of job.strategy.matrix.suite) {
     const command = packageJSON.scripts[`check:groups:evidence:${suite}`];
     assert.ok(command?.includes("--test-concurrency=1"));
-    assert.ok(!command.includes("native-controls.test.mjs"));
-    assert.ok(!command.includes("BINDING_NEXT_IMAGE"));
   }
 });
 
-test("evidence suites cover recorded failures and portable browser proof seams", () => {
+test("evidence suites cover recorded failures and the Playwright journey", () => {
   const scripts = packageJSON.scripts;
   const contracts = scripts["check:groups:evidence:contracts"];
   const browser = scripts["check:groups:evidence:browser"];
   for (const path of ["bench/catalog/record-attempt.test.mjs", "bench/json-api/*.test.mjs"]) assert.ok(contracts.includes(path));
-  for (const leaf of ["evidence", "source", "responses", "execution", "lifetimes"]) assert.ok(contracts.includes(`bench/fullstack-browser/native-${leaf}.test.mjs`));
-  for (const seam of ["runner", "qualification", "transports", "binding-dispatch", "binding-effects", "binding-window", "browser", "capture", "resources", "row7", "ledger", "lifecycle", "lifecycle-proof", "verify"]) assert.ok(browser.includes(`bench/fullstack-browser/${seam}.test.mjs`));
-  assert.ok(browser.includes('--test-skip-pattern="^retained real w28 "'));
-  assert.ok(browser.includes(" && node --test "));
+  assert.ok(browser.includes("bench/fullstack-browser/runner.test.mjs"));
 });
 
 test("the native Linux kernel controls run in a required host job", () => {
@@ -555,30 +550,4 @@ test("Docker Hub cache step refuses a symlinked, malformed or explicitly null co
       assert.equal(readFileSync(path, "utf8"), text);
     }
   } finally { cleanup(); }
-});
-
-test("actual Node CLI executes portable verifier sentinels and excludes historical capture", () => {
-  const folder = mkdtempSync(join(tmpdir(), "benchmark-ci-selection-"));
-  try {
-    const path = join(folder, "selection.test.mjs"), marker = join(folder, "executed.jsonl");
-    writeFileSync(path, `import test from 'node:test';
-import { appendFileSync } from 'node:fs';
-const mark = name => appendFileSync(${JSON.stringify(marker)}, JSON.stringify(name) + '\\n');
-test('portable receipt tampering', () => mark('receipts'));
-test('late failed request', () => mark('request'));
-test('portable nested suite', async t => { await t.test('unsafe paths', () => mark('paths')); });
-test('retained real w28 historical capture', () => { mark('HISTORICAL'); throw Error('Historical capture must not run in portable CI'); });
-`);
-    const filter = /--test-(name|skip)-pattern="([^"]+)"/.exec(packageJSON.scripts["check:groups:evidence:browser"]);
-    assert.ok(filter);
-    const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.execPath, ["--test", "--test-concurrency=1", "--test-reporter=tap",
-      `--test-${filter[1]}-pattern=${filter[2]}`, path], { env, windowsHide: true, encoding: "utf8", timeout: 30000, maxBuffer: 1024 ** 2 });
-    assert.equal(result.error, undefined);
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.deepEqual(readFileSync(marker, "utf8").trim().split("\n").map((row) => JSON.parse(row)), ["receipts", "request", "paths"]);
-    assert.doesNotMatch(result.stdout, /# skipped [1-9]/);
-  } finally {
-    assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true });
-  }
 });

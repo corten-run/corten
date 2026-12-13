@@ -239,8 +239,8 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
             assert_eq!((headers[header::CONTENT_LENGTH].to_str().unwrap(), &body[..]), ("8", &b"a,1\nb,2\n"[..]));
             assert_eq!(headers[header::VARY], "accept-encoding");
         }
-        // A client that takes brotli and gzip, as WebKit asks, gets gzip, where a buffered body
-        // would be brotli: the stream's own coding, not the page's.
+        // A client that takes brotli and gzip, as WebKit asks, gets gzip at any length: a stream's
+        // own coding, where a buffered body is gzip only up to 16 KiB and brotli past it.
         for path in ["/export", "/sized"] {
             let (_, headers, body) = get_with(path, Some("gzip, deflate, br")).await;
             assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{path}");
@@ -1082,8 +1082,9 @@ async fn a_relay_is_not_compressed_by_the_app() {
     // The same body as the app's own answer is compressed, so the app does compress.
     let req = Request::get("/own").header("accept-encoding", "zstd, br, gzip").body(Body::empty()).unwrap();
     let res = router.oneshot(req).await.unwrap();
-    // zstd where the build has it; without it (`compress-rust` alone) the next offered, brotli.
-    assert_eq!(res.headers()["content-encoding"], if cfg!(feature = "compress") { "zstd" } else { "br" });
+    // zstd where the build has it; without it (`compress-rust` alone) gzip, which takes a tie with
+    // brotli for a body this short.
+    assert_eq!(res.headers()["content-encoding"], if cfg!(feature = "compress") { "zstd" } else { "gzip" });
 }
 
 #[cfg(feature = "json")]
