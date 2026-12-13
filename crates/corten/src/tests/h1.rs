@@ -441,6 +441,9 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     ];
     let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
     let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
+    // The same refusals behind a coding offer, read with the offer first: none is planned,
+    // whether the connection told the stages of the field or the plan's scan found it.
+    let coded = staged.into_iter().map(|field| (field, get, format!("{host}{curl}Accept-Encoding: gzip\r\n{field}"), "", 0));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
     let offers =
         offers.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress"))));
@@ -455,12 +458,15 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
     );
     let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    // A declined read does not decline the next one on its connection (planned with compression).
+    let after_cookie = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
     let wide = [
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+        ("Cookie, then an offer alone", get, format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), after_cookie, usize::from(cfg!(feature = "compress"))),
     ];
     for (label, line, fields, body, planned) in
-        cases.chain(admitted).chain(staged).chain(offers).chain([head, wrong_host]).chain(wide)
+        cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
     {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
@@ -6945,6 +6951,35 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         assert_eq!(value, "v", "{name}");
         assert_eq!(head.parts.headers.get(&made), Some(value), "{name}");
         assert_eq!(head.parts.headers.len(), 1, "{name}");
+    }
+}
+
+/// A head names a field every planned read declines in any spelling, wherever it comes, and no
+/// other name says so: the stages decline on it before the plan reads a field.
+#[test]
+fn a_head_says_whether_it_names_a_field_a_planned_read_declines() {
+    let declined = [
+        "Cookie",
+        "Authorization",
+        "Proxy-Authorization",
+        "Origin",
+        "If-Match",
+        "If-None-Match",
+        "If-Modified-Since",
+        "If-Unmodified-Since",
+        "If-Range",
+        "Range",
+    ];
+    for name in declined {
+        for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
+            let head = format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
+            assert!(built(&head).expect(&spelling).declines, "{spelling}");
+        }
+    }
+    let others = ["X-Api-Key", "If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie"].map(str::to_owned);
+    for name in usual_name_spellings().filter(|name| !declined.iter().any(|d| d.eq_ignore_ascii_case(name))).chain(others) {
+        let head = built(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).expect(&name);
+        assert!(!head.declines, "{name}");
     }
 }
 
