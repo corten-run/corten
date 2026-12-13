@@ -280,10 +280,15 @@ std::thread_local! {
 /// not grown, is read at most [`READ`] bytes at a time however fast it sends, and what it has sent
 /// beyond that waits unread (in the socket, or in a transport such as TLS that reads ahead).
 ///
-/// **What it keeps.** Its buffer, for as long as the connection lives: the room its client's
-/// requests made it take, [`FIRST`] bytes for one that sends short requests one at a time. One
-/// whose allocation may be more than [`KEPT_READ`] is given up when the connection waits for a
-/// request with nothing unread ([`Inbox::settle`]).
+/// **What it keeps.** A connection that sends short requests one at a time keeps [`FIRST`] bytes.
+/// When it waits with nothing unread, [`Inbox::settle`] gives up an allocation larger than
+/// [`KEPT_READ`] or one started at [`READ`] after a long head. On that reset the next read starts
+/// at [`READ`] if the last head exceeded [`FIRST`], otherwise [`FIRST`], subject to the head limit.
+/// A head that fits and arrives together can then be read and parsed once. Without a reset the
+/// next head can start in the room left by the last, even if the last exceeded [`FIRST`].
+///
+/// With part of a head unread the connection keeps the buffer: even one byte after a reset to
+/// [`READ`] can hold 8,192 bytes of capacity instead of 2,560 until more input or close.
 pub(crate) struct Inbox {
     buf: BytesMut,
     /// How much room the next read is offered.
@@ -297,8 +302,14 @@ pub(crate) struct Inbox {
     /// (What the buffer says of its room is not enough to tell: it counts from what has been taken.
     /// Every allocation is made here, of a size that is known, and none is made larger afterwards;
     /// the one a look is given is no larger than the bound, and leaves this as it was, so the
-    /// connection begins again from its first size when it next waits.)
+    /// connection begins again from its first size, or [`READ`] after a long head, when it next
+    /// waits.)
     grown: bool,
+    /// The last head taken was longer than a first read ([`FIRST`]).
+    long_head: bool,
+    /// The reads since the connection last waited were offered [`READ`] at first, after a long
+    /// head ([`Inbox::settle`]): the allocation is given up when it next waits, as a grown one is.
+    raised: bool,
     /// The last read filled what it was offered: more of what the client sent with those bytes
     /// may wait unread (in the socket, or in a transport that reads ahead).
     filled: bool,
@@ -306,14 +317,24 @@ pub(crate) struct Inbox {
 
 impl Inbox {
     pub(crate) fn new() -> Inbox {
-        Inbox { buf: BytesMut::new(), room: FIRST, small: 0, most: 0, grown: false, filled: false }
+        Inbox {
+            buf: BytesMut::new(),
+            room: FIRST,
+            small: 0,
+            most: 0,
+            grown: false,
+            long_head: false,
+            raised: false,
+            filled: false,
+        }
     }
 
-    /// The connection begins to wait for a request: a buffer that grew is given up if nothing is
-    /// unread, and the next read is offered what a connection's first is.
+    /// With nothing unread, give up an allocation larger than [`KEPT_READ`] or one started at
+    /// [`READ`] after a long head. Only when giving it up do we reset the next read's size.
     pub(crate) fn settle(&mut self) {
-        if self.grown && self.buf.is_empty() {
-            *self = Inbox::new();
+        if self.buf.is_empty() && (self.grown || self.raised) {
+            let raised = self.long_head;
+            *self = Inbox { room: if raised { READ } else { FIRST }, long_head: raised, raised, ..Inbox::new() };
         }
     }
 
@@ -369,6 +390,13 @@ impl Inbox {
     pub(crate) fn take(&mut self, count: usize) -> Bytes {
         self.most = self.most.max(count);
         self.buf.split_to(count).freeze()
+    }
+
+    /// A head of `count` bytes, as [`Inbox::take`], noting whether it was longer than a first
+    /// read ([`Inbox::settle`]).
+    pub(crate) fn take_head(&mut self, count: usize) -> Bytes {
+        self.long_head = count > FIRST;
+        self.take(count)
     }
 
     /// Everything not read, for the committed switch's stream.
@@ -874,7 +902,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.partial = 0;
         // The next head has the whole limit again.
         self.limit += usize::from(std::mem::take(&mut self.dropped));
-        let bytes = self.inbox.take(scanned.len);
+        let bytes = self.inbox.take_head(scanned.len);
         let http11 = scanned.http11;
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)

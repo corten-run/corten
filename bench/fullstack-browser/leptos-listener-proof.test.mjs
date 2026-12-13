@@ -16,8 +16,8 @@ const zero = { subscriptions: 0, connections: 0, listeners: 0, timers: 0, pendin
 const observerHash = createHash("sha256").update(leptosResourceObserverSource).digest("hex");
 const glueURL = "b".repeat(64), wasmURL = "c".repeat(64);
 const glue = "6f5de0257901a4e571ebcb700ed2fde6cc302763a421b97bb31526446194766e";
-const wasm = "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c";
-const sites = [1497, 20694, 1475, 799028, 531543, 470406, 470755, 1071740, 1676];
+const wasm = "4757d5c84e54fce51cd5fd5b0872f0f89ddbfa04d7d0005fd5ed79f94a671b51";
+const sites = [1497, 20694, 1475, 799160, 531550, 470412, 470761, 1071888, 1676];
 const settings = { actionTimeoutMs: 1000, observationMs: 250, maxCleanupMs: nativeSettings.maxCleanupMs };
 const actions = [
   { id: "initial", kind: "initial", path: "/marketplace/en-US/item_1" },
@@ -262,19 +262,14 @@ test("Leptos refuses mutually consistent but unrelated observer hashes", () => {
 
 for (const [name, change] of [
   ["historical records", (e) => { e.platformLifecycle.events = e.platformLifecycle.events.filter((r) => !r.event.startsWith("leptos-")); }],
-  ["previous emitted assets and their original call sites", (e) => {
-    const previousGlue = "fa8ee094351a26a476ee1fd20e3bb8d1d11f421a41472d57396204c3c99cdced";
-    const previousWasm = "1f27b3a52dc241690fe4efe035756325ede6cac7f7e5f38abeca9cca118b2e22";
+  ["previous emitted Wasm and its original call sites", (e) => {
+    const previousWasm = "7e76ae8145e8e2e8a085b77ef3d1721ef76bbdc1b1a5272344d9cac9ebe1683c";
     for (const row of e.platformLifecycle.events) {
-      if (row.bodySha256 === glue) row.bodySha256 = previousGlue;
       if (row.bodySha256 === wasm) row.bodySha256 = previousWasm;
-      if (row.event === "leptos-window-bootstrap") {
-        row.scripts[1].sha256 = previousGlue;
-        row.scripts[2].sha256 = previousWasm;
-      }
+      if (row.event === "leptos-window-bootstrap") row.scripts[2].sha256 = previousWasm;
       if (row.event === "leptos-window-registration") {
-        for (const [i, site] of [1497, 20476, 1475, 797731, 530332, row.eventType === "click" ? 469205 : 469554, 1071530, 1676].entries())
-          row.frames[i + 1][2] = site;
+        for (const [i, site] of [799028, 531543, row.eventType === "click" ? 470406 : 470755, 1071740].entries())
+          row.frames[i + 4][2] = site;
       }
     }
   }],

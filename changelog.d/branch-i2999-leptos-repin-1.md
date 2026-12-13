@@ -1,0 +1,1 @@
+- Fullstack Browser recognizes Leptos hydration listeners at the exact call sites in the Wasm emitted by the updated Serde lock. Earlier runs still use their measured source. ([#2999 Fullstack Browser Leptos listener pins no longer match the locked build](https://github.com/corten-run/corten/issues/2999))
