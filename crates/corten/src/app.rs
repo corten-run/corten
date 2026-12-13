@@ -3846,9 +3846,10 @@ impl ReadFields {
     }
 }
 
-/// The coding a planned read answers with: the winner of the stages' one negotiation.
+/// The coding a planned read answers with: the winner of the stages' one negotiation, which the
+/// body's length settles only for a client that ranks gzip and brotli the same.
 #[cfg(feature = "compress")]
-pub(crate) type ReadOffer = Option<crate::compress::Coding>;
+pub(crate) type ReadOffer = Option<crate::compress::Winner>;
 /// Without compression no coding can be chosen; still a value, so no unit is passed around.
 #[cfg(not(feature = "compress"))]
 pub(crate) type ReadOffer = Option<std::convert::Infallible>;
@@ -4104,7 +4105,7 @@ impl PlannedRead {
         }
         #[cfg(feature = "compress")]
         let res = match offer {
-            Some(coding) if self.flags & Self::VARIES != 0 => encode_planned(res, coding),
+            Some(winner) if self.flags & Self::VARIES != 0 => encode_planned(res, winner),
             _ => res,
         };
         debug_assert!(matches!(res.body().framing(), crate::body::Framing::Planned(_)));
@@ -4249,8 +4250,9 @@ impl PlannedWrite {
 // After the deadline and panic catch, but before HEAD drops the body. The recycled
 // request map already has room for its two fields: keep the coding there, not in the body box.
 #[cfg(feature = "compress")]
-fn encode_planned(mut res: Response, coding: crate::compress::Coding) -> Response {
+fn encode_planned(mut res: Response, winner: crate::compress::Winner) -> Response {
     if let Some(bytes) = res.body_mut().held_mut().filter(|bytes| crate::compress::buffered_size(bytes.len() as u64)) {
+        let coding = winner.coding(bytes.len());
         *bytes = crate::compress::encode_now(coding, bytes);
         res.headers_mut().insert(header::CONTENT_ENCODING, coding.header());
     }
@@ -4336,7 +4338,7 @@ impl Offered for Offer<true> {
     }
     #[inline(always)]
     fn planned(held: Self::Held) -> ReadOffer {
-        held.and_then(crate::compress::Accepts::now)
+        held.and_then(crate::compress::Accepts::winner)
     }
     #[inline(always)]
     fn coded(held: Self::Held) -> bool {

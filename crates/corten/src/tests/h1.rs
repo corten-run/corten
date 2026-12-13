@@ -539,12 +539,17 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
             (MIN_SIZE, "GZIP", Some("gzip")),
             (MIN_SIZE, "x-gzip", Some("gzip")),
             (MIN_SIZE, "br", Some("br")),
-            (MIN_SIZE, "gzip, br", Some("br")),
+            // gzip takes a tie with brotli up to 16 KiB, as on the layered service.
+            (MIN_SIZE, "gzip, br", Some("gzip")),
+            (MIN_SIZE, "br, gzip", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.4", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.5", Some("zstd")),
             (MIN_SIZE, "br;q=0.7, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.7, br;q=0.8", Some("br")),
             (MIN_SIZE, "br;q=bad, gzip;q=0.8", Some("gzip")),
             (MIN_SIZE, "br;q=1.001, gzip;q=0.8", Some("gzip")),
             (MIN_SIZE, "gzip, deflate, br, zstd", Some("zstd")),
-            (MIN_SIZE, "gzip, deflate, br", Some("br")),
+            (MIN_SIZE, "gzip, deflate, br", Some("gzip")),
             (MIN_SIZE, "gzip, deflate", Some("gzip")),
             (MIN_SIZE, "br;q=0, gzip;q=0", None),
             (MIN_SIZE, "zstd", Some("zstd")),
@@ -553,7 +558,9 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
             (MIN_SIZE, "deflate", None),
             (MIN_SIZE, "", None),
             (MIN_SIZE - 1, "gzip, br", None),
+            (16 * 1024, "gzip, br", Some("gzip")),
             (16 * 1024 + 1, "gzip, br", Some("br")),
+            (16 * 1024 + 1, "gzip", Some("gzip")),
         ] {
             let request = format!("{method} /api/{kind}/{size} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\n\r\n");
             let before = PLANNED_WRITES.get();
@@ -596,6 +603,8 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
         ("GET /api/bytes/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
         ("GET /api/text/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
         ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\n\r\n", "503", "br"),
+        // A tie of gzip and brotli stays one through the failure, settled by its body's length.
+        ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n", "503", "gzip"),
         ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "500", "gzip"),
         ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "200", "gzip"),
     ] {
@@ -609,7 +618,8 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
     }
     for (request, coding) in [
         // One negotiation over every line of a repeated offer, as the ordinary stages read it.
-        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nAccept-Encoding: br\r\n\r\n", "br"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nAccept-Encoding: br\r\n\r\n", "gzip"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip;q=0.5\r\nAccept-Encoding: br\r\n\r\n", "br"),
         // A browser's read: the offer among other admitted fields.
         (
             "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nConnection: keep-alive\r\nSec-Fetch-Mode: cors\r\nPriority: u=4\r\n\r\n",

@@ -3,6 +3,17 @@ import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, read
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+/** Keep matched counts out of defaults rounds and vice versa.
+ * @param {string} round
+ * @param {string} tier "defaults" or "matched"
+ */
+export const roundNameError = (round, tier) => {
+  if (tier === "matched") {
+    return /^r\d+$/.test(round) ? `a matched-tier round is named m<n> (m1), not ${round}` : null;
+  }
+  return /^m\d+$/.test(round) ? `${round} is a matched-tier round's name (m<n>): run it with BENCH_TIER=matched, or name it otherwise` : null;
+};
+
 export const COUNT_RECEIPT = "count-admission.json";
 export const COUNT_OUTPUT = "instructions.json";
 export const COUNT_OUTPUT_ARG = "--count-output=";

@@ -1,25 +1,15 @@
-// What conform.mjs reads from its probes: one cell of the feature matrix each, and whether that
-// cell does the thing the column names (bench/fullstack/README.md, "Feature matrix"). Pure, so
-// conformance.test.mjs can check it, and re-score a round's stored probes, without Docker.
-
 /**
  * One probe's answer as stored: status, headers, body length, time, or how it failed.
  * `body` is kept in memory only (the page, to find its form).
  * @typedef {{ status?: number, headers?: Record<string, string | string[] | undefined>, bodyLength?: number, body?: Buffer, ms: number, timedOut?: boolean, error?: string, didNotStart?: boolean, path?: string }} Probe
  */
 
-/** The shape of a round's conformance.json: 2 added the failed read, the log lines and a counted header limit. */
-export const format = 2;
-
 /** The production profile's connection cap (apps.mjs passes it to each app as MAX_CONNECTIONS). */
 export const maxConnections = 1000;
-/** How many idle connections conform.mjs holds to see the cap: past it, by more than a few. */
+/** How many idle connections the cap probe holds to see the cap: past it, by more than a few. */
 export const capHeld = maxConnections + 50;
 /** And first, how many it holds below the cap, when a request must still be answered. */
 export const capBelow = maxConnections - 50;
-
-/** The item conform.mjs's item API (conform-items.mjs) answers 500 for: a read that fails. */
-export const brokenItem = "conform_broken";
 
 /**
  * Lines logged for each request: the lines a container wrote over `requests` requests, to one
@@ -108,7 +98,6 @@ const within = (/** @type {string} */ c, /** @type {RegExp} */ status, /** @type
 
 /** Where an app may answer that it is alive, and that it is ready for traffic, in the order tried. */
 export const livePaths = ["/health/live", "/healthz", "/livez", "/up", "/health", "/actuator/health/liveness", "/actuator/health"];
-export const readyPaths = ["/health/ready", "/readyz", "/actuator/health/readiness"];
 
 /**
  * A cell that starts with "n/a" is not counted: a page column for an app without pages, or a form
@@ -116,7 +105,7 @@ export const readyPaths = ["/health/ready", "/readyz", "/actuator/health/readine
  * refused the page's own post.
  * The deadline is any 5xx within 35 seconds: Corten's default deadline is 30 (card-market sets 10),
  * gunicorn's worker timeout 30, and five seconds allow for the clock and the abort.
- * A column with `tier: "matched"` is the matched tier's alone (conform.mjs probes it only there).
+ * A column with `tier: "matched"` is the matched tier's alone.
  * @type {{ key: string, label: string, pages?: boolean, tier?: "matched", cell: (o: Record<string, any>) => string, meets: (cell: string) => boolean }[]}
  */
 export const features = [
@@ -258,25 +247,4 @@ export const formBody = (form, big) => {
   const boundary = "----conform" + "x".repeat(16);
   const body = fields.map(([n, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${n}"\r\n\r\n${v}\r\n`).join("") + `--${boundary}--\r\n`;
   return { type: "multipart/form-data; boundary=" + boundary, body };
-};
-
-/**
- * The answer in raw bytes: its status, headers and the bytes after them (chunk framing included,
- * which only the form columns' status reads). Null when no status line arrived.
- */
-export const parseAnswer = (/** @type {Buffer} */ raw) => {
-  const end = raw.indexOf("\r\n\r\n");
-  const head = (end < 0 ? raw : raw.subarray(0, end)).toString("latin1").split("\r\n");
-  const status = /^HTTP\/1\.[01] (\d{3})/.exec(head[0] ?? "")?.[1];
-  if (!status) return null;
-  /** @type {Record<string, string | string[]>} */
-  const headers = {};
-  for (const line of head.slice(1)) {
-    const i = line.indexOf(":");
-    if (i <= 0) continue;
-    const k = line.slice(0, i).trim().toLowerCase();
-    const v = line.slice(i + 1).trim();
-    headers[k] = k in headers ? [headers[k]].flat().concat(v) : v;
-  }
-  return { status: Number(status), headers, bodyLength: end < 0 ? 0 : raw.length - end - 4 };
 };

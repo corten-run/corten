@@ -663,17 +663,26 @@ test("unencoded means no Content-Encoding field, and compressed means one zstd c
   }
 });
 
-test("the planned JSON case requires a framed Brotli response and the exact decoded rows", () => {
+test("the planned JSON case requires a framed gzip response and the exact decoded rows", () => {
   const name = "json-compressed-own";
   const body = String(cases[name]?.body);
-  const coding = "Content-Encoding: br\r\n";
+  const coding = "Content-Encoding: gzip\r\n";
   const fields = `Content-Type: application/json\r\nVary: accept-encoding\r\n${coding}`;
+  const gzip = (/** @type {string} */ text) => zlib.gzipSync(Buffer.from(text)).latin1Slice();
   const br = (/** @type {string} */ text) => zlib.brotliCompressSync(Buffer.from(text)).latin1Slice();
-  assert.equal(unexpected(name, answer(br(body), fields)), null);
-  assert.match(String(unexpected(name, answer(br(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
-  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not br/);
-  assert.match(String(unexpected(name, answer(br(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
-  assert.match(String(unexpected(name, answer(body, fields))), /not a br body/);
+  assert.equal(unexpected(name, answer(gzip(body), fields)), null);
+  assert.match(String(unexpected(name, answer(gzip(body), fields.replace("Vary: accept-encoding\r\n", "")))), /Vary/);
+  assert.match(String(unexpected(name, answer(body, fields.replace(coding, "")))), /Content-Encoding none, not gzip/);
+  assert.match(String(unexpected(name, answer(gzip(body.replace('"marker":1', '"marker":0')), fields))), /not the body/);
+  assert.match(String(unexpected(name, answer(body, fields))), /not a gzip body/);
+  // gzip took the tie in #3226; Brotli is that change's earlier answer, not this case's.
+  const brotli = fields.replace(coding, "Content-Encoding: br\r\n");
+  assert.match(String(unexpected(name, answer(br(body), brotli))), /^Content-Encoding br, not gzip$/);
+  // A build that predates the change is held to Brotli, chosen from its commit (release-differences.mjs).
+  const before = { ...cases[name], encoding: /** @type {const} */ ("br") };
+  assert.equal(unexpected(name, answer(br(body), brotli), before), null);
+  assert.match(String(unexpected(name, answer(gzip(body), fields), before)), /^Content-Encoding gzip, not br$/);
+  assert.match(String(unexpected(name, answer(body, brotli), before)), /not a br body/);
 });
 
 test("an answer is the case's only as a 200 with the case's body and encoding", () => {

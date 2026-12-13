@@ -85,15 +85,15 @@ What moved:
 1. Every use of `node:26.13.1-bookworm-slim` by digest becomes `node:26.13.1-trixie-slim`
    by digest: the seven fullstack JS apps' Dockerfiles and SvelteKit's
    `Dockerfile.marketplace`, the live Express and Laravel Dockerfiles, the Express/Bun
-   deployment pin, both `builds.mjs` recipes, and the helper images of catalog, JSON API,
-   marketplace, hardening, mixed production, the native browser group, `conform.mjs`,
-   `harden.mjs`, `run-all.mjs`, `bench/live/run.mjs` and the Django qualifier.
+   deployment pin, both [builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs) recipes, and the helper images of catalog, JSON API,
+   marketplace, hardening, mixed production, the native browser group, [conform](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/conform.mjs),
+   [harden](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/harden.mjs), [run-all](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/run-all.mjs), `bench/live/run.mjs` and the Django qualifier.
 2. The script-started `node:24-bookworm-slim` images (the browser suite's item API in
    the former launcher and the listings-feed failover client) and the `node:24-bookworm` default
    of `fixture-publication.test.mjs` take the same slim image. That test's container runs
    only `sh`, `mkdir`, `cp` and `node`, which the slim image has; nothing in it needed
    the full image.
-3. The Gin item-page app's runtime and `cold-start.mjs`'s probe move from unpinned
+3. The Gin item-page app's runtime and [cold-start](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/cold-start.mjs)'s probe move from unpinned
    `debian:bookworm-slim` to `debian:trixie-20261104-slim` by digest. Gin's binary is
    built with `CGO_ENABLED=0` on Alpine, so it does not depend on the runtime's glibc; the
    probe still has bash's `/dev/tcp` and GNU `date +%s%N`.
@@ -136,7 +136,7 @@ only; no arm64 image was built. These are build and correctness checks, not timi
 3. The unchanged `bench/marketplace/check.mjs` oracle passed against the rebuilt Express
    image with the fixture source: 500 records, 264 pages, 12 of 12 profiles. No other
    app/source pair was run.
-4. The Debian 13 Gin container answered the `cold-start.mjs` probe's bash `/dev/tcp`
+4. The Debian 13 Gin container answered the [cold-start](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/cold-start.mjs) probe's bash `/dev/tcp`
    request with 200, and GNU `date +%s%N` ran in the probe image. `go test ./...` in
    Gin's Alpine build stage, which this refresh does not change, failed
    `TestNativeProductionBoundsAndFollowup` five times of five with a connection reset by
@@ -167,7 +167,7 @@ only; no arm64 image was built. These are build and correctness checks, not timi
 This focused release starts from fetched main `5696f124e5c2db21dbb7b3b78d9bf7d7ec1fb954`.
 It imports only the 22 authorized production pin, test and note paths from the
 frozen author lane, plus the two explicitly authorized Node recipe pins in
-`bench/fullstack/builds.mjs`. The separate parent companion patch is not imported.
+[builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs). The separate parent companion patch is not imported.
 It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
 historical results, htmx, root tooling or CI. Integration and independent review are pending.
 
@@ -270,7 +270,7 @@ Those paths and all other server/.NET/Rust application subtrees remain untouched
 Historical result files are not refresh targets. The descriptive Node 24 references
 in the fullstack and JSON API READMEs remain an integration documentation follow-up.
 
-The two shared `builds.mjs` recipe pins now use the same exact Bookworm reference.
+The two shared [builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs) recipe pins now use the same exact Bookworm reference.
 Only those two string values change in that file. No Rust recipe, dependency/build
 command, htmx input, registry, root package or CI configuration changes here.
 
@@ -455,7 +455,7 @@ Fresh checks against this focused release's exact inputs used Node 26.13.1:
    marketplace tests. Expected native timeout diagnostics were emitted by those
    lifetime tests; the complete suites exited successfully.
 4. Scope/content audit: exactly 23 changed paths, the 22 authorized imports plus
-   `builds.mjs`; that file differs only by two exact Node image strings. All seven
+   [builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs); that file differs only by two exact Node image strings. All seven
    application trees, the browser directory and the three oracle/source blobs
    match the retained author inputs. The source/image identity table was checked
    against the original results, not inferred from matching version labels.
