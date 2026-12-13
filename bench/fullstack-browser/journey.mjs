@@ -36,16 +36,32 @@ export function watchPage(page, base, missing) {
   };
 }
 
-async function requireVisible(locator, withoutRecord = false) {
-  await locator.scrollIntoViewIfNeeded();
-  const visible = await locator.evaluate((element, withoutRecord) => {
-    if (withoutRecord && document.querySelector("article.marketplace")) return false;
+// Run all the hit tests in the page, not one Playwright round trip per cell.
+function checkVisible(landing) {
+  if (landing && document.querySelector("article.marketplace")) throw Error("Unexpected record");
+  const results = landing ? [landing] : document.querySelectorAll(
+    "article.marketplace :is(h1, h2, .marketplace__summary span, .marketplace__message:not(:empty), tr, th, td)");
+  if (!results.length) throw Error("Missing result");
+  for (const element of results) {
+    // scrollIntoView can scroll overflow:hidden containers that users cannot scroll.
+    const locked = [];
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.overflowX === "hidden") locked.push([node, "scrollLeft", node.scrollLeft]);
+      if (style.overflowY === "hidden") locked.push([node, "scrollTop", node.scrollTop]);
+    }
+    element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    for (const [node, axis, offset] of locked) node[axis] = offset;
     const { x, y, width, height } = element.getBoundingClientRect();
-    // A transparent element can still receive pointer events.
-    return width > 0 && height > 0 && element.checkVisibility({ opacityProperty: true })
-      && element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-  }, withoutRecord);
-  if (!visible) throw Error("Result not visible");
+    if (!width || !height || !element.checkVisibility({ opacityProperty: true })
+      || !element.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
+      throw Error("Result not visible");
+  }
+}
+
+async function checkLanding(page, locator) {
+  await page.waitForLoadState("networkidle");
+  await locator.evaluate(checkVisible);
 }
 
 async function journey(page, base, profile, records) {
@@ -63,11 +79,8 @@ async function journey(page, base, profile, records) {
     // A client router can commit its URL before replacing the visible listings.
     await expect(async () => {
       comparePage(await page.evaluate(snapshotPage), records[id], locale, options);
-      const article = page.locator("article.marketplace");
-      await expect(article).toBeVisible();
-      const result = options.message ? ".marketplace__message" : options.all ? ".marketplace__offers tbody tr:last-child"
-        : options.seller ? ".marketplace__listings tbody tr:first-child" : "h1";
-      await requireVisible(article.locator(result));
+      await expect(page.locator("article.marketplace")).toBeVisible();
+      await page.evaluate(checkVisible);
     }).toPass({ timeout: 15000 });
     monitor.check();
   }
@@ -125,8 +138,7 @@ async function journey(page, base, profile, records) {
     await visit("item_missing", 404);
     const missing = /^(?:(?:page |item |record )?not found|404(?::? not found)?|this page could not be found\.)$/i;
     const error = page.getByText(missing).filter({ visible: true }).first();
-    await page.waitForLoadState("networkidle");
-    await requireVisible(error, true);
+    await checkLanding(page, error);
     monitor.check();
 
     step = "Return to first item";
@@ -139,8 +151,7 @@ async function journey(page, base, profile, records) {
     const home = page.locator("h1").filter({ hasText: /^Popular items$/ })
       .or(page.locator('main a[href="/marketplace/en-US/item_1"]').filter({ hasText: /^Card Market$/ }))
       .filter({ visible: true }).first();
-    await page.waitForLoadState("networkidle");
-    await requireVisible(home, true);
+    await checkLanding(page, home);
     monitor.check();
   } catch (error) {
     const reason = /^(Expected HTTP|Unexpected destination)/.test(error.message) ? error.message
