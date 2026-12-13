@@ -8,8 +8,8 @@
 //! card-market's item page (8.8 KB on average; instructions by callgrind in process, bytes the
 //! average `render_cost` reports) zstd 1 adds about 230,000 user instructions to the request and
 //! sends 2,178 bytes; brotli 1 adds about 690,000 for 2,358 bytes. Corten's own gzip 1
-//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) is smaller than brotli 1 up to
-//! 16 KiB, and on the bodies of 4 to 10 KB measured cheaper than brotli's stock writer (2,310
+//! (`compress/deflate.rs`, libdeflate's level 1 in safe Rust) was smaller than brotli 1 on 106 of
+//! 110 bodies measured up to 16 KiB, and on the bodies of 4 to 10 KB measured cheaper than brotli's stock writer (2,310
 //! bytes in 12.5 µs against 2,473 in 20.2 on a 9,804-byte item page, one thread's CPU time; the
 //! kept scratch below was not timed), and brotli's longer window wins on longer bodies that repeat
 //! (`docs/design.md#choice-request-gzip-first`). brotli's other fast levels cost more: 2 adds
@@ -218,7 +218,8 @@ thread_local! {
 mod fast_gzip {
     use super::*;
 
-    /// Output space up to this is kept by the thread; a larger answer's is dropped after it.
+    /// Output space up to this is kept by the thread; what a larger answer grows past it is freed
+    /// after it.
     const KEEP: usize = 64 << 10;
 
     thread_local! { static CODER: RefCell<Option<Box<deflate::Gzip>>> = const { RefCell::new(None) }; }
@@ -314,6 +315,20 @@ mod fast_gzip {
             super::CODER.with_borrow(|coder| assert!(coder.as_ref().unwrap().output_capacity() <= super::KEEP));
         }
 
+        /// An answer that fits in the space a thread keeps leaves that space kept, even when it
+        /// grew past it while the answer was written: 60,000 bytes of noise and 20,000 of one
+        /// byte make two blocks, and the second block's room doubles the first's allocation.
+        #[test]
+        fn an_answer_within_the_kept_space_keeps_it() {
+            let mut next = noise(11);
+            let body: Vec<u8> = (0..60_000).map(|_| next() as u8).chain(std::iter::repeat_n(0, 20_000)).collect();
+            let answer = super::encode(&body).unwrap();
+            assert_eq!(gunzip(&answer), body);
+            assert!(answer.len() <= super::KEEP, "{} bytes", answer.len());
+            let kept = super::CODER.with_borrow(|coder| coder.as_ref().unwrap().output_capacity());
+            assert!((answer.len()..=super::KEEP).contains(&kept), "kept {kept} for {} bytes", answer.len());
+        }
+
         /// Bodies built from random pieces (noise, text, runs and copies of earlier bytes at every
         /// distance up to 40,000), from a fixed seed, each decoding to itself: deflate that does not
         /// decode, or decodes to other bytes, would be a fault in what a client is sent. The CRC-32
@@ -334,7 +349,7 @@ mod fast_gzip {
                         1 => body.extend(text.iter().cycle().skip((next() % 97) as usize).take(piece)),
                         2 => body.extend(std::iter::repeat_n(next() as u8, piece)),
                         3 if !body.is_empty() => {
-                            let back = (next() as usize) % body.len().min(40_000) + 1;
+                            let back = (next() % body.len().min(40_000) as u64) as usize + 1;
                             let from = body.len() - back;
                             for k in 0..piece {
                                 body.push(body[from + k % back]);
@@ -730,8 +745,9 @@ impl Accepts {
     }
 
     /// The coding for a body of `len` bytes compressed as it is sent: the highest q-value, then
-    /// the server's order, zstd, gzip, brotli up to [`GZIP_FIRST_MAX`] (gzip 1 is smaller and
-    /// cheaper than brotli 1 there; see the module's doc), and zstd, brotli, gzip past it.
+    /// the server's order, zstd, gzip, brotli up to [`GZIP_FIRST_MAX`] (gzip 1 was smaller than
+    /// brotli 1 there on 106 of 110 bodies measured; see the module's doc), and zstd, brotli, gzip
+    /// past it.
     fn now(self, len: usize) -> Option<Coding> {
         if len <= GZIP_FIRST_MAX {
             self.best(&[Coding::Zstd, Coding::Gzip, Coding::Brotli])
@@ -1982,8 +1998,8 @@ mod tests {
             (a.now(GZIP_FIRST_MAX), a.stored())
         };
         assert_eq!(at("gzip, deflate, br, zstd"), (Some(Coding::Zstd), Some(Coding::Brotli)));
-        // Per request gzip 1 is smaller and cheaper than brotli 1 up to 16 KiB, so there it takes
-        // a tie, wherever the client lists it; a stored form is brotli 11 or 9
+        // Per request gzip 1 was smaller than brotli 1 on most bodies measured up to 16 KiB, so
+        // there it takes a tie, wherever the client lists it; a stored form is brotli 11 or 9
         // (docs/design.md#choice-request-gzip-first).
         assert_eq!(at("gzip, deflate, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
         assert_eq!(at("gzip, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
@@ -2118,8 +2134,8 @@ mod tests {
         assert_eq!(headers["content-encoding"], "zstd");
         assert_eq!(headers["vary"], "accept-encoding");
         assert_eq!(zstd::bulk::decompress(&body, 1 << 20).unwrap(), original.as_bytes());
-        // gzip 1 is smaller and cheaper than brotli 1, so it wins a tie; a client that ranks brotli
-        // higher still gets it.
+        // gzip 1 was smaller than brotli 1 on most bodies measured up to 16 KiB, so it wins a tie;
+        // a client that ranks brotli higher still gets it.
         let (headers, body) = get_with("/page", "gzip, br").await;
         assert_eq!(headers["content-encoding"], "gzip");
         let mut out = String::new();

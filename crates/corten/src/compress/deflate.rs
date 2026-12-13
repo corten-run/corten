@@ -19,7 +19,8 @@
 //! holds 32-bit positions that keep counting across calls (each call starts a window past the
 //! last one's end), so a call starts without clearing it; a position from an earlier call is
 //! always out of the window and never read. The table is cleared only when the next call's
-//! positions would pass `u32::MAX`, after about 4 GiB of bodies on one thread. Every match is
+//! positions would pass `u32::MAX`: each call takes its length and 32 KiB more of them, so for
+//! bodies of 1 to 16 KiB that is every 87,000 to 127,000 answers on one thread. Every match is
 //! checked against this call's bytes, so nothing of an earlier body can reach a later one.
 //!
 //! libdeflate's notice, for the parts that follow it:
@@ -166,7 +167,7 @@ struct Header {
 }
 
 /// One thread's gzip coder: the match table, a block's matches and counts, and the output, all
-/// kept from one body to the next (about 340 KiB, most of it the table).
+/// kept from one body to the next (about 332 KiB, most of it the table).
 pub(crate) struct Gzip {
     table: Box<[[u32; 2]; BUCKETS]>,
     /// The position of this call's first byte; earlier calls' positions are all below it by at
@@ -231,10 +232,11 @@ impl Gzip {
         Some(&self.out[..end + 8])
     }
 
-    /// Drops the output space if its allocation grew past `keep` bytes.
+    /// Frees the output space past `keep` bytes, keeping the rest for the next call.
     pub(crate) fn trim(&mut self, keep: usize) {
         if self.out.capacity() > keep {
-            self.out = Vec::new();
+            self.out.truncate(keep);
+            self.out.shrink_to(keep);
         }
     }
 
