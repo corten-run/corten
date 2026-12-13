@@ -293,12 +293,16 @@ request is written as HTTP/1.0. A final informational status other than `101` be
 empty `500` in the request's version. An answer marked with one of those versions must
 still pass the same WebSocket or CONNECT handoff checks as an answer marked HTTP/1.1.
 
-A `Content-Length` is that many bytes, and a
-`Transfer-Encoding` that ends in `chunked` is chunks, with their extensions passed over and
-their trailers given to the handler as a frame of their own. A head is refused with 400 for
+A `Content-Length` is that many bytes. A single `Transfer-Encoding: chunked` (any case,
+with spaces or tabs around the value allowed) gives the handler the chunks' data, skipping
+extensions and giving it the trailers as a frame of their own. A head is refused with 400 for
 two lengths that differ, a length that is anything but digits (a sign, a space, a list), a
-coding that does not end in `chunked`, any `Transfer-Encoding` on HTTP/1.0, or both a
+last coding other than bare `chunked` (including an empty last item), any `Transfer-Encoding` on HTTP/1.0, or both a
 `Content-Length` and a `Transfer-Encoding` (item 13 below).
+Otherwise, any item or field line before the final `chunked` gets 501. That includes
+`gzip, chunked`, `identity, chunked`, repeated `chunked` and an empty first item.
+Both refusals close the connection before the app runs, without sending `100 Continue`.
+
 A body that is not framed as its head said (a chunk size that is not hexadecimal or does not
 fit 64 bits, a size line that is not HTTP's grammar (item 16), a line that does not end in CR
 and LF, extensions of 16 KiB or more together, trailers as long together as `max_request_head`
@@ -1575,8 +1579,9 @@ be given those lines in one pass without looking up their names in the scope; an
 (a page, an answer with a header of its own), and any answer the stages would treat
 differently (one whose request took a nonce, for example), has each inserted as before. When
 serving a buffered API answer directly, Corten can write the fixed security lines with the
-response head rather than first copying them into the header map. The wire order and bytes are
-the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
+response head rather than first copying them into the header map. The plain buffered body has
+room for a policy index, so deferring the lines needs no second box. The wire order and bytes
+are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`, `String` or
 `&'static str` route, with `Host` and only the fields it allows) takes that planned path
 and never uses this deferral; one it declines takes the ordinary stages and can still defer.
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so

@@ -2,9 +2,10 @@ use super::*;
 
 /// Declining the JSON plan can still leave policy fields for the ordinary native writer.
 #[cfg(feature = "json")]
-fn staged_head(res: &crate::http::Response, head: bool, http11: bool) -> Vec<u8> {
+fn staged_head(router: &Router, res: &crate::http::Response, head: bool, http11: bool) -> Vec<u8> {
     use crate::h1::head::{write, Asked};
     let crate::body::Framing::Ordinary(known, policy) = res.body().framing() else { panic!("unexpected planned JSON") };
+    let policy = policy.map(|index| router.wire_policy(index));
     let mut out = Vec::new();
     let asked = Asked { head, http11, keep_alive: true };
     write(&mut out, res.status(), res.version(), &mut res.headers().clone(), known, asked, policy).unwrap();
@@ -68,7 +69,7 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         let got = router.clone().oneshot(req()).await.unwrap();
         let expected = public.clone().oneshot(req()).await.unwrap();
         eager_map(&expected);
-        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true));
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
     for method in ["GET", "HEAD", "POST"] {
         let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
@@ -78,14 +79,14 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         if method == "GET" {
             assert!(got.body().policy().is_some(), "an HTTP/1.0 GET can defer policy without a JSON plan");
         }
-        assert_eq!(staged_head(&got, method == "HEAD", false), staged_head(&expected, method == "HEAD", false));
+        assert_eq!(staged_head(&router, &got, method == "HEAD", false), staged_head(&public, &expected, method == "HEAD", false));
     }
     let wrong_host = || request("GET").header("host", "other.example").body(Body::empty()).unwrap();
     let refused = router.clone().oneshot(wrong_host()).await.unwrap();
     let expected = public.clone().oneshot(wrong_host()).await.unwrap();
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     eager_map(&expected);
-    assert_eq!(staged_head(&refused, false, true), staged_head(&expected, false, true));
+    assert_eq!(staged_head(&router, &refused, false, true), staged_head(&public, &expected, false, true));
     let layered = app()
         .layer(OuterFn(|req, inner: crate::Router| async move {
             let res = inner.oneshot(req).await.unwrap();
@@ -133,10 +134,10 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         ),
     ] {
         let req = || request("GET").body(Body::empty()).unwrap();
-        let got = native.oneshot(req()).await.unwrap();
-        let expected = public.oneshot(req()).await.unwrap();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
         eager_map(&expected);
-        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{case}");
+        assert_eq!(staged_head(&native, &got, false, true), staged_head(&public, &expected, false, true), "{case}");
     }
 }
 
@@ -320,7 +321,11 @@ async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
         if host == "elsewhere.test" {
             assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
         }
-        assert_eq!(staged_head(&got, false, true), staged_head(&expected, false, true), "{method} {path} {host}");
+        assert_eq!(
+            staged_head(&native, &got, false, true),
+            staged_head(&eager, &expected, false, true),
+            "{method} {path} {host}"
+        );
         assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
     }
 }

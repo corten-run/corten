@@ -437,6 +437,7 @@ impl<T: Numeric> Stepped for T {}
 
 trait Float: Numeric + std::fmt::LowerExp {
     const DIGITS: u32;
+    fn from_integer(digits: i128) -> Self;
     fn subnormal(self) -> bool;
     fn previous(self) -> Self;
     fn write_value(self, out: &mut String);
@@ -563,7 +564,15 @@ fn float_bounds<T: Float, const WIDGET: bool>(
     };
     let lo = hint(" min=\"", min);
     let hi = hint("\" max=\"", max);
-    let spacing = hint("\" step=\"", step);
+    // A positive step equal to an endpoint has exactly its spelling.
+    let spacing = if WIDGET && step > T::ZERO && (step == min || step == max) {
+        out.push_str("\" step=\"");
+        let start = out.len();
+        out.extend_from_within(if step == min { lo.clone() } else { hi.clone() });
+        start..out.len()
+    } else {
+        hint("\" step=\"", step)
+    };
     out.push('"');
     if WIDGET {
         let grid = [&lo, &hi, &spacing].map(|range| Decimal::hint(&out[range.clone()]));
@@ -578,7 +587,14 @@ fn float_bounds<T: Float, const WIDGET: bool>(
 
 impl sealed::Sealed for f64 {
     fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
-        float_bounds::<_, WIDGET>(min, self, step, out, |value, out| value.render(out));
+        float_bounds::<_, WIDGET>(min, self, step, out, |value, out| {
+            let whole = value as i64;
+            if WIDGET && value.abs() < 9_007_199_254_740_992.0 && (whole as f64).to_bits() == value.to_bits() {
+                whole.render(out);
+            } else {
+                value.render(out);
+            }
+        });
     }
 }
 
@@ -623,6 +639,9 @@ macro_rules! float {
     ($($t:ty),*) => {$(
         impl Float for $t {
             const DIGITS: u32 = <$t>::DIGITS;
+            fn from_integer(digits: i128) -> Self {
+                digits as Self
+            }
             fn subnormal(self) -> bool {
                 self.is_subnormal()
             }
@@ -739,7 +758,7 @@ macro_rules! float {
                         return;
                     }
                 }
-                if (may_lose_digit || min != step && min.fract() != 0.0 && !min_uses_step_places())
+                if (may_lose_digit || min.abs() != step && min.fract() != 0.0 && !min_uses_step_places())
                     && min <= self && self <= max && step > 0.0
                 {
                     let zero_origin = min == 0.0;
@@ -839,12 +858,62 @@ macro_rules! float {
                     }
                 }
                 out.truncate(start);
-                write!(out, "{self:.places$}").unwrap();
+                if !write_short_prefill(self as f64, places, out) {
+                    write!(out, "{self:.places$}").unwrap();
+                }
             }
         }
     )*};
 }
 float!(f32, f64);
+
+// Only the ordinary fixed-precision spelling, after any grid repair above.
+fn write_short_prefill(value: f64, places: usize, out: &mut String) -> bool {
+    let magnitude = value.abs();
+    if magnitude < 9_007_199_254_740_992.0 && magnitude as u64 as f64 == magnitude {
+        if value.is_sign_negative() {
+            out.push('-');
+        }
+        (magnitude as u64).render(out);
+        if places != 0 {
+            out.push('.');
+            out.push_str(&ZEROES[..places]);
+        }
+        return true;
+    }
+    // Scale the binary fraction by 10^places exactly, not in floating
+    // point: even the rounded product 2.675 * 100 loses the side of a tie.
+    // A 53-bit significand times a u64 fits u128 with room for rounding.
+    let Some(fives) = 5_u64.checked_pow(places as u32) else { return false };
+    let bits = magnitude.to_bits();
+    let shift = 1075 - (bits >> 52) as i32 - places as i32;
+    if shift <= 0 {
+        return false;
+    }
+    let digits = if shift >= 128 {
+        // Includes all subnormals, which have no implicit leading one.
+        0
+    } else {
+        let significand = (bits & ((1 << 52) - 1)) | (1 << 52);
+        let product = u128::from(significand) * u128::from(fives);
+        let floor = product >> shift;
+        let remainder = product - (floor << shift);
+        let half = 1 << (shift - 1);
+        floor + u128::from(remainder > half || remainder == half && !floor.is_multiple_of(2))
+    };
+    let Ok(digits) = u64::try_from(digits) else { return false };
+    if value.is_sign_negative() {
+        out.push('-');
+    }
+    Decimal { digits: i128::from(digits), exponent: -(places as i32) }.write_fixed(out).unwrap();
+    true
+}
+
+// The shortest spelling of the least positive f64 has 324 fractional places.
+const ZEROES: &str = match std::str::from_utf8(&[b'0'; 324]) {
+    Ok(text) => text,
+    Err(_) => unreachable!(),
+};
 
 /// A float as the shortest decimal that reads back as it (what `Display` writes): `digits` times
 /// ten to `exponent`. `None` for an infinity or NaN.
@@ -1034,6 +1103,11 @@ fn estimate_step_index(value: f64, places: usize, from: i64, step: i64) -> Optio
 fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<T>, out: &mut String) {
     fn read<T: Float>(digits: i128, exponent: i32) -> Option<T> {
         use std::fmt::Write;
+        // Every i128 is in range for both floats. At scale one the direct
+        // cast rounds the same integer once, just like parsing its digits.
+        if exponent == 0 {
+            return Some(T::from_integer(digits));
+        }
         let mut text = Buf::<64> { bytes: [0; 64], len: 0 };
         write!(text, "{digits}e{exponent}").ok()?;
         T::read(text.text())
@@ -1076,7 +1150,11 @@ fn write_last<T: Float>(lo: Decimal, cap: Decimal, gap: Decimal, bounds: Bounds<
             last = high - (high - from) % stride;
         }
     }
-    last.render(out);
+    if let Ok(short) = i64::try_from(last) {
+        short.render(out);
+    } else {
+        last.render(out);
+    }
     if exponent != 0 {
         out.push('e');
         exponent.render(out);
@@ -1091,12 +1169,22 @@ impl Decimal {
         }
         let bytes = text.as_bytes();
         let magnitude = bytes.strip_prefix(b"-").unwrap_or(bytes);
-        let mut significant = magnitude;
-        while let Some(rest) = significant.strip_suffix(b"0") {
-            significant = rest;
-        }
+        let (significant, mut exponent) = if let Some(mut fraction) = magnitude.strip_prefix(b"0.") {
+            // Display has no trailing fractional zeroes. Count all the
+            // places, but don't multiply through hundreds of leading zeroes.
+            let exponent = -(fraction.len() as i32);
+            while let Some(rest) = fraction.strip_prefix(b"00000000") {
+                fraction = rest;
+            }
+            (fraction, exponent)
+        } else {
+            let mut significant = magnitude;
+            while let Some(rest) = significant.strip_suffix(b"0") {
+                significant = rest;
+            }
+            (significant, (magnitude.len() - significant.len()) as i32)
+        };
         let mut digits = 0_i64;
-        let mut exponent = (magnitude.len() - significant.len()) as i32;
         for (i, &b) in significant.iter().enumerate() {
             if b == b'.' {
                 exponent = i as i32 + 1 - significant.len() as i32;
@@ -1163,8 +1251,7 @@ impl Decimal {
         if exponent <= self.exponent {
             return self.at(exponent);
         }
-        let cut = (exponent - self.exponent) as u32;
-        Some(10i128.checked_pow(cut).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
+        Some(Self::scale(exponent - self.exponent).map_or(-i128::from(self.digits < 0), |scale| self.digits.div_euclid(scale)))
     }
 
     // Native origins and steps scale up exactly. A cap can have finer places;
@@ -1176,7 +1263,7 @@ impl Decimal {
         i64::try_from(self.digits).ok()?.checked_mul(*NATIVE_SCALES.get((self.exponent - exponent) as usize)?)
     }
 
-    /// Write a point already checked against the native fixed-width limits.
+    /// Write a fixed decimal whose magnitude fits u64.
     fn write_fixed(self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
         let magnitude = self.digits.unsigned_abs();
         if self.digits < 0 {
@@ -1194,7 +1281,7 @@ impl Decimal {
             }
         } else {
             out.write_str("0.")?;
-            out.write_str(&"00000000000000000"[..places - digits.len()])?;
+            out.write_str(&ZEROES[..places - digits.len()])?;
             out.write_str(digits)?;
         }
         Ok(())
@@ -1241,8 +1328,21 @@ impl Decimal {
         if self.digits == 0 {
             return Some(0);
         }
-        let shift = u32::try_from(self.exponent - exponent).ok()?;
-        self.digits.checked_mul(10i128.checked_pow(shift)?)
+        self.digits.checked_mul(Self::scale(self.exponent - exponent)?)
+    }
+
+    // The same power is needed for each operand at the common scale.
+    fn scale(shift: i32) -> Option<i128> {
+        const SCALES: [i128; i128::MAX.ilog10() as usize + 1] = {
+            let mut scales = [1; i128::MAX.ilog10() as usize + 1];
+            let mut i = 1;
+            while i < scales.len() {
+                scales[i] = 10 * scales[i - 1];
+                i += 1;
+            }
+            scales
+        };
+        SCALES.get(shift as usize).copied()
     }
 }
 
@@ -1271,6 +1371,56 @@ impl<const N: usize> std::fmt::Write for Buf<N> {
 mod tests {
     use super::*;
     use crate::form::Entry;
+
+    #[test]
+    fn fixed_prefills_match_precision_formatting_at_and_around_half_units() {
+        for places in 0..=28 {
+            let scale = 10_u128.pow(places as u32) as f64;
+            for n in [0.0, 1.0, 2.0, 100.0, 267.0, 4_503_599_627_370_495.0] {
+                let half = (n + 0.5) / scale;
+                for value in [half.next_down(), half, half.next_up(), n, n / scale] {
+                    for v in [value, -value, f64::from(value as f32), f64::from(-(value as f32))] {
+                        let mut out = String::new();
+                        if write_short_prefill(v, places, &mut out) {
+                            assert_eq!(out, format!("{v:.places$}"), "{v} at {places} places");
+                        } else {
+                            assert!(out.is_empty());
+                        }
+                    }
+                }
+            }
+        }
+        for v in [2.675, 2.685, 0.125, 0.375, -0.001, 1.0000000000000002] {
+            for places in [2, 17] {
+                let mut out = String::new();
+                assert!(write_short_prefill(v, places, &mut out));
+                assert_eq!(out, format!("{v:.places$}"));
+            }
+        }
+        let mut out = String::new();
+        assert!(write_short_prefill(-0.0, 324, &mut out));
+        assert_eq!(out, format!("{:.324}", -0.0));
+    }
+
+    #[test]
+    fn grid_operands_and_integer_readback_match_the_decimal_reader() {
+        for shift in -1..=40 {
+            assert_eq!(Decimal::scale(shift), 10_i128.checked_pow(shift as u32));
+        }
+        for biased in 0..=2047 {
+            for fraction in [0, 1, 0x3456789abcdef, (1 << 52) - 1] {
+                let value = f64::from_bits((biased << 52) | fraction);
+                for v in [value, -value] {
+                    assert_eq!(Decimal::hint(&v.to_string()), Decimal::of(v), "{v}");
+                }
+            }
+        }
+        for n in [i128::MIN, i128::MAX, 0, (1 << 24) + 1, (1 << 53) + 3, (1 << 126) + (1 << 102) + 1] {
+            let text = n.to_string();
+            assert_eq!(Some(f64::from_integer(n)), f64::read(&text));
+            assert_eq!(Some(f32::from_integer(n)), f32::read(&text));
+        }
+    }
 
     #[test]
     fn the_widget_only_adds_a_decimal_endpoint_to_the_native_float_attributes() {

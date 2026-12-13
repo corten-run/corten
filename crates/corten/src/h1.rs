@@ -1768,13 +1768,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// over with the request among them); other tasks run before it is polled with the last. Where
     /// that read fails, the handler is polled once more to see the error, and whatever it
     /// answers is dropped unwritten.
-    fn poll_answer<F>(
+    fn poll_answer<'p, F>(
         &mut self,
         cx: &mut Context<'_>,
         mut answering: Pin<&mut Option<F>>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        policy: impl FnOnce(crate::security::PolicyIndex) -> &'p crate::security::DeferredPolicy,
     ) -> Poll<io::Result<Written>>
     where
         F: Future<Output = Result<http::Response<Answered>, Infallible>>,
@@ -1797,7 +1798,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.final_switch(cx, &mut answer, &mut asked)?;
                     if matches!(&self.switch, Some(SwitchRequest::Offered(offer)) if offer.tunnel) {
                         answering.set(None);
-                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn)));
+                        return Poll::Ready(Ok(self.write_head::<true>(answer, asked, closing, turn, policy)));
                     }
                 } else if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
                     // HTTP/1.0 has no switch: the encoder replaces this `101` with an empty `500`
@@ -1808,7 +1809,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     self.ends = true;
                 }
                 answering.set(None);
-                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn)));
+                return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn, policy)));
             }
             match self.poll_feed(cx, true) {
                 Fed::Again => {
@@ -1908,12 +1909,13 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
 
     /// Write the completed answer where it was polled. Only its body and framing travel back
     /// to the loop; no whole response moves through the switch check's return path.
-    fn write_head<const TUNNEL: bool>(
+    fn write_head<'p, const TUNNEL: bool>(
         &mut self,
         answer: http::Response<Answered>,
         mut asked: Asked,
         closing: &AtomicBool,
         turn: &mut u32,
+        resolve: impl FnOnce(crate::security::PolicyIndex) -> &'p crate::security::DeferredPolicy,
     ) -> Written {
         // A latched EOF ends HTTP/1.0 persistence only after the last buffered request.
         if (closing.load(Relaxed) || self.unkept || !asked.http11 && self.eof && self.nothing_unread()) && self.switch.is_none() {
@@ -1933,14 +1935,19 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         // HEAD this is the last HTTP answer. Keep one copy of the ordinary header writer.
         let framing = Asked { head: TUNNEL || asked.head, ..asked };
         #[cfg(any(debug_assertions, test))]
-        let deferred = matches!(shape, crate::body::Framing::Ordinary(_, Some(_)));
+        let deferred = match shape {
+            crate::body::Framing::Ordinary(_, index) => index,
+            _ => None,
+        };
         #[cfg(any(debug_assertions, test))]
-        assert!(
-            deferred || parts.extensions.get::<crate::security::PolicyOwed>().is_none(),
+        assert_eq!(
+            deferred,
+            parts.extensions.get::<crate::security::PolicyOwed>().map(|owed| owed.0),
             "the answer lost its deferred security policy"
         );
         let written = match shape {
-            crate::body::Framing::Ordinary(known, policy) => {
+            crate::body::Framing::Ordinary(known, index) => {
+                let policy = index.map(resolve);
                 head::write(&mut self.out, parts.status, parts.version, &mut parts.headers, known, framing, policy)
             }
             crate::body::Framing::Planned(read) => {
@@ -1953,7 +1960,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         .map(|(coding, last)| (coding, TUNNEL || last));
         if written.is_ok() {
             #[cfg(test)]
-            if deferred {
+            if deferred.is_some() {
                 DEFERRED.set(DEFERRED.get() + 1);
             }
             // The next request's headers are built in this map: none of this answer's may remain.
@@ -2438,6 +2445,8 @@ pub(crate) trait Readiness<S> {
     const MAY_WAIT: bool;
     type Held: PendingHead;
     fn watch(service: &S) -> Option<&crate::watch::Watch>;
+    /// Only the dispatch that issued an index can resolve it, while writing this answer.
+    fn policy(service: &S, index: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy;
     /// Ends a held request's wait before its refusal is written and drained.
     fn abandon(service: &mut S);
 }
@@ -2562,6 +2571,10 @@ where
 
         fn watch(_: &S) -> Option<&crate::watch::Watch> {
             None
+        }
+
+        fn policy(_: &S, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+            unreachable!("the test service never defers policy")
         }
 
         fn abandon(_: &mut S) {
@@ -2727,7 +2740,9 @@ where
                 let answered = {
                     let mut answering = pin!(Some(answering));
                     let answer = poll_fn(|cx| {
-                        let answer = conn.poll_answer(cx, answering.as_mut(), asked, closing, &mut turn);
+                        let service = &mut service;
+                        let answer = conn
+                            .poll_answer(cx, answering.as_mut(), asked, closing, &mut turn, |index| R::policy(service, index));
                         conn.waits(answer.is_pending());
                         answer
                     });
@@ -2888,6 +2903,10 @@ mod tests {
 
             fn watch(service: &Self) -> Option<&crate::watch::Watch> {
                 Some(&service.0)
+            }
+
+            fn policy(_: &Self, _: crate::security::PolicyIndex) -> &crate::security::DeferredPolicy {
+                unreachable!("the readiness test never answers")
             }
 
             fn abandon(service: &mut Self) {
