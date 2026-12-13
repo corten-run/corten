@@ -7,12 +7,9 @@
 //! A deadline leaves the timer as it is when it is set to fire no later than the deadline, and
 //! moves it earlier otherwise. When it fires before the deadline it is set again, to the deadline,
 //! and that is the first `Sleep::reset` since it was set: a connection whose requests come one
-//! after another resets its timer about once a deadline's length, not once a request. A deadline
-//! polled again by the waker it last registered, while the timer has not fired, registers
-//! nothing: the timer still holds that waker. That stands on two things tokio's `Sleep` does
-//! (read on 1.54.1): a pending poll registers its waker only when the task has budget left
-//! (`tokio::task::coop`), so a poll made without it is not taken as registered; and
-//! `Sleep::is_elapsed` is true once the timer has left the wheel, which it does as it fires.
+//! after another resets its timer about once a deadline's length, not once a request. Every poll
+//! of a deadline polls the timer, so it fires only when the timer says it has reached the
+//! deadline, whatever tokio's timer did with an earlier poll.
 //!
 //! The connection's task owns the timer ([`Keeps`]): it makes it in its own poll, so the timer is
 //! of the runtime that polls the connection, and the timer is dropped with the connection. A
@@ -30,7 +27,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::time::{Instant, Sleep};
@@ -54,8 +51,8 @@ thread_local! {
     static TIMER: Cell<Option<Held>> = const { Cell::new(None) };
 }
 
-/// A connection's timer, and the waker it was last polled with while it has not fired since.
-struct Held(Pin<Box<Sleep>>, Option<Waker>);
+/// A connection's timer.
+struct Held(Pin<Box<Sleep>>);
 
 #[cfg(test)]
 thread_local! {
@@ -206,7 +203,7 @@ fn asked(id: u64) -> Mine {
     if id == UNNAMED {
         return Mine { id: WAITED, timer: None };
     }
-    let timer = std::panic::catch_unwind(|| Box::pin(tokio::time::sleep(Duration::MAX))).ok().map(|timer| Held(timer, None));
+    let timer = std::panic::catch_unwind(|| Box::pin(tokio::time::sleep(Duration::MAX))).ok().map(Held);
     #[cfg(test)]
     LIVE.with(|live| live.set(live.get() + isize::from(timer.is_some())));
     #[cfg(test)]
@@ -218,9 +215,9 @@ fn asked(id: u64) -> Mine {
 /// goes back to the connection still set, for the next deadline; dropped anywhere else, the timer
 /// is dropped. It keeps the waker of whatever polled it last: the connection's task as a rule, but
 /// a handler that polls its request another way (it blocks on a runtime of its own, or a layer
-/// polls through a `FuturesUnordered`) leaves that waker, and what the waker holds, until a later
-/// deadline polls the timer with another waker or sets it, or the connection drops it. A timer no
-/// deadline takes before it fires wakes that once, for nothing.
+/// polls through a `FuturesUnordered`) leaves that waker, and what the waker holds, until the next
+/// deadline polls the timer or the timer fires. A timer no deadline takes before it fires wakes
+/// that once, for nothing.
 pub(crate) struct Kept {
     of: u64,
     /// `None` only once it is dropped.
@@ -260,28 +257,20 @@ fn ask() {
 }
 
 impl Held {
-    /// Sets the timer to fire at `until`. It holds no waker until it is polled again.
+    /// Sets the timer to fire at `until`.
     fn set(&mut self, until: Instant) {
         self.0.as_mut().reset(until);
-        self.1 = None;
     }
 
-    /// Ready once `until` has passed: a fire before it sets the timer again, to `until`.
+    /// Ready once the timer fires at `until`. It is never set later than `until` ([`Kept::take`]),
+    /// so a fire for any other time is one before it, which sets the timer again, to `until`, and
+    /// polls it in the same call.
     fn poll(&mut self, until: Instant, cx: &mut Context<'_>) -> Poll<()> {
         loop {
-            // Registered with a waker that wakes this task, and not fired since: still set.
-            if self.1.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) && !self.0.is_elapsed() {
-                return Poll::Pending;
-            }
-            // A poll with the task's budget spent returns pending before it reaches the wheel, so
-            // it registers no waker; one with budget left registers `cx`'s.
-            let registers = tokio::task::coop::has_budget_remaining();
             if self.0.as_mut().poll(cx).is_pending() {
-                self.1 = registers.then(|| cx.waker().clone());
                 return Poll::Pending;
             }
-            if self.0.deadline() >= until {
-                self.1 = None;
+            if self.0.deadline() == until {
                 return Poll::Ready(());
             }
             self.set(until);

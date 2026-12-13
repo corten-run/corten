@@ -5397,7 +5397,7 @@ async fn a_kept_timer_wakes_what_polled_it_last() {
 /// A deadline on its connection's timer polled in its connection with one waker and then, before
 /// the timer fires, with another (the connection's task is polled through something that gives
 /// it a waker of its own each time) has the timer wake the second at its time, and not the first:
-/// a poll with a waker that does not wake what the timer holds registers it.
+/// every poll of a deadline polls its timer, which registers the waker it is given.
 #[tokio::test(start_paused = true)]
 async fn a_kept_timer_polled_with_another_waker_wakes_that_one() {
     use crate::deadline::{Keeps, Timer};
@@ -5457,8 +5457,7 @@ async fn a_kept_timer_polled_with_another_waker_wakes_that_one() {
 
 /// A deadline that first polls its connection's timer once its task's budget is spent
 /// (`tokio::task::coop`), where tokio's timer returns pending without registering the waker, still
-/// fires at its time: that poll is not taken as one that registered the task's waker, so the
-/// task's next poll registers it.
+/// fires at its time: the task's next poll polls the timer again, which registers it.
 #[tokio::test(start_paused = true)]
 async fn a_deadline_first_polled_with_its_tasks_budget_spent_fires_at_its_time() {
     use crate::deadline::{Keeps, Timer};
@@ -5496,6 +5495,77 @@ async fn a_deadline_first_polled_with_its_tasks_budget_spent_fires_at_its_time()
     });
     let fired = tokio::time::timeout(limit * 4, tokio::spawn(conn)).await.expect("the deadline fired").expect("no panic");
     assert!(fired >= start + limit && fired <= start + limit + Duration::from_millis(1), "{:?} after", fired - start);
+}
+
+/// A deadline waiting on its connection's timer, set for the shorter deadline before it, whose
+/// task is woken when that timer fires with its cooperative budget spent, or with one unit left so
+/// that its poll of the fired timer takes the last and its poll of the timer set again returns
+/// pending before it reaches the wheel, still fires at its own time.
+#[tokio::test(start_paused = true)]
+async fn a_deadline_whose_timer_fires_early_while_its_budget_is_spent_fires_at_its_time() {
+    use crate::deadline::{Keeps, Timer};
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    use tokio::task::coop::{has_budget_remaining, poll_proceed};
+    /// Spends the task's budget down to `left` units of the `budget` a poll starts with; with no
+    /// `budget`, all of it, returning how many units that was.
+    fn spend(cx: &mut std::task::Context<'_>, budget: Option<usize>, left: usize) -> usize {
+        let mut spent = 0;
+        while has_budget_remaining() && budget.is_none_or(|budget| spent + left < budget) {
+            match poll_proceed(cx) {
+                Poll::Ready(restore) => restore.made_progress(),
+                Poll::Pending => break,
+            }
+            spent += 1;
+        }
+        spent
+    }
+    for left in [0, 1] {
+        let (short, limit) = (Duration::from_secs(10), Duration::from_secs(30));
+        let start = tokio::time::Instant::now();
+        let conn = Keeps::new(async move {
+            // Two requests whose deadlines wait, each in a poll that ends pending: the connection
+            // makes its timer at the second.
+            for _ in 0..2 {
+                let mut timer = pin!(Timer::Unset);
+                poll_fn(|cx| {
+                    assert!(timer.as_mut().poll(limit, cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                tokio::task::yield_now().await;
+            }
+            let budget = poll_fn(|cx| Poll::Ready(spend(cx, None, 0))).await;
+            tokio::task::yield_now().await;
+            // A request whose deadline sets the connection's timer to its own, shorter time and
+            // ends at once: the timer goes back to the connection set for it.
+            {
+                let mut timer = pin!(Timer::Unset);
+                poll_fn(|cx| {
+                    assert!(timer.as_mut().poll(short, cx).is_pending() && timer.is_kept());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            // The next waits on that timer, which fires 20 s before this deadline.
+            let mut timer = pin!(Timer::Unset);
+            let mut spent = false;
+            poll_fn(|cx| {
+                if tokio::time::Instant::now() >= start + short && !std::mem::replace(&mut spent, true) {
+                    spend(cx, Some(budget), left);
+                }
+                timer.as_mut().poll(limit, cx)
+            })
+            .await;
+            assert!(timer.is_kept(), "waited on the connection's timer");
+            tokio::time::Instant::now()
+        });
+        let fired = tokio::time::timeout(limit * 4, tokio::spawn(conn)).await.expect("the deadline fired").expect("no panic");
+        assert!(
+            fired >= start + limit && fired <= start + limit + Duration::from_millis(1),
+            "{left} left: {:?} after",
+            fired - start
+        );
+    }
 }
 
 /// A connection's timer that is left set, with no deadline having it (the connection sits idle,
@@ -5561,9 +5631,10 @@ async fn a_timer_left_set_wakes_its_connection_once_when_its_time_comes() {
 /// never does under a short one; some deadlines are moved to another task after their first poll
 /// and some connections are polled inside another's. Then 64 more that serve 80 requests each
 /// under one limit a connection (4 to 7 ms), three with a handler that finishes 1 to 2 ms before
-/// the limit and then one whose handler never does: each of those deadlines moves a timer that is
-/// still set to a later time, which takes no lock and races with the timer driver reaching the
-/// old time. No deadline fires before its limit, and every deadline whose handler never finishes
+/// the limit and then one whose handler never does: each of those deadlines finds the timer still
+/// set for the deadline before it, earlier than its own, and leaves it; when it fires, the deadline
+/// sets it again, to its own time, racing the timer driver and the handler's own sleep. No
+/// deadline fires before its limit, and every deadline whose handler never finishes
 /// fires. (That a handler which finishes under its limit is answered is not held here: a thread
 /// stalled for the limit between the handler's poll and the timer's has the timer fire, with a
 /// timer a request too.)
