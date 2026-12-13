@@ -808,14 +808,13 @@ async function checkSupervisorDeath(stand, owner, death, children) {
   await assertTerminatedWithin(children, at, 5000);
 }
 
-const skipTrace = skip || spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0;
-for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
-  test(`syscall supervisor ${death} leaves neither tracer nor probe alive and refuses the window`, { skip: skipTrace }, async t => {
-    const stand = standIns();
-    t.after(stand.remove);
-    writeFileSync(`${stand.probe}.own-http1`, "with\n");
-    // Hold only the first real trace, well beyond the observation grace.
-    writeFileSync(stand.probe, `#!/usr/bin/python3
+/** @param {import("node:test").TestContext} t */
+function stalledTrace(t) {
+  const stand = standIns();
+  t.after(stand.remove);
+  writeFileSync(`${stand.probe}.own-http1`, "with\n");
+  // Hold only the first real trace, well beyond the observation grace.
+  writeFileSync(stand.probe, `#!/usr/bin/python3
 import json, os, signal
 signal.alarm(30)
 if not os.path.exists(__file__ + ".ids"):
@@ -825,17 +824,52 @@ if not os.path.exists(__file__ + ".ids"):
     os.rename(__file__ + ".tmp", __file__ + ".ids")
     signal.pause()
 `);
+  return { ...stand, env: { ...stand.env, TMPDIR: stand.directory } };
+}
+
+/** @param {ReturnType<typeof standIns>} stand @param {number | undefined} driver */
+async function traceProcesses(stand, driver) {
+  const limit = performance.now() + 5000;
+  while (!existsSync(stand.probe + ".ids") && performance.now() < limit) await sleep(10);
+  const [probe, tracer] = stand.notes("probe.ids");
+  assert.ok(Number(tracer) > 1);
+  const owner = parentPid(tracer);
+  assert.equal(parentPid(owner), String(driver));
+  return { owner, tracer, probe };
+}
+
+const skipTrace = skip || spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0;
+for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM"])) {
+  test(`syscall Node driver ${death} stops the supervisor, tracer and probe`, { skip: skipTrace }, async t => {
+    const stand = stalledTrace(t);
+    const run = spawn(process.execPath, [join(kit, "syscalls.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+      env: stand.env, stdio: "ignore",
+    });
+    const ended = once(run, "exit").then(status => ({ status, at: Date.now() }));
+    try {
+      const { owner, tracer, probe } = await traceProcesses(stand, run.pid);
+      const sent = Date.now();
+      assert.ok(run.kill(death)); // Our direct child, not a sampled PID.
+      const { status, at } = await ended;
+      assert.deepEqual(status, death === "SIGTERM" ? [143, null] : [null, death]);
+      assert.ok(at - sent < 5000);
+      await assertTerminatedWithin([owner, tracer, probe], at, 5000);
+    } finally {
+      if (run.exitCode === null && run.signalCode === null) run.kill("SIGKILL");
+      await ended;
+    }
+  });
+}
+
+for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
+  test(`syscall supervisor ${death} leaves neither tracer nor probe alive and refuses the window`, { skip: skipTrace }, async t => {
+    const stand = stalledTrace(t);
     const run = await controlledWindow(stand, death, "syscalls.mjs");
     const ended = once(run, "close");
     let stdout = "";
     run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
     try {
-      const limit = performance.now() + 5000;
-      while (!existsSync(stand.probe + ".ids") && performance.now() < limit) await sleep(10);
-      const [probe, tracer] = stand.notes("probe.ids");
-      assert.ok(Number(tracer) > 1);
-      const owner = parentPid(tracer);
-      assert.equal(parentPid(owner), String(run.pid));
+      const { owner, tracer, probe } = await traceProcesses(stand, run.pid);
       await checkSupervisorDeath(stand, owner, death, [tracer, probe]);
       assert.deepEqual(await ended, [0, null]);
       assert.match(stdout, /\| observed \| `get` \| unavailable /);

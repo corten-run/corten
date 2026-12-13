@@ -181,7 +181,7 @@ signal.pause()
   await next.stop();
 });
 
-test("a successful probe cannot hide a failed detached tracer", {
+test("a successful probe cannot hide a failed tracer", {
   skip: process.platform !== "linux" || !existsSync("/usr/bin/python3"),
 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "failed-tracer-"));
@@ -191,10 +191,12 @@ test("a successful probe cannot hide a failed detached tracer", {
     rmSync(dir, { recursive: true, force: true });
   });
   process.env.PATH = dir + ":" + path;
-  // The original PID becomes the probe; its adopted child is the tracer.
+  // Like strace -I 3, the parent ignores the group's normal stop signal.
   writeFileSync(join(dir, "strace"), `#!/usr/bin/python3
 import os, signal, sys
-if os.fork() == 0:
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork() != 0:
+    assert os.wait()[1] == 0
     sys.exit(7)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 print("READY api on 8080", file=sys.stderr)
