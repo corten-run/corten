@@ -673,6 +673,98 @@ mod deferred_scope {
         assert_eq!(page.matches("shared.run($c/outside)").count(), 2, "{page}");
     }
 
+    #[component]
+    fn Receiver<'a, T: script::Bind, V: Render>(on_go: &'a dyn Fn() -> (T, V)) -> impl Render {
+        let root = refs();
+        let (handler, view) = on_go();
+        html! {
+            <section ref={root}>
+                <button on:click={handler}></button>
+                {view}
+            </section>
+        }
+    }
+
+    fn assert_targets(page: String) {
+        assert_eq!(
+            page,
+            concat!(
+                r#"<article data-scope="outside"><section data-scope="receiver" data-ref="root">"#,
+                r#"<button data-on='click:shared.run($c/outside)'></button><aside>"#,
+                r#"<button data-on='click:shared.run($c)'></button>"#,
+                r#"<button data-on='click:shared.run($c)'></button></aside></section></article>"#,
+            )
+        );
+    }
+
+    #[test]
+    fn markup_in_a_handler_prop_belongs_to_the_scope_that_builds_it() {
+        #[component]
+        fn Outside() -> impl Render {
+            html! {
+                <article>
+                    <Receiver on:go={move || (shared::run(scope), html! {
+                        <aside><button on:click={shared::run(scope)}></button>{button()}</aside>
+                    })} />
+                </article>
+            }
+        }
+        assert_targets(Outside {}.to_html());
+    }
+
+    #[test]
+    fn renamed_markup_in_a_handler_prop_rebinds_a_forwarded_handler() {
+        use corten::html as markup;
+
+        macro_rules! view {
+            ($handler:expr) => {
+                markup! { <aside><button on:click={$handler}></button>{button()}</aside> }
+            };
+        }
+        #[component]
+        fn Outside() -> impl Render {
+            html! {
+                <article>
+                    <Receiver on:go={move || (shared::run(scope), view!(shared::run(scope)))} />
+                </article>
+            }
+        }
+        assert_targets(Outside {}.to_html());
+    }
+
+    #[test]
+    fn forwarding_a_handler_through_an_unrelated_html_macro_keeps_its_supplier() {
+        mod other {
+            macro_rules! html {
+                ($handler:expr) => {
+                    $handler
+                };
+            }
+            pub(super) use html;
+        }
+        #[component]
+        fn Outside() -> impl Render {
+            html! {
+                <article>
+                    <Receiver on:go={move || (other::html!(shared::run(scope)), pair())} />
+                </article>
+            }
+        }
+        assert_targets(Outside {}.to_html());
+    }
+
+    #[test]
+    fn a_forwarded_handler_does_not_shadow_an_ordinary_scope_variable() {
+        macro_rules! view {
+            ($handler:expr) => {{
+                let scope = "Mode";
+                html! { <button on:click={$handler}>{scope}</button> }
+            }};
+        }
+        let page = scoped(X, || view!(shared::run(scope))).to_html();
+        assert_eq!(page, r#"<button data-on='click:shared.run($c/x)'>Mode</button>"#);
+    }
+
     #[tokio::test]
     async fn serializing_before_placement_keeps_addresses_relative_to_the_original_root() {
         #[component]
