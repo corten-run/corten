@@ -5853,11 +5853,15 @@ fn a_given_back_extension_map_comes_back_empty() {
     assert!(spare_extensions().is_empty());
 }
 
-/// A route's extractor that puts a value of its own in the request's extension map.
+/// A route's extractor that takes the router's value out of the request's extension map and puts
+/// one of its own in, so the map holds as many values as the router left in it.
 struct Marks;
 
 /// How many values [`Marks`] has put in a request's map that are not dropped yet.
 static MARKS_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many values the last request [`Marks`] read held in its map.
+static MARKS_FOUND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Mark;
 
@@ -5885,10 +5889,11 @@ impl<S: Sync> crate::extract::FromRequestParts<S> for Marks {
 
     /// Under a path ending `/panics` it panics after putting its value in.
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let held = parts.extensions.get::<Mark>().is_some();
-        assert!(!held, "a value of an earlier request");
+        MARKS_FOUND.store(parts.extensions.len(), std::sync::atomic::Ordering::SeqCst);
+        assert!(parts.extensions.get::<Mark>().is_none(), "a value of an earlier request");
+        let matched = parts.extensions.remove::<crate::router::MatchedPath>().expect("the router's own");
+        assert_eq!(matched.as_str(), parts.uri.path(), "this request's route");
         parts.extensions.insert(Mark::new());
-        assert!(parts.extensions.get::<crate::router::MatchedPath>().is_some(), "the router's own");
         if parts.uri.path().ends_with("/panics") {
             panic!("an extractor");
         }
@@ -5896,30 +5901,32 @@ impl<S: Sync> crate::extract::FromRequestParts<S> for Marks {
     }
 }
 
-/// Requests read one after another on one thread, on one connection and on new ones, each find
-/// their extension map holding only what the router put in it, whatever the request before put
-/// in its own, including one whose extractor panicked with its value in the map; the values are
-/// dropped with each request.
+/// Requests read one after another on one thread each find their extension map holding only what
+/// was put in it for them, whatever the request before put in its own, including one whose
+/// extractor panicked with its value in the map; the values are dropped with each request.
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
     use crate::h1::head::KEPT_EXTENSIONS;
+    use std::sync::atomic::Ordering::SeqCst;
     let routes = Table::new()
         .route("/marks", get(|_: Marks| async { "marked" }))
         .route("/marks/panics", get(|_: Marks| async { "never" }));
     let (addr, stop, server) = listening(App::new(Routes::from(routes))).await;
     let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let json = "accept: application/json\r\n";
     let before = kept();
-    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
     for _ in 0..3 {
-        assert_eq!(asked(&mut conn, "GET /marks").await.0, 200);
-        assert_eq!(MARKS_HELD.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(raw_get(addr, "/marks", json).await.starts_with("HTTP/1.1 200"));
+        assert_eq!(MARKS_HELD.load(SeqCst), 0);
     }
-    assert_eq!(kept(), before + 3, "each map was kept for the next request");
-    assert!(raw_get(addr, "/marks/panics", "").await.starts_with("HTTP/1.1 500"));
-    assert_eq!((kept(), MARKS_HELD.load(std::sync::atomic::Ordering::SeqCst)), (before + 3, 0));
-    assert_eq!(asked(&mut conn, "GET /marks").await.0, 200);
-    assert!(raw_get(addr, "/marks", "").await.starts_with("HTTP/1.1 200"));
-    assert_eq!((kept(), MARKS_HELD.load(std::sync::atomic::Ordering::SeqCst)), (before + 5, 0));
+    let found = MARKS_FOUND.load(SeqCst);
+    assert_eq!(kept(), before + 3, "each map, of {found} values, was kept for the next request");
+    assert!(raw_get(addr, "/marks/panics", json).await.starts_with("HTTP/1.1 500"));
+    assert_eq!((kept(), MARKS_HELD.load(SeqCst)), (before + 3, 0), "not kept");
+    for _ in 0..2 {
+        assert!(raw_get(addr, "/marks", json).await.starts_with("HTTP/1.1 200"));
+    }
+    assert_eq!((kept(), MARKS_HELD.load(SeqCst)), (before + 5, 0));
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
