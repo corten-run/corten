@@ -1,5 +1,5 @@
 // Synthetic test evidence only. Never imported by the runner or report.
-import { aggregate, cpuSettings, descriptor, deriveLoad, identity, imageLabels, k6Image, loadConfig, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, schema, sha256, timingPlan, timedLoadCommand } from "./contract.mjs";
+import { aggregate, cpuSettings, descriptor, deriveLoad, identity, imageLabels, k6Image, loadConfig, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, schema, sha256, timingPlan, timedLoadCommand, upstreamCommand } from "./contract.mjs";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { recordAttemptSchema } from "../catalog/record-attempt.mjs";
@@ -40,7 +40,7 @@ export function runtimeInfo(expected, context, role = "app") {
   const p = payloads[expected.payload], budget = role === "probe" && context.coldProbe ? context.coldProbe
     : expected.cpus[role === "app" ? "app" : role === "upstream" ? "api" : "load"];
   const execution = role === "app" ? context.appExecutions[expected.app] : context.toolExecutions[role === "load" ? "k6" : "node"];
-  const command = role === "upstream" ? ["node", `/bench/${p.path}/upstream.mjs`] : role === "load" ? context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"]
+  const command = role === "upstream" ? upstreamCommand(p.path, context.upstreamWorkers === true) : role === "load" ? context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"]
     : role === "probe" ? ["node", "/bench/json-api/cold.mjs", `http://${context.runId}-app:8080`, route(expected), String(context.startupTimeout)] : execution.Cmd;
   const argv = [...(execution.Entrypoint ?? []), ...(command ?? [])];
   const mount = (Source, Destination) => ({ Type: "bind", Source, Destination, RW: false });

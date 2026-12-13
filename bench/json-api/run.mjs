@@ -41,7 +41,7 @@ export async function run(args) {
   const runId = `json-api-${options.round}-${randomBytes(5).toString("hex")}`, network = `${runId}-net`, label = "run.corten.json-api";
   const processIO = commands(repo), command = processIO.command;
   const docker = (args, opts) => command("docker", args, opts);
-  const summary = { schema: c.timedSchema, producer: production.producerProvenance(c.scheduledProducerSchema), group, options, timingPlan: c.timingPlan(options), round: options.round, runId, startedAt: new Date().toISOString(), complete: false, attemptComplete: false, checksPassed: false,
+  const summary = { schema: c.timedSchema, producer: production.producerProvenance(c.upstreamWorkerProducerSchema), group, options, timingPlan: c.timingPlan(options), round: options.round, runId, startedAt: new Date().toISOString(), complete: false, attemptComplete: false, checksPassed: false,
     failures: [], cleanupFailures: [], fixtures: {}, tools: {}, host: { hostname: hostname(), platform: platform(), release: release(), node: process.version, checkout: repo.replaceAll("\\", "/") },
     measurement: { cpus, ...(layout.loadLayout === undefined ? {} : { loadLayout: layout.loadLayout, generatorPlacement: layout.generatorPlacement }), encoding: "identity", fixedRate: options.rate, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20,
       loadMemoryBytes: 2 ** 31, nativeProfile: group.nativeProfile, phases: ["warmup", ...c.phases] },
@@ -85,6 +85,15 @@ export async function run(args) {
     return { image: tag, imageId: image.Id, execution: c.imageCommandEvidence(image) };
   };
   const upstreamSnapshot = (payload) => readUpstreamSnapshot(`${upstreams[payload].url}/__${c.payloads[payload].path}/control`);
+  // Starts and ends each fixed upstream process's own CPU sampling; it changes no control state.
+  const upstreamObservation = (payload) => {
+    const post = async (body) => {
+      const r = await fetch(`${upstreams[payload].url}/__${c.payloads[payload].path}/observe`, { method: "POST", body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" }, redirect: "manual", signal: AbortSignal.timeout(5000) });
+      const text = await r.text(); assert.equal(r.status, 200, "upstream process observation refused"); return JSON.parse(text);
+    };
+    return { begin: (seconds) => post({ observation: "begin", seconds }), end: () => post({ observation: "end" }) };
+  };
   const apiReads = async (payload) => (await upstreamSnapshot(payload)).upstreamReads;
   const cpuName = `${runId}-cpu`;
   const counters = async (names) => {
@@ -135,6 +144,7 @@ export async function run(args) {
       return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
         io: {
           write, reads: () => upstreamSnapshot(profile.payload),
+          ...(profile.source === "api" ? { upstreamProcesses: upstreamObservation(profile.payload) } : {}),
           execute: (opts) => docker(["start", "-a", k6], opts),
           copy: (source, target) => docker(["cp", `${k6}:${source}`, target]),
           async counters() { const values = await counters(names); return Object.fromEntries(roles.map((r, i) => [r, values[names[i]]])); },
@@ -177,7 +187,7 @@ export async function run(args) {
       const name = `${runId}-${p.path}-api`;
       await own(["run", "-d", "--network", network, ...cpus.api.args, "--memory", "512m", "-p", "127.0.0.1::8080", ...mount,
         "-v", `${fixtureDirs[payload]}:/fixtures:ro`, "-e", "NODE_OPTIONS=--import=/bench/json-api/upstream-observer.mjs",
-        summary.tools.node.imageId, "node", `/bench/${p.path}/upstream.mjs`], name);
+        summary.tools.node.imageId, ...c.upstreamCommand(p.path, true)], name);
       upstreams[payload] = { name, url: await port(name) }; await ready(upstreams[payload].url, "/health");
     }
     await matrix.executeMatrix(options, {

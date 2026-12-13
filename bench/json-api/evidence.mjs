@@ -207,7 +207,7 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
   const cold = load(run.cold.raw);
   same(verifyCold(cold, expected, options, context), run.cold.result, "v2 cold differs from raw");
   const observations = {}, loadIds = new Set(), previousCounters = {}; let priorTailUnobserved = false;
-  let timedUpstreamLife, metricMismatch;
+  let timedUpstreamLife, metricMismatch, previousWorkers;
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
   for (const phase of ["warmup", ...phases]) {
     const saved = phase === "warmup" ? run.warmup : run.phases?.[phase];
@@ -225,6 +225,12 @@ export function replayTimedRun(run, expected, options, load, tools, context, { p
       same(raw.upstreamReads?.before, previousReads, "cross-phase upstream reads/contamination");
       assert.ok(raw.before.at >= previousEnd, "overlapping/out-of-order phases");
       const derived = deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved });
+      if (raw.before.upstreamWorkers !== undefined) {
+        // The same fixed upstream processes, in the same control epoch, through the whole run.
+        const pool = raw.before.upstreamWorkers, workers = { epoch: pool.epoch, ids: [pool.coordinator, ...pool.workers.map((w) => w.identity)] };
+        if (previousWorkers !== undefined) same(workers, previousWorkers, "upstream workers replaced or reset between phases");
+        previousWorkers = workers;
+      }
       timedUpstreamLife = raw.after.liveness.upstream;
       if (!isDeepStrictEqual(saved.metrics, derived)) {
         const message = `${phase} saved metrics differ from independent raw replay`;

@@ -18,6 +18,16 @@ const repo = fileURLToPath(new URL("../../", import.meta.url));
 const preSocketPolicyCommit = "75e3f87042f86971302f5db8dab6b75d6d0218f0";
 const predecessorSource = (name) => execFileSync("git", ["-C", repo, "cat-file", "blob", `${preSocketPolicyCommit}:bench/json-api/${name}`],
   { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+// v2 and v3 receipts name the sources the fixed upstream workers (v4) later changed by their earlier bytes.
+const beforeUpstreamWorkersCommit = "50a0d96e37f1aa2d45040bb6448eacdafc0c6790";
+const producerSource = (name, digest) => {
+  const current = readFileSync(new URL(name, import.meta.url));
+  if (sha256(current) === digest) return current;
+  const before = execFileSync("git", ["-C", repo, "cat-file", "blob", `${beforeUpstreamWorkersCommit}:bench/json-api/${name}`],
+    { env: fixtureGitEnv(), timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+  assert.equal(sha256(before), digest, `no committed producer source for ${name}`);
+  return before;
+};
 
 test("terminal receipt ENOSPC cannot skip owned cleanup or disposal", async () => {
   const events = [], failures = [];
@@ -61,8 +71,8 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   const path = join(root, scheduledProducerMarker);
   mkdirSync(dirname(path), { recursive: true });
   const writeSources = (producer) => {
-    for (const name of Object.keys(producer.sources))
-      writeFileSync(join(dirname(path), name), readFileSync(new URL(name, import.meta.url)));
+    for (const [name, digest] of Object.entries(producer.sources))
+      writeFileSync(join(dirname(path), name), producerSource(name, digest));
     git("add", "--", "bench/json-api");
   };
   writeSources(producerProvenance());
@@ -111,7 +121,7 @@ test("strict JSON replay reads the producer policy and blobs from the exact comm
   git("commit", "-qm", "substituted app socket contract");
   const changedContract = git("rev-parse", "HEAD");
   assert.throws(() => verifyProducerAtCommit(producer, changedContract, root), /differs from measured commit: contract\.mjs/);
-  writeFileSync(join(dirname(path), "contract.mjs"), readFileSync(new URL("./contract.mjs", import.meta.url)));
+  writeFileSync(join(dirname(path), "contract.mjs"), producerSource("contract.mjs", producer.sources["contract.mjs"]));
   const unmarked = structuredClone(producer);
   delete unmarked.appUpstreamSockets;
   delete unmarked.sources["contract.mjs"];
@@ -169,7 +179,7 @@ test("strict scheduled replay accepts the measured predecessor and refuses its r
     return git(root, "rev-parse", "HEAD").toString().trim();
   };
   const predecessor = commit("exact predecessor");
-  writeFileSync(join(dir, "contract.mjs"), readFileSync(new URL("./contract.mjs", import.meta.url)));
+  writeFileSync(join(dir, "contract.mjs"), producerSource("contract.mjs", producerProvenance(scheduledProducerSchema).sources["contract.mjs"]));
   const mixed = commit("substitute only the socket policy contract");
   const fixture = async (commit) => {
     const f = gateFunctionalFixture(await productionFixture(root, { cells: [], commit }));

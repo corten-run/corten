@@ -35,8 +35,14 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
   const raw = { schema: timedPhaseSchema, identity: expected, phase: stage, config,
     tools: { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, captureErrors: [], priorTailUnobserved };
   const prefix = `${path}/${stage}`, output = join(folder, `${prefix}-events.jsonl`), log = join(folder, `${prefix}-stderr.jsonl`);
-  let sampler, loadSampler, loadResult, loadEnding, countersBefore, failure, sampleFailure, stream;
+  let sampler, loadSampler, loadResult, loadEnding, countersBefore, failure, sampleFailure, stream, processes;
   const sampleErrors = [];
+  // The fixed upstream workers' own CPU samples (json-api-producer/v4, HTTP upstream only).
+  async function endProcesses() {
+    const active = processes; processes = undefined;
+    try { raw.upstreamProcesses = await active.end(); }
+    catch (error) { sampleErrors.push(firstLine(error)); }
+  }
   const firstLine = (error) => String(error?.message ?? error).split("\n", 1)[0].slice(0, 512);
   async function joinSamplers() {
     const active = [sampler, loadSampler]; sampler = loadSampler = undefined;
@@ -55,6 +61,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     assert.ok(free.bavail * free.bsize >= captureLimits.bytes + 16 * 2 ** 20, "insufficient bounded phase disk reserve");
     writeFileSync(output, "", { flag: "wx" }); writeFileSync(log, "", { flag: "wx" });
     raw.before = await io.observe(); countersBefore = await io.counters();
+    if (io.upstreamProcesses) { await io.upstreamProcesses.begin(config.seconds); processes = io.upstreamProcesses; }
     sampler = io.sample();
     try {
       loadSampler = io.sampleLoad?.(raw.before.participants.load.containerId);
@@ -65,10 +72,10 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     catch (error) { failure = error; raw.command = { exit: error.exit ?? null, clock: error.clock ?? null, ioErrors: error.ioErrors ?? [error.message] }; }
     // The attached command has already settled. Request sampler shutdown now,
     // but snapshot CPU before waiting for sampler terminal reads or pipe drains.
-    const joining = joinSamplers();
+    const joining = joinSamplers(), ending = processes ? endProcesses() : undefined;
     let countersAfter;
     try { countersAfter = await io.counters(); }
-    finally { await joining; }
+    finally { await joining; await ending; }
     raw.after = await io.observe();
     if (loadResult && !loadResult.error) {
       try { raw.loadResources = finalizeLoadResourceCapture(loadResult, raw.after.liveness?.load); }
@@ -81,6 +88,7 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
     const settled = await io.reads();
     raw.upstreamReads = { before: raw.before.upstreamReads, after: raw.after.upstreamReads, settled: settled.upstreamReads };
     raw.settledResponses = settled.upstreamResponses;
+    if (settled.upstreamWorkers !== undefined) raw.settledWorkers = settled.upstreamWorkers;
     raw.settledAt = io.now ? io.now() : Date.now();
     const logBytes = bounded(log, captureLimits.stderrBytes), decode = (bytes) => new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(bytes);
     raw.logs = decode(logBytes);
@@ -123,5 +131,8 @@ export async function capturePhase({ folder, path, stage, config, expected, opti
         [...raw.captureErrors, `phase receipt write: ${firstLine(writeError)}`].join("; "), { cause: thrown });
     }
     throw thrown;
-  } finally { if (sampler || loadSampler) await joinSamplers(); }
+  } finally {
+    if (sampler || loadSampler) await joinSamplers();
+    if (processes) await endProcesses();
+  }
 }

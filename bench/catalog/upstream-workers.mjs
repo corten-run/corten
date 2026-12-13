@@ -1,11 +1,18 @@
-// Exactly two request processes. Only administration crosses IPC, never a record read.
+// A fixed number of request processes, two for the catalog. Only administration crosses
+// IPC, never a record read.
 import assert from "node:assert/strict";
 import cluster from "node:cluster";
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 
 const timeoutMs = 5000;
-const roles = ["coordinator", "worker-1", "worker-2"];
+// The catalog's pool. Another payload server passes its own hooks; `combine` adds
+// fields summed from the frozen worker snapshots beside the summed `requests`.
+const catalogPool = Object.freeze({
+  name: "catalog", workers: 2, fixtureEnv: "CATALOG_FIXTURE_PATH", fixture: "/fixtures/catalog.json",
+  valid: (control) => [200, 503].includes(control.status ?? 200),
+  state: (server) => server.catalogState(), apply: (server, control) => server.catalogApply(control), combine: () => ({}),
+});
 function identity(role) {
   const native = process.platform === "linux";
   const raw = native ? readFileSync("/proc/self/stat", "utf8") : null;
@@ -42,8 +49,10 @@ function recorder(id) {
   return record;
 }
 
-export async function startWorkers(catalogServer) {
-  if (cluster.isPrimary) return coordinator();
+export async function startWorkers(catalogServer, options = {}) {
+  const pool = { ...catalogPool, ...options };
+  assert.ok(Number.isSafeInteger(pool.workers) && pool.workers >= 1 && pool.workers <= 16, "invalid fixed worker count");
+  if (cluster.isPrimary) return coordinator(pool);
   const id = identity(`worker-${process.env.CATALOG_WORKER_SLOT}`), observe = recorder(id);
   let ready = false, frozen = false, epoch = 0, serial = 0;
   const queue = [], pending = new Map();
@@ -64,7 +73,7 @@ export async function startWorkers(catalogServer) {
           let body = "";
           for await (const part of req) { body += part; if (body.length > 1024 * 1024) throw new Error("control body too large"); }
           control = JSON.parse(body);
-          if (![200, 503].includes(control.status ?? 200)) throw new Error("invalid control");
+          if (!pool.valid(control)) throw new Error("invalid control");
           if (observation && !["begin", "end"].includes(control.observation)) throw new Error("invalid observation");
         }
       } catch { return send(400, '{}'); }
@@ -74,15 +83,15 @@ export async function startWorkers(catalogServer) {
       process.send({ type: "admin", token, control, observation });
     },
   };
-  const server = catalogServer(JSON.parse(readFileSync(process.env.CATALOG_FIXTURE_PATH ?? "/fixtures/catalog.json", "utf8")), admin);
+  const server = catalogServer(JSON.parse(readFileSync(process.env[pool.fixtureEnv] ?? pool.fixture, "utf8")), admin);
   process.on("message", (m) => {
     try {
       if (m.type === "result") { const done = pending.get(m.token); assert.ok(done); pending.delete(m.token); done(m.result); return; }
       if (m.type === "ready") { ready = true; return; }
       if (m.type === "stop") { observe.stop(); server.close(() => process.disconnect()); server.closeAllConnections(); return; }
       let result;
-      if (m.op === "freeze") { assert.equal(frozen, false); frozen = true; result = { ...server.catalogState(), epoch, identity: id }; }
-      else if (m.op === "apply") { assert.ok(frozen); assert.equal(m.epoch, epoch + 1); server.catalogApply(m.control); epoch = m.epoch; result = { ...server.catalogState(), epoch, identity: id }; }
+      if (m.op === "freeze") { assert.equal(frozen, false); frozen = true; result = { ...pool.state(server), epoch, identity: id }; }
+      else if (m.op === "apply") { assert.ok(frozen); assert.equal(m.epoch, epoch + 1); pool.apply(server, m.control); epoch = m.epoch; result = { ...pool.state(server), epoch, identity: id }; }
       else if (m.op === "resume") { assert.ok(frozen); frozen = false; result = { epoch, identity: id }; }
       else result = observe(m);
       process.send({ type: "ack", seq: m.seq, result });
@@ -94,8 +103,9 @@ export async function startWorkers(catalogServer) {
   server.listen(Number(process.env.PORT ?? 8080), "0.0.0.0", () => process.send({ type: "listening", identity: id }));
 }
 
-function coordinator() {
+function coordinator(pool) {
   cluster.schedulingPolicy = cluster.SCHED_RR;
+  const roles = ["coordinator", ...Array.from({ length: pool.workers }, (_, i) => `worker-${i + 1}`)];
   const id = identity(roles[0]), observe = recorder(id), workers = [], identities = [], awaiting = new Map();
   let seq = 0, epoch = 0, ready = false, stopping = false, busy = 0, tail = Promise.resolve();
   const stop = (code) => {
@@ -113,7 +123,7 @@ function coordinator() {
     w.send({ ...command, seq: key });
   })));
   const startup = setTimeout(fatal, timeoutMs);
-  for (let slot = 1; slot <= 2; slot++) {
+  for (let slot = 1; slot <= pool.workers; slot++) {
     const w = cluster.fork({ CATALOG_WORKER_SLOT: String(slot) }); workers.push(w);
     w.on("error", fatal);
     w.on("disconnect", () => { if (!stopping) fatal(); });
@@ -124,10 +134,10 @@ function coordinator() {
         if (m.type === "listening") {
           assert.equal(m.identity.role, roles[slot]); assert.equal(m.identity.pid, w.process.pid); assert.equal(identities[slot], undefined);
           identities[slot] = m.identity;
-          if (identities.filter(Boolean).length === 2) {
+          if (identities.filter(Boolean).length === pool.workers) {
             ready = true; clearTimeout(startup);
             for (const child of workers) child.send({ type: "ready" });
-            process.send?.({ type: "catalog-ready", identities: [id, ...identities.filter(Boolean)] });
+            process.send?.({ type: `${pool.name}-ready`, identities: [id, ...identities.filter(Boolean)] });
           }
           return;
         }
@@ -149,7 +159,7 @@ function coordinator() {
             assert.ok(snapshots.every((s) => s.status === snapshots[0].status && s.configuration === snapshots[0].configuration));
             const requests = {};
             for (const snapshot of snapshots) for (const [key, value] of Object.entries(snapshot.requests)) requests[key] = (requests[key] ?? 0) + value;
-            result = { requests, status: snapshots[0].status, configuration: snapshots[0].configuration, epoch, workers: snapshots, coordinator: id };
+            result = { requests, ...pool.combine(snapshots), status: snapshots[0].status, configuration: snapshots[0].configuration, epoch, workers: snapshots, coordinator: id };
             const resumed = await barrier({ op: "resume" }); assert.ok(resumed.every((s) => s.epoch === epoch));
           }
           w.send({ type: "result", token: m.token, result }); busy--;

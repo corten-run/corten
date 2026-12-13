@@ -12,6 +12,19 @@ export { aggregate, phases };
 export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+// v3 plus the payload upstream on fixed request workers. Its presence at a measured
+// commit selects v4 (report.mjs), as load-resource-capture.mjs selects v3.
+export const upstreamWorkerProducerSchema = "json-api-producer/v4";
+export const upstreamWorkerProducerMarker = "bench/json-api/upstream-workers.mjs";
+export const scheduledProducer = (schema) => schema === scheduledProducerSchema || schema === upstreamWorkerProducerSchema;
+// One request worker per CPU of the unchanged upstream quota, plus an idle coordinator.
+// Each process must stay below 80% of one core, sampled every 500 ms by the process
+// itself; the container below 80% of its quota, by Docker stats and the cgroup counter.
+export const upstreamWorkerApparatus = Object.freeze({ schema: "json-upstream-workers/v1", workers: 2, coordinator: 1,
+  quota: 2, sampleMs: 500, maxGapMs: 2000, processPeakLimitPct: 80, containerPeakLimitPct: 160 });
+export const upstreamCommand = (path, workers) => workers
+  ? ["node", "--max-old-space-size=64", "/bench/json-api/upstream-workers.mjs", path, String(upstreamWorkerApparatus.workers)]
+  : ["node", `/bench/${path}/upstream.mjs`];
 export const appUpstreamSocketPolicy = "wide-ports-tcp-tw-reuse-v1";
 const clientSocketSysctls = Object.freeze({
   "net.ipv4.ip_local_port_range": "1024 65535",
@@ -132,8 +145,9 @@ export function runtimeContext(summary, profile) {
     ...(summary.measurement?.generatorPlacement === undefined ? {} : { coldProbe: summary.measurement.generatorPlacement.coldProbe }),
     ...(summary.schema === timedSchema ? { timed: true,
       runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt, producerSchema: summary.producer?.schema } : {}),
-    ...(summary.schema === timedSchema && summary.producer?.schema === scheduledProducerSchema
+    ...(summary.schema === timedSchema && scheduledProducer(summary.producer?.schema)
       && summary.producer.appUpstreamSockets === appUpstreamSocketPolicy ? { checkAppSysctls: true } : {}),
+    ...(summary.schema === timedSchema && summary.producer?.schema === upstreamWorkerProducerSchema ? { upstreamWorkers: true } : {}),
     appExecutions: Object.fromEntries(Object.entries(summary.apps ?? {}).map(([app, entry]) => [app, entry.images?.[profile.payload]?.execution])) };
 }
 function observedConfiguration(info, expected, context, role) {
@@ -162,7 +176,7 @@ function expectedConfiguration(expected, context, role) {
   const names = { app: `${context.runId}-app`, upstream: `${context.runId}-${p.path}-api`, load: `${context.runId}-k6`, probe: `${context.runId}-app-probe` };
   const image = role === "app" ? context.appExecutions?.[expected.app] : context.toolExecutions?.[role === "load" ? "k6" : "node"];
   verifyImageExecution(image);
-  const command = role === "app" ? image.Cmd : role === "upstream" ? ["node", `/bench/${p.path}/upstream.mjs`]
+  const command = role === "app" ? image.Cmd : role === "upstream" ? upstreamCommand(p.path, context.upstreamWorkers === true)
     : role === "probe" ? ["node", "/bench/json-api/cold.mjs", `http://${context.runId}-app:8080`, route(expected), String(context.startupTimeout)]
     : context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"];
   const argv = [...(image.Entrypoint ?? []), ...(command ?? [])];
@@ -257,9 +271,9 @@ export const upstreamCpuBoundPct = 80;
 
 // The sampler can deliver a row after k6 exits that reflects CPU used during load.
 // It can veto headroom through the terminal observation, but cannot supply coverage.
-export function delayedUpstreamAtBound(rows, end, observedAt) {
+export function delayedUpstreamAtBound(rows, end, observedAt, bound = upstreamCpuBoundPct) {
   return Array.isArray(rows) && Number.isFinite(observedAt) && rows.some((s) =>
-    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= upstreamCpuBoundPct
+    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= bound
     && Number.isFinite(s.mem) && s.mem > 0);
 }
 

@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { descriptor, identity, k6Image, nodeImage, payloads, phases, runtimeContext, scheduledProducerMarker, scheduledProducerSchema, schema, upstreamWorkerProducerMarker, upstreamWorkerProducerSchema, sha256, timingPlan, verifyImage, verifyImageExecution, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { reader } from "./artifacts.mjs";
 import { functionalVerifier, readTimedPhase, replayTimedRun, verifyFunctionalFailure, verifyFunctionalLiveness, verifyAggregates, verifyRun } from "./evidence.mjs";
 import { spread } from "../fullstack/passes.mjs";
@@ -32,13 +32,17 @@ function requireMeasuredCommit(commit) {
 }
 export function producerPolicyAtCommit(commit, repo = process.cwd()) {
   requireMeasuredCommit(commit);
-  const result = gitAtMeasuredCheckout(repo, ["ls-tree", "--full-tree", "-z", `${commit}^{commit}`, "--", scheduledProducerMarker],
-    { encoding: "utf8", maxBuffer: 16 * 1024 });
-  assert.ok(result.status === 0 && !result.error, "cannot read strict JSON producer policy at measured commit");
-  if (!result.stdout) return legacyProducerSchema;
-  assert.ok(/^100(?:644|755) blob [a-f0-9]{40}\t/.test(result.stdout) && result.stdout.split("\t")[1] === scheduledProducerMarker + "\0",
-    "invalid committed JSON load sampler marker");
-  return scheduledProducerSchema;
+  const committed = (marker, label) => {
+    const result = gitAtMeasuredCheckout(repo, ["ls-tree", "--full-tree", "-z", `${commit}^{commit}`, "--", marker],
+      { encoding: "utf8", maxBuffer: 16 * 1024 });
+    assert.ok(result.status === 0 && !result.error, "cannot read strict JSON producer policy at measured commit");
+    if (!result.stdout) return false;
+    assert.ok(/^100(?:644|755) blob [a-f0-9]{40}\t/.test(result.stdout) && result.stdout.split("\t")[1] === marker + "\0",
+      `invalid committed JSON ${label} marker`);
+    return true;
+  };
+  if (committed(upstreamWorkerProducerMarker, "upstream worker")) return upstreamWorkerProducerSchema;
+  return committed(scheduledProducerMarker, "load sampler") ? scheduledProducerSchema : legacyProducerSchema;
 }
 
 export function verifyProducerAtCommit(producer, commit, repo = process.cwd()) {
@@ -56,7 +60,7 @@ export function inspectJson(summary, { load, commit } = {}) {
   return inspectReport(summary, { load, commit, verifySource: commit === undefined ? undefined : () => {
     const required = producerPolicyAtCommit(commit);
     const timed = summary.schema === timedSummarySchema;
-    if (required === scheduledProducerSchema || timed)
+    if (required !== legacyProducerSchema || timed)
       assert.ok(timed && summary.producer?.schema === required, "JSON producer differs from the measured commit policy");
     if (timed) verifyProducerAtCommit(summary.producer, commit);
   } });

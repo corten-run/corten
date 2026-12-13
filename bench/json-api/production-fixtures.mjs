@@ -6,7 +6,8 @@ import { gateFunctional, result, runtimeInfo } from "./test-fixtures.mjs";
 import { fixedFixture } from "./fixed-test-fixtures.mjs";
 import { capturePhase } from "./phase.mjs";
 import { producerProvenance } from "./production.mjs";
-import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, sha256, payloads } from "./contract.mjs";
+import { participantReceipt, runtimeReceipt, runtimeContext, identity, loadConfig, phases, aggregate, timedSchema, scheduledProducerSchema, sha256, payloads,
+  upstreamWorkerApparatus, upstreamWorkerProducerSchema } from "./contract.mjs";
 import { timedCaseProjection } from "./timed-outcomes.mjs";
 import { readFixedStreamSync } from "./fixed-stream.mjs";
 import { executeMatrix } from "./matrix.mjs";
@@ -50,12 +51,43 @@ export function phaseFixture(phase, responses = ["ok", "ok", "ok"], offset = 0, 
   return f;
 }
 
+// Native-looking identities of one payload's fixed upstream processes (synthetic).
+export const poolIds = (payload) => ["coordinator", ...Array.from({ length: upstreamWorkerApparatus.workers }, (_, i) => `worker-${i + 1}`)]
+  .map((role, i) => ({ role, pid: (payload === "marketplace-v2" ? 200 : 100) + i, start: String(5000 + i),
+    boot: "00000000-0000-4000-8000-000000000000", cgroup: "0::/system.slice/docker-synthetic.scope", native: true }));
+// A control receipt as the pool returns it: the reads and finished responses split between the workers.
+export function workerPool(reads, responses, payload, epoch = 1) {
+  const ids = poolIds(payload);
+  const split = (map, i) => Object.fromEntries(Object.entries(map).map(([k, v]) => [k, i ? Math.floor(v / 2) : Math.ceil(v / 2)]).filter(([, v]) => v));
+  return { epoch, coordinator: ids[0], workers: ids.slice(1).map((identity, i) => ({ requests: split(reads, i), status: responses.status,
+    configuration: "e".repeat(64), responses: { completed: split(responses.completed, i), aborted: i ? 0 : responses.aborted }, epoch, identity })) };
+}
+// Each process's own samples, every 500 ms from before the load starts to after it exits.
+// worker-1 runs at `pct` percent of one core; the coordinator and other workers idle.
+export function processObservation(ids, clock, pct) {
+  const times = [];
+  for (let t = clock.startedAt - 200; t < clock.finishedAt + 200; t += 500) times.push(t);
+  times.push(clock.finishedAt + 200);
+  return { processes: ids.map((identity) => {
+    let cpu = 1000;
+    return { identity, samples: times.map((t, n) => {
+      if (n && identity.role === "worker-1") cpu += Math.round((t - times[n - 1]) * 10 * pct);
+      return { beginNs: String(BigInt(t) * 1000000n), endNs: String(BigInt(t) * 1000000n + 5000n), cpuUsec: cpu, wallMs: t };
+    }) };
+  }) };
+}
+
 // `fault` makes one phase's native command time out as process.mjs reports it, saved as
 // run.mjs saves it. `cells` limits timing to "app/key" cells so multi-pass controls stay small.
 // `loadCpu(stage, { app, profile, pass })` sets sampled k6 CPU; by default every sample is 10.
-export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false, scheduled = false } = {}) {
+// `pooled` saves json-api-producer/v4 evidence: fixed upstream workers' receipts and, for
+// HTTP-upstream phases, each process's own CPU samples at `workerCpu(stage, cell)` percent of
+// one core (worker-1; the others idle) and container samples at `upstreamCpu(stage, cell)`.
+export async function productionFixture(folder, { failure, fault, passes = 1, cells, commit, placement, loadCpu = () => 10, paceApiWarmup = false, scheduled = false,
+  pooled = false, workerCpu = () => 30, upstreamCpu = () => 10 } = {}) {
+  scheduled ||= pooled;
   const f = result(["--duration", "1", "--warmup", "1", "--rate", "3"], { artifacts: new ByteStore(), commit, ...(placement ? { placement } : {}) }), s = f.summary;
-  s.schema = timedSchema; s.producer = producerProvenance(scheduled ? scheduledProducerSchema : undefined); s.options.passes = passes;
+  s.schema = timedSchema; s.producer = producerProvenance(pooled ? upstreamWorkerProducerSchema : scheduled ? scheduledProducerSchema : undefined); s.options.passes = passes;
   if (paceApiWarmup) s.options.paceApiWarmup = true;
   s.finishedAt = "2026-11-18T00:00:00Z";
   const { timingPlan } = await import("./contract.mjs"); s.timingPlan = timingPlan(s.options);
@@ -74,6 +106,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       if (scheduled) {
         const checked = entry.checks[p.key], raw = f.load(checked.raw), context = runtimeContext(s, p);
         raw.runtime = runtimeReceipt(appInfo(checked.identity, context), checked.identity, context);
+        if (pooled) raw.participants.upstream = participantReceipt(runtimeInfo(checked.identity, context, "upstream"), checked.identity, context, "upstream");
         checked.raw = f.put(raw);
       }
     }
@@ -115,7 +148,8 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         const afterReads = profile.source === "api" ? { ...reads, synthetic: (reads.synthetic ?? 0) + requests } : reads;
         const upstream = (reads) => {
           const n = Object.values(reads).reduce((a, b) => a + b, 0);
-          return { upstreamReads: reads, upstreamResponses: { status: 200, completed: n ? { 200: n } : {}, aborted: 0 } };
+          const upstreamResponses = { status: 200, completed: n ? { 200: n } : {}, aborted: 0 };
+          return { upstreamReads: reads, upstreamResponses, ...(pooled ? { upstreamWorkers: workerPool(reads, upstreamResponses, profile.payload) } : {}) };
         };
         const infos = { app: appInfo(expected, ctx), upstream: runtimeInfo(expected, ctx, "upstream"), load: runtimeInfo(expected, ctx, "load") };
         infos.app.Id = appId; infos.upstream.Id = upId;
@@ -137,7 +171,11 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
             },
             async copy(source, target) { writeFileSync(target, JSON.stringify(source.includes("summary") ? synthetic.summary : synthetic.clock)); },
             async counters() { const value = counter + counted++ * 100000; return Object.fromEntries((profile.source === "api" ? ["app", "upstream"] : ["app"]).map((r) => [r, value])); },
-            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage, { app, profile, pass }) : 10, mem: 8 }))])); } }; },
+            sample() { return { async stop() { return Object.fromEntries((scheduled ? ["app", "upstream"] : ["app", "upstream", "load"]).map((r) => [r, [100, 800].map((t) => ({ t: synthetic.command.clock.startedAt + t, cpu: r === "load" ? loadCpu(stage, { app, profile, pass }) : r === "upstream" ? upstreamCpu(stage, { app, profile, pass }) : 10, mem: 8 }))])); } }; },
+            ...(pooled && profile.source === "api" ? { upstreamProcesses: {
+              async begin(seconds) { if (seconds !== config.seconds) throw new Error("process observation outlives its phase"); },
+              async end() { return processObservation(poolIds(profile.payload), synthetic.command.clock, workerCpu(stage, { app, profile, pass })); },
+            } } : {}),
             ...(scheduled ? { sampleLoad(id) {
               const start = synthetic.command.clock.startedAt, pid = 42;
               const participant = { pid, processObject: "1:2", startTicks: "1234", path: `/system.slice/docker-${id}.scope`,

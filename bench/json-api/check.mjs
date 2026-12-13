@@ -8,8 +8,12 @@ import { payloads } from "./contract.mjs";
 export async function readUpstreamSnapshot(url) {
   const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
   assert.equal(r.status, 200);
-  const { requests, status } = await r.json();
-  return { upstreamReads: requests, upstreamResponses: { ...JSON.parse(r.headers.get("X-Json-Bench-Responses")), status } };
+  const { requests, status, responses, epoch, coordinator, workers } = await r.json();
+  const header = r.headers.get("X-Json-Bench-Responses");
+  // The single process answers in a header; fixed workers' sum is in the body, with each worker's receipt.
+  assert.ok(header === null || responses === undefined, "upstream finished responses reported twice");
+  return { upstreamReads: requests, upstreamResponses: { ...(header === null ? responses : JSON.parse(header)), status },
+    ...(workers === undefined ? {} : { upstreamWorkers: { epoch, coordinator, workers } }) };
 }
 
 export async function captureJson(spec) {

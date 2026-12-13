@@ -32,7 +32,8 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
   const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
   const commit = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
-  const f = await productionFixture(folder, { scheduled: true, commit });
+  // This checkout's producer (v4, fixed upstream workers) keeps v3's marked socket policy.
+  const f = await productionFixture(folder, { pooled: true, commit });
   assert.deepEqual(f.summary.failures, []);
   const entry = f.summary.apps[app], run = entry.runs[profile.key][0];
   const context = runtimeContext(f.summary, profile);

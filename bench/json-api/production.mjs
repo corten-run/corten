@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducerSchema, sha256, summarizeResourceWindow,
-  upstreamCpuBoundPct, upstreamReadDelta, verifyParticipants, verifyRuntime } from "./contract.mjs";
+import { appUpstreamSocketPolicy, delayedUpstreamAtBound, loadConfig, scheduledProducer, scheduledProducerSchema, sha256, summarizeResourceWindow,
+  upstreamCpuBoundPct, upstreamReadDelta, upstreamWorkerApparatus, upstreamWorkerProducerSchema, verifyParticipants, verifyRuntime } from "./contract.mjs";
 import { deriveTimedObservation } from "./timed-outcomes.mjs";
 import { streamLimits, timestampNs } from "./fixed-stream.mjs";
 import { replayScheduledLoadResources } from "./load-resource-proof.mjs";
@@ -25,16 +25,27 @@ const beforeAppSocketPolicy = {
   "load-resource-capture.mjs": "fd8a50fc8665b0d234c43d86607d0c403cd0fe156c007aaeb05c90c4f7dd0f30",
   "load-resource-proof.mjs": "3f82c686d5343d8dab64148eed57155dd4388489d8cc4ce10625f5600db1fa70",
 };
+// The v2 and v3 sources that json-api-producer/v4 changed, exactly as they were before it
+// (50a0d96e37), so this checkout still verifies those producers' receipts.
+const beforeUpstreamWorkers = {
+  "upstream-observer.mjs": "422c9643858e4be202d2a355f680b9f531929e1e80efe462761cb23cba76bb37",
+  "run.mjs": "c112b9df5ac00d1a618ebaea54ab15e835d90d8dccff9f6919e74df89e3a1725",
+  "phase.mjs": "b402c70d7442b5cc46f6e876ea45ce37306c8078071d402b971bebd8b5ab7dbd",
+  "contract.mjs": "5e09069b05b6de1ad21d17bd66d1b4a7852908867f1ac32107f3d87438fb57b4",
+};
 function producerSourceNames(schema, marked) {
+  if (schema === upstreamWorkerProducerSchema) return [...scheduledSources, "contract.mjs", "upstream-workers.mjs"];
   if (schema === scheduledProducerSchema) return marked ? [...scheduledSources, "contract.mjs"] : scheduledSources;
   assert.ok(schema === legacyProducerSchema, "unknown timed producer schema");
   return producerSources;
 }
 export function producerProvenance(schema = legacyProducerSchema) {
-  const marked = schema === scheduledProducerSchema, names = producerSourceNames(schema, marked);
+  const marked = scheduledProducer(schema), names = producerSourceNames(schema, marked);
   return { schema, fixedOutput: "full-stock-json-stdout", changedGeneratorIO: true, gzip: false,
     ...(marked ? { appUpstreamSockets: appUpstreamSocketPolicy } : {}),
-    limits: captureLimits, sources: Object.fromEntries(names.map((name) => [name, sha256(readFileSync(new URL(name, import.meta.url)))])) };
+    ...(schema === upstreamWorkerProducerSchema ? { upstream: upstreamWorkerApparatus } : {}),
+    limits: captureLimits, sources: Object.fromEntries(names.map((name) => [name,
+      (schema !== upstreamWorkerProducerSchema && beforeUpstreamWorkers[name]) || sha256(readFileSync(new URL(name, import.meta.url)))])) };
 }
 export function verifyProducer(value) {
   const expected = producerProvenance(value?.schema ?? null);
@@ -49,9 +60,12 @@ export function verifyProducer(value) {
 }
 
 export function verifyProducerSources(producer, measuredDigest, source) {
-  const scheduled = producer?.schema === scheduledProducerSchema;
+  const scheduled = producer?.schema === scheduledProducerSchema, workers = producer?.schema === upstreamWorkerProducerSchema;
   const marked = producer != null && Object.hasOwn(producer, "appUpstreamSockets");
-  assert.ok(!marked || scheduled && producer.appUpstreamSockets === appUpstreamSocketPolicy, "JSON app socket policy differs");
+  assert.ok(!marked || (scheduled || workers) && producer.appUpstreamSockets === appUpstreamSocketPolicy, "JSON app socket policy differs");
+  assert.ok(!workers || marked, "JSON app socket policy missing");
+  assert.ok(workers ? isDeepStrictEqual(producer.upstream, upstreamWorkerApparatus) : !Object.hasOwn(producer ?? {}, "upstream"),
+    "JSON upstream worker apparatus differs");
   const names = producerSourceNames(producer?.schema, marked);
   same(Object.keys(producer.sources ?? {}).sort(), [...names].sort(), "JSON producer inventory differs");
   const check = (name, digest) => {
@@ -89,6 +103,74 @@ export function successfulUpstream(snapshot, requests) {
   // No pending read may lend its completion to an unfinished read in the window.
   const started = upstreamReadDelta({ before: {}, after: requests });
   return snapshot?.status === 200 && snapshot.aborted === 0 && isDeepStrictEqual(snapshot.completed, started ? { 200: started } : {});
+}
+
+const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+function addCounts(total, map) {
+  assert.ok(object(map), "upstream worker counter missing");
+  for (const [key, value] of Object.entries(map)) {
+    assert.ok(count(value), "invalid upstream worker counter");
+    total[key] = (total[key] ?? 0) + value; assert.ok(count(total[key]), "upstream worker counter overflow");
+  }
+  return total;
+}
+// A v4 control observation: the coordinator's frozen receipt from each fixed worker. The
+// reads and finished responses the runner joins must be exactly the workers' sums.
+export function verifyUpstreamWorkers(pool, reads, responses) {
+  const a = upstreamWorkerApparatus;
+  assert.ok(object(pool) && count(pool.epoch) && Array.isArray(pool.workers) && pool.workers.length === a.workers,
+    "upstream worker receipts missing");
+  const ids = [pool.coordinator, ...pool.workers.map((w) => w?.identity)];
+  for (const [i, id] of ids.entries()) {
+    assert.ok(object(id) && id.role === (i ? `worker-${i}` : "coordinator"), "upstream worker roles differ");
+    assert.ok(Number.isSafeInteger(id.pid) && id.pid > 0 && id.native === true, "portable upstream worker identity is not native evidence");
+    assert.ok(/^[1-9]\d*$/.test(id.start ?? "") && /^[a-f0-9-]{36}$/.test(id.boot ?? "") && /^0::\//.test(id.cgroup ?? ""),
+      "upstream worker process identity incomplete");
+    assert.ok(id.boot === ids[0].boot && id.cgroup === ids[0].cgroup, "upstream workers are not one container's processes");
+  }
+  assert.equal(new Set(ids.map((id) => id.pid)).size, ids.length, "upstream worker identities overlap");
+  const requests = {}, completed = {}, aborted = {};
+  for (const w of pool.workers) {
+    assert.ok(w.epoch === pool.epoch && w.status === responses?.status && /^[a-f0-9]{64}$/.test(w.configuration ?? "")
+      && w.configuration === pool.workers[0].configuration, "upstream worker epoch/status/configuration acknowledgement differs");
+    addCounts(requests, w.requests); addCounts(completed, w.responses?.completed); addCounts(aborted, { aborted: w.responses?.aborted });
+  }
+  same(requests, reads, "upstream reads differ from the sum of worker counters");
+  same({ completed, aborted: aborted.aborted ?? 0 }, { completed: responses.completed, aborted: responses.aborted },
+    "upstream finished responses differ from the sum of worker observers");
+  return ids;
+}
+// Each process samples its own cumulative CPU; the peak is the busiest interval of
+// the whole observation, which must cover the native load's lifetime.
+export function upstreamProcessPeaks(observation, ids, start, end) {
+  const a = upstreamWorkerApparatus, gap = BigInt(a.maxGapMs) * 1000000n;
+  assert.ok(object(observation) && Array.isArray(observation.processes) && observation.processes.length === ids.length,
+    "upstream process observations missing");
+  const peaks = {};
+  for (const [i, process] of observation.processes.entries()) {
+    same(process?.identity, ids[i], "observed upstream process identity differs");
+    const rows = process.samples;
+    assert.ok(Array.isArray(rows) && rows.length >= 2 && rows.length <= 700, "upstream process samples incomplete");
+    let peak = 0;
+    for (const [n, row] of rows.entries()) {
+      assert.ok(/^\d+$/.test(row?.beginNs ?? "") && /^\d+$/.test(row.endNs ?? "") && count(row.cpuUsec) && count(row.wallMs),
+        "upstream process sample invalid");
+      const begin = BigInt(row.beginNs);
+      assert.ok(BigInt(row.endNs) >= begin && BigInt(row.endNs) - begin <= 100000000n, "upstream process sample read window invalid");
+      if (!n) continue;
+      const prior = rows[n - 1], delta = begin - BigInt(prior.beginNs);
+      assert.ok(delta > 0n && delta <= gap && begin >= BigInt(prior.endNs), "upstream process monotonic sample gap");
+      assert.ok(row.cpuUsec >= prior.cpuUsec && row.wallMs >= prior.wallMs && row.wallMs - prior.wallMs <= a.maxGapMs,
+        "upstream process counter reversed or wall gap");
+      assert.ok(Math.abs(row.wallMs - prior.wallMs - Number(delta) / 1e6) < 100, "upstream process clocks contradict");
+      peak = Math.max(peak, (row.cpuUsec - prior.cpuUsec) / (Number(delta) / 1e9) / 10000);
+    }
+    assert.ok(rows[0].wallMs <= start && rows.at(-1).wallMs >= end
+      && rows.some((r) => r.wallMs <= start && start - r.wallMs <= a.maxGapMs)
+      && rows.some((r) => r.wallMs >= end && r.wallMs - end <= a.maxGapMs), "upstream process observation does not cover the load");
+    peaks[ids[i].role] = peak;
+  }
+  return peaks;
 }
 
 export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved = false } = {}) {
@@ -130,7 +212,20 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
     const c = raw.counters[role];
     assert.ok(count(c.before) && count(c.after) && c.after > c.before, "counted CPU window incomplete");
   }
-  const scheduled = context.producerSchema === scheduledProducerSchema;
+  const scheduled = scheduledProducer(context.producerSchema), pooled = context.producerSchema === upstreamWorkerProducerSchema;
+  const api = expected.source === "api";
+  let workerIds;
+  if (pooled) {
+    // One frozen receipt per worker at every boundary, the same processes throughout and no reset.
+    assert.equal(expected.cpus.api.quota, upstreamWorkerApparatus.quota, "upstream quota differs from its fixed workers");
+    workerIds = verifyUpstreamWorkers(raw.before.upstreamWorkers, raw.before.upstreamReads, raw.before.upstreamResponses);
+    same(verifyUpstreamWorkers(raw.after.upstreamWorkers, raw.after.upstreamReads, raw.after.upstreamResponses), workerIds, "upstream workers changed during phase");
+    same(verifyUpstreamWorkers(raw.settledWorkers, raw.upstreamReads.settled, raw.settledResponses), workerIds, "upstream workers changed after phase");
+    assert.ok(raw.after.upstreamWorkers.epoch === raw.before.upstreamWorkers.epoch && raw.settledWorkers.epoch === raw.before.upstreamWorkers.epoch,
+      "upstream control epoch changed during phase");
+  } else assert.ok(![raw.before, raw.after].some((s) => Object.hasOwn(s, "upstreamWorkers")) && !Object.hasOwn(raw, "settledWorkers"),
+    "upstream worker receipts differ from producer schema");
+  assert.ok(Object.hasOwn(raw, "upstreamProcesses") === (pooled && api), "upstream process observation differs from producer schema");
   same(Object.keys(raw.samples ?? {}).sort(), scheduled ? ["app", "upstream"] : ["app", "load", "upstream"], "all apparatus resource samples required");
   assert.ok(scheduled === Object.hasOwn(raw, "loadResources"), "load resource evidence differs from producer schema");
   // Do not let idle rows from Docker's attach/exit overhead count as evidence
@@ -146,11 +241,25 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   // The single-threaded upstream must have headroom below one core, not its two-core quota.
   if (scheduled ? !stats.load.loadHasHeadroom : stats.load.cpuMaxPct >= expected.cpus.load.quota * 80)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
-  if (expected.source === "api" && (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct
-    || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at)))
-    reasons.push("single-process-upstream-lacks-observed-headroom");
-  if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct)
-    reasons.push("counted-single-process-upstream-lacks-observed-headroom");
+  const processPeaks = pooled && api ? upstreamProcessPeaks(raw.upstreamProcesses, workerIds, begin, finish) : undefined;
+  if (pooled) {
+    // Each process below 80% of the one core its JavaScript can use, and the
+    // container below 80% of its quota, sampled and counted. A busy worker is not
+    // excused by an idle sibling.
+    const bound = upstreamWorkerApparatus.containerPeakLimitPct;
+    if (api && Object.values(processPeaks).some((peak) => peak >= upstreamWorkerApparatus.processPeakLimitPct))
+      reasons.push("upstream-worker-lacks-observed-headroom");
+    if (api && (stats.upstream.cpuMaxPct >= bound || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at, bound)))
+      reasons.push("upstream-container-lacks-observed-headroom");
+    if (api && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= bound)
+      reasons.push("counted-upstream-container-lacks-observed-headroom");
+  } else {
+    if (expected.source === "api" && (stats.upstream.cpuMaxPct >= upstreamCpuBoundPct
+      || delayedUpstreamAtBound(raw.samples.upstream, finish, raw.after.at)))
+      reasons.push("single-process-upstream-lacks-observed-headroom");
+    if (expected.source === "api" && (raw.counters.upstream.after - raw.counters.upstream.before) / (raw.clock.k6DurationMs * 10) >= upstreamCpuBoundPct)
+      reasons.push("counted-single-process-upstream-lacks-observed-headroom");
+  }
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (!successfulUpstream(raw.before.upstreamResponses, raw.upstreamReads.before)
     || !successfulUpstream(raw.after.upstreamResponses, raw.upstreamReads.after)
@@ -169,7 +278,8 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   if (phase === "warmup") assert.equal(reasons.length, 0, "warmup apparatus/source observation incomplete");
   const cpuUsec = raw.counters.app.after - raw.counters.app.before;
   return { ...observed, ...stats.app, cpuUsec, perCpuSecond: observed.requests / (cpuUsec / 1e6),
-    upstream: expected.source === "api" ? { ...stats.upstream, cpuUsec: raw.counters.upstream.after - raw.counters.upstream.before } : null,
+    upstream: expected.source === "api" ? { ...stats.upstream, cpuUsec: raw.counters.upstream.after - raw.counters.upstream.before,
+      ...(processPeaks ? { processPeakPct: processPeaks } : {}) } : null,
     apparatus: { load: stats.load, upstream: stats.upstream }, upstreamReads: reads,
     observationComplete: reasons.length === 0, incompleteReasons: reasons,
     targetOutcome: reasons.length ? null : observed.loadOutcome, comparisonEligible: reasons.length || observed.failed ? null : true };
