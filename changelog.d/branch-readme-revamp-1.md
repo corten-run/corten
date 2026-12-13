@@ -1,0 +1,1 @@
+- The README now leads with status, requirements and a quick start through edit, check and build, compares Corten with other choices, and dates each benchmark result. See [#3264 Revamp the README: status, requirements and comparison up front](https://github.com/corten-run/corten/pull/3264).
