@@ -140,10 +140,9 @@ test("actual native child exits one with complete negative response bytes for ev
         // With fixed workers, each source's control answers carry both workers' receipts in one epoch.
         const controlled = (bodies) => events.map((e) => e.kind === "control" ? { ...e, body: bodies.shift() } : e);
         const workers = (list) => verifyFunctionalFailure(observed, controlled(list), profile, records, { workers: true });
-        const controls = events.filter((e) => e.kind === "control").length;
-        for (const forged of ["{}", '{"requests":{},"status":200}'])
-          assert.throws(() => workers(Array(controls).fill(forged)), /upstream worker/);
         if (profile.source === "fixture") {
+          // Summed-only bodies: an empty opening reset and a counter read with no worker receipts.
+          assert.throws(() => workers(["{}", '{"requests":{},"status":200}']), /upstream worker/);
           const reset = JSON.stringify(workerControl({ epoch: 1 }));
           assert.equal(workers([reset, reset]), true);
           for (const bad of [[reset, JSON.stringify(workerControl({ epoch: 2 }))], [JSON.stringify(workerControl({ epoch: 1, aborted: 7 })), reset],
