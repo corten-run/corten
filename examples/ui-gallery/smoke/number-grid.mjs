@@ -203,6 +203,9 @@ async function regressions(page) {
   for (const [key, expected] of [["ArrowDown", "9007199254740990"], ["PageDown", "9007199254740981"]]) {
     await move(page, "0/9007199254740991/1", "9007199254740990.5", key, expected, false, "integer-grid");
   }
+  // Both drafts round to -2 as a Number. Each must snap to -2, not past it.
+  await move(page, "-5/5/1", "-2.00000000000000001", "ArrowUp", "-2", false, "integer-grid");
+  await move(page, "-5/5/1", "-1.99999999999999999", "ArrowDown", "-2", false, "integer-grid");
   for (const [grid, bad] of [[subnormal, "5e-323"], [near, "2.000000000000001e-18"], [near, "2e-18"], [below, "2.0000000000000005e-18"],
     [fine, "1e-9"], [fine, "9.999999993e-10"], [further, "9.999999994e-9"], [negative, "-0.001"]]) {
     check(grid + " still rejects " + bad, (await post(page, base + "/number-grid/" + grid, bad)).status() === 422);
