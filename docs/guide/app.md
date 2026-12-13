@@ -1435,8 +1435,9 @@ never touch the session store.
 A JSON API handler returning `Json<T>`, or a text one returning `String` or `&'static str`, and
 taking only `Params` or no arguments needs no extra configuration. For a native HTTP/1.1 `GET`
 or `HEAD`, Corten can run that handler and its stages in one future and write the scope's fixed
-response fields together. The host check, the scope's deadline, and the private JSON failure
-responses still apply.
+response fields together. Each `Params` reads the same matched URL directly, with the usual
+path decoding and query checks. The host check, the scope's deadline, and the private JSON
+failure responses still apply.
 
 Alongside `Host`, the plan allows fields such as curl's `User-Agent` and `Accept: */*`,
 `Accept: application/json`, `X-Forwarded-For`, `Connection: keep-alive` and a single
@@ -1456,6 +1457,21 @@ Dev mode, stored `Json<Raw>` responses, routes that can match more than one API 
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
 also use the ordinary stages. `App::router()` and `App::test()` always use those stages; use
 a running server to test the planned wire response.
+
+A JSON API `POST` whose handler takes `Params` (or nothing) and then `Json<T>`, and returns
+`Json<T>`, is planned the same way on a native HTTP/1.1 connection. The write must pass the
+host check and then the same-origin check the stages make for every write, with the app's
+allowed origins and its HTTPS-only setting. A write the host check refuses takes the ordinary
+stages; one the same-origin check refuses gets the same 403 the stages send. Its handler never
+runs. The body is read with the scope's limit and deadline, so a body over the limit is still a
+413, one that stops arriving a 408 and one that is not JSON a 415, 400 or 422, answered as on
+the stages. Besides the read's fields the
+plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
+`Authorization`: neither reader can read the credentials, and a cross-site write that carries
+them is refused before the handler like any other. `Expect` and coding offers take the stages.
+An app with a `Public` route counts
+its writes against the answers it keeps, which only the stages do, so none of its writes is
+planned.
 
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;

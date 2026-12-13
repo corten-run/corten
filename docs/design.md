@@ -2592,6 +2592,64 @@ rules something out.
     Credentials, `Origin`, validators, ranges, framing fields, upgrades and unknown fields go
     through the ordinary stages, as do encoding offers other than `identity` without `compress`.
 
+    The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
+    followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
+    app with no kept answers (only the stages count a write against them). Admission adds
+    `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
+    `Authorization` to the read's list, and takes `Accept-Encoding` only as `identity`: a write
+    that offers a coding the stages can apply goes to them before its fields are read, so the
+    plan never compresses; the parser has already checked the framing. Credentials
+    do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
+    can read them, and no stage answers this shape differently for them. With no CORS origins the
+    same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
+    that carries one, and the plan never runs where an API has any). The caller, a redirect's
+    notice and the visitor's zone are read only through readers this shape cannot take
+    (`Caller`, `Req`, `ClientZone`), and the zone the stages put on the request's signal reaches
+    only a page's render and a streamed answer's fragments. `Cache-Control` and `Vary: cookie`
+    depend on a request's credentials only for an answer with a `Cache` mark, which `Json<T>`
+    does not carry, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
+    that carries the visitor's credentials is the case the same-origin check exists for, and it
+    is refused before any of the app's code like any other. It then runs
+    the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
+    app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
+    code. A refused host, like any field off the list, takes the stages, which answer it there. A
+    refused origin is answered by the plan with what the stages send an API with no CORS origins
+    for it: the same 403 (`security::cross_site_refusal`), shaped by the same JSON failure
+    conversion, with the policy's headers and settled private, its unread body dropped. The
+    handler never sees a refused write on either path. The same-origin check is not moved or
+    weakened: it runs after the host check and before the handler on both paths, and the wire
+    tests compare the refusal's bytes with the stages'. The body reader is given the scope's
+    limit instead of reading it from a request signal, which no reader on the plan can observe;
+    the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
+    JSON failures are the stages'. A body the handler never reads is left to the connection as
+    after the stages. An admitted write is written with the plan's compiled fields, as a planned
+    read is, and those carry the scope's same policy lines, so it is never deferred; a write the
+    plan declines takes the ordinary stages, which may still defer the scope's fixed API policy
+    lines under the separate gate below, from the same router dispatch
+    (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
+
+    Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
+    base that already carries the deferred API policy below and the planned reads that take a
+    coding offer): an admitted write went from 15,853 to 12,600 instructions with no `Origin`,
+    from 18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session
+    cookie, which is now admitted, each with 10 allocations instead of 15; a refused cross-site
+    write went from 21,018 to 20,440. A write the plan declines pays for the admission check and
+    the planned stages' entry; compression recognizing an exact `application/json` response type
+    without rescanning it, as it already did for plain text, pays that back. Curl's fields
+    followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
+    browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
+    25,692 (-89). The reads the plan declines on a trailing credential, which take the same
+    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163). Before that shortcut the late
+    decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
+    write through the ordinary stages instance instead, which asks the plan without negotiating a
+    coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
+    count on an earlier head (from 18,066 and 25,619 on its base), so it was not kept. It claims
+    no cycle, time or throughput change on any path. A handler neither plan can bind compiles
+    neither planned future: each binding hangs on a constant of the handler's own
+    (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
+    planned write, and the release build of the crate's tests no longer fit the hosted runner's
+    memory.
+
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
     `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
@@ -2656,7 +2714,12 @@ rules something out.
     fields. The writer adds the selected
     coding after the compiled fields and frames the encoded length. A HEAD runs the same
     selection before the router removes the body, and uses that storage for its length. An
-    explicit HEAD handler is classified separately. No second path match or author option. Forms
+    explicit HEAD handler is classified separately. No second path match or author option.
+    On a planned read the method borrows `MatchedPath` once and passes it directly to each
+    `Params` reader. The reader itself is the private proof that the argument needs only the
+    URL. No middleware or earlier argument can rewrite it, so the matched query is still the
+    request's. The ordinary path keeps the matched ranges but reads the current query: an
+    app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
     of the answer that can bring their own headers, status or stream stay staged, as do routes
     outside an API, where HEAD can get a page tag and failures can use an error page. The public
     service, an outer layer, an access log, requests with a field outside the list, and error
@@ -2859,8 +2922,8 @@ rules something out.
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
-    `ReadPlans::for_scope` (the ordinary stages a declined planned read takes) and `Wire::of`
-    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
     through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
@@ -3552,7 +3615,10 @@ rules something out.
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed response path, its scope's
+    Corten's own failure), a write stage other than the host and same-origin checks comes to run
+    before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
+    `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
+    rule or a `Vary` on credentials), another reader enters the fixed response path, its scope's
     lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
     planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
@@ -3638,7 +3704,27 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the head's names given to the guard that notes them, and `Expect`
+    Last checked: 2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
+    three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
+    per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
+    stayed at 15,119 and 12,670 respectively. The two rows kept seven and fourteen allocations
+    per request respectively at depth 1. These are instruction counts, not timings.
+    2026-12-13, the planned JSON write composed with the planned reads that take a
+    coding offer: the six `json-write` rows and the `json-read` rows in hosted Request Cost at
+    `b1cb78ffee` against `c8e6b338cc`, all 112 slots answering the same, and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write composed with the deferred policy in the
+    original body box and the exact JSON compression shortcut: the six `json-write` rows in hosted
+    Request Cost at `2c3b7d3b3e` against `50a0d96e37` and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write with credentials, after main's deferred API
+    policy: `planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler`,
+    `planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies`,
+    `planned_json_write_or_its_stages_write_the_scope_s_policy`, and the six `json-write` Request
+    Cost rows counted locally at `b14e8e5869` against `9c1f109edc`, both builds counted the same
+    way, and the ordinary-stages variant counted the same way on that head, not kept;
+    2026-12-13, the head's names given to the guard that notes them, and `Expect`
     taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
     instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
     Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
@@ -3657,6 +3743,12 @@ rules something out.
     `build` cost `get` 2 instructions, and passing `build` the guard instead cost it 3. The byte
     sits in room `Head` had: it and the `Result` that `build` returns stay 232 bytes on x86-64
     Linux, as a struct without the byte measures there;
+    2026-12-12, the planned JSON write: `planned_json_write_never_runs_its_handler_for_a_refused_write`
+    (no handler run and no plan for any refused write, under both HTTPS settings and both target
+    forms), `planned_json_write_wire_matches_the_layered_service`, its pipeline, deadline and
+    client-leaves tests (only `Date` masked), and the four `json-write` Request Cost rows
+    counted locally at `6cbb482add` (the code of `17c4f7bb61`) against `438f3c461b`, both
+    builds counted the same way;
     2026-12-12, every name classed for the plan as the connection reads the head,
     counted by the new `json-read-node-apikey` row (Node `fetch`'s head with a trailing
     `X-Api-Key`): at `495e81b986` against `a09ef9220b`, `bench/request-cost` (Callgrind 3.24.0,
