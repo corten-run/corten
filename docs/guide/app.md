@@ -1435,8 +1435,9 @@ never touch the session store.
 A JSON API handler returning `Json<T>`, or a text one returning `String` or `&'static str`, and
 taking only `Params` or no arguments needs no extra configuration. For a native HTTP/1.1 `GET`
 or `HEAD`, Corten can run that handler and its stages in one future and write the scope's fixed
-response fields together. The host check, the scope's deadline, and the private JSON failure
-responses still apply.
+response fields together. Each `Params` reads the same matched URL directly, with the usual
+path decoding and query checks. The host check, the scope's deadline, and the private JSON
+failure responses still apply.
 
 Alongside `Host`, the plan allows fields such as curl's `User-Agent` and `Accept: */*`,
 `Accept: application/json`, `X-Forwarded-For`, `Connection: keep-alive` and a single
