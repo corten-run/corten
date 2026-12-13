@@ -744,17 +744,13 @@ the Catalog harness, Corten parity, both JSON jobs and Benchmark Evidence withou
 rebuilding other adapters. The harness runs that test against real Docker on Linux.
 Shared Catalog source and other Catalog test files still select every adapter.
 
-The workload guide, its generator, the read-only `bench/workloads/plan.mjs` and
-its test keep the Catalog harness, Corten parity and both JSON jobs. The planner
-tests also run in `npm run check:workloads`; Benchmark Evidence and the kernel
-checks still run. Changes to the workload registry or shared
-contracts still select all Catalog adapters.
+The workload guide and its CI test keep the Catalog harness, Corten parity and
+both JSON jobs; Benchmark Evidence and the kernel checks still run. Changes to
+the workload registry or shared contracts still select all Catalog adapters.
 
-Fullstack Browser's `README.md`, `LIFECYCLE.md`, `native-responses.test.mjs` and
-`lifecycle-proof.test.mjs` keep the Catalog harness, Corten parity and both JSON jobs.
-`native-browser-dom.mjs` additionally selects Next.js parity, which imports it. Benchmark
-Evidence and the kernel checks still run for those paths. Other Fullstack Browser files,
-including the shared `lifecycle.mjs` producer and verifier, use the shared-input rule.
+Fullstack Browser's `README.md` and `runner.test.mjs` keep the Catalog harness,
+Corten parity and both JSON jobs. Benchmark Evidence and the kernel checks still run
+for those paths. Other Fullstack Browser files use the shared-input rule.
 
 The Leptos and Topcoat `Cargo.lock` files, Rails `Gemfile.lock` and `README.md`, and
 Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under

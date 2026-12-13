@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { EventEmitter, on, once } from "node:events";
 import { createReadStream, existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { checkDiscardReads, discardPlan, expectContinue } from "./abandoned-upload.mjs";
+import { checkDiscardReads, discardPlan, discardTask, DISCARD_SEQUENCE, expectContinue } from "./abandoned-upload.mjs";
 import { checkClosingDrains, closingDrainPlan } from "./closing-drain.mjs";
 import { checkBodyResetTrace, followBodyResets, resetPlan } from "./body-reset.mjs";
 import { warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
@@ -403,8 +403,8 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
 
 /** Each request opens a socket: receive the complete answer through server EOF, or reset after the upload prefix or a whole kept answer.
  * @param {string} name @param {number} port @param {number} count @param {number} [patience]
- * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, feedSteps?: ReturnType<typeof followFeeds>, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
-export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, feedSteps, headRead, firstRead, heldFin, resetRead, bodySteps } = {}) {
+ * @param {{ deadline?: AbortSignal, check?: typeof recorded, pace?: typeof TURNOVER_ALLOCATION_PACE, feedSteps?: ReturnType<typeof followFeeds>, bodySteps?: ReturnType<typeof followBodyResets>, resetRead?: (signal: AbortSignal) => Promise<void>, headRead?: (socket: net.Socket) => Promise<void>, beforeHead?: (signal: AbortSignal) => Promise<void>, firstRead?: (socket: net.Socket) => Promise<void>, heldFin?: {waiting(signal: AbortSignal): Promise<void>, drained(signal: AbortSignal): Promise<void>} }} [how] */
+export async function sendEach(name, port, count, patience = 30_000, { deadline, check = recorded, pace, feedSteps, headRead, beforeHead, firstRead, heldFin, resetRead, bodySteps } = {}) {
   const { request: wire, afterPost, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer } = /** @type {typeof cases[string]} */ (cases[name]);
   const feed = cases[name]?.configuration === "idle-feed";
   const upload = discardUpload ? abandonedUpload(port, true) : bodyReset ? resetUpload(port) : undefined;
@@ -429,7 +429,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         if (!same.equals(first)) throw new Error(`${name}: an answer different from the first`);
         continue;
       }
-      if (bounds || heldFin || bodySteps || feed) socket.on("error", () => {});
+      if (bounds || heldFin || bodySteps || feed || beforeHead) socket.on("error", () => {});
       const stream = upload || feed ? socket[Symbol.asyncIterator]() : undefined;
       const chunks = [];
       let size = 0;
@@ -454,6 +454,7 @@ export async function sendEach(name, port, count, patience = 30_000, { deadline,
         if (socket.errored || socket.readableEnded || socket.destroyed) throw new Error("feed closed before FIN");
         socket.end();
       } else if (upload && stream) {
+        if (beforeHead) await beforeHead(signal);
         if (bodySteps) await bodySteps.wait("head", signal);
         socket.write(upload.head);
         const continued = await expectContinue(stream);
@@ -568,6 +569,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const resetTrace = { warmBefore: 0, warmAfter: 0, before: 0, after: 0 };
   let reads;
   const uploadPlan = discardUpload ? discardPlan(port) : undefined;
+  const task = uploadPlan && !allocations;
   /** @type {ReturnType<typeof followBodyResets> | undefined} */
   let bodySteps;
   /** @type {ReturnType<typeof followFeeds> | undefined} */
@@ -576,7 +578,9 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     if (feed) feedSteps = followFeeds(trace, request(port).length);
     bodySteps = bodyReset ? followBodyResets(trace, { ...resetPlan(port), connections: WARM + COUNTED }) : undefined;
     const observed = split || afterPost || parkedFin || headReset || uploadPlan
-      ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), headReset ? "reset" : watchClose) : undefined;
+      ? followReads(trace, Boolean(afterPost || parkedFin || headReset || uploadPlan), task ? "upload" : headReset ? "reset" : watchClose) : undefined;
+    let heads = 0;
+    const beforeHead = task && observed ? (/** @type {AbortSignal} */ signal) => observed.beforeHead(++heads, signal) : undefined;
     const resetRead = headReset && observed ? (/** @type {AbortSignal} */ signal) => observed.resetClosed(++headResets, request(port).length, signal) : undefined;
     reads = observed;
     const connection = turnover ? undefined : await connect(name, port);
@@ -600,7 +604,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
     const check = expected && ((caseName, answer) => recorded(caseName, answer, expected));
     const requests = (/** @type {number} */ count, /** @type {typeof TURNOVER_ALLOCATION_PACE | undefined} */ pace = undefined) =>
       connection ? send(connection, name, count, depth, reads, expected)
-        : sendEach(name, port, count, undefined, { check, pace, feedSteps, headRead, firstRead, heldFin, resetRead, bodySteps });
+        : sendEach(name, port, count, undefined, { check, pace, feedSteps, headRead, beforeHead, firstRead, heldFin, resetRead, bodySteps });
     await requests(WARM);
     if (turnover) await sleep(TURNOVER_SETTLE_MS);
     const began = performance.now();
@@ -648,7 +652,14 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
       }
       finReply = { case: name, port, ...wire, bound };
     }
-    else if (uploadPlan) discardReads = { case: name, port, ...await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }) };
+    else if (uploadPlan) {
+      const wire = await checkDiscardReads(lines, { ...uploadPlan, connections: WARM + COUNTED }, task);
+      discardReads = { case: name, port, ...wire, ...(task && {
+        sequence: DISCARD_SEQUENCE,
+        warm: discardTask(read("callgrind.1-01"), WARM),
+        counted: discardTask(read("callgrind.2-01"), COUNTED),
+      }) };
+    }
     else if (closingDrain) drainReads = { case: name, port, ...await checkClosingDrains(lines, { ...closingDrainPlan(port), connections: WARM + COUNTED }) };
     else if (stalledOffer) {
       const writes = await checkOfferWrites(lines, { requestBytes: bytes.length, connections: WARM + COUNTED });

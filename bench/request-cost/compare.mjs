@@ -65,7 +65,7 @@ import { REFUSAL, answerConnection, builtNativeOnly, builtWithoutOwnHttp1 } from
 import { hasHistoricalCookiePath, historicalExpected } from "./release-differences.mjs";
 import { casesFor, OFFER_REPLIES, postReadBounds, recorded } from "./requests.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
-import { discardPlan } from "./abandoned-upload.mjs";
+import { discardPlan, DISCARD_SEQUENCE, witnessedTask } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
 import { witnessedQuiet } from "./fin-reply.mjs";
@@ -202,7 +202,11 @@ export function figure(text, expect, refused) {
     if (receipt?.case !== expect.case || !validPort(receipt.port)) return false;
     if (scenario.discardUpload) {
       const { head, first, tail } = discardPlan(receipt.port);
-      return receipt.head === head && receipt.first === first && receipt.tail === tail && receipt.connections === WARM + found.requests;
+      if (receipt.head !== head || receipt.first !== first || receipt.tail !== tail || receipt.connections !== connections) return false;
+      if (expect.kind === "allocations") return receipt.sequence === undefined && receipt.warm === undefined && receipt.counted === undefined;
+      return receipt.sequence === DISCARD_SEQUENCE && witnessedTask(receipt.warm, WARM) &&
+        witnessedTask(receipt.counted, found.requests) && reading.serving === receipt.counted.serving &&
+        reading.instructions === receipt.counted.instructions;
     }
     if (scenario.closingDrain) {
       const { head, tail } = closingDrainPlan(receipt.port);
@@ -279,7 +283,7 @@ export function figure(text, expect, refused) {
     if (!witnessed(window)) return false;
     if (!turnover) return true;
     const sweep = swept(window);
-    return whole(window.serving) && window.serving >= found.requests && window.instructions === window.serving + window.others &&
+    return whole(window.serving) && window.serving >= found.requests && (scenario?.discardUpload || window.instructions === window.serving + window.others) &&
       sweep !== null && sweep.instructions === window.others && sweep.threads === window.threads;
   });
   return sound ? found : null;
@@ -589,7 +593,8 @@ export function compare(base, head, { description = "", names = { base: "base", 
       const seconds = Math.max(...side.windows.map((/** @type {any} */ window) => window.seconds)).toFixed(1);
       const most = side.windows.reduce((/** @type {any} */ most, /** @type {any} */ window) => (window.others > most.others ? window : most));
       const parts = cases[name]?.turnover ? `; serving + others per window; warm/count watch frees: ${side.windows.map((/** @type {any} */ w) => `${w.serving} + ${w.others}; ${w.watchFrees.warm}/${w.watchFrees.counted}`).join(", ")}` : "";
-      return `${side.counts.join(" ")} (${seconds} s; others ${most.others} in ${most.threads}${parts})`;
+      const scope = cases[name]?.discardUpload ? "task only; thread totals for context; " : "";
+      return `${side.counts.join(" ")} (${scope}${seconds} s; others ${most.others} in ${most.threads}${parts})`;
     };
     if (single) return [label, h ? whole(h.median) : "none", runs(h)];
     if (!b || !h) return [label, b ? whole(b.median) : "none", h ? whole(h.median) : "none", "", "", runs(b), runs(h), waived ? "not compared" : "no figure"];
