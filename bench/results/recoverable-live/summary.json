@@ -44,9 +44,6 @@
             "serverCpuUs": 54309,
             "serverMemoryCurrentBytes": 9965568
           }
-        ],
-        "disconnectMs": [
-          1127.7000000000116
         ]
       },
       {
@@ -82,9 +79,6 @@
             "serverCpuUs": 245987,
             "serverMemoryCurrentBytes": 140103680
           }
-        ],
-        "disconnectMs": [
-          16.600000000034925
         ]
       },
       {
@@ -120,9 +114,6 @@
             "serverCpuUs": 285308,
             "serverMemoryCurrentBytes": 110235648
           }
-        ],
-        "disconnectMs": [
-          30.699999999953434
         ]
       },
       {
@@ -158,9 +149,6 @@
             "serverCpuUs": 3846601,
             "serverMemoryCurrentBytes": 184508416
           }
-        ],
-        "disconnectMs": [
-          75.40000000002328
         ]
       },
       {
@@ -196,9 +184,6 @@
             "serverCpuUs": 200301,
             "serverMemoryCurrentBytes": 46071808
           }
-        ],
-        "disconnectMs": [
-          24.599999999976717
         ]
       },
       {
@@ -234,9 +219,6 @@
             "serverCpuUs": 51370,
             "serverMemoryCurrentBytes": 10596352
           }
-        ],
-        "disconnectMs": [
-          10.900000000139698
         ]
       },
       {
@@ -272,9 +254,6 @@
             "serverCpuUs": 113467,
             "serverMemoryCurrentBytes": 11284480
           }
-        ],
-        "disconnectMs": [
-          63.10000000009313
         ]
       }
     ]

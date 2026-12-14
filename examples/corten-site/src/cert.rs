@@ -127,7 +127,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
         run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "6/6 journeys; recovered from a disconnect in 1127.7 ms (other adapters 10.9 to 75.4 ms). One run per fan-out level.",
+        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (9.5 MiB against Leptos's 10.1 MiB). One run per fan-out level.",
     },
 ];
 
@@ -152,18 +152,12 @@ pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
 pub const TRAILING: [(Workload, &str, Behind); 4] = [
     (
         Workload::RecoverableLive,
-        "In Recoverable Live, Phoenix, Rails, Laravel, ASP.NET, Leptos and Topcoat recovered from a disconnect sooner than Corten's 1127.7 ms (10.9 to 75.4 ms). ASP.NET and Leptos had a lower p95 at each fan-out level, and so did Topcoat at one client (24.2 ms against Corten's 30.7), and Leptos's container used less CPU time (51.4 ms against 54.3).",
+        "In Recoverable Live, ASP.NET and Leptos had a lower p95 at each fan-out level, and so did Topcoat at one client (24.2 ms against Corten's 30.7), and Leptos's container used less CPU time (51.4 ms against 54.3).",
         &[
             ("", "p95 ms (1 client)", "and so did Topcoat at one client", &["aspnet", "leptos", "topcoat"]),
             ("", "p95 ms (2 clients)", "ASP.NET and Leptos had a lower p95 at each fan-out level", &["aspnet", "leptos"]),
             ("", "p95 ms (4 clients)", "ASP.NET and Leptos had a lower p95 at each fan-out level", &["aspnet", "leptos"]),
             ("", "CPU ms", "Leptos's container used less CPU time", &["leptos"]),
-            (
-                "",
-                "Disconnect recovery ms",
-                "Phoenix, Rails, Laravel, ASP.NET, Leptos and Topcoat recovered from a disconnect sooner",
-                &["phoenix", "rails", "laravel", "aspnet", "leptos", "topcoat"],
-            ),
         ],
     ),
     (
@@ -1063,13 +1057,13 @@ mod tests {
         assert_eq!(next, "gin");
         assert!(said(Workload::LiveDelivery).contains(&format!("({ours} MiB against Gin's {theirs} MiB)")));
 
-        // Recoverable Live: Corten's recovery, and the other apps' from the soonest to the latest.
-        let recovery = ranked(Workload::RecoverableLive.report(), "", "Disconnect recovery ms", false);
-        let ours = recovery.iter().find(|(app, _)| app == "corten").expect("Corten's row").1;
-        let others: Vec<f64> = recovery.iter().filter(|(app, _)| app != "corten").map(|row| row.1).collect();
-        let (soonest, latest) = (others[0], others[others.len() - 1]);
-        let written = format!("recovered from a disconnect in {ours:.1} ms (other adapters {soonest:.1} to {latest:.1} ms)");
-        assert!(said(Workload::RecoverableLive).contains(&written), "{written}");
+        // Recoverable Live: every journey passed, and the smallest memory sample, Leptos's next.
+        let recoverable = Workload::RecoverableLive.report();
+        assert_eq!(rows_of(recoverable, "corten").next().expect("Corten's row")[1], "passed (6/6)");
+        assert!(recoverable.contains("pass/fail within their 10-second bound"));
+        let (next, ours, theirs) = top_two(&ranked(recoverable, "", "Current MiB", false), 1);
+        assert_eq!(next, "leptos");
+        assert!(said(Workload::RecoverableLive).contains(&format!("({ours} MiB against Leptos's {theirs} MiB)")));
 
         // Hardening: qualified, the matrix whole, and Spring the one with gaps.
         let hardening = Workload::Hardening.report();
