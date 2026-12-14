@@ -1,1 +1,0 @@
-- Document the axum + Maud multicore candidate and its untimed scheduler and read checks, without changing the baseline. [#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445)

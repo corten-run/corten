@@ -1,1 +1,0 @@
-- Standalone benchmarks refuse unfinished counts from any round on the same boot. Publishing and deletion require host custody; a stalled watch never reboots. See [#2197 A count step's same-boot refusal is per round, so another round on the same droplet and boot runs beside a perf left in the kernel](https://github.com/corten-run/corten/issues/2197).

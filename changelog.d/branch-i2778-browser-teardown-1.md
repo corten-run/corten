@@ -1,1 +1,0 @@
-- Fullstack Browser budgets teardown from a fresh census, refuses an unsettled Docker CLI at cutoff without releasing its lock early, and keeps images if executable sealing is refused. See [#2778 Fullstack Browser r182 cancels when Nuxt teardown holds the Docker lock past the observer's sample deadline](https://github.com/corten-run/corten/issues/2778).

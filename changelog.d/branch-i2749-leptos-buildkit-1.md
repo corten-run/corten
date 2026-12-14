@@ -1,1 +1,0 @@
-- Hosted Leptos parity uses BuildKit 0.35.1. The verified tools cache gets a new key; benchmark recipes and saved results are unchanged. [#2749 Catalog CI builds the Leptos benchmark image on BuildKit v0.34.2, pinned by digest in a script added 2026-12-04, while v0.35.1 has been out since 2026-11-19](https://github.com/corten-run/corten/issues/2749)

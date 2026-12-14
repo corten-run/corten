@@ -1,1 +1,0 @@
-- Benchmarks: add a read-only CPU sibling preflight for a future Catalog multicore calibration ([#1446 Benchmark: calibrate multicore Droplet capacity, cost and cadence](https://github.com/corten-run/corten/issues/1446)).

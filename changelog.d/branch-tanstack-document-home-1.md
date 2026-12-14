@@ -1,1 +1,0 @@
-- TanStack Start and React Router use a fresh document for the benchmark Home. Fullstack Browser verifies that Marketplace listeners stay with the old document and that Home lands cleanly. [Browser cleanup](https://github.com/corten-run/corten/issues/2524).

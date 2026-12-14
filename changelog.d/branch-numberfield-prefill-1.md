@@ -1,1 +1,0 @@
-- [#2311 A NumberField whose min has more decimals than its step draws and steps values off their step, so the form cannot be sent (min 0.5, step 1: 1.5 becomes 2)](https://github.com/corten-run/corten/issues/2311): Server-rendered NumberField prefills can keep the decimals of a finer minimum, so a field starting at 1.5 with minimum 0.5 and step 1 can be submitted as drawn.

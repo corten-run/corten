@@ -1,1 +1,0 @@
-- Astro's Marketplace benchmark now renders a native not-found page for a missing item, with HTTP `404` even without JavaScript. [#2521 Fullstack Browser r163 Astro Marketplace missing item returns plain text](https://github.com/corten-run/corten/issues/2521)

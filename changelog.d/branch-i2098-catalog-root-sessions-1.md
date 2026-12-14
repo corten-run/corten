@@ -1,1 +1,0 @@
-- A new monitored Catalog benchmark that refuses setup because root sessions remain now records session-state counts and whether their scopes match recorded bootstrap sessions, without changing which runs can proceed. See [#2098 Recoverable Live r81 fails before provisioning with three root sessions and an inactive user manager](https://github.com/corten-run/corten/issues/2098).

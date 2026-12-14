@@ -1,1 +1,0 @@
-- Request Cost reports requested allocator bytes for GET and POST in a separate diagnostic after the verdict. A missing byte figure cannot change the gated readings or their retries. See [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123).

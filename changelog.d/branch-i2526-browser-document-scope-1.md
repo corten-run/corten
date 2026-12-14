@@ -1,1 +1,0 @@
-- Fullstack Browser can account for the initial document's exact listener and observer registrations when native evidence proves that document was destroyed. Unknown and retired Marketplace resources still block qualification. [#2526 Fullstack Browser r163 cannot attribute initial Corten and Next.js runtime resources](https://github.com/corten-run/corten/issues/2526).

@@ -1,2 +1,0 @@
-- The JSON API benchmark refuses an upstream pinned to fewer CPUs than its two workers or to CPUs the host lacks, keeps its shared upstream through a k6 timeout, and checks each worker's receipt in functional, failed-sweep and cold checks.
-  [#3284 Keep the JSON API's two upstream workers honest under narrow CPU pins, k6 timeouts and per-worker checks](https://github.com/corten-run/corten/pull/3284)

@@ -1,1 +1,0 @@
-- Fullstack Browser recognizes completed parser-issued Wasm preloads with JavaScript disabled. [#2659 Fullstack Browser cannot attribute a Leptos Wasm preload with JavaScript disabled](https://github.com/corten-run/corten/issues/2659).

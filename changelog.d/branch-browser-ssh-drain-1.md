@@ -1,1 +1,0 @@
-- New monitored Fullstack Browser hosts allow OpenSSH to close nonresponsive bootstrap clients sooner, without changing the [startup drain check](https://github.com/corten-run/corten/issues/2921) or existing runs.

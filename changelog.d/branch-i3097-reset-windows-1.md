@@ -1,1 +1,0 @@
-- Request Cost requires the serving thread's upload-reset syscall sequence through both dumps, including a blocked wait after any dump interruption. [#3097 Make Request Cost's body-reset-own windows count the same work, so its noise stops sending unrelated counted changes to the measured way](https://github.com/corten-run/corten/issues/3097).

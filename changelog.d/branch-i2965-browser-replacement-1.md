@@ -1,1 +1,0 @@
-- Fullstack Browser now verifies that Chromium disabled back-forward caching before counting a replaced page as destroyed. [Cleanup evidence issue](https://github.com/corten-run/corten/issues/2965).

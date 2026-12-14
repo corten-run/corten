@@ -1,1 +1,0 @@
-- Tasks that keep a WebSocket or protocol switch callback's `Signal` now observe `Abort::Shutdown` even after the callback returns, just as with CONNECT tunnels. [#3197 A protocol switch's shutdown Signal and a CONNECT tunnel's come from two mechanisms, so a switch's retained clone never aborts while a tunnel's does](https://github.com/corten-run/corten/issues/3197)

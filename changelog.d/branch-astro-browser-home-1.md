@@ -1,1 +1,0 @@
-- Fullstack Browser checks Astro's same-document actions against its served router module and verifies cleanup across a real Home document navigation. See [#1312 Benchmark parity: Astro in approved workload groups](https://github.com/corten-run/corten/issues/1312).

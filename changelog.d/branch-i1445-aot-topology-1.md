@@ -1,1 +1,0 @@
-- Document a separate ASP.NET Native AOT multicore JSON benchmark candidate that disables server-GC thread pinning without forcing workstation GC or changing the stock deployment. [#1445 Benchmark: qualify fair multicore worker deployments across frameworks](https://github.com/corten-run/corten/issues/1445)

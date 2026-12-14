@@ -1,1 +1,0 @@
-- Changes to the separate Live Phoenix Mix inputs [no longer start unrelated Catalog parity jobs](https://github.com/corten-run/corten/issues/2934).

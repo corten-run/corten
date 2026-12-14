@@ -1,1 +1,0 @@
-- Request Cost now counts the connection task for abandoned uploads, so waiting for the timeout does not add scheduler work to the comparison. [#3251 Make Request Cost's abandoned-upload-cap-own windows count the same work, so timer noise stops failing unrelated changes](https://github.com/corten-run/corten/issues/3251)

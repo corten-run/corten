@@ -135,7 +135,7 @@ const HELD: [(&str, &str, &str, &str); 31] = [
         "`corten::serve` speaks HTTP/1.1, so an app with live streams goes behind a proxy or CDN",
     ),
     (AFTER, "You need Rust 1.89 or later", MANIFEST, "rust-version = \"1.89\""),
-    (AFTER, "Corten is 0.3: usable and tested", README, "Corten is 0.3: usable and tested, on Rust 1.89 or later"),
+    (AFTER, "Corten is 0.4: usable and tested", README, "Corten is 0.4: usable and tested, on Rust 1.89 or later"),
     (
         AFTER,
         "When the measurements show no meaningful difference, keep the compile-time guarantees and the same way to do each thing. Between implementations that preserve both, prefer the clearer code.",

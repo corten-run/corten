@@ -1,1 +1,0 @@
-- Edits to the Fullstack Browser lifecycle test and guide no longer rebuild unrelated adapters in [Catalog Contract](https://github.com/corten-run/corten/blob/main/bench/catalog/README.md). Benchmark Evidence still runs the test.

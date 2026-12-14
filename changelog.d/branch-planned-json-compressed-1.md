@@ -1,1 +1,0 @@
-- Eligible buffered JSON and text API reads also use the planned HTTP/1.1 path when the client offers compression, as browser and Node `fetch` reads do by default, and answer with the same coding, `Vary` and bytes as before, with no app changes. [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092)

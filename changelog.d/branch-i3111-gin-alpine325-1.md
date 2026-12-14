@@ -1,1 +1,0 @@
-- Future Fullstack and Live Gin benchmark builds use Alpine 3.25 with Go 1.27.5. The Debian runtime and existing measurements are unchanged. See [#3111 Both Gin benchmark apps build on golang:1.27.5-alpine3.24, an older build of the older line, while Go's default Alpine image is now 1.27.5-alpine3.25](https://github.com/corten-run/corten/issues/3111).

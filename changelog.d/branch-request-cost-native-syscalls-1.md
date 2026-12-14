@@ -1,1 +1,0 @@
-- Request Cost reports native Linux syscall counts by name for three kept-connection cases after the verdict, without changing the request-cost budgets. See [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123).

@@ -1,1 +1,0 @@
-- A Browser benchmark stopped by an account read before monitor registration can collect and retire its exact failed-setup host without restarting it. [#2925 Fullstack Browser r195 abandons an allocated host on an account read before monitor registration](https://github.com/corten-run/corten/issues/2925)

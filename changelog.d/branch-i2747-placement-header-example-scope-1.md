@@ -1,1 +1,0 @@
-- Verified pull requests confined to the standalone placement answer checker and header mask no longer run unrelated example browser tests. Placement tests and the Firefox Listings Feed resource fixture still run. [#2747 Placement-only benchmark PRs wait for three unrelated example browser suites](https://github.com/corten-run/corten/issues/2747)

@@ -1,2 +1,0 @@
-- Corten's own HTTP/1.1 connection gives the app small chunks of a request body that arrived together as one piece of up to 64 framed bytes, so a POST of 18 one-byte chunks counts about 40% fewer instructions; a flood of small chunks stays bounded by bytes a poll.
-  ([#3105 Hand already-buffered small chunks of a request body to the app as one piece on Corten's own connection](https://github.com/corten-run/corten/issues/3105))

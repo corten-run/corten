@@ -1,1 +1,0 @@
-- The profiler's test for a copy that exits during the port check now observes that exit directly rather than relying on two sleeps. [#3010 Synchronize the profiler test with the child exit instead of sleeping](https://github.com/corten-run/corten/issues/3010).

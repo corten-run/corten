@@ -1,1 +1,0 @@
-- Catalog CI keeps Corten and JSON parity for edits to the standalone multicore topology checker or its test without rebuilding unrelated adapters ([#2775 A standalone multicore topology checker edit schedules all 21 Catalog parity jobs](https://github.com/corten-run/corten/issues/2775)).

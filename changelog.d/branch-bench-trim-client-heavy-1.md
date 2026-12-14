@@ -1,1 +1,0 @@
-- Run [Client Heavy](https://github.com/corten-run/corten/tree/main/bench/client-heavy) through `node bench/remote.mjs --group client-heavy`. The comparison checks each sample during the run. The old browser drivers, saved-run verifiers and repeat-mount diagnostic are gone.

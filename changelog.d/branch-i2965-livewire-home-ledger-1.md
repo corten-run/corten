@@ -1,1 +1,0 @@
-- Fullstack Browser can attribute Livewire's Home fetch and pre-wire favicon cancellation without clearing a cleanup failure. [#2965 Fullstack Browser needs applicable cleanup evidence after a document replacement](https://github.com/corten-run/corten/issues/2965)

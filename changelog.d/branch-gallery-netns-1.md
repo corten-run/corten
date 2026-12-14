@@ -1,1 +1,0 @@
-- Run the hosted UI Gallery checks away from the runner's network interfaces, keeping both the secure loopback and plain-HTTP LAN cases. [#2895 Chromium Gallery intermittently fails the integer-step smoke on unrelated PRs](https://github.com/corten-run/corten/issues/2895)

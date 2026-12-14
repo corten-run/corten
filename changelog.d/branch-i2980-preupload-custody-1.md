@@ -1,1 +1,0 @@
-- Let the next benchmark launch account for an independently retired unused host that stopped before upload. [#2980 A pre-upload benchmark setup failure blocks new runs after its host is removed](https://github.com/corten-run/corten/issues/2980)
