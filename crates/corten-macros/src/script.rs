@@ -249,7 +249,7 @@ impl Module {
                     "::corten::script::__private::Typed::<__A0, __A1>::new(__A2)",
                     &[ty.clone(), path.clone(), arg.clone()],
                 ));
-                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[ty, path]));
+                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[ty.clone(), path]));
                 params.extend(q("__A0: __A1,", &[arg, ty]));
             }
             let args = tree(&each_arg, "::corten::script::__private::Both(__A0, __A1)");
