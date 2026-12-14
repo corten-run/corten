@@ -291,11 +291,15 @@ impl<T: IntoResponse, E: IntoResponse> IntoResponse for Result<T, E> {
 /// `body` as a response with `content_type`.
 #[inline]
 pub(crate) fn typed(body: Body, content_type: &'static str) -> Response {
-    typed_with::<false>(body, content_type)
+    typed_value::<false>(body, HeaderValue::from_static(content_type))
 }
 
+/// [`typed`] with the content type's value already made, with no room for `App`'s headers
+/// where `COMPACT`. A body type's own value is made as it compiles (`bodies!`): made here,
+/// `HeaderValue::from_static` would check each of its bytes in every answer that does not inline
+/// the call.
 #[inline]
-fn typed_with<const COMPACT: bool>(body: Body, content_type: &'static str) -> Response {
+fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Response {
     let mut res = Response::new(body);
     let headers = res.headers_mut();
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
@@ -303,7 +307,7 @@ fn typed_with<const COMPACT: bool>(body: Body, content_type: &'static str) -> Re
     if !COMPACT {
         room_for_app_headers(headers);
     }
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(header::CONTENT_TYPE, content_type);
     res
 }
 
@@ -349,15 +353,16 @@ macro_rules! bodies {
 
             #[inline]
             fn into_response(self) -> Response {
-                typed(Body::from(self), $content_type)
+                typed_value::<false>(Body::from(self), const { HeaderValue::from_static($content_type) })
             }
 
             #[inline]
             fn into_compact_response(self, headers: CompactHeaders) -> Response {
+                let content_type = const { HeaderValue::from_static($content_type) };
                 if headers.0 {
-                    typed(Body::from(self), $content_type)
+                    typed_value::<false>(Body::from(self), content_type)
                 } else {
-                    typed_with::<true>(Body::from(self), $content_type)
+                    typed_value::<true>(Body::from(self), content_type)
                 }
             }
         }
