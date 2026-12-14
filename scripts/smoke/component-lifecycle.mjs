@@ -243,9 +243,6 @@ export async function componentLifecycle(page, live, prices, feedSources, signsI
     /** @type {HTMLDialogElement} */ (at("sk-dialog")).showModal();
     rows.push(of(k), of(k, document.body, at("sk-dialog-scope")));
     /** @type {HTMLDialogElement} */ (at("sk-dialog")).close();
-    // WebKit 27.2 reports its own style on the <select> later; removed first, the report would
-    // name the document rather than the select it filters on (scripts/browser-bugs.mjs).
-    await new Promise((resolve) => setTimeout(resolve, 100));
     host.remove();
     return rows.join(" ");
   });
