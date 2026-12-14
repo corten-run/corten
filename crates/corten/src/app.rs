@@ -1120,7 +1120,7 @@ impl<M: Middleware> App<M> {
     ///     pub struct Items;
     /// }
     ///
-    /// #[corten::routes(area = Admin, state = Editing)]
+    /// #[corten::routes(area = super::Admin, state = Editing)]
     /// mod admin {
     ///     #[route("/admin/items", post = crate::edit)]
     ///     pub struct EditItems;

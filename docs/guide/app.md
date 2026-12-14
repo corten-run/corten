@@ -2583,7 +2583,7 @@ increments and then decrements a count every worker shares, so the handle costs 
 every route whose state holds it, whether or not that handler names a change. The app's routes
 module has one state for all its routes. To keep the cost to the writes, give the handle only to
 their state: an area's or an API's routes module with a state of its own
-(`#[corten::routes(area = Admin, state = Editing)]`, mounted with
+(`#[corten::routes(area = super::Admin, state = Editing)]`, mounted with
 `.area(|area| admin::area(area, Editing { db, kept }))`), or a route mounted with
 `.with_state(..)` on its `Methods`. In the app's shared state it costs every request under that
 state; put it there only where that is acceptable.

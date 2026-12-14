@@ -601,7 +601,7 @@ pub(crate) struct Answers(Arc<Store>);
 /// count to every request of every route under the state, whether or not its handler calls
 /// [`KeptAnswers::changed`]. The app's own routes module has one state for all its routes; to keep
 /// the cost to the routes that name a change, give the handle only to their state: an area's or an
-/// API's routes module with a state of its own (`#[corten::routes(area = Admin, state = Editing)]`),
+/// API's routes module with a state of its own (`#[corten::routes(area = super::Admin, state = Editing)]`),
 /// or a route mounted with [`crate::Methods::with_state`]. In the app's shared state it costs every
 /// request under that state, so put it there only where that is acceptable.
 #[derive(Clone)]
