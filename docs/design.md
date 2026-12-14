@@ -2967,15 +2967,19 @@ rules something out.
     can use a startup plan, as described above; naming a subset of the stages is not built.
     What a route's requests meet is one value when the router is built (`app::stack::Stack`):
     the floor every route keeps (the host check's names, an API's JSON for a failure, `hsts` and
-    the lane's block) and a slot for each of the other seven stages, holding what that stage
-    resolved at startup, or nothing where the route goes without it. The router runs a shape
-    of that value, chosen there and nowhere else: the lane for the value with every slot empty,
-    and the stage future, with the planned reads and write where the slots leave a request
-    nothing to decide, for the one that keeps every stage. No route has a value between the
-    two, and starting an app stops if one were built. A request reads none of it: each shape is
-    a future of its own over the steps it shares with the others, since one more value read in
-    the lane costs it half its budget (Last checked, the lane's block under `hsts`). It adds no
-    surface and changes no answer.
+    the lane's block), what is no stage's (whether Corten's own connection writes the answers,
+    and whether a write is counted against the answers the app keeps) and a slot for each of
+    the other seven stages, holding what that stage resolved at startup, or nothing where the
+    route goes without it. Every value of one router starts from the same base, which makes
+    each route's floor. The shape the router runs for a value is chosen there: the lane for the
+    value with every slot empty, and the stage future, with the planned reads and write where
+    the slots leave a request nothing to decide, for the one that keeps every stage. Which of
+    those a route of a full value takes is still decided where its handler is bound, by its
+    path and its handler's types. No route has a value between the two, and starting an app
+    stops if one were built. A request reads none of it: each shape is a future of its own
+    over the steps it shares with the others, since one more value read in the lane costs it
+    half its budget (Last checked, the lane's block under `hsts`). It adds no surface and
+    changes no answer.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -3886,7 +3890,9 @@ rules something out.
     and no function a request runs changed size. A first head that kept the middleware slot as
     a flag (`c78c00f4af`) grew it 98,184: the planned stage was then built for each middleware
     tuple, one that always has a step and never plans included, so the slot is typed by the
-    tuple;
+    tuple. No test holds that size: a measurement by hand found it. `7207148011` then moved
+    what is no stage's out of the slots and the lane's floor into the value, read only when the
+    router is built: the suites and the sizes were run again there, and the plan was not;
     2026-12-13, the matched URL passed to the readers at `cc84d78348` against
     `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
     three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
