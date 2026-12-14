@@ -1005,6 +1005,10 @@ impl<S: HttpService> TransportService for Standalone<S> {
 #[path = "app_oracle.rs"]
 mod oracle;
 
+#[path = "app_stack.rs"]
+mod stack;
+pub(crate) use stack::Floor;
+
 impl App {
     /// The app with these routes (a `#[corten::routes]` module's `router()`) and every default.
     pub fn new(routes: Routes) -> Self {
@@ -2112,18 +2116,19 @@ impl<M: Middleware> App<M> {
         let direct = native && !dev && !self.access_log && self.layers.is_empty();
         // The blocks the native writer adds for the stages and the lanes, one table for the router.
         let mut policies = crate::security::WirePolicies::default();
-        // The routes that say `unstaged`, each through a lane of its own in place of the stages,
-        // where under the innermost API whose prefix holds it a failure is the API's JSON. An app
-        // with none has none. Under `hsts` they share one block of their lines.
+        // The routes that say `unstaged`, each through a lane of its own in place of the stages:
+        // the stack that keeps the floor and no layer, where under the innermost API whose prefix
+        // holds it a failure is the API's JSON. An app with none has none. Under `hsts` they share
+        // one block of the floor's lines.
         let mut lanes = Vec::new();
         let unstaged = (!self.unstaged.0.is_empty()).then(|| {
-            let wire = (direct && shared.https_only).then(|| policies.lines(&crate::route::HSTS_LINES));
+            let block = (direct && shared.https_only).then(|| policies.lines(&crate::route::HSTS_LINES));
             let mut unstaged = Table::new();
             for crate::route::UnstagedRoute { written, path, methods, .. } in self.unstaged.0 {
                 let json = mounts.iter().find(|mount| mount.contains(path)).map(|mount| (mount.errors.clone(), dev));
-                let lane = crate::route::lane(hosts.clone(), json, written, shared.https_only, wire);
+                let floor = Floor { hosts: hosts.clone(), json, hsts: shared.https_only, block };
                 lanes.push(path);
-                unstaged = unstaged.unstaged(path, written, methods, lane);
+                unstaged = unstaged.unstaged(path, written, methods, stack::Stack::unstaged(floor).lane(written));
             }
             unstaged
         });
@@ -3864,7 +3869,8 @@ pub(crate) type ReadOffer = Option<crate::compress::Winner>;
 pub(crate) type ReadOffer = Option<std::convert::Infallible>;
 
 /// The read plans offered to the methods in one scope, and the JSON write plan where the app
-/// counts no writes, used only at startup.
+/// counts no writes, used only at startup: the planned shapes of the scope's stack
+/// (`stack::Stack::staged`, which decides whether it has them).
 #[derive(Clone)]
 pub(crate) struct ReadPlans {
     #[cfg(feature = "json")]
@@ -3876,26 +3882,6 @@ pub(crate) struct ReadPlans {
 }
 
 impl ReadPlans {
-    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, wire: Option<&crate::security::Deferral>) -> Option<Self> {
-        let mount = scope.mount.as_ref()?;
-        if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
-            return None;
-        }
-        let plan = |content_type| PlannedRead::new(layer, scope, content_type);
-        #[cfg(feature = "json")]
-        let json = plan(crate::api::JSON)?;
-        Some(Self {
-            // A write is counted against the answers the app keeps (`kept::Answers::writing`),
-            // which only the stages do.
-            #[cfg(feature = "json")]
-            write: layer.shared.kept.is_none().then(|| Arc::new(PlannedWrite::new(&layer.policy, json.clone()))),
-            #[cfg(feature = "json")]
-            json,
-            text: plan(crate::response::TEXT)?,
-            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()), wire: wire.cloned() }),
-        })
-    }
-
     pub(crate) fn for_answer(&self, kind: crate::answer::sealed::Read) -> Option<&Arc<PlannedRead>> {
         use crate::answer::sealed::Read;
         match kind {
@@ -3929,8 +3915,18 @@ impl PlannedRead {
     const BOUNDS: u8 = 1;
     const VARIES: u8 = 2;
 
-    fn new<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, content_type: &'static str) -> Option<Arc<Self>> {
-        let (fields, varies) = ReadFields::new(&scope.lines, content_type)?;
+    /// The plan for answers of `content_type` in `scope`, from what its stack resolved
+    /// (`stack::Stack`): the security headers layer's `lines`, the floor's `host` check and the
+    /// deadline layer's `bounds`. None where the lines do not compile to the plan's fixed fields.
+    fn new<S: Steps>(
+        layer: &Arc<Layer<S>>,
+        scope: &Arc<Scope>,
+        lines: &crate::security::Lines,
+        host: crate::security::HostCheck,
+        bounds: bool,
+        content_type: &'static str,
+    ) -> Option<Arc<Self>> {
+        let (fields, varies) = ReadFields::new(lines, content_type)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res, _offer: ReadOffer| {
@@ -3950,8 +3946,8 @@ impl PlannedRead {
         };
         Some(Arc::new(Self {
             fields,
-            host: layer.policy.host_check(),
-            flags: (u8::from(layer.bounds) * Self::BOUNDS) | (u8::from(varies) * Self::VARIES),
+            host,
+            flags: (u8::from(bounds) * Self::BOUNDS) | (u8::from(varies) * Self::VARIES),
             scope: scope.clone(),
             failure,
         }))
@@ -4148,10 +4144,6 @@ std::thread_local! {
 
 #[cfg(feature = "json")]
 impl PlannedWrite {
-    fn new(policy: &crate::security::Applied, read: Arc<PlannedRead>) -> Self {
-        Self { read, allowed: policy.allowed_origins().into(), hsts: policy.sends_hsts() }
-    }
-
     /// Whether the plan answers `req`, and how: `None` for the stages, `Some(true)` to run the
     /// handler, `Some(false)` for the same-origin check's refusal.
     #[inline(always)]
@@ -4442,35 +4434,27 @@ fn staged<S: Steps>(
     mut policies: crate::security::WirePolicies,
 ) -> Router {
     let layer = Arc::new(layer);
-    let mut at = |scope: Option<&Arc<Scope>>| {
-        let wire = scope.filter(|_| direct).and_then(|s| match &s.mount {
-            Some(mount) if mount.origins().is_empty() => {
-                crate::security::Wire::of(&s.lines, &mut policies).map(crate::security::Deferral::Api)
-            }
-            Some(_) => None,
-            // A page scope's documents, not Corten's own routes, outside `corten dev`.
-            None if !s.own && !layer.shared.dev => {
-                crate::security::Wire::document(&layer.policy, &s.csp, &mut policies).map(crate::security::Deferral::Document)
-            }
-            None => None,
-        });
-        Arc::new(At::<S, false> { layer: layer.clone(), scope: scope.cloned(), wire })
-    };
-    // One for each scope, which all its routes share.
+    // One stack for each scope, which all its routes share: every layer, with what the scope
+    // sets. A declined planned read and the ordinary stages share the same scope index.
     let scopes = &layer.scopes;
     let each: Vec<_> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
         .map(|scope| {
-            let stages = at(Some(scope));
-            // A declined planned read and the ordinary stages share the same scope index.
-            let plan = direct.then(|| ReadPlans::for_scope(&layer, scope, stages.wire.as_ref())).flatten();
+            let (stages, plan) = stack::Stack::of::<S>(&layer, scope, direct, &mut policies).staged(&layer, scope);
             (scope, stages, plan)
         })
         .collect();
-    // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path.
-    let connect = connect.map(|route| (route, at(Some(&scopes.app)) as Arc<dyn crate::router::Stages>));
-    Router::new(table, connect, Some(at(None)), policies, |path| {
+    // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path:
+    // the app's, whose stack it shares.
+    let connect = connect.map(|route| {
+        let (_, stages, _) =
+            each.iter().find(|(scope, _, _)| Arc::ptr_eq(scope, &scopes.app)).expect("the app's scope has its stack");
+        (route, stages.clone() as Arc<dyn crate::router::Stages>)
+    });
+    // A request whose route does not say its scope finds it, and so its stack, by its path.
+    let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None });
+    Router::new(table, connect, Some(by_path), policies, |path| {
         let scope = scopes.of_route(path)?;
         let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
