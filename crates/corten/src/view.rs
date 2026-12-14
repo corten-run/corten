@@ -1139,8 +1139,7 @@ pub struct DocHtml<F> {
 }
 
 impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
-    /// Used by `html!`, which gives every call site its own `size`, and `shell`, a hash of where
-    /// the call site is: which layout rendered the page.
+    /// Used by `html!`, which gives each document expansion its own size hint and layout key.
     pub fn new(size: &'static AtomicUsize, shell: u64, render: F) -> Self {
         DocHtml { render: Deferred::new(render), size, shell }
     }
@@ -2686,8 +2685,30 @@ pub mod __private {
         crate::fnv::extend(shell, name.as_bytes())
     }
 
-    /// Which `html!` document this is, from where it is written (FNV-1a): the same in every build
-    /// of the same source, so every instance of a deploy gives a layout the same key.
+    /// One macro invocation can emit several documents at the same file, line and column.
+    /// Each declares a distinct local type, independent of the enclosing function's generic
+    /// arguments (in particular the page's children). Its hash need only agree within a build.
+    #[inline]
+    pub fn with_expansion<T: 'static>(shell: u64) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        struct Shell(u64);
+        impl Hasher for Shell {
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 = crate::fnv::extend(self.0, bytes);
+            }
+
+            fn finish(&self) -> u64 {
+                self.0
+            }
+        }
+
+        let mut key = Shell(shell);
+        std::any::TypeId::of::<T>().hash(&mut key);
+        key.finish()
+    }
+
+    /// The document's source location, hashed at compile time (FNV-1a).
     pub const fn shell_id(file: &str, line: u32, column: u32) -> u64 {
         const PRIME: u64 = 0x0000_0100_0000_01b3;
         let bytes = file.as_bytes();

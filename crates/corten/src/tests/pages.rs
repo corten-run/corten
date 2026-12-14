@@ -912,7 +912,9 @@ async fn documents_from_one_macro_invocation_have_distinct_shell_keys() {
     assert_eq!(home["corten-shell"], item["corten-shell"], "different children, same layout");
     let (_, other, body) = call_with(router.clone(), "GET", "/account", None, None).await;
     assert!(body.contains("<header>Account</header>"));
-    let (_, nav, _) = call_with(router, "GET", "/account", Some("nav"), None).await;
+    let (status, nav, body) = call_with(router, "GET", "/account", Some("nav"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("profile") && !body.contains("<header>"));
     assert_eq!(other["corten-shell"], nav["corten-shell"]);
     assert_ne!(home["corten-shell"], nav["corten-shell"], "the old header must not survive");
 }

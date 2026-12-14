@@ -139,7 +139,8 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                         __A1
                         key
                     };
-                    SHELL
+                    struct __CortenDocument;
+                    ::corten::view::__private::with_expansion::<__CortenDocument>(SHELL)
                 }, __A0)",
                 &[draw, root],
             )

@@ -235,14 +235,12 @@ one `<main>`, not inside a `for`, `if` or `match`. Each part renders for the req
 So the layout costs a navigation nothing, and what the layout shows that a navigation cannot
 update (the signed-in user, from a `Caller` the handler took) is covered by the page key: when it
 changes, the runtime loads the next page in full. Keep a layout's props to what most pages set (the title,
-their head tags); a page that needs a different document uses another layout. Give each
-layout its own `html!` document call site so a link between layouts loads the whole page,
-with no `data-reload`. One source location means one layout. A single `macro_rules!`
-invocation that generates several documents can give them the same key, even when
-their headers differ. Write each document at a separate call site instead.
-A prop that changes the
-layout around `<main>` is not seen by a navigation, unless the element it changes is marked
-`page`.
+their head tags); a page that needs a different document uses another layout. Each
+`html!` document gets its own key, even when one `macro_rules!` invocation generates
+several layouts. A link between them loads the whole page without `data-reload`.
+Changing the children of one layout does not change its key. A prop that changes
+the layout around `<main>` is not seen by a navigation unless the element it changes
+is marked `page`.
 
 A part of the layout that depends on the page, such as a section's nav beside `<main>` that lists
 the section's pages, is marked `page`:
