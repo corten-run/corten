@@ -32,7 +32,7 @@ test("versioned round namespace and safe defaults", () => {
   assert.throws(() => parseArgs(["w1", "--apps", "absent"], { corten: {} }));
 });
 
-test("rotate locales in four identity profiles", () => {
+test("rotate locales in four profiles", () => {
   assert.equal(resultSchema, "marketplace-results/v6");
   assert.equal(timedProfiles.length, 4);
   assert.equal(new Set(timedProfiles.map((p) => p.key)).size, 4);

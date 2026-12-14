@@ -51,6 +51,7 @@ test("strict report rejects missing or duplicate JSON runs, profiles, phases and
     (v) => { v.options.duration = 301; },
     (v) => { v.runId = "marketplace-w2-0123456789"; },
     (v) => { v.measurement.browserAcceptEncoding = "gzip"; },
+    (v) => { v.measurement.encoding = "identity"; },
     (v) => { v.apps.corten.encodingSamples = {}; },
     (v) => { v.apps.corten.runs["fixture-rotating-page"][0].encoding = "browser"; },
     (v) => { v.apps.corten.runs["fixture-rotating-page"][0].phases.fixed.codingCounts = {}; },

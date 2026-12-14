@@ -3,7 +3,7 @@ import { featuresOf, formOf, livePaths, maxConnections } from "../fullstack/conf
 
 export const featureProfile = "marketplace-production/v1";
 // The existing production checklist, excluding conditional GET and downstream
-// readiness: neither is exercised by this identity-encoding, uncached load suite.
+// readiness: neither is exercised by this uncached load suite, which sends no validators.
 // They remain disclosed differences, not claims of complete enterprise equivalence.
 export const requiredFeatures = featuresOf("matched").filter((f) => !["logLines", "etag", "readyDown"].includes(f.key)).map((f) => {
   if (f.key === "page404") return { ...f, label: "missing page returns 404", meets: (c) => c.startsWith("404 ") };

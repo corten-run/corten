@@ -125,7 +125,11 @@ must qualify. CI also checks individual adapters without collecting measurements
 
 Each pass runs the same four profiles: rotating pages and neutral JSON for each
 source. The page load selects en-US, fr-FR and de-DE in order; the cold page
-probe uses en-US. Requests ask for identity encoding, without validators.
+probe uses en-US. Every timed request offers `Accept-Encoding: gzip, deflate, br, zstd`,
+as current browsers do, without validators. Each app answers with the coding it chooses
+(feature qualification already requires it to compress when asked), so the rows include
+compression, the work a visitor's request costs. Rounds before this change asked for identity
+encoding and measured rendering without compression; do not compare across that change.
 Each profile starts a fresh app, records its first 200, warms up for 30 seconds,
 then runs 60 seconds each at 150 requests/s and at 64 and 256 concurrent users.
 The app order rotates over three passes. Read the actual rate, windows and CPU

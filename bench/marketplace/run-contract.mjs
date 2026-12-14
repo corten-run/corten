@@ -31,6 +31,9 @@ export const inventory = Object.fromEntries(Object.entries(allApps).filter(([, a
   .map(([name, app]) => [name, { ...app, label: labels[name] ?? app.label }]));
 export { phases, sources, targets } from "../catalog/contract.mjs";
 export const resultSchema = "marketplace-results/v6";
+// What current browsers send. Every admitted app compresses when asked (feature qualification),
+// so each timed row includes the coding work a visitor's request costs.
+export const acceptEncoding = "gzip, deflate, br, zstd";
 export const timedProfiles = sources.flatMap((source) => [
   { key: `${source}-rotating-page`, source, locale: "rotating", target: "page" },
   { key: `${source}-neutral-json`, source, locale: null, target: "json" },

@@ -4,7 +4,7 @@ import { steadySampleWindow, summarizeSamples } from "../catalog/stats.mjs";
 import { apps as inventoryApps, locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
-import { aggregateCold, appUpstreamSysctls, cpuSettings, inventory, loadPhases, parseArgs, passPlan, phases, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
+import { acceptEncoding, aggregateCold, appUpstreamSysctls, cpuSettings, inventory, loadPhases, parseArgs, passPlan, phases, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
 import { evidenceVersion, maxStatsSamples } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
 const time = (s) => { const n = Date.parse(s); assert.ok(Number.isFinite(n), "missing/invalid timestamp"); return n; };
@@ -168,7 +168,7 @@ export function validateSummary(s) {
   assert.equal(s.complete, true); assert.equal(s.checksPassed, true);
   assert.deepEqual(s.failures, []); assert.deepEqual(s.cleanupFailures, []);
   const start = time(s.startedAt), end = time(s.finishedAt); assert.ok(end > start);
-  assert.equal(s.measurement.encoding, "identity");
+  assert.equal(s.measurement.encoding, acceptEncoding);
   assert.ok(!Object.hasOwn(s.measurement, "browserAcceptEncoding"), "unexpected encoding offer");
   assert.equal(s.measurement.fixedRate, s.options.rate);
   assert.deepEqual(s.measurement.appUpstreamSysctls, appUpstreamSysctls);
@@ -206,7 +206,7 @@ export function report(s) {
     `Omitted adapters: ${inventoryApps.filter((a) => !candidates.includes(a)).join(", ") || "none"}.`, "",
     "Every number is the median [min-max] of three measured passes, not a confidence interval, except in a row marked stopped, which has fewer: of two passes each number is the lower of the two values in its column, of one pass that pass, with no range. Overlapping ranges do not establish a speed difference.",
     `Timed page requests rotate through ${locales.join("/")}; each source reports one combined result, not per-locale throughput. The cold page probe uses ${locales[0]}. JSON is locale-neutral and timed once per source/pass. Every measured adapter passes both sources and twelve browser profiles before any load.`,
-    `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s; identity encoding.`,
+    `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s. Every request offers \`Accept-Encoding: ${acceptEncoding}\`, as current browsers do, and each app answers with the coding it chooses, so the costs include compression.`,
     "CPU % is sampled app-container usage (100% = one core). CPU us/request and requests/CPU-second use counted whole-container cgroup CPU, not instructions or handler-only time. CPU % and steady memory average the central 15%-95% of samples; peak memory is the sampled maximum, not an unsampled high-water mark.",
     "These load results do not measure browser interactivity, bytes, build cost or instructions.",
     "A stage marked * is the app's measured outcome under this profile: some requests got an answer other than 200 or timed out (10 s), or the fixed rate could not be started. It is recorded, not retried, and the later phases still ran. Its req/s, latency percentiles and requests/CPU-second count every request sent, failed ones included.",

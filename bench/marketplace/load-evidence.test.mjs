@@ -8,7 +8,7 @@ import childProcess, { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
 import { containerReceipt, imageReceipt, sourceTree, k6Image, nodeImage, validateLocaleCounters } from "./raw-contract.mjs";
-import { appUpstreamSysctls, cpuSettings, readLoadSummary, readOutcome } from "./run-contract.mjs";
+import { acceptEncoding, appUpstreamSysctls, cpuSettings, readLoadSummary, readOutcome } from "./run-contract.mjs";
 
 import { inspect } from "node:util";
 import { EventEmitter } from "node:events";
@@ -24,16 +24,16 @@ function producer(env = { TARGET: "page", LOCALE: "rotating" }) {
     .replace('import exec from "k6/execution";', "").replace('import { Counter } from "k6/metrics";', "")
     .replace("export const options", "const options").replace("export function handleSummary", "function handleSummary")
     .replace("export default function ()", "function iteration()");
-  const scenario = {}, calls = [];
+  const scenario = {}, calls = [], headers = [];
   const callbacks = runInNewContext(`${source}\n({handleSummary, iteration});`, {
-    __ENV: { MODE: "fixed", BASE: "http://app", RATE: "150", DURATION: "15s", VUS: "64", ...env },
+    __ENV: { MODE: "fixed", BASE: "http://app", RATE: "150", DURATION: "15s", VUS: "64", ACCEPT_ENCODING: acceptEncoding, ...env },
     exec: { scenario }, check() {}, Counter: class {
       constructor(name) { this.name = name; }
       add(n) { calls.push([this.name, n]); }
     },
-    http: { expectedStatuses: () => {}, setResponseCallback: () => {}, get(url) { calls.push(url); return { status: 503 }; } },
+    http: { expectedStatuses: () => {}, setResponseCallback: () => {}, get(url, params) { calls.push(url); headers.push(params.headers); return { status: 503 }; } },
   });
-  return { ...callbacks, calls, scenario };
+  return { ...callbacks, calls, headers, scenario };
 }
 
 test("producer marks the selected page before its only GET, by scenario iteration rather than VU or response status", () => {
@@ -50,6 +50,18 @@ test("producer marks the selected page before its only GET, by scenario iteratio
   for (const env of [{ TARGET: "page" }, { TARGET: "page", LOCALE: "en-US" }, { TARGET: "json", LOCALE: "" }, { TARGET: "json", LOCALE: "rotating" }]) {
     assert.throws(() => producer(env), /locale/i);
   }
+});
+
+test("every page and JSON request offers a browser's Accept-Encoding", () => {
+  assert.equal(acceptEncoding, "gzip, deflate, br, zstd");
+  for (const target of ["page", "json"]) {
+    const load = producer(target === "page" ? { TARGET: "page", LOCALE: "rotating" } : { TARGET: "json" });
+    load.scenario.iterationInTest = 0; load.iteration();
+    assert.equal(load.headers.length, 1);
+    assert.equal(load.headers[0]["Accept-Encoding"], acceptEncoding);
+    assert.ok(!Object.keys(load.headers[0]).some((name) => /^if-/i.test(name)), "no validators");
+  }
+  assert.throws(() => producer({ TARGET: "json", ACCEPT_ENCODING: "" }), /ACCEPT_ENCODING/);
 });
 
 test("real producer callback and copy path retain k6 engine elapsed, including graceful completion and sub-ms clocks", async (t) => {
@@ -215,7 +227,7 @@ test("pinned real k6 producer exports replayable elapsed against an isolated HTT
   for (const phase of ["served", "failed"]) {
     const start = Date.now();
     const load = await create(`${prefix}-k6-${phase}`, ["--network", `container:${mock}`, "--cpus", "4", "--memory", "2g", "-v", `${resolve("bench")}:/bench:ro`,
-      ...Object.entries({ TARGET: "page", MODE: "fixed", BASE: `http://127.0.0.1:8080/${phase}`, LOCALE: "rotating", RATE: "150", VUS: "64", DURATION: "15s" }).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+      ...Object.entries({ TARGET: "page", MODE: "fixed", BASE: `http://127.0.0.1:8080/${phase}`, LOCALE: "rotating", RATE: "150", VUS: "64", DURATION: "15s", ACCEPT_ENCODING: acceptEncoding }).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
       k6Image, "run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"]);
     await docker(["start", "-a", load]);
     const summary = await retainLoadEvidence(docker, load, folder, phase);
