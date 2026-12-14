@@ -582,8 +582,11 @@ code still uses the shared-input rule.
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
 preparation deadline. The round folder retains the create output in `prepare-upstream.log`.
-Starting that same container has a separate 30-second deadline, followed by the
+Starting that same container has a separate 120-second deadline, followed by the
 20-second health check. The runner reports preparation and startup failures separately.
+Catalog and Marketplace allow 120 seconds by default for `docker create`, `docker run -d`
+and `docker start` without attachment. Readiness, browser checks and timed loads have
+their own deadlines. Inspections, logs and cleanup still default to 30 seconds.
 
 The runner uses a version-matched Playwright container for browser checks. Removing its owned
 container also removes detached browser processes after a timeout or interruption. To exercise
