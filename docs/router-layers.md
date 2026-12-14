@@ -1594,4 +1594,4 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     of the words, each fixture's word case against its control, at sixteen connections), read,
     not repeated; the maintainer's decision on `compression` and `error_pages` as given that
     day; the readers, their word-trait impls and the `Answer` impls held to the tables by
-    `tests::words`; the build and the kit's counts in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).
+    `tests::words`; the build and the kit's counts against `e5d11d62f9` in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).

@@ -445,10 +445,12 @@ fn every_answer_has_its_row_and_keeps_what_its_row_says() {
         ("NoStore", <crate::NoStore<&'static str> as Answer>::KEEPS_STAGES),
         ("Result", <crate::Result<Page> as Answer>::KEEPS_STAGES),
     ];
-    assert!(<crate::Result<Page> as Answer>::KEEPS_STAGES && !<crate::Result<String> as Answer>::KEEPS_STAGES);
-    assert!(<crate::NoStore<Page> as Answer>::KEEPS_STAGES);
-    assert!(<crate::Public<String> as Answer>::KEEPS_STAGES == <String as Answer>::KEEPS_STAGES);
-    assert!(<crate::Public<crate::HtmlResult> as Answer>::KEEPS_STAGES);
+    const {
+        assert!(<crate::Result<Page> as Answer>::KEEPS_STAGES && !<crate::Result<String> as Answer>::KEEPS_STAGES);
+        assert!(<crate::NoStore<Page> as Answer>::KEEPS_STAGES);
+        assert!(<crate::Public<String> as Answer>::KEEPS_STAGES == <String as Answer>::KEEPS_STAGES);
+        assert!(<crate::Public<crate::HtmlResult> as Answer>::KEEPS_STAGES);
+    }
     #[cfg(feature = "json")]
     {
         rows.extend([
@@ -456,7 +458,7 @@ fn every_answer_has_its_row_and_keeps_what_its_row_says() {
             ("JsonResponse", <crate::JsonResponse as Answer>::KEEPS_STAGES),
             ("Public", <crate::Public<crate::Json<u8>> as Answer>::KEEPS_STAGES),
         ]);
-        assert!(!<crate::JsonResult<u8> as Answer>::KEEPS_STAGES);
+        const { assert!(!<crate::JsonResult<u8> as Answer>::KEEPS_STAGES) };
     }
     #[cfg(not(feature = "json"))]
     rows.push(("Public", <crate::Public<String> as Answer>::KEEPS_STAGES));
