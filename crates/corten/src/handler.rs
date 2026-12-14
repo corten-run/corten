@@ -505,7 +505,10 @@ where
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
-    fn read(self, _: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+    fn read(self, mut req: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        // Its extension map holds the route the router matched: the next request's on this thread.
+        crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
+        drop(req);
         async move { self().await.__planned_read(fields) }
     }
 
