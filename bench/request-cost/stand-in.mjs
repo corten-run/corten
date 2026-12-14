@@ -149,7 +149,7 @@ function serve() {
     process.exit(Number(process.env.STAND_IN_EXIT ?? "1"));
   }
   /** @type {Record<string, Record<string, string>>} */
-  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "planned-text": { "GET /baseline11?a=1&b=2": "3" }, pages: { "GET /text": "ok" } };
+  const bodies = { api: { "GET /baseline11?a=1&b=2": "3", "POST /baseline11?a=1&b=2": "23", "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "api-hsts": { "GET /unstaged11?a=1&b=2": "3", "GET /pipeline": "ok" }, "planned-text": { "GET /baseline11?a=1&b=2": "3" }, pages: { "GET /text": "ok" } };
   const notFoundFrom = Number(process.env.STAND_IN_NOT_FOUND_FROM ?? Infinity);
 
   const fresh = () => ({ requests: 0, opened: 0, closed: 0, mostInARead: 0 });
@@ -337,6 +337,7 @@ function serve() {
         let type = "";
         let found = "200 OK";
         let fields = "";
+        if (configuration === "api-hsts") fields = "strict-transport-security: max-age=31536000; includeSubDomains\r\n";
         if (configuration === "answers") {
           if (line === "GET /json") { body = "42"; type = "content-type: application/json\r\n"; }
           if (line === "GET /media" || line === "GET /media-stream") { body = line === "GET /media" ? "ok" : "st"; type = "content-type: application/octet-stream\r\n"; }
@@ -344,6 +345,12 @@ function serve() {
         if (configuration === "json-read" && line === "GET /read/7") {
           body = "7";
           type = "content-type: application/json\r\n";
+        }
+        if (configuration === "json-read" && line === "POST /read/sum/7") {
+          const refused = head.split("\r\n").includes("Origin: https://elsewhere.test");
+          body = refused ? '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}' : "27";
+          if (refused) found = "403 Forbidden";
+          type = `content-type: application/${refused ? "problem+json" : "json"}\r\n`;
         }
         if (configuration === "rebuilt" && line === "GET /rebuilt-json") {
           body = "42";

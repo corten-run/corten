@@ -3894,9 +3894,18 @@ where
 {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = ParamsRejection;
-    const URL_ONLY: crate::handler::UrlOnly = crate::handler::UrlOnly(true);
+    const URL_ONLY: crate::handler::UrlOnly<Self> = crate::handler::UrlOnly(Some(|matched| {
+        let path = <R::Path as __private::ReadPath>::from_match(matched)?;
+        R::__read(path, matched.matched().query().unwrap_or_default()).map(Params).map_err(ParamsRejection::query)
+    }));
 
     async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
+        let path = <R::Path as __private::ReadPath>::read(parts).await?;
+        R::__read(path, parts.uri.query().unwrap_or_default()).map(Params).map_err(ParamsRejection::query)
+    }
+
+    /// The same reading, as the planned write's own instance.
+    async fn __from_planned_url(parts: &mut http::request::Parts, _: &S) -> Result<Self, ParamsRejection> {
         let path = <R::Path as __private::ReadPath>::read(parts).await?;
         R::__read(path, parts.uri.query().unwrap_or_default()).map(Params).map_err(ParamsRejection::query)
     }
@@ -3932,7 +3941,10 @@ impl ParamsRejection {
 /// router matched ([`crate::middleware::MatchedPath`]): each percent-decoded, then read as its
 /// type (a 400 when it is not one).
 pub(crate) fn read_path<T: serde::de::DeserializeOwned>(parts: &http::request::Parts) -> Result<T, ParamsRejection> {
-    let matched = parts.extensions.get::<crate::router::MatchedPath>();
+    read_matched_path(parts.extensions.get::<crate::router::MatchedPath>())
+}
+
+fn read_matched_path<T: serde::de::DeserializeOwned>(matched: Option<&crate::router::MatchedPath>) -> Result<T, ParamsRejection> {
     crate::router::path_params(matched).map_err(|error| match error {
         crate::router::PathError::Invalid(error) => ParamsRejection::query(error),
         crate::router::PathError::Unreadable(why) => ParamsRejection::unreadable(why),
@@ -4617,20 +4629,36 @@ pub(crate) struct Lane<const HSTS: bool> {
     pub(crate) json: Option<(Option<crate::api::ErrorShape>, bool)>,
     /// The route's path as written, for the log of a panic.
     pub(crate) written: &'static str,
+    /// Under `HSTS`, where Corten's own connection writes the app's answers with nothing between
+    /// (no layer, no access log, not `corten dev`): [`HSTS_LINES`] as one block of the router's
+    /// (`crate::security::WirePolicies::lines`), which a plain answer takes in place of inserting
+    /// them ([`wired`]). `None` otherwise.
+    pub(crate) wire: Option<crate::security::PolicyIndex>,
 }
+
+/// The lines [`unstaged_headers`] gives an answer in a lane under `hsts` that brings none of them,
+/// in its order. A second copy of its values, kept equal by
+/// `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` (`tests/unstaged.rs`).
+pub(crate) const HSTS_LINES: [(http::HeaderName, http::HeaderValue); 3] = [
+    (http::header::X_CONTENT_TYPE_OPTIONS, http::HeaderValue::from_static("nosniff")),
+    (http::header::CONTENT_SECURITY_POLICY, http::HeaderValue::from_static("sandbox")),
+    (http::header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS),
+];
 
 /// The lane of an unstaged route: one that adds `Strict-Transport-Security` when `hsts` (the app's
 /// policy says [`crate::security::Policy::hsts`]), and one that has no step for it when not.
+/// `wire` is the lane's block ([`Lane::wire`]), read only under `hsts`.
 pub(crate) fn lane(
     hosts: crate::security::HostCheck,
     json: Option<(Option<crate::api::ErrorShape>, bool)>,
     written: &'static str,
     hsts: bool,
+    wire: Option<crate::security::PolicyIndex>,
 ) -> std::sync::Arc<dyn crate::router::Stages> {
     if hsts {
-        std::sync::Arc::new(Lane::<true> { hosts, json, written })
+        std::sync::Arc::new(Lane::<true> { hosts, json, written, wire })
     } else {
-        std::sync::Arc::new(Lane::<false> { hosts, json, written })
+        std::sync::Arc::new(Lane::<false> { hosts, json, written, wire: None })
     }
 }
 
@@ -4641,13 +4669,47 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
             return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
         }
-        Box::pin(laned(self, route.call(req)))
+        if HSTS {
+            // Only a `GET`'s answer reaches the writer with the body the block rides on: the
+            // router empties a `HEAD`'s (`crate::router::Fix`), the other read a route here answers.
+            if let Some(wire) = self.wire.filter(|_| *req.method() == http::Method::GET) {
+                return Box::pin(laned(self, route.call(req), wire));
+            }
+        }
+        Box::pin(laned(self, route.call(req), ()))
     }
 }
 
-/// `answering` in `lane`: its answer with [`unstaged_headers`], or a `500` when the handler
-/// panics, and under an API's prefix a failure as the API's JSON.
-async fn laned<F, const HSTS: bool>(lane: std::sync::Arc<Lane<HSTS>>, answering: F) -> crate::response::Response
+/// How [`laned`] gives an answer the lane's lines: inserted by [`unstaged_headers`] (`()`), or as
+/// the lane's block where the answer can take it ([`wired`], the block's index). A type, not a
+/// value read for each answer, so a lane that never writes the block (every lane without `hsts`)
+/// has the future it had before there was one: a step or a field in `laned` cost the kit's
+/// `unstaged` and `pipeline` cases 26 to 29 instructions a request (counted).
+trait LaneLines: Send + 'static {
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response;
+}
+
+impl LaneLines for () {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        unstaged_headers::<HSTS>(res)
+    }
+}
+
+impl LaneLines for crate::security::PolicyIndex {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        wired::<HSTS>(res, self)
+    }
+}
+
+/// `answering` in `lane`: its answer with the lane's lines as `lines` gives them ([`LaneLines`]),
+/// or a `500` when the handler panics, and under an API's prefix a failure as the API's JSON.
+async fn laned<F, L: LaneLines, const HSTS: bool>(
+    lane: std::sync::Arc<Lane<HSTS>>,
+    answering: F,
+    lines: L,
+) -> crate::response::Response
 where
     F: std::future::Future<Output = crate::response::Response>,
 {
@@ -4669,13 +4731,32 @@ where
             "Internal Server Error",
         )))
     });
-    let res = unstaged_headers::<HSTS>(res);
+    let res = lines.give::<HSTS>(res);
     match &lane.json {
         Some((shape, dev)) if res.status().is_client_error() || res.status().is_server_error() => {
             crate::api::json_failure(res, *dev, shape.as_ref())
         }
         _ => res,
     }
+}
+
+/// `res` with the lane's lines ([`HSTS_LINES`]) as `wire`, the block Corten's own connection
+/// writes right after the answer's `Content-Type`, when `res` is a `200` that brings at most that
+/// `Content-Type`, is not kept out of every cache, and has a whole body the block can ride on.
+/// Those are the answers whose bytes, in their order, are then the ones [`unstaged_headers`]
+/// gives, as the stages decide for their own block (`crate::security::Applied::ready`). Any other
+/// answer is given the lines by [`unstaged_headers`].
+fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::security::PolicyIndex) -> crate::response::Response {
+    let headers = res.headers();
+    let plain = res.status() == http::StatusCode::OK
+        && (headers.is_empty() || headers.len() == 1 && headers.contains_key(http::header::CONTENT_TYPE))
+        && !crate::cache::Typed::is_no_store(&res);
+    if plain && res.body_mut().defer_policy(wire) {
+        #[cfg(any(debug_assertions, test))]
+        res.extensions_mut().insert(crate::security::PolicyOwed(wire));
+        return res;
+    }
+    unstaged_headers::<HSTS>(res)
 }
 
 /// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says
@@ -5525,6 +5606,10 @@ pub mod __private {
     /// struct Agent;
     ///
     /// impl ReadPath for Agent {
+    ///     fn from_match(_: &corten::middleware::MatchedPath) -> Result<Self, ParamsRejection> {
+    ///         Ok(Agent)
+    ///     }
+    ///
     ///     fn read(
     ///         parts: &mut corten::http::request::Parts,
     ///     ) -> impl std::future::Future<Output = Result<Self, ParamsRejection>> + Send {
@@ -5534,6 +5619,8 @@ pub mod __private {
     /// }
     /// ```
     pub trait ReadPath: Sized + Send + read_path::Sealed {
+        fn from_match(matched: &crate::router::MatchedPath) -> Result<Self, super::ParamsRejection>;
+
         fn read(
             parts: &mut http::request::Parts,
         ) -> impl std::future::Future<Output = Result<Self, super::ParamsRejection>> + Send;
@@ -5548,6 +5635,10 @@ pub mod __private {
     impl<T> read_path::Sealed for InPath<T> {}
 
     impl ReadPath for () {
+        fn from_match(_: &crate::router::MatchedPath) -> Result<Self, super::ParamsRejection> {
+            Ok(())
+        }
+
         #[inline]
         fn read(_: &mut http::request::Parts) -> impl std::future::Future<Output = Result<Self, super::ParamsRejection>> + Send {
             std::future::ready(Ok(()))
@@ -5558,6 +5649,10 @@ pub mod __private {
     pub struct InPath<T>(pub T);
 
     impl<T: serde::de::DeserializeOwned + Send> ReadPath for InPath<T> {
+        fn from_match(matched: &crate::router::MatchedPath) -> Result<Self, super::ParamsRejection> {
+            super::read_matched_path(Some(matched)).map(InPath)
+        }
+
         #[inline]
         fn read(
             parts: &mut http::request::Parts,

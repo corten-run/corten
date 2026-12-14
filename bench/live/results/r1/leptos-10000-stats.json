@@ -1,9 +1,0 @@
-{
- "lv-leptos": {
-  "samples": 59,
-  "cpuAvgPct": 102.2,
-  "cpuMaxPct": 102.99,
-  "memAvgMiB": 235.3,
-  "memMaxMiB": 235.5
- }
-}

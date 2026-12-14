@@ -531,8 +531,8 @@ The load asks as `curl` does (`Accept-Encoding: identity`, no `If-None-Match`), 
 compresses its page and Corten does not tag it (SvelteKit and Rails tag every page regardless).
 A browser's request costs Corten more than the page. Measured in process on the item page,
 hashing its `ETag` adds 27,700 user instructions to the 86,489 of the request the rounds send,
-compressing it with zstd a further 230,000, and brotli 1, for a client without zstd, about
-690,000 in place of zstd's
+compressing it with zstd a further 230,000, and brotli 1, which a client without zstd was then
+sent, about 690,000 in place of zstd's
 ([details](../bench/fullstack/README.md#what-a-browsers-request-costs-corten-callgrind-2026-11-06)).
 
 With the item API every request fetches and parses about 55 KB of JSON, which bounds every app.
@@ -547,7 +547,8 @@ page improvement is therefore not a like-for-like rendering speedup. JavaScript 
 13,187 to 14,392 gzip bytes (+9.1%); no other Corten regression crosses the thresholds.
 Requests a second compare only within a round, since droplets of one size differ; instruction
 counts compare across rounds. Pushing live updates
-is measured in [bench/live](../bench/live/README.md): at 10,000 open connections on one core, only
+was measured by the retired bench/live price stream ([its r3 table](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/live/README.md#L365),
+kept at the archive commit): at 10,000 open connections on one core, only
 Corten and Leptos delivered all 100,000 messages a second.
 
 ### Historical CPU and memory per request

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join, relative, resolve, sep, isAbsolute, posix, win32 } from "node:path";
+import { basename, dirname, join, posix, win32, resolve } from "node:path";
 
 export const solidCompilerVersion = "2.0.3";
 const compilerPackage = "@solidjs/compiler";
@@ -150,14 +150,13 @@ export function solidCompiler(browserPackage) {
   } };
 }
 
-const compilerTargetId = "CORTEN_ISOLATED_COMPILER_TARGET_ID";
 function directoryId(stat) {
   assert.ok(stat.isDirectory(), "compiler target is not a physical directory");
   return `${stat.dev}:${stat.ino}`;
 }
 
 /** Exclusive scratch ownership; a held descriptor prevents inode reuse. */
-export function reserveCompilerTarget(target) {
+function reserveCompilerTarget(target) {
   const parent = realpathSync(dirname(target));
   const staging = mkdtempSync(join(parent, ".compiler-owner-")), staged = join(staging, basename(target));
   const currentId = (path = target) => directoryId(lstatSync(path, { bigint: true }));
@@ -189,18 +188,15 @@ export function reserveCompilerTarget(target) {
     rmdirSync(staging); throw error;
   }
   return {
-    env: { [compilerTargetId]: identity },
-    async close(remove) {
+    async close() {
       try {
-        if (remove) {
-          assert.equal(realpathSync(dirname(target)), parent, "compiler target parent changed");
-          assert.equal(currentId(), identity, "compiler target replaced before cleanup");
-          // Never recursively remove a directory at the public build path. Move
-          // it into a private sibling and recheck the pinned inode there first.
-          renameSync(target, staged);
-          assert.equal(currentId(staged), identity, "compiler target replaced during cleanup");
-          await rm(staged, { recursive: true });
-        }
+        assert.equal(realpathSync(dirname(target)), parent, "compiler target parent changed");
+        assert.equal(currentId(), identity, "compiler target replaced before cleanup");
+        // Never recursively remove a directory at the public build path. Move
+        // it into a private sibling and recheck the pinned inode there first.
+        renameSync(target, staged);
+        assert.equal(currentId(staged), identity, "compiler target replaced during cleanup");
+        await rm(staged, { recursive: true });
       } finally {
         closeSync(fd);
         if (!exists(staged)) rmdirSync(staging);
@@ -210,14 +206,8 @@ export function reserveCompilerTarget(target) {
 }
 
 export async function withCompilerTarget(target, build) {
-  const delegated = process.env[compilerTargetId];
-  if (delegated !== undefined) {
-    assert.equal(directoryId(lstatSync(target, { bigint: true })), delegated, "compiler target differs from campaign reservation");
-    assert.equal(readdirSync(target).length, 0, "campaign compiler target is not fresh");
-    return build();
-  }
   const owned = reserveCompilerTarget(target);
-  try { return await build(); } finally { await owned.close(true); }
+  try { return await build(); } finally { await owned.close(); }
 }
 
 export function compilerSourcePath(root, input, workingDirectory = root) {
@@ -235,14 +225,14 @@ export function compilerWorkingDirectory(metadata) {
 
 export function cargoMetadata(stdout) {
   // Cargo writes one JSON object. A Cargo-compatible launcher may surround it
-  // with non-JSON queue/status lines; keep all raw bytes in the tool receipt.
+  // with non-JSON queue/status lines.
   const objects = stdout.toString().split(/\r?\n/).filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
   assert.ok(objects.length === 1 && objects[0].version === 1 && Array.isArray(objects[0].packages), "invalid-cargo-metadata-output");
   return objects[0];
 }
 
 // Rust's textual dep-info uses Make escaping, including continuations and spaces.
-// Retain the original bytes too; env-dep comments are observations, not commands.
+// Ignore env-dep comments.
 export function depInputs(text) {
   const inputs = new Set();
   for (const line of text.replace(/\\\r?\n/g, "").split(/\r?\n/)) {
@@ -250,7 +240,8 @@ export function depInputs(text) {
     const colon = line.search(/:\s/);
     assert.ok(colon >= 0 || line.endsWith(":"), "invalid-rust-dep-info");
     if (colon < 0) continue;
-    const rhs = line.slice(colon + 1), words = [];
+    // rustc writes literal Windows separators but escapes spaces in Make paths.
+    const rhs = line.slice(colon + 1).replace(/\\(?![\s\\])/g, "/"), words = [];
     let word = "", escaped = false;
     for (const char of rhs) {
       if (escaped) { word += char; escaped = false; }
@@ -265,44 +256,36 @@ export function depInputs(text) {
   return [...inputs].sort();
 }
 
-export async function collectCompiler(evidence, target, metadata, stdout) {
-  const value = { schema: "client-heavy-compiler-inputs/v1", metadata, toolchain: null, artifacts: [], depfiles: [], inputs: [], unavailable: [] };
-  try {
-    value.toolchain = await evidence.blob(await readFile(join(target, ".rustc_info.json")));
-    const meta = cargoMetadata(metadata.stdout), messages = stdout.toString().split(/\r?\n/).filter((line) => line.startsWith("{"))
-      .map((line) => JSON.parse(line));
-    value.artifacts = messages.filter((m) => m.reason === "compiler-artifact");
-    assert.ok(value.artifacts.length > 0, "missing-rust-compiler-artifacts");
-    const manifest = meta.packages.find((p) => p.name === "corten-run")?.manifest_path.replaceAll("\\", "/");
-    assert.ok(manifest?.endsWith("/crates/corten/Cargo.toml"), "missing-rust-source-root");
-    const compilerRoot = manifest.slice(0, -"/crates/corten/Cargo.toml".length);
-    value.compilerRoot = compilerRoot;
-    const paths = new Set();
-    let count = 0;
-    const walk = async (directory) => {
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
-        assert.ok(++count <= 40000 && !entry.isSymbolicLink(), "compiler-tree-limit-or-link");
-        const file = join(directory, entry.name);
-        if (entry.isDirectory()) await walk(file);
-        else if (entry.name.endsWith(".d")) {
-          const bytes = await readFile(file), inputs = depInputs(bytes.toString());
-          value.depfiles.push({ path: relative(target, file).replaceAll("\\", "/"), ...await evidence.blob(bytes), inputs });
-          inputs.forEach((path) => paths.add(path));
-        }
-      }
-    };
-    await walk(target);
-    assert.ok(value.depfiles.length > 0, "missing-rust-dep-info");
-    for (const path of [...paths].sort()) {
-      const normalized = path.replaceAll("\\", "/");
-      const sourcePath = compilerSourcePath(compilerRoot, normalized, compilerWorkingDirectory(meta));
-      const local = resolve(evidence.root, sourcePath), rel = relative(evidence.root, local);
-      assert.ok(!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`), "escaped-rust-compiler-input");
-      value.inputs.push({ path, sourcePath, ...await evidence.file(evidence.root, rel) });
+export async function collectCompiler(target, metadata, stdout, root) {
+  const meta = cargoMetadata(metadata.stdout);
+  const messages = stdout.toString().split(/\r?\n/).filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  const artifacts = messages.filter((m) => m.reason === "compiler-artifact");
+  const packages = new Map(meta.packages.map((p) => [p.id, p]));
+  assert.ok(messages.some((m) => m.reason === "build-finished" && m.success === true), "missing-successful-cargo-build");
+  assert.ok(artifacts.some((a) => a.package_id === meta.resolve.root && a.target.name === "client")
+    && artifacts.some((a) => packages.get(a.package_id)?.name === "corten-run"), "missing-generator-or-framework-artifact");
+  for (const artifact of artifacts) {
+    assert.ok(artifact.fresh === false && artifact.filenames.length && packages.get(artifact.package_id)?.targets
+      .some((t) => t.name === artifact.target.name && t.src_path === artifact.target.src_path), "unexpected-compiler-artifact");
+  }
+  const toolchain = JSON.parse(await readFile(join(target, ".rustc_info.json")));
+  assert.ok(Number.isInteger(toolchain.rustc_fingerprint) && Object.values(toolchain.outputs).some((v) =>
+    v.success && /^rustc \d+\.\d+/m.test(v.stdout) && /\nhost: \S+/.test(v.stdout) && /\nrelease: \S+/.test(v.stdout)), "invalid-rust-toolchain-identity");
+  const cwd = compilerWorkingDirectory(meta);
+  assert.equal(compilerSourcePath(root.replaceAll("\\", "/"), cwd), "bench/browser/gen", "missing-generator-root");
+  const allowed = [resolve(root, "crates"), resolve(cwd), resolve(target, "../vendor"), resolve(target, "release/build")]
+    .map((path) => path.replaceAll("\\", "/") + "/");
+  const inputs = new Set();
+  for (const file of await readdir(join(target, "release"), { recursive: true })) {
+    if (!file.endsWith(".d")) continue;
+    for (const path of depInputs(await readFile(join(target, "release", file), "utf8"))) {
+      const absolute = resolve(cwd, path).replaceAll("\\", "/");
+      assert.ok(allowed.some((prefix) => absolute.startsWith(prefix)), "escaped-rust-compiler-input");
+      inputs.add(absolute);
     }
-  } catch (error) { value.unavailable.push({ name: error.name }); evidence.blockers.push("compiler-input-closure-incomplete"); }
-  // stdout is retained in cargo-run.json, metadata's actual bytes in cargo-metadata.json.
-  value.metadata = "evidence/cargo-metadata.json";
-  await evidence.save("evidence/compiler-inputs.json", value);
-  return value;
+  }
+  for (const { target: artifact } of artifacts) {
+    assert.ok(inputs.has(artifact.src_path.replaceAll("\\", "/")), "missing-artifact-source");
+  }
+  assert.ok(inputs.has(cwd + "/src/bin/client.rs") && inputs.has(allowed[0] + "corten/src/lib.rs"), "missing-generator-or-corten-inputs");
 }

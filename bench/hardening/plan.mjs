@@ -92,17 +92,23 @@ const phaseObserved = (c) => c.phase === "dependency-recovery"
 
 export function groupReady(cells) {
   const expected = matrix();
-  assert.deepEqual(cells.map((c) => c.key), expected.map((c) => c.key), "selected group matrix was dropped or reordered");
+  assert.deepEqual(cells.map(({ key, app, source, mode, phase }) => ({ key, app, source, mode, phase })),
+    expected.map(({ status, ...identity }) => identity), "selected group matrix was dropped or reordered");
   return cells.every((c) => c.status === "observed" && c.parity === "passed" && c.apparatusValid === true && phaseObserved(c)
     && nativeEvidence(c, c.nativeAssessment) && (c.mode === "direct" || nativeEvidence(c, c.edgeAssessment)));
 }
 
 export function nativeGroup(cells) {
-  assert.deepEqual(cells.map((c) => c.key), matrix().map((c) => c.key));
+  groupReady(cells);
   return apps.map((app) => {
     const selected = cells.filter((c) => c.app === app), assessed = selected.filter((c) => c.nativeAssessment);
     const assessments = selected.flatMap((c) => [c.nativeAssessment, ...(c.mode === "deployed-edge" ? [c.edgeAssessment] : [])]).filter(Boolean);
-    const qualified = selected.every((c) => c.status === "observed" && c.parity === "passed" && c.apparatusValid === true && phaseObserved(c)
+    const qualified = assessments.every((a) => a.missingProductionFeatures.length === 0
+      && a.hostValidation === "observed" && a.liveness === "observed" && !a.targetFunctionalFailures?.length)
+      && selected.every((c) => (c.phase === "dependency-recovery"
+        ? c.dependencyTerminalHealthy && ["recovered", "fixture-control"].includes(c.dependencyRecovery?.status)
+        : c.boundedTerminalHealthy && c.boundedRequests?.healthy)
+      && c.status === "observed" && c.parity === "passed" && c.apparatusValid === true && phaseObserved(c)
       && nativeEvidence(c, c.nativeAssessment) && c.nativeAssessment.productionQualified === true
       && (c.mode === "direct" || nativeEvidence(c, c.edgeAssessment) && c.edgeAssessment.productionQualified === true));
     return { app, representative: "existing-native-marketplace-production-matched", alternatives: [],

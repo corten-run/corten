@@ -66,6 +66,11 @@ impl Served {
 
 /// What `client` receives within `wait`, and whether the server closed the connection.
 async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
+    let (got, closed) = read_bytes(client, wait).await;
+    (String::from_utf8_lossy(&got).into_owned(), closed)
+}
+
+async fn read_bytes(client: &mut TcpStream, wait: Duration) -> (Vec<u8>, bool) {
     let mut got = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
     let closed = tokio::time::timeout(wait, async {
@@ -78,7 +83,7 @@ async fn read(client: &mut TcpStream, wait: Duration) -> (String, bool) {
         }
     });
     let closed = closed.await.is_ok();
-    (String::from_utf8_lossy(&got).into_owned(), closed)
+    (got, closed)
 }
 
 /// Freeze only Date, not the order or spelling of any other wire field, or the raw body.
@@ -153,6 +158,8 @@ async fn planned_text_matches_staged_wire_answers() {
             true,
         )
         .await;
+        // An offer is planned when compression is built in; this body is too short to encode.
+        let offered = usize::from(cfg!(feature = "compress-rust"));
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
@@ -166,14 +173,24 @@ async fn planned_text_matches_staged_wire_answers() {
             ("GET", "text/x", "localhost", "", 400, 0, None),
             ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
             ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
-            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
-            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
+            // Credentials are planned: the plan's fields are the stages' for every caller.
+            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "Authorization: Bearer a\r\n", 200, 1, Some(&b""[..])),
+            ("GET", "text/0", "localhost", "Cookie: a=b\r\n", 503, 0, None),
+            ("GET", "text/1", "localhost", "Authorization: Bearer a\r\n", 500, 0, None),
+            ("GET", "text/x", "localhost", "Cookie: a=b\r\nAuthorization: Basic YTpi\r\n", 400, 0, None),
+            ("GET", "no-store", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"no store"[..])),
+            // A key in a header of the app's own naming is one only a caller reader reads.
+            ("GET", "text/7", "localhost", "X-Api-Key: probe\r\n", 200, 0, Some(&b"7"[..])),
             // The JSON read's admitted client fields apply to fixed text as well.
             ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
             ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
             ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
-            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, offered, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
             ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
@@ -249,48 +266,54 @@ async fn planned_json_pipeline_matches_the_ordinary_writer() {
 async fn planned_json_writer_falls_back_on_changed_response_parts() {
     use crate::h1::head::{self, Asked, Known, Output, PLANNED_WRITES};
     use ::http::{HeaderValue, Version};
+    use http_body::Body as _;
     let app = || {
         App::new(Routes::new())
             .dev(false)
-            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json("x".repeat(1024)) })))
     };
     let (native, eager) = (app().build_router(true), app().router());
-    for (status, version, asked11, is_head, extra) in [
-        (StatusCode::CREATED, Version::HTTP_11, true, false, false),
-        (StatusCode::OK, Version::HTTP_10, true, false, false),
-        (StatusCode::OK, Version::HTTP_11, false, false, false),
-        (StatusCode::OK, Version::HTTP_11, true, true, false),
-        (StatusCode::OK, Version::HTTP_11, true, false, true),
-    ] {
-        let request = || {
-            Request::builder()
-                .method(if is_head { "HEAD" } else { "GET" })
-                .uri("/api/slow")
-                .header("host", "localhost")
-                .body(Body::empty())
-                .unwrap()
-        };
-        let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
-        let (mut expected, _) = eager.clone().oneshot(request()).await.unwrap().into_parts();
-        let fields = body.read_fields().expect("fixture used the planned handler");
-        for parts in [&mut actual, &mut expected] {
-            parts.status = status;
-            parts.version = version;
-            if is_head {
-                parts.headers.remove(header::CONTENT_LENGTH);
+    let offers = [None, Some("gzip")];
+    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress-rust"))] {
+        for (status, version, asked11, is_head, extra) in [
+            (StatusCode::CREATED, Version::HTTP_11, true, false, false),
+            (StatusCode::OK, Version::HTTP_10, true, false, false),
+            (StatusCode::OK, Version::HTTP_11, false, false, false),
+            (StatusCode::OK, Version::HTTP_11, true, true, false),
+            (StatusCode::OK, Version::HTTP_11, true, false, true),
+        ] {
+            let request = || {
+                let mut req =
+                    Request::builder().method(if is_head { "HEAD" } else { "GET" }).uri("/api/slow").header("host", "localhost");
+                if let Some(offer) = offer {
+                    req = req.header(header::ACCEPT_ENCODING, offer);
+                }
+                req.body(Body::empty()).unwrap()
+            };
+            let (mut actual, body) = native.clone().oneshot(request()).await.unwrap().into_parts();
+            let (mut expected, eager_body) = eager.clone().oneshot(request()).await.unwrap().into_parts();
+            let fields = body.read_fields().expect("fixture used the planned handler");
+            assert_eq!(expected.headers.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()), offer);
+            for parts in [&mut actual, &mut expected] {
+                parts.status = status;
+                parts.version = version;
+                if is_head {
+                    parts.headers.remove(header::CONTENT_LENGTH);
+                }
+                if extra {
+                    parts.headers.insert("x-added", HeaderValue::from_static("kept"));
+                }
             }
-            if extra {
-                parts.headers.insert("x-added", HeaderValue::from_static("kept"));
-            }
+            let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
+            let (mut got, mut want) = (Vec::new(), Vec::new());
+            let before = PLANNED_WRITES.get();
+            let wrote =
+                Output { out: &mut got, parts: &mut actual, asked }.planned(fields, body.size_hint().exact().unwrap()).unwrap();
+            let known = if is_head { Known::Nothing } else { Known::Exactly(eager_body.size_hint().exact().unwrap()) };
+            assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked, None).unwrap());
+            assert_eq!(PLANNED_WRITES.get(), before);
+            assert_eq!(undated(&got), undated(&want), "{offer:?} {status} {version:?} {is_head} {extra}");
         }
-        let asked = Asked { head: is_head, http11: asked11, keep_alive: true };
-        let (mut got, mut want) = (Vec::new(), Vec::new());
-        let before = PLANNED_WRITES.get();
-        let wrote = Output { out: &mut got, parts: &mut actual, asked }.planned(fields, if is_head { 0 } else { 2 }).unwrap();
-        let known = if is_head { Known::Nothing } else { Known::Exactly(2) };
-        assert_eq!(wrote, head::write(&mut want, status, version, &mut expected.headers, known, asked, None).unwrap());
-        assert_eq!(PLANNED_WRITES.get(), before);
-        assert_eq!(undated(&got), undated(&want));
     }
 }
 
@@ -373,12 +396,19 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA: \"Chromium\";v=\"159\"\r\n",
         "Sec-CH-UA-Mobile: ?0\r\n",
         "Sec-CH-UA-Platform: \"Windows\"\r\n",
+        // Credentials: no stage answers this unmarked buffered JSON differently for them.
+        "Cookie: session=test\r\n",
+        "Cookie: session=test\r\nCookie: theme=dark\r\n",
+        "Cookie: corten-zone=America/Chicago; session=test\r\n",
+        "Authorization: Bearer test\r\n",
+        "Authorization: Basic dGVzdA==\r\n",
+        "Cookie: session=test\r\nAuthorization: Bearer test\r\n",
         curl,
         runtime_read,
     ];
     let staged = [
-        "Cookie: session=test\r\n",
-        "Authorization: Bearer test\r\n",
+        "Proxy-Authorization: Basic dGVzdA==\r\n",
+        "X-Api-Key: test\r\n",
         "Origin: https://elsewhere.test\r\n",
         "If-Match: *\r\n",
         "If-None-Match: *\r\n",
@@ -386,10 +416,6 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "If-Unmodified-Since: Wed, 11 Dec 2024 00:00:00 GMT\r\n",
         "If-Range: \"test\"\r\n",
         "Range: bytes=0-0\r\n",
-        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
-        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
-        "Accept-Encoding: identity, gzip\r\n",
-        "Accept-Encoding: gzip;q=0\r\n",
         "Accept: text/html\r\n",
         "Accept: */*\r\nAccept: application/json;q=0\r\n",
         "Connection: keep-alive, X-Marker\r\n",
@@ -421,9 +447,23 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         ("upgrade", get, "Host: localhost\r\nConnection: upgrade\r\nUpgrade: example\r\n", "", 0),
         ("many fields", get, many.as_str(), "", 0),
     ];
+    // With compression the stages negotiate any offer and the plan answers with its winner,
+    // here identity for a body under the minimum size. Without it, only identity is planned.
+    let offers = [
+        "Accept-Encoding: gzip, deflate, br, zstd\r\n",
+        "Accept-Encoding: identity\r\nAccept-Encoding: gzip\r\n",
+        "Accept-Encoding: identity, gzip\r\n",
+        "Accept-Encoding: gzip;q=0\r\n",
+    ];
     let cases = usual.into_iter().map(|(label, line, fields, body, planned)| (label, line, fields.to_owned(), body, planned));
     let admitted = admitted.into_iter().map(|field| (field, get, format!("{host}{field}"), "", 1));
+    // The same refusals behind a coding offer, read with the offer first: none is planned,
+    // whether the connection told the stages of the field or the plan's scan found it.
+    let coded = staged.into_iter().map(|field| (field, get, format!("{host}{curl}Accept-Encoding: gzip\r\n{field}"), "", 0));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
+    let offers = offers
+        .into_iter()
+        .map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress-rust"))));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
     // More admitted names than a staged answer's map has room for: the reply leaves that map with
@@ -435,11 +475,27 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA-Mobile: ?0\r\nSec-CH-UA-Platform: \"Windows\"\r\nX-Forwarded-For: 192.0.2.7\r\n",
     );
     let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    // A declined read does not decline the next one on its connection: one with an offer alone
+    // (planned with compression), or `Host` alone (planned in both builds).
+    let after_key = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
+    // Nor does a read with credentials leave them for the next one, which has none.
+    let signed = "Cookie: session=test\r\nAuthorization: Bearer test\r\n";
     let wide = [
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+        ("wide GET with credentials, then another", get, format!("{host}{wide}{signed}"), next, 2),
+        (
+            "a key, then an offer alone",
+            get,
+            format!("{host}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"),
+            after_key,
+            usize::from(cfg!(feature = "compress-rust")),
+        ),
+        ("a key, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), next, 1),
     ];
-    for (label, line, fields, body, planned) in cases.chain(admitted).chain(staged).chain([head, wrong_host]).chain(wide) {
+    for (label, line, fields, body, planned) in
+        cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
+    {
         let request = format!("{line}\r\n{fields}\r\n{body}");
         let mut replies = Vec::new();
         for (server, count) in [(&native, planned), (&eager, 0)] {
@@ -456,6 +512,192 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     }
     native.stop().await;
     eager.stop().await;
+}
+
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+#[tokio::test]
+async fn planned_text_and_json_compression_matches_the_layered_service() {
+    use crate::compress::MIN_SIZE;
+    use crate::h1::head::PLANNED_WRITES;
+    use std::io::Read as _;
+
+    #[derive(crate::Route)]
+    #[route("/api/bytes/{size}")]
+    struct Sample {
+        size: usize,
+    }
+    // The planned text read shares the plan; it answers the same bytes as text.
+    #[derive(crate::Route)]
+    #[route("/api/text/{size}")]
+    struct TextSample {
+        size: usize,
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().hsts()).api::<ApiRoot>(|api| {
+            api.deadline(Duration::ZERO)
+                .errors(|_, _| "x".repeat(MIN_SIZE as usize - 2))
+                .route::<Sample>(crate::route::get(|crate::Params(sample): crate::Params<Sample>| async move {
+                    match sample.size {
+                        0 => std::future::pending().await,
+                        1 => panic!("read failed"),
+                        size => crate::Json("x".repeat(size - 2)),
+                    }
+                }))
+                .route::<TextSample>(crate::route::get(|crate::Params(sample): crate::Params<TextSample>| async move {
+                    format!("\"{}\"", "x".repeat(sample.size - 2))
+                }))
+        })
+    };
+    let native = Served::start(app(), true).await;
+    let eager =
+        Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+            .await;
+    // zstd where the build has it; without it (`compress-rust` alone) an offered zstd is not read.
+    let with_zstd = |without| if cfg!(feature = "compress") { Some("zstd") } else { without };
+    for (method, kind) in [("GET", "bytes"), ("HEAD", "bytes"), ("GET", "text"), ("HEAD", "text")] {
+        for (size, offer, coding) in [
+            (MIN_SIZE, "gzip", Some("gzip")),
+            (MIN_SIZE, "GZIP", Some("gzip")),
+            (MIN_SIZE, "x-gzip", Some("gzip")),
+            (MIN_SIZE, "br", Some("br")),
+            // gzip takes a tie with brotli up to 16 KiB, as on the layered service.
+            (MIN_SIZE, "gzip, br", Some("gzip")),
+            (MIN_SIZE, "br, gzip", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.4", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.5", with_zstd(Some("gzip"))),
+            (MIN_SIZE, "br;q=0.7, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "gzip;q=0.7, br;q=0.8", Some("br")),
+            (MIN_SIZE, "br;q=bad, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "br;q=1.001, gzip;q=0.8", Some("gzip")),
+            (MIN_SIZE, "gzip, deflate, br, zstd", with_zstd(Some("gzip"))),
+            (MIN_SIZE, "gzip, deflate, br", Some("gzip")),
+            (MIN_SIZE, "gzip, deflate", Some("gzip")),
+            (MIN_SIZE, "br;q=0, gzip;q=0", None),
+            (MIN_SIZE, "zstd", with_zstd(None)),
+            (MIN_SIZE, "identity", None),
+            (MIN_SIZE, "*", None),
+            (MIN_SIZE, "deflate", None),
+            (MIN_SIZE, "", None),
+            (MIN_SIZE - 1, "gzip, br", None),
+            (16 * 1024, "gzip, br", Some("gzip")),
+            (16 * 1024 + 1, "gzip, br", Some("br")),
+            (16 * 1024 + 1, "gzip", Some("gzip")),
+        ] {
+            let request = format!("{method} /api/{kind}/{size} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: {offer}\r\n\r\n");
+            let before = PLANNED_WRITES.get();
+            let got = half_close_bytes(&native, &request).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 1, "{request:?}");
+            let want = half_close_bytes(&eager, &request).await;
+            assert_eq!(PLANNED_WRITES.get() - before, 1, "the eager response is not planned");
+            assert_eq!(undated(&got), undated(&want), "{request:?}");
+            let end = find(&got, b"\r\n\r\n").unwrap();
+            let head = std::str::from_utf8(&got[..end]).unwrap();
+            let field = |name| head.split("\r\n").find_map(|line| line.strip_prefix(name));
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert_eq!(field("vary: "), Some("accept-encoding"));
+            assert_eq!(field("strict-transport-security: "), Some("max-age=31536000; includeSubDomains"));
+            assert_eq!(field("content-encoding: "), coding);
+            let length: usize = field("content-length: ").unwrap().parse().unwrap();
+            let body = &got[end + 4..];
+            if method == "HEAD" {
+                assert!(body.is_empty());
+                assert!(length > 0);
+            } else {
+                assert_eq!(length, body.len());
+                let mut decoded = Vec::new();
+                match coding {
+                    Some("gzip") => flate2::read::GzDecoder::new(body).read_to_end(&mut decoded).unwrap(),
+                    Some("br") => brotli::Decompressor::new(body, 4096).read_to_end(&mut decoded).unwrap(),
+                    #[cfg(feature = "compress")]
+                    Some("zstd") => zstd::stream::read::Decoder::new(body).unwrap().read_to_end(&mut decoded).unwrap(),
+                    _ => {
+                        decoded.extend_from_slice(body);
+                        body.len()
+                    }
+                };
+                assert_eq!(decoded, format!("\"{}\"", "x".repeat(size as usize - 2)).as_bytes());
+            }
+        }
+    }
+    for (request, status, coding) in [
+        // The custom failures are large enough to encode. Their ordinary response stages need
+        // the original offer despite the plan having already recycled the request's fields.
+        ("GET /api/bytes/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
+        ("GET /api/text/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "400", "gzip"),
+        ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\n\r\n", "503", "br"),
+        // A tie of gzip and brotli stays one through the failure, settled by its body's length.
+        ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n", "503", "gzip"),
+        ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "500", "gzip"),
+        // The same failures for a caller with credentials.
+        ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "500", "gzip"),
+        ("GET /api/text/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\nAuthorization: Bearer a\r\n\r\n", "400", "br"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nX-Api-Key: probe\r\n\r\n", "200", "gzip"),
+    ] {
+        let before = PLANNED_WRITES.get();
+        let got = half_close_bytes(&native, request).await;
+        let want = half_close_bytes(&eager, request).await;
+        assert_eq!(PLANNED_WRITES.get() - before, 0, "{request:?}");
+        assert!(got.starts_with(format!("HTTP/1.1 {status} ").as_bytes()), "{request:?}");
+        assert!(find(&got, format!("\r\ncontent-encoding: {coding}\r\n").as_bytes()).is_some(), "{request:?}");
+        assert_eq!(undated(&got), undated(&want), "{request:?}");
+    }
+    for (request, coding) in [
+        // One negotiation over every line of a repeated offer, as the ordinary stages read it.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nAccept-Encoding: br\r\n\r\n", "gzip"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip;q=0.5\r\nAccept-Encoding: br\r\n\r\n", "br"),
+        // A browser's read: the offer among other admitted fields.
+        (
+            "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nConnection: keep-alive\r\nSec-Fetch-Mode: cors\r\nPriority: u=4\r\n\r\n",
+            with_zstd(Some("gzip")).unwrap(),
+        ),
+        // The writer adds the coding and the close beside the compiled fields, at the threshold.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
+        ("HEAD /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
+        // A caller's credentials, as a signed-in browser sends them with its offer.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "gzip"),
+        (
+            "GET /api/text/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\nAuthorization: Bearer a\r\n\r\n",
+            "br",
+        ),
+    ] {
+        let before = PLANNED_WRITES.get();
+        let got = half_close_bytes(&native, request).await;
+        assert_eq!(PLANNED_WRITES.get() - before, 1, "{request:?}");
+        let want = half_close_bytes(&eager, request).await;
+        assert!(find(&got, format!("\r\ncontent-encoding: {coding}\r\n").as_bytes()).is_some(), "{request:?}");
+        if request.contains("Connection: close") {
+            assert!(find(&got, b"\r\nconnection: close\r\n").is_some(), "{request:?}");
+        }
+        if request.starts_with("HEAD ") {
+            assert!(got.ends_with(b"\r\n\r\n"), "{request:?}");
+        }
+        assert_eq!(undated(&got), undated(&want), "{request:?}");
+    }
+    let pipeline = concat!(
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n",
+        "HEAD /api/bytes/16385 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n",
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: identity\r\n\r\n",
+        "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: zstd\r\n\r\n",
+    );
+    let before = PLANNED_WRITES.get();
+    let got = half_close_bytes(&native, pipeline).await;
+    let want = half_close_bytes(&eager, pipeline).await;
+    assert_eq!(PLANNED_WRITES.get() - before, 4);
+    assert_eq!(undated(&got), undated(&want), "mixed offers in a pipeline");
+    native.stop().await;
+    eager.stop().await;
+}
+
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+async fn half_close_bytes(server: &Served, request: &str) -> Vec<u8> {
+    let mut client = TcpStream::connect(server.addr).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    // Wait for the reply before sending FIN, so the connection does not probe a waiting handler.
+    assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{request:?}");
+    client.shutdown().await.unwrap();
+    let (reply, closed) = read_bytes(&mut client, SOON).await;
+    assert!(closed, "{request:?}");
+    reply
 }
 
 #[cfg(feature = "json")]
@@ -527,6 +769,576 @@ async fn planned_json_writes_connection_close_when_draining() {
         tokio::time::timeout(SOON, served.server).await.unwrap().unwrap().unwrap();
     }
     assert_eq!(replies[0], replies[1]);
+}
+
+/// A JSON write's reply and side effects through native connections on both sides, the planned
+/// one and one behind an outer layer, which takes the stages: every reply equal but `Date`, the
+/// handler run as often, and the plan's handler taken only past the host and same-origin checks. Each client
+/// waits for the reply's first byte before it half-closes, so no case probes a waiting handler.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_wire_matches_the_layered_service() {
+    use super::api::planned_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    use crate::h1::head::PLANNED_WRITES;
+    let policy = || crate::security::Policy::new().host("localhost").allow_origin("https://partner.example");
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(planned_write_app(planned.clone(), policy()), true).await;
+    let eager = Served::start(
+        planned_write_app(staged.clone(), policy())
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let json = "Content-Type: application/json\r\n";
+    let fixed = |line: &str, fields: &str, body: &str| {
+        format!("{line} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let chunked = |fields: &str, chunks: &str| {
+        format!("POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\n{fields}Transfer-Encoding: chunked\r\n\r\n{chunks}")
+    };
+    let post = "POST /api/write/7";
+    let browser = "Origin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: identity\r\nReferer: http://localhost/\r\n";
+    // Label, request, status, whether the plan takes it, and whether the handler runs.
+    let cases = [
+        ("fixed body", fixed(post, json, "20"), 200, true, true),
+        ("absolute target", fixed("POST http://localhost/api/write/7", json, "20"), 200, true, true),
+        ("chunked body", chunked(json, "2\r\n20\r\n0\r\n\r\n"), 200, true, true),
+        ("chunked in pieces", chunked(json, "1\r\n2\r\n1\r\n0\r\n0\r\n\r\n"), 200, true, true),
+        ("chunked with extensions", chunked(json, "2;a=b\r\n20\r\n0\r\n\r\n"), 200, true, true),
+        ("JSON type with a charset", fixed(post, "Content-Type: application/json; charset=utf-8\r\n", "20"), 200, true, true),
+        ("same-origin page", fixed(post, &format!("{json}Origin: http://localhost\r\n"), "20"), 200, true, true),
+        ("same-origin browser fetch", fixed(post, &format!("{json}{browser}"), "20"), 200, true, true),
+        (
+            "same-origin absolute",
+            fixed("POST http://localhost/api/write/7", &format!("{json}Origin: http://localhost\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("forwarded", fixed(post, &format!("{json}X-Forwarded-For: 192.0.2.7\r\n"), "20"), 200, true, true),
+        ("allowed partner origin", fixed(post, &format!("{json}Origin: https://partner.example\r\n"), "20"), 200, true, true),
+        (
+            "allowed partner fetch",
+            fixed(post, &format!("{json}Origin: https://partner.example\r\nSec-Fetch-Site: cross-site\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("empty fixed body", fixed(post, json, ""), 400, true, false),
+        ("empty chunked body", chunked(json, "0\r\n\r\n"), 400, true, false),
+        ("not JSON", fixed(post, json, "xx"), 400, true, false),
+        ("not the type", fixed(post, json, "\"a\""), 422, true, false),
+        ("over the limit", fixed(post, json, "11111111111111111111"), 413, true, false),
+        ("chunked over the limit", chunked(json, "14\r\n11111111111111111111\r\n0\r\n\r\n"), 413, true, false),
+        ("text type", fixed(post, "Content-Type: text/plain\r\n", "20"), 415, true, false),
+        ("no type", fixed(post, "", "20"), 415, true, false),
+        ("unreadable parameter", fixed("POST /api/write/x", json, "20"), 400, true, false),
+        ("handler past its deadline", fixed("POST /api/write/0", json, "20"), 503, true, true),
+        ("handler panics", fixed("POST /api/write/1", json, "20"), 500, true, true),
+        ("cross-site origin", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), "20"), 403, false, false),
+        (
+            "cross-site absolute",
+            fixed("POST http://localhost/api/write/7", &format!("{json}Origin: https://elsewhere.test\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
+            "cross-site chunked",
+            chunked(&format!("{json}Origin: https://elsewhere.test\r\n"), "2\r\n20\r\n0\r\n\r\n"),
+            403,
+            false,
+            false,
+        ),
+        ("cross-site empty", fixed(post, &format!("{json}Origin: https://elsewhere.test\r\n"), ""), 403, false, false),
+        ("null origin", fixed(post, &format!("{json}Origin: null\r\n"), "20"), 403, false, false),
+        ("cross-site fetch", fixed(post, &format!("{json}Sec-Fetch-Site: cross-site\r\n"), "20"), 403, false, false),
+        (
+            "cross-site with a cookie",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nCookie: a=b\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        ("disallowed Host", fixed(post, json, "20").replace("Host: localhost", "Host: elsewhere.test"), 421, false, false),
+        ("absolute target elsewhere", fixed("POST http://elsewhere.test/api/write/7", json, "20"), 421, false, false),
+        (
+            "cross-site with authorization",
+            fixed(post, &format!("{json}Origin: https://elsewhere.test\r\nAuthorization: Bearer test\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        (
+            "cross-site fetch with a cookie",
+            fixed(post, &format!("{json}Sec-Fetch-Site: cross-site\r\nCookie: session=1\r\n"), "20"),
+            403,
+            false,
+            false,
+        ),
+        ("cookie", fixed(post, &format!("{json}Cookie: a=b\r\n"), "20"), 200, true, true),
+        ("authorization", fixed(post, &format!("{json}Authorization: Bearer test\r\n"), "20"), 200, true, true),
+        (
+            "both credentials",
+            fixed(post, &format!("{json}Cookie: session=1; corten-zone=America/Chicago\r\nAuthorization: Bearer test\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("credentialed browser fetch", fixed(post, &format!("{json}{browser}Cookie: session=1\r\n"), "20"), 200, true, true),
+        (
+            "partner with a cookie",
+            fixed(post, &format!("{json}Origin: https://partner.example\r\nCookie: a=b\r\n"), "20"),
+            200,
+            true,
+            true,
+        ),
+        ("cookie, not JSON", fixed(post, &format!("{json}Cookie: a=b\r\n"), "xx"), 400, true, false),
+        ("cookie, not the type", fixed(post, &format!("{json}Cookie: a=b\r\n"), "\"a\""), 422, true, false),
+        ("cookie, over the limit", fixed(post, &format!("{json}Cookie: a=b\r\n"), "11111111111111111111"), 413, true, false),
+        ("cookie, text type", fixed(post, "Content-Type: text/plain\r\nCookie: a=b\r\n", "20"), 415, true, false),
+        ("cookie, past its deadline", fixed("POST /api/write/0", &format!("{json}Cookie: a=b\r\n"), "20"), 503, true, true),
+        (
+            "authorization, panics",
+            fixed("POST /api/write/1", &format!("{json}Authorization: Bearer t\r\n"), "20"),
+            500,
+            true,
+            true,
+        ),
+        (
+            "cookie, disallowed Host",
+            fixed(post, &format!("{json}Cookie: a=b\r\n"), "20").replace("Host: localhost", "Host: elsewhere.test"),
+            421,
+            false,
+            false,
+        ),
+        ("coding offer", fixed(post, &format!("{json}Accept-Encoding: gzip\r\n"), "20"), 200, false, true),
+        ("expect", fixed(post, &format!("{json}Expect: 100-continue\r\n"), "20"), 200, false, true),
+        ("unknown field", fixed(post, &format!("{json}X-Api-Key: probe\r\n"), "20"), 200, false, true),
+        ("HTTP/1.0", fixed(post, json, "20").replace("HTTP/1.1", "HTTP/1.0"), 200, false, true),
+    ];
+    for (label, request, status, plan, runs) in cases {
+        let mut replies = Vec::new();
+        for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+            let (writes, plans, before) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+            let refusals = PLANNED_REFUSALS.get();
+            let mut client = TcpStream::connect(server.addr).await.unwrap();
+            client.write_all(request.as_bytes()).await.unwrap();
+            assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+            client.shutdown().await.unwrap();
+            let (reply, closed) = read(&mut client, SOON).await;
+            assert!(closed, "{label}: {reply:?}");
+            assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+            let planned_here = ran && plan;
+            assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned_here), "{label}");
+            assert_eq!(PLANNED_WRITES.get() - writes, usize::from(planned_here && status == 200), "{label}");
+            // The plan answers the same-origin check's refusals itself, credentials or not, with
+            // the stages' bytes; a refused host is the stages' to answer.
+            let refused_here = ran && status == 403;
+            assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(refused_here), "{label}: planned refusals");
+            assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+            if status == 200 {
+                assert!(reply.ends_with("\r\n\r\n27"), "{label}: {reply:?}");
+            }
+            replies.push(undated(reply.as_bytes()));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// Credentials change nothing the stages send for a `Params` and `Json` write, so the plan admits
+/// them: with the visitor's zone learned and written (`client_zone`, `zoned_dates`), trusted
+/// proxies, and the app HTTPS only or not, each kind of `Cookie` (a session, the zone's alone or
+/// beside one, a notice for this path, two lines) and `Authorization` gets the layered service's
+/// bytes on every status, with the handler run as often. Past the same-origin check's refusal,
+/// none of them reaches the handler on either path.
+#[cfg(all(feature = "json", feature = "zones"))]
+#[tokio::test]
+async fn planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies() {
+    use super::api::planned_write_app;
+    use crate::app::{PLANNED_REFUSALS, PLANNED_WRITE_RUNS};
+    let credentials = [
+        "Cookie: session=1\r\n",
+        "Cookie: corten-zone=America/Chicago\r\n",
+        "Cookie: corten-zone=America/Chicago; session=1\r\n",
+        "Cookie: __Host-corten-notice=p=/api/write/7&m=saved\r\n",
+        "Cookie: corten-notice=p=/api/write/7&m=saved\r\nOrigin: http://localhost\r\n",
+        "Cookie: session=1\r\nCookie: corten-zone=Europe/Paris\r\n",
+        "Authorization: Bearer test\r\n",
+        "Authorization: Basic dTpw\r\nCookie: session=1\r\nX-Forwarded-For: 192.0.2.7\r\n",
+        "Cookie: session=1\r\nOrigin: http://localhost\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\nAccept-Language: fr\r\n",
+    ];
+    let json = "Content-Type: application/json\r\n";
+    // Target, type, body, status, whether the handler runs.
+    let shapes = [
+        ("/api/write/7", json, "20", 200, true),
+        ("/api/write/7", json, "xx", 400, false),
+        ("/api/write/7", json, "", 400, false),
+        ("/api/write/7", json, "\"a\"", 422, false),
+        ("/api/write/7", json, "11111111111111111111", 413, false),
+        ("/api/write/7", "Content-Type: text/plain\r\n", "20", 415, false),
+        ("/api/write/x", json, "20", 400, false),
+        ("/api/write/0", json, "20", 503, true),
+        ("/api/write/1", json, "20", 500, true),
+    ];
+    for hsts in [false, true] {
+        let policy = || {
+            let policy = crate::security::Policy::new()
+                .host("localhost")
+                .allow_origin("https://partner.example")
+                .proxy("127.0.0.0/8")
+                .proxy("::1");
+            if hsts {
+                policy.hsts()
+            } else {
+                policy
+            }
+        };
+        let app = |runs| planned_write_app(runs, policy()).zoned_dates();
+        let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let native = Served::start(app(planned.clone()), true).await;
+        let eager = Served::start(
+            app(staged.clone()).layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        let mut cases = Vec::new();
+        for credential in credentials {
+            for (target, kind, body, status, runs) in shapes {
+                cases.push((credential, target, format!("{kind}{credential}"), body, status, true, runs));
+            }
+            // The same credentials from another site's page.
+            let refused = credential.replace("Origin: http://localhost\r\n", "").replace("same-origin", "cross-site");
+            cases.push((
+                credential,
+                "/api/write/7",
+                format!("{json}{refused}Origin: https://elsewhere.test\r\n"),
+                "20",
+                403,
+                false,
+                false,
+            ));
+        }
+        for (credential, target, fields, body, status, admitted, runs) in cases {
+            let label = format!("hsts {hsts}: {target} {status} with {credential:?}");
+            let request =
+                format!("POST {target} HTTP/1.1\r\nHost: localhost\r\n{fields}Content-Length: {}\r\n\r\n{body}", body.len());
+            let mut replies = Vec::new();
+            for (server, count, ran) in [(&native, &planned, true), (&eager, &staged, false)] {
+                let (plans, refusals, before) = (PLANNED_WRITE_RUNS.get(), PLANNED_REFUSALS.get(), count.load(SeqCst));
+                let mut client = TcpStream::connect(server.addr).await.unwrap();
+                client.write_all(request.as_bytes()).await.unwrap();
+                assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                client.shutdown().await.unwrap();
+                let (reply, closed) = read(&mut client, SOON).await;
+                assert!(closed, "{label}: {reply:?}");
+                assert_eq!(statuses(&reply).last(), Some(&status), "{label}: {reply:?}");
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(ran && admitted), "{label}: planned");
+                assert_eq!(PLANNED_REFUSALS.get() - refusals, usize::from(ran && !admitted), "{label}: planned refusals");
+                assert_eq!(count.load(SeqCst) - before, usize::from(runs), "{label}: handler runs");
+                assert!(!reply.to_ascii_lowercase().contains("set-cookie"), "{label}: {reply:?}");
+                replies.push(undated(reply.as_bytes()));
+            }
+            assert_eq!(replies[0], replies[1], "{label}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
+/// A planned read with credentials gets the layered service's bytes, and the same bytes as a read
+/// without them: anonymous traffic and two signed-in callers (by cookie and by bearer token), with
+/// the visitor's zone learned and written, the app HTTPS only or not. The handler runs once for
+/// each request on both paths, so a change to what may be seen reaches every caller at once and
+/// nothing one caller was given is given to another. Its failures (the URL's parse, a panic, the
+/// deadline) go out alike and private. A route that reads its caller, one kept out of every cache
+/// and a `Public` one still take the stages, which give each caller its own `Cache-Control`.
+#[cfg(all(feature = "json", feature = "zones"))]
+#[tokio::test]
+async fn planned_json_read_with_credentials_matches_the_layered_service_for_each_caller() {
+    use crate::h1::head::PLANNED_WRITES;
+    #[derive(crate::Route)]
+    #[route("/api/grant/{id}")]
+    struct Grant {
+        id: u32,
+    }
+    paths! {
+        Mine = "/api/mine",
+        Unstored = "/api/unstored",
+        Shared = "/api/shared",
+    }
+    let app = |runs: Arc<AtomicUsize>, level: Arc<AtomicUsize>, hsts: bool| {
+        let policy = crate::security::Policy::new().host("localhost");
+        let policy = if hsts { policy.hsts() } else { policy };
+        App::new(Routes::new()).dev(false).policy(policy).zoned_dates().kept_answers(0).api::<ApiRoot>(move |api| {
+            api.deadline(Duration::ZERO)
+                .route::<Grant>(crate::route::get(move |crate::Params(at): crate::Params<Grant>| {
+                    let (runs, level) = (runs.clone(), level.clone());
+                    async move {
+                        runs.fetch_add(1, SeqCst);
+                        match at.id {
+                            0 => std::future::pending().await,
+                            1 => panic!("planned read failed"),
+                            id => crate::Json(format!("{id}:{}", level.load(SeqCst))),
+                        }
+                    }
+                }))
+                .route::<Mine>(crate::route::get(|crate::Caller(viewer): crate::Caller<Viewer>| async move {
+                    crate::Json(viewer.0.to_owned())
+                }))
+                .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(crate::Json(String::from("unstored"))) }))
+                .route::<Shared>(crate::route::get(|| async {
+                    crate::Public::new(Duration::from_secs(60), Ok::<_, crate::JsonError>(crate::Json(String::from("shared"))))
+                }))
+        })
+    };
+    const ADA: &str = "Cookie: viewer=ada\r\n";
+    const BOB: &str = "Authorization: Bearer bob\r\n";
+    let callers = [
+        "",
+        ADA,
+        "Cookie: viewer=bob\r\n",
+        "Authorization: Bearer ada\r\n",
+        BOB,
+        "Authorization: Basic YWRhOnB3\r\n",
+        "Cookie: corten-zone=America/Chicago\r\n",
+        "Cookie: corten-zone=Europe/Paris; viewer=ada\r\n",
+        "Cookie: __Host-corten-notice=p=/api/grant/7&m=saved\r\nCookie: corten-notice=p=/api/grant/7&m=saved\r\n",
+        "Cookie: viewer=bob\r\nCookie: viewer=ada\r\n",
+        "Cookie: viewer=ada\r\nAuthorization: Bearer bob\r\nUser-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: fr\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\n",
+    ];
+    // Method, target, status, whether the plan writes it, how often the handler runs.
+    let shapes = [
+        ("GET", "/api/grant/7", 200, true, 1),
+        ("HEAD", "/api/grant/7", 200, true, 1),
+        ("GET", "/api/grant/x", 400, false, 0),
+        ("GET", "/api/grant/0", 503, false, 1),
+        ("GET", "/api/grant/1", 500, false, 1),
+    ];
+    // The stages' routes, whose status depends on the caller.
+    let staged = ["/api/mine", "/api/unstored", "/api/shared"];
+    let field = |reply: &str, name: &str| {
+        let head = &reply[..reply.find("\r\n\r\n").unwrap()];
+        head.split("\r\n").find_map(|line| line.strip_prefix(name).map(str::to_owned))
+    };
+    for hsts in [false, true] {
+        let (planned, eager_runs) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let level = Arc::new(AtomicUsize::new(0));
+        let native = Served::start(app(planned.clone(), level.clone(), hsts), true).await;
+        let eager = Served::start(
+            app(eager_runs.clone(), level.clone(), hsts)
+                .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        // A grant changed between requests: every caller sees it on the next one.
+        for granted in [0, 3] {
+            level.store(granted, SeqCst);
+            let mut anonymous = std::collections::HashMap::new();
+            for caller in callers {
+                let cases =
+                    shapes.iter().map(|&(method, target, status, writes, runs)| (method, target, Some(status), writes, runs));
+                let cases = cases.chain(staged.iter().map(|&target| ("GET", target, None, false, 0)));
+                for (method, target, status, writes, runs) in cases {
+                    let label = format!("hsts {hsts}, grant {granted}: {method} {target} with {caller:?}");
+                    let request = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n{caller}\r\n");
+                    let mut replies = Vec::new();
+                    for (server, count, native) in [(&native, &planned, true), (&eager, &eager_runs, false)] {
+                        let (writes_before, before) = (PLANNED_WRITES.get(), count.load(SeqCst));
+                        let mut client = TcpStream::connect(server.addr).await.unwrap();
+                        client.write_all(request.as_bytes()).await.unwrap();
+                        assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                        client.shutdown().await.unwrap();
+                        let (reply, closed) = read(&mut client, SOON).await;
+                        assert!(closed, "{label}: {reply:?}");
+                        if let Some(status) = status {
+                            assert_eq!(statuses(&reply), [status], "{label}: {reply:?}");
+                        }
+                        assert_eq!(PLANNED_WRITES.get() - writes_before, usize::from(native && writes), "{label}: planned");
+                        assert_eq!(count.load(SeqCst) - before, runs, "{label}: handler runs");
+                        assert!(!reply.to_ascii_lowercase().contains("set-cookie"), "{label}: {reply:?}");
+                        replies.push(String::from_utf8(undated(reply.as_bytes())).unwrap());
+                    }
+                    assert_eq!(replies[0], replies[1], "{label}");
+                    let reply = replies.swap_remove(0);
+                    let cache = field(&reply, "cache-control: ");
+                    if status.is_some() {
+                        // The planned route: what a caller sends changes no byte of the answer.
+                        let first = anonymous.entry((method, target)).or_insert_with(|| reply.clone());
+                        assert_eq!(&reply, first, "{label}: the anonymous answer");
+                        assert_eq!(cache.as_deref(), Some("private, no-cache"), "{label}");
+                        if method == "GET" && status == Some(200) {
+                            assert!(reply.ends_with(&format!("\"7:{granted}\"")), "{label}: {reply:?}");
+                        }
+                        continue;
+                    }
+                    let body = &reply[reply.find("\r\n\r\n").unwrap() + 4..];
+                    match (target, caller) {
+                        ("/api/mine", ADA) => assert_eq!(body, "\"ada\"", "{label}"),
+                        ("/api/mine", "Cookie: viewer=bob\r\n") => assert_eq!(body, "\"bob\"", "{label}"),
+                        ("/api/mine", "") => assert_eq!(statuses(&reply), [401], "{label}"),
+                        ("/api/unstored", _) => assert_eq!(cache.as_deref(), Some("private, no-store"), "{label}"),
+                        ("/api/shared", "") => assert_eq!(cache.as_deref(), Some("public, max-age=60"), "{label}"),
+                        ("/api/shared", ADA | BOB) => assert_eq!(cache.as_deref(), Some("private, no-cache"), "{label}"),
+                        _ => {}
+                    }
+                    if target == "/api/mine" && statuses(&reply) == [200] {
+                        assert!(cache.is_some_and(|cache| cache.starts_with("private")), "{label}: {reply:?}");
+                    }
+                }
+            }
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
+/// Bodies the handler never reads (a refused write's, a 415's) leave the next request on the
+/// connection whole after a planned write, as after the stages.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_pipeline_matches_the_layered_service() {
+    use super::api::planned_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    use crate::h1::head::PLANNED_WRITES;
+    let app = |runs| planned_write_app(runs, crate::security::Policy::new().host("localhost"));
+    let native = Served::start(app(Arc::new(AtomicUsize::new(0))), true).await;
+    let eager = Served::start(
+        app(Arc::new(AtomicUsize::new(0)))
+            .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let post = |fields: &str, body: &str| {
+        format!(
+            "POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n{fields}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let request = [
+        post("", "20"),
+        "POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n20\r\n0\r\n\r\n".to_owned(),
+        post("Origin: https://elsewhere.test\r\n", "20"),
+        post("", "20").replace("application/json", "text/plain"),
+        "GET /api/missing HTTP/1.1\r\nHost: localhost\r\n\r\n".to_owned(),
+        post("Connection: close\r\n", "21"),
+    ]
+    .concat();
+    let (writes, plans, refusals) = (PLANNED_WRITES.get(), PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+    let got = native.closed(&request).await;
+    let taken =
+        || (PLANNED_WRITES.get() - writes, PLANNED_WRITE_RUNS.get() - plans, crate::app::PLANNED_REFUSALS.get() - refusals);
+    assert_eq!(taken(), (3, 4, 1));
+    let expected = eager.closed(&request).await;
+    assert_eq!(taken(), (3, 4, 1), "the layer took the stages");
+    assert_eq!(statuses(&got), [200, 200, 403, 415, 404, 200]);
+    assert_eq!(undated(got.as_bytes()), undated(expected.as_bytes()));
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// A body that stops arriving is the stages' 408 at the scope's deadline, and a handler that
+/// waits past it their 503, on the plan as on the stages; the connection ends as it does there.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_deadline_matches_the_layered_service() {
+    use super::api::planned_write_app;
+    use crate::app::PLANNED_WRITE_RUNS;
+    let app = |runs| planned_write_app(runs, crate::security::Policy::new().host("localhost"));
+    let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let native = Served::start(app(planned.clone()), true).await;
+    let eager = Served::start(
+        app(staged.clone()).layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+        true,
+    )
+    .await;
+    let head = "POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n";
+    for (label, request, status, runs) in [
+        ("stalled fixed body", format!("{head}Content-Length: 2\r\n\r\n2"), 408, 0),
+        ("stalled chunked body", format!("{head}Transfer-Encoding: chunked\r\n\r\n2\r\n2"), 408, 0),
+        ("stalled same-origin body", format!("{head}Origin: http://localhost\r\nContent-Length: 2\r\n\r\n"), 408, 0),
+        (
+            "handler past its deadline",
+            "POST /api/write/0 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20"
+                .to_owned(),
+            503,
+            1,
+        ),
+    ] {
+        let mut replies = Vec::new();
+        for (server, count) in [(&native, &planned), (&eager, &staged)] {
+            let (plans, before) = (PLANNED_WRITE_RUNS.get(), count.load(SeqCst));
+            // No half-close: the client is still there, sending nothing more.
+            let (reply, closed) = server.within(&request, Duration::from_secs(2)).await;
+            assert_eq!(statuses(&reply), [status], "{label}: {reply:?}");
+            assert_eq!(count.load(SeqCst) - before, runs, "{label}");
+            if std::ptr::eq(server, &native) {
+                assert_eq!(PLANNED_WRITE_RUNS.get() - plans, 1, "{label}: the plan answered");
+            }
+            replies.push((undated(reply.as_bytes()), closed));
+        }
+        assert_eq!(replies[0], replies[1], "{label}");
+    }
+    native.stop().await;
+    eager.stop().await;
+}
+
+/// A client that leaves while the planned write's handler runs drops the handler, as the stages do.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_drops_its_handler_when_the_client_leaves() {
+    use crate::app::PLANNED_WRITE_RUNS;
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    struct Dropped(tokio::sync::mpsc::UnboundedSender<()>);
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+    for planned in [true, false] {
+        let (entered, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let (dropped, mut gone) = tokio::sync::mpsc::unbounded_channel();
+        let app =
+            App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(
+                    move |crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| {
+                        let (entered, guard) = (entered.clone(), Dropped(dropped.clone()));
+                        async move {
+                            let _guard = guard;
+                            entered.send(()).unwrap();
+                            std::future::pending::<()>().await;
+                            crate::Json(i64::from(at.id) + n)
+                        }
+                    },
+                ))
+            });
+        let served = if planned {
+            Served::start(app, true).await
+        } else {
+            Served::start(app.layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
+                .await
+        };
+        let plans = PLANNED_WRITE_RUNS.get();
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        client
+            .write_all(
+                b"POST /api/write/7 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n20",
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(SOON, running.recv()).await.unwrap().unwrap();
+        assert_eq!(PLANNED_WRITE_RUNS.get() - plans, usize::from(planned));
+        drop(client);
+        tokio::time::timeout(SOON, gone.recv()).await.expect("the handler is dropped").unwrap();
+        served.stop().await;
+    }
 }
 
 /// One answer that says its length, as `client` receives it.
@@ -1392,6 +2204,59 @@ async fn http_1_0_does_not_advertise_keep_alive_after_it_observes_eof() {
         assert_eq!(body, "last", "{wire}");
         assert!(!head.lines().any(|line| line.eq_ignore_ascii_case("connection: keep-alive")), "{wire}");
     }
+}
+
+/// A deferred policy goes where the stages put a scope's lines: after every line the answer
+/// brought, before the `Cache-Control` they add after them, and after the answer's lines where
+/// it has none.
+#[test]
+fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines() {
+    use crate::h1::head::{self, Asked, Known};
+    use crate::security::DeferredPolicy;
+    let policy = DeferredPolicy::for_test(b"x-policy: 1\r\n");
+    let names = |lines: &[(&'static str, &'static str)], policy: Option<&DeferredPolicy>, keep_alive: bool| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in lines {
+            headers.append(*name, HeaderValue::from_static(value));
+        }
+        let mut bytes = Vec::new();
+        let asked = Asked { head: false, http11: true, keep_alive };
+        head::write(&mut bytes, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, policy)
+            .unwrap();
+        let head = String::from_utf8(bytes).unwrap();
+        let names: Vec<String> = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| !matches!(name.as_str(), "date" | "content-length"))
+            .collect();
+        assert_eq!(head.matches("x-policy: 1\r\n").count(), usize::from(policy.is_some()), "{head}");
+        names
+    };
+    let kind = ("content-type", "text/html; charset=utf-8");
+    let cache = ("cache-control", "private, no-cache");
+    let shell = ("corten-shell", "0");
+    let (vary, coding) = (("vary", "corten, accept"), ("vary", "accept-encoding"));
+    for (lines, expected) in [
+        (&[kind, cache][..], &["content-type", "x-policy", "cache-control"][..]),
+        (
+            &[kind, vary, coding, shell, cache, ("etag", "\"a\"")],
+            &["content-type", "vary", "vary", "corten-shell", "x-policy", "cache-control", "etag"],
+        ),
+        (&[kind, vary, shell], &["content-type", "vary", "corten-shell", "x-policy"]),
+        (&[cache], &["x-policy", "cache-control"]),
+        (&[], &["x-policy"]),
+        (&[kind, ("connection", "close")], &["content-type", "x-policy", "connection"]),
+    ] {
+        assert_eq!(names(lines, Some(&policy), true), expected, "{lines:?}");
+        let without: Vec<&str> = expected.iter().copied().filter(|name| *name != "x-policy").collect();
+        assert_eq!(names(lines, None, true), without, "{lines:?}");
+    }
+    // The Connection this writer adds to a closing answer comes after the policy too.
+    assert_eq!(names(&[kind], Some(&policy), false), ["content-type", "x-policy", "connection"]);
+    assert_eq!(names(&[kind], None, false), ["content-type", "connection"]);
+    assert_eq!(names(&[kind, cache], Some(&policy), false), ["content-type", "x-policy", "cache-control", "connection"]);
 }
 
 #[test]
@@ -4778,6 +5643,163 @@ async fn the_future_a_connection_is_served_in_is_small() {
     own.stop().await;
 }
 
+/// A stream as large as a TLS library's connection (tokio-rustls 0.26's server stream is 1,216
+/// bytes on x86-64 Linux), for the size of a wrapped connection's task.
+struct Wide {
+    io: TcpStream,
+    _state: [u64; 148],
+}
+
+impl AsyncRead for Wide {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Wide {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// A step that holds its stream across a wait, as a TLS handshake holds its connection.
+async fn widen(io: TcpStream) -> Result<Wide, std::convert::Infallible> {
+    let wide = Wide { io, _state: [0; 148] };
+    tokio::task::yield_now().await;
+    Ok(wide)
+}
+
+/// [`widen`] for `serve_wrapped_with`, with a value learned in the step.
+async fn widen_with(io: TcpStream) -> Result<(Wide, u8), std::convert::Infallible> {
+    widen(io).await.map(|wide| (wide, 1))
+}
+
+/// The size of the task of a connection served by `serve`, given a listener, a service and the
+/// future that stops it, after one request.
+async fn task_size<S, F>(serve: S) -> usize
+where
+    S: FnOnce(tokio::net::TcpListener, Answers, tokio::sync::oneshot::Receiver<()>) -> F,
+    F: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+{
+    crate::h1::TASK.set(0);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve(listener, tower::service_fn(answer as fn(_) -> _), stopped));
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(format!("GET / HTTP/1.1\r\n{HOST}connection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let (got, closed) = read(&mut client, SOON).await;
+    assert!(closed && statuses(&got) == [200], "{got}");
+    let _ = stop.send(());
+    tokio::time::timeout(SOON, server).await.expect("shutdown ends").unwrap().unwrap();
+    crate::h1::TASK.get()
+}
+
+/// The service [`task_size`] serves: every request answered `ok`.
+type Answers = tower::util::ServiceFn<
+    fn(crate::handler::Request) -> std::future::Ready<Result<crate::response::Response, std::convert::Infallible>>,
+>;
+
+fn answer(_: crate::handler::Request) -> std::future::Ready<Result<crate::response::Response, std::convert::Infallible>> {
+    std::future::ready(Ok(crate::response::Response::new("ok".into())))
+}
+
+/// A connection's task is held by every connection from when it is accepted, so its size is part
+/// of a held connection's memory. A wrapping step's state (a handshake holds a whole TLS
+/// connection) and the connection served on the IO it gives are never alive together, so the task
+/// has room for the larger of them, not for both: a wider stream makes the task wider by as much
+/// as the stream, once. Each of `Server::serve_wrapped` and `Server::serve_wrapped_with` is
+/// measured as it adapts the app's step, with a step that gives the TCP stream and one that gives
+/// a wider stream, and so is each of the free `serve_wrapped` and `serve_wrapped_with` through
+/// what serves for it (`run_wrapped` and `run_wrapped_with`), with a stop of the test's: the free
+/// functions stop only on the process's shutdown, which a test in this binary asks for and
+/// nothing takes back.
+#[tokio::test]
+async fn a_wrapped_connection_task_has_room_for_its_stream_once() {
+    let wider = std::mem::size_of::<Wide>() - std::mem::size_of::<TcpStream>();
+    let stops = |stopped: tokio::sync::oneshot::Receiver<()>| async {
+        let _ = stopped.await;
+    };
+    let tcp = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            service,
+            stops(stopped),
+        )
+    })
+    .await;
+    let wide = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped(vec![listener], widen, service, stops(stopped))
+    })
+    .await;
+    let tcp_with = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            service,
+            stops(stopped),
+        )
+    })
+    .await;
+    let wide_with = task_size(|listener, service, stopped| {
+        crate::Server::default().serve_wrapped_with(vec![listener], widen_with, service, stops(stopped))
+    })
+    .await;
+    let app = || App::new(Routes::from(Table::new().route("/", get(|| async { "ok" }))));
+    let free = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>(io)),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide = task_size(|listener, _, stopped| crate::app::run_wrapped(vec![listener], widen, app(), stops(stopped))).await;
+    let free_with = task_size(|listener, _, stopped| {
+        crate::app::run_wrapped_with(
+            vec![listener],
+            |io| std::future::ready(Ok::<_, std::convert::Infallible>((io, 1u8))),
+            app(),
+            stops(stopped),
+        )
+    })
+    .await;
+    let free_wide_with =
+        task_size(|listener, _, stopped| crate::app::run_wrapped_with(vec![listener], widen_with, app(), stops(stopped))).await;
+    eprintln!(
+        "connection task: Server::serve_wrapped {tcp} bytes over TCP, {wide} over a stream {wider} bytes wider; Server::serve_wrapped_with {tcp_with} and {wide_with}; serve_wrapped {free} and {free_wide}; serve_wrapped_with {free_with} and {free_wide_with}"
+    );
+    for (name, tcp, wide) in [
+        ("Server::serve_wrapped", tcp, wide),
+        ("Server::serve_wrapped_with", tcp_with, wide_with),
+        ("serve_wrapped", free, free_wide),
+        ("serve_wrapped_with", free_with, free_wide_with),
+    ] {
+        assert!(tcp > 0 && wide > tcp && wide - tcp <= wider + 64, "{name}: {tcp} bytes over TCP, {wide} over the wider stream");
+    }
+}
+
 /// A service for a test that drives a connection itself: each request is answered by a function.
 struct Does<F>(F);
 
@@ -5614,7 +6636,7 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress")]).await;
+    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress-rust")]).await;
 }
 
 #[cfg(feature = "feed")]
@@ -6899,6 +7921,9 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("accept-language", "Accept-Language"),
     ("accept-encoding", "Accept-Encoding"),
     ("connection", "Connection"),
+    ("content-length", "Content-Length"),
+    ("content-type", "Content-Type"),
+    ("transfer-encoding", "Transfer-Encoding"),
     ("cookie", "Cookie"),
     ("referer", "Referer"),
     ("upgrade-insecure-requests", "Upgrade-Insecure-Requests"),
@@ -6913,6 +7938,7 @@ const USUAL_NAMES: &[(&str, &str)] = &[
     ("priority", "Priority"),
     ("purpose", "Purpose"),
     ("corten", "Corten"),
+    ("expect", "Expect"),
 ];
 
 /// The request Corten's connection makes of `head`, a whole head, scanned as the connection
@@ -6942,6 +7968,17 @@ fn lines(headers: &::http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A value a head may give the name `name` in any spelling: the framing names need one they can
+/// frame a request with.
+fn usual_value(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "content-length" => "0",
+        "transfer-encoding" => "chunked",
+        "host" => "localhost",
+        _ => "v",
+    }
+}
+
 fn usual_name_spellings() -> impl Iterator<Item = String> {
     USUAL_NAMES.iter().flat_map(|(lower, capitals)| {
         let mixed = lower.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
@@ -6964,8 +8001,6 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "Cache-Control",
         "pragma",
         "if-modified-since",
-        "content-type",
-        "Content-Type",
         "Sec-Fetch-Sit",
         "sec-fetch-sites",
         "Sec-CH-UA",
@@ -6977,15 +8012,92 @@ fn a_header_name_is_the_one_http_makes_of_it_however_it_is_spelled() {
         "corten-page",
     ];
     for name in usual_name_spellings().chain(others.map(str::to_owned)) {
-        let head = built(&format!("GET / HTTP/1.1\r\n{name}: v\r\n\r\n")).expect(&name);
+        let sent = usual_value(&name);
+        let head = built(&format!("GET / HTTP/1.1\r\n{name}: {sent}\r\n\r\n")).expect(&name);
         let made = ::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
         let (got, value) = head.parts.headers.iter().next().expect(&name);
         assert_eq!(got, &made, "{name}");
         assert_eq!(got.as_str(), made.as_str(), "{name}");
-        assert_eq!(value, "v", "{name}");
+        assert_eq!(value, sent, "{name}");
         assert_eq!(head.parts.headers.get(&made), Some(value), "{name}");
         assert_eq!(head.parts.headers.len(), 1, "{name}");
     }
+}
+
+/// A head's names are classed as the plan's own scan classes them, in any spelling, wherever
+/// they come, the names the connection takes by their bytes included: the stages decline on a
+/// name outside the plan's list, and admit the rest, without the plan reading a name.
+#[test]
+fn a_head_notes_its_names_as_a_planned_read_classes_them() {
+    use crate::app::PlannedRead;
+    let noted = |head: &str| {
+        let made = built(head).expect(head);
+        // What the connection notes for its service's call with the request.
+        let names = made.names;
+        assert_ne!(names & PlannedRead::READ, 0, "{head}");
+        (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
+    };
+    let declined = [
+        "Proxy-Authorization",
+        "Origin",
+        "If-Match",
+        "If-None-Match",
+        "If-Modified-Since",
+        "If-Unmodified-Since",
+        "If-Range",
+        "Range",
+        "X-Api-Key",
+        "Forwarded",
+        "Expect",
+    ];
+    for name in declined {
+        for spelling in [name.to_owned(), name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
+            let head =
+                format!("GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n{spelling}: v\r\nAccept: */*\r\n\r\n");
+            let (names, scanned) = noted(&head);
+            assert_ne!(names & PlannedRead::DECLINES, 0, "{spelling}");
+            assert_eq!(names, scanned, "{spelling}");
+        }
+    }
+    let admitted = [
+        "Sec-Fetch-Mode",
+        "sec-ch-ua-platform",
+        "PRIORITY",
+        "X-Forwarded-For",
+        "Referer",
+        "Pragma",
+        "Cookie",
+        "COOKIE",
+        "Authorization",
+        "authorization",
+    ];
+    let others = ["If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie", "Sec-Fetch-Other"];
+    for name in usual_name_spellings().chain(admitted.into_iter().chain(others).map(str::to_owned)) {
+        let value = usual_value(&name);
+        let (names, scanned) = noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: {value}\r\n\r\n"));
+        assert_eq!(names, scanned, "{name}");
+    }
+    for name in admitted {
+        assert_eq!(noted(&format!("GET / HTTP/1.1\r\nHost: localhost\r\n{name}: v\r\n\r\n")).0, PlannedRead::READ, "{name}");
+    }
+}
+
+/// A refused head leaves no note on its thread, nor does a request once its connection has
+/// called its service with it, so neither can class the names of a read the thread serves next.
+#[tokio::test]
+async fn a_refused_or_answered_head_leaves_no_note_of_its_names() {
+    let refused = "GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nContent-Length: x\r\n\r\n";
+    assert!(built(refused).is_err());
+    assert_eq!(crate::h1::names(), 0);
+    // The server's tasks run on this thread, which holds the note they would leave.
+    let server = Served::start(App::new(routes()), true).await;
+    let answer = server.closed(refused).await;
+    assert_eq!(statuses(&answer), [400], "{answer}");
+    assert_eq!(crate::h1::names(), 0);
+    let answer = server.closed("GET / HTTP/1.1\r\nHost: localhost\r\nCookie: a=b\r\nConnection: close\r\n\r\n").await;
+    assert_eq!(statuses(&answer), [200], "{answer}");
+    assert_eq!(crate::h1::names(), 0);
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -7001,7 +8113,11 @@ async fn header_name_spellings_reach_the_app_in_order_on_both_connections() {
         )));
         let server = Served::start(app, own).await;
         let near = ["Sec-CH-UA", "Sec-Fetch-Sit", "sec-fetch-sites"];
-        for spelling in usual_name_spellings().chain(near.map(str::to_owned)) {
+        // The framing names' values frame the request, not the app's lines: the test of the
+        // names that frame a request reads them in each spelling skipped here.
+        let framing =
+            |spelling: &String| matches!(spelling.to_ascii_lowercase().as_str(), "content-length" | "transfer-encoding");
+        for spelling in usual_name_spellings().filter(|spelling| !framing(spelling)).chain(near.map(str::to_owned)) {
             let name = ::http::HeaderName::from_bytes(spelling.as_bytes()).unwrap();
             // Host must occur exactly once. The other names can be repeated with distinct values.
             let (fields, expected): (String, &[&[u8]]) = if name == header::HOST {
@@ -7176,7 +8292,13 @@ fn a_browsers_head_is_made_into_the_request_it_was_before() {
 fn the_names_that_frame_a_request_or_its_connection_are_read_in_any_spelling() {
     use crate::h1::head::Framing;
 
-    let spell = |name: &str| [name.to_owned(), name.to_ascii_uppercase(), name[..1].to_ascii_uppercase() + &name[1..]];
+    let capital = |word: &str| word[..1].to_ascii_uppercase() + &word[1..];
+    // Those the test of the names' spellings sends (`usual_name_spellings`), and a first capital.
+    let spell = |name: &str| {
+        let capitals = name.split('-').map(capital).collect::<Vec<_>>().join("-");
+        let mixed = name.chars().enumerate().map(|(at, c)| if at % 2 == 1 { c.to_ascii_uppercase() } else { c }).collect();
+        [name.to_owned(), name.to_ascii_uppercase(), capital(name), capitals, mixed]
+    };
     for name in spell("content-length") {
         let mut body = None;
         built_with_body(&format!("POST / HTTP/1.1\r\n{HOST}{name}: 5\r\n\r\n"), &mut body).expect(&name);

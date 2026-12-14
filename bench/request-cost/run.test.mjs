@@ -22,8 +22,8 @@ import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import { cases, postReadBounds, unexpected } from "./requests.mjs";
-import { POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
-import { discardPlan } from "./abandoned-upload.mjs";
+import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
 import { closingDrainPlan } from "./closing-drain.mjs";
 import { resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
@@ -694,6 +694,19 @@ writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
 }
 
 /** @param {string} file */
+async function waitForPid(file, limit = performance.now() + 5000) {
+  // The helper creates the file before writing its PID.
+  while (performance.now() < limit) {
+    if (existsSync(file)) {
+      const pid = readFileSync(file, "utf8").trim();
+      if (/^[1-9]\d*$/.test(pid)) return pid;
+    }
+    await sleep(10);
+  }
+  assert.fail("the byte helper did not publish a valid PID before the deadline");
+}
+
+/** @param {string} file */
 function assertHelperStopped(file) {
   const pid = readFileSync(file, "utf8");
   assert.match(pid, /^[1-9]\d*$/);
@@ -982,9 +995,7 @@ for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
     let stdout = "";
     run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
     try {
-      const limit = performance.now() + 5000;
-      while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
-      const probe = readFileSync(stand.helperPid, "utf8");
+      const probe = await waitForPid(stand.helperPid);
       const driver = parentPid(probe);
       const owner = parentPid(driver);
       assert.equal(parentPid(owner), String(run.pid));
@@ -1008,13 +1019,12 @@ test("the byte deadline also bounds a stopped Python supervisor and reaps the wi
   const children = (/** @type {number|string} */ pid) => readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim();
   try {
     const started = performance.now();
-    while (!existsSync(stand.helperPid) && performance.now() - started < 5000) await sleep(10);
-    assert.ok(existsSync(stand.helperPid));
+    const probe = await waitForPid(stand.helperPid, started + 5000);
     const supervisor = children(run.pid);
     assert.match(supervisor, /^[1-9]\d*$/);
     const driver = children(supervisor);
     assert.match(driver, /^[1-9]\d*$/);
-    assert.equal(children(driver), readFileSync(stand.helperPid, "utf8"));
+    assert.equal(children(driver), probe);
     writeFileSync(join(stand.directory, "cue"), "");
     const stopped = () => /^State:\s+T /m.test(readFileSync(`/proc/${supervisor}/status`, "utf8"));
     while (!stopped() && performance.now() - started < 10_000) await sleep(10);
@@ -1041,9 +1051,7 @@ exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
   });
   const ended = once(run, "close");
   try {
-    const limit = performance.now() + 5000;
-    while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
-    assert.ok(existsSync(stand.helperPid));
+    await waitForPid(stand.helperPid);
     const start = performance.now();
     assert.ok(run.kill("SIGTERM"));
     assert.deepEqual(await ended, [143, null]);
@@ -1067,9 +1075,7 @@ test("interrupting the byte report kills the active group without starting anoth
   let stdout = "";
   run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
   try {
-    const limit = performance.now() + 5000;
-    while (!existsSync(stand.helperPid) && performance.now() < limit) await sleep(10);
-    assert.ok(existsSync(stand.helperPid), "the first byte window did not start");
+    await waitForPid(stand.helperPid);
     assert.ok(run.kill("SIGTERM"));
     assert.deepEqual(await ended, [143, null]);
     assert.doesNotMatch(stdout, /\| `(?:get|post)` \|/);
@@ -1207,8 +1213,10 @@ function seedReadings(at) {
       case: expect.case, port, requestBytes: scenario.request(port).length, connections: WARM + expect.requests,
       bound: { warm: bound(WARM), counted: bound(expect.requests) },
     } } : {};
+    const task = (n) => ({ instructions, serving: instructions + 100_000, polls: 6 * n, armed: n, fired: n });
     const discard = scenario?.discardUpload ? { discardReads: {
       case: expect.case, port, ...discardPlan(port), connections: WARM + expect.requests,
+      ...(expect.kind === "instructions" && { sequence: DISCARD_SEQUENCE, warm: task(WARM), counted: task(expect.requests) }),
     } } : {};
     const drain = scenario?.closingDrain ? { drainReads: {
       case: expect.case, port, ...closingDrainPlan(port), connections: WARM + expect.requests,
@@ -1220,14 +1228,18 @@ function seedReadings(at) {
       case: expect.case, port, requestBytes: scenario.request(port).length, replies: 16,
       connections: WARM + expect.requests, offers: { warm: WARM, counted: expect.requests },
     } } : {};
+    const feed = scenario?.configuration === "idle-feed" ? { feedClose: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, sequence: FEED_CLOSE_SEQUENCE,
+      connections: WARM + expect.requests, released: { warm: WARM, counted: expect.requests },
+    } } : {};
     const refusal = scenario?.parkedFin ? { refusalClose: {
       case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
     } } : {};
-    const witnesses = { ...post, ...refusal, ...fin, ...discard, ...drain, ...reset, ...offer };
+    const witnesses = { ...post, ...refusal, ...feed, ...fin, ...discard, ...drain, ...reset, ...offer };
     const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...((turnover || expect.case.startsWith("static-")) && {
       serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees },
     }), ...(turnover && { ...sweep, pace: { batch: 160, pauseMs: 1250 } }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }), ...witnesses,
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: scenario?.discardUpload ? task(expect.requests).serving : instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }

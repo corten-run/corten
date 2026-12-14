@@ -311,7 +311,7 @@ impl Middleware for Pass {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: <port> <api|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|discard|stalled-offer>";
+    let usage = "usage: <port> <api|api-hsts|planned-json|planned-text|short-head|pages|public-page|answers|json-read|response-fields|rebuilt|screen|static|static-pass|check-mode|switch|prefills|unsendable-head|quiet|fin-reply|idle-feed|discard|stalled-offer>";
     let port: u16 = args.get(1).ok_or(usage)?.parse()?;
     let strict = match args.get(3).map(String::as_str) {
         None => false,
@@ -331,6 +331,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = match args.get(2).map(String::as_str) {
         Some("api" | "stalled-offer") => App::new(Routes::new()).api(url::api),
+        // The same app, whose policy says it is served only over HTTPS.
+        Some("api-hsts") => App::new(Routes::new()).api(url::api).policy(corten::security::Policy::new().hsts()),
+        Some("planned-json") => App::new(Routes::new()).api(planned_json::api),
         Some("planned-text") => App::new(Routes::new())
             .api::<url::Root>(|api| api.route::<PlannedBaseline>(corten::route::get(planned_baseline))),
         Some("short-head") => App::new(Routes::new()).api(url::api).max_request_head(300),
@@ -348,6 +351,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("unsendable-head") => App::new(unsendable::router()),
         #[cfg(any(feature = "own-http1", feature = "native-http1"))]
         Some("fin-reply") => App::new(fin_reply_routes::router()),
+        Some("idle-feed") => App::new(feed_routes::router()),
         Some("discard") => App::new(discard_routes::router()).send_timeout(std::time::Duration::from_millis(4)),
         _ => return Err(usage.into()),
     };
@@ -460,10 +464,20 @@ mod json_reads {
     pub struct Read {
         pub id: u32,
     }
+
+    #[route("/read/sum/{id}", post = crate::json_write)]
+    pub struct Sum {
+        pub id: u32,
+    }
 }
 
 async fn json_read(Params(at): Params<json_reads::Read>) -> Json<u32> {
     Json(at.id)
+}
+
+/// The id plus the number in the JSON body.
+async fn json_write(Params(at): Params<json_reads::Sum>, Json(n): Json<u32>) -> Json<u32> {
+    Json(at.id + n)
 }
 
 #[corten::routes]
@@ -581,6 +595,46 @@ async fn wait_then_reply(ended: corten::ConnectionInfo<std::sync::Arc<tokio::syn
     "waited"
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct FeedRow;
+
+impl corten::feed::Row for FeedRow {
+    fn id(&self) -> &str {
+        "probe"
+    }
+}
+
+#[corten::routes]
+mod feed_routes {
+    #[route("/feed", get = crate::idle_feed, rows = crate::FeedRow)]
+    pub struct Live;
+}
+
+struct Subscription;
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        feed_released();
+    }
+}
+
+// Count the guard's release even on the last socket, where no next request checks it.
+static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline(never)]
+fn feed_released() {
+    HELD.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+async fn idle_feed() -> corten::feed::FeedResponse<FeedRow> {
+    use corten::feed::{Cursor, Feed, Since};
+    static FEED: std::sync::LazyLock<Feed<FeedRow>> =
+        std::sync::LazyLock::new(|| Feed::follow("probe", 0, []));
+    assert_eq!(FEED.subscribers(), 0);
+    assert!(!HELD.swap(true, std::sync::atomic::Ordering::Relaxed));
+    FEED.live_with(Since(Some(Cursor::new("probe", 0))), Subscription)
+}
+
 #[corten::routes]
 mod discard_routes {
     #[route("/discard", post = crate::read_one_then_leave)]
@@ -610,4 +664,26 @@ struct PlannedBaseline {
 /// The same query as the historical GET, but with no body reader.
 async fn planned_baseline(Params(at): Params<PlannedBaseline>) -> String {
     (at.a.unwrap_or(0) + at.b.unwrap_or(0)).to_string()
+}
+
+#[corten::routes(api = Root)]
+mod planned_json {
+    #[route("/")]
+    pub struct Root;
+
+    #[route("/json/50", get = crate::json_rows)]
+    pub struct Rows {
+        pub m: Option<u32>,
+    }
+}
+
+#[derive(ToJson)]
+struct JsonRow {
+    id: usize,
+    name: &'static str,
+    marker: u32,
+}
+
+async fn json_rows(Params(asked): Params<planned_json::Rows>) -> Json<[JsonRow; 50]> {
+    Json(std::array::from_fn(|id| JsonRow { id, name: "A row of the JSON listing", marker: asked.m.unwrap_or_default() }))
 }

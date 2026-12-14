@@ -931,7 +931,7 @@ mod tests {
         assert!(lines[0].contains("method=CONNECT") && lines[0].contains("status=501 bytes=0 "), "{}", lines[0]);
     }
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn access_log_counts_the_compressed_body() {
         let mut size = 0;

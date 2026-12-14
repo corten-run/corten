@@ -429,12 +429,24 @@ Smallest first, each pull request reviewable and readable alone.
    instructions), and an app with it pays one more line, 64 bytes and its insert, on answers
    that lacked it (counted with the probe's policy set to `hsts`), a correctness cost recorded as
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks; see the pull
-   request for the readings.
+   request for the readings. Then
+   [#3228 Unstaged answers with hsts cost about 335 more instructions since Strict-Transport-Security was added to them](https://github.com/corten-run/corten/issues/3228)
+   had the lane under `hsts` write its three lines from one block the router compiles at
+   startup, on the plain `200` answers Corten's own connection writes, as a staged API answer's
+   are ([Choice 28](design.md#choice-fixed-stages)); every other answer keeps the inserts, and
+   the kit's `unstaged-hsts` and `pipeline-hsts` cases count it.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
    1. Built in [#3134 Plan fixed text API reads at startup](https://github.com/corten-run/corten/pull/3134):
       the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The
       security and cache lines are written from the scope's encoded block to the wire, as the
       planned JSON read does, for a request whose fields the plan admits, which that Choice lists.
+      [#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)
+      extends that list, with `compress`, to any `Accept-Encoding`: the stages negotiate the
+      offer once and the planned writer sends the winning coding beside the compiled fields,
+      using the ordinary buffered size threshold, encoder and length-settled tie of gzip and
+      brotli ([Choice 82](design.md#choice-request-gzip-first)). The connection classes each name
+      as that list does while it reads the head, so a name outside it declines the read, and an
+      admitted head goes on to its values, before the plan reads a field.
       This is not the "compiled API header maps" variant measured at
       14 instructions more on `GET` and 48 more at depth 16
       ([its report](https://github.com/corten-run/corten/issues/3030#issuecomment-7571936079)):
@@ -458,7 +470,8 @@ Smallest first, each pull request reviewable and readable alone.
    answers byte-identical; cycles for a claim of speed. The two historical rows do not isolate
    the benefit: staged `get` costs 5,032 instructions and two allocations more than `unstaged`
    at `c6d973c068` (measured), but its handler also takes a body. The kit uses `text-planned`
-   to measure item 1 and `text-planned-cookie` to measure its declined path. The JSON read took
+   to measure item 1, `text-planned-cookie` to measure it for a request that carries a cookie,
+   and the JSON `X-Api-Key` rows to measure its declined path. The JSON read took
    5,356 of its 17,119 instructions (measured). Cost: a planned path for each answer class,
    kept equal by its test, and larger probes: 0.83% for JSON in its pull request and 1.17% for
    text at `5d305f092a` against `68decebf5d` (measured).
@@ -629,7 +642,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 4. 2026-12-11, the planned JSON read's instructions as
    [design Choice 28](design.md#choice-fixed-stages) records them (`29c84c5a16` against
    `ba8aeb9643`), and its cycle readings as its pull request records them; read, not repeated.
-   [Choice 78](design.md#choice-own-http1) records the planned text wire tests.
+   [Choice 28](design.md#choice-fixed-stages) records the planned text wire tests, with and
+   without a compression offer.
 5. 2026-12-11, the readers and their fallbacks, the `Answer` impls and `PAGE`, the app's
    error page and what it takes, `Middleware::call`, the lane, its submit-key rule and its
    header pass (which sends no `Strict-Transport-Security`), the kept answers' write count,
@@ -641,3 +655,6 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 7. 2026-12-12, step 2: the lane's header pass sends `Strict-Transport-Security` under `hsts`,
    tested by `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so`
    against `9a14402477`, with the kit's counts in its pull request.
+8. 2026-12-13, step 2: the lane's block under `hsts`, tested by
+   `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` at `cd876c8e05`, with the
+   kit's counts in [Choice 28](design.md#choice-fixed-stages)'s Last checked.

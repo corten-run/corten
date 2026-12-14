@@ -1,17 +1,12 @@
 # Native live application ports
 
-The entry points are `node bench/live/run.mjs ROUND --group live-delivery` and
-`node bench/recoverable-live/run.mjs ROUND`. Both export `async run(args)`, where
-`args` is an argv array or `{round, apps?, build?, out?, profile?, measure?}`. `--apps` takes
-a comma-separated subset, `--build` rebuilds from source, and `--profile native-feed`
-explicitly selects the larger native-feed fixture. The default remains the original
-24-event, queue-2/history-4 correctness profile. The native-feed profile uses 1,044
-events and queue/history limits of 1,024/1,025 for EVERY candidate in that round.
-The history budget includes Corten's transient insert-before-evict entry; its
-steady replay retains 1,024. Profiles
-are not interchangeable evidence. Neither profile is a throughput measurement.
-Explicit `--measure` admits an app only after all native correctness scenarios
-have independently revalidated. It then measures 60 native publications at 20/s
+Use `node bench/remote.mjs --group live-delivery` or
+`node bench/remote.mjs --group recoverable-live`. Both groups build every
+selected application and use the native-feed profile: 1,044 events and
+queue/history limits of 1,024/1,025. The history budget includes Corten's
+transient insert-before-evict entry; its steady replay retains 1,024.
+The driver measures an app only after it passes every required journey.
+It then measures 60 native publications at 20/s
 to 1, 2 and 4 real browser clients on the SAME native instance, with raw wire,
 visible-frame opportunities and cgroup CPU/memory counters. Support up to 16
 independent native readers; aggregate pending queue entries must not exceed
@@ -23,7 +18,7 @@ Leptos and Topcoat can be implemented independently of Corten and one another. D
 not edit another app, the registry, or the shared oracle to make a port pass.
 
 Read `native.mjs` (deployment registration), `parity.mjs` (browser driver and raw
-evidence verification), `verify.mjs` (saved-round verification), and the independent
+evidence verification), and the independent
 `apps/aspnet`, `apps/express`, and `apps/gin` implementations. The application trace
 contract is documented in `../workloads/live.mjs`; that module is an OFFLINE oracle,
 not application code. No app may import it to manufacture state or observations.
@@ -115,7 +110,7 @@ Missing ports stay visible; no transport-only placeholders count as implemented.
 
 ## Measurement receipts
 
-New `native-live-fanout/v3` artifacts retain CDP target/context receipts and native
+`native-live-fanout/v3` artifacts retain CDP target/context receipts and native
 transport request IDs for each independent reader. They bind kernel observations
 to exact container/image/PID/started-at/port inspection receipts and unique measured
 intervals; raw host resource requests/responses to attached/delivered/released
@@ -132,6 +127,5 @@ Publication acknowledgements count all attached readers. Every sampled paint
 must follow the observed application state and native arrival (where recorded),
 with distinct ordered frame callbacks. No event, including a duplicate, may be
 processed after the detach record; equal timestamps do not erase record order.
-Historical v1/v2 measurements remain unchanged and cannot qualify without these
-receipts. Reusing another build, container, reader or measured interval is rejected.
+Reusing another build, container, reader or measured interval is rejected.
 The runner supplies these receipts; app ports must not manufacture them.

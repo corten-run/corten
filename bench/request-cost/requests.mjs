@@ -34,6 +34,9 @@ function offerRequests(port) {
     `GET /unstaged11?a=${i + 1} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`).join(""));
 }
 
+/** Two fields a traced service client adds (W3C Trace Context and a request id). */
+const FIELDS = ["X-Request-Id: 4bf92f3577b34da6", "Traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"];
+
 /** The header lines a browser sends with a navigation (Firefox 140's). */
 const BROWSER = [
   "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
@@ -47,6 +50,8 @@ const BROWSER = [
 
 // The strong identity tag for the probe's fixed bytes, not a process-keyed page tag.
 export const FILE_TAG = '"0f7aa279888e1555"';
+// The `Strict-Transport-Security` an app whose policy says `hsts` sends: one year, subdomains.
+export const HSTS = "max-age=31536000; includeSubDomains";
 // Match the probe's numbered ASCII blocks: the range must identify one offset in the file.
 const FILE_BODY = Array.from({ length: 3520 }, (_, i) => {
   const at = i % 89;
@@ -60,7 +65,8 @@ const get = (path, more = [], version = "1.1") => (port) => Buffer.from([`GET ${
 
 // Captured on localhost from Firefox 159, with only the authority replaced. The identity
 // variant changes the encoding offer to model a proxy forwarding the read without compression.
-const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
+// `more` follows the captured lines.
+const firefoxRead = (accept, encoding, priority, more = []) => (port) => get("/read/7", [
   "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
   `Accept: ${accept}`,
   "Accept-Language: en-US",
@@ -71,11 +77,24 @@ const firefoxRead = (accept, encoding, priority) => (port) => get("/read/7", [
   "Sec-Fetch-Mode: cors",
   "Sec-Fetch-Site: same-origin",
   `Priority: ${priority}`,
+  ...more,
 ])(port);
+// Node 24.22.1 `fetch`'s fields; `more` follows them.
+const nodeRead = (more = []) => get("/read/7", [
+  "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
+  "Accept-Encoding: gzip, deflate", ...more,
+]);
 /** A GET with `Host` after the browser's lines: the last of eight. */
 const last = (path) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, ...BROWSER, `Host: localhost:${port}`, "", ""].join("\r\n"), "latin1");
 /** A GET whose `Host` is `name` and the port. */
 const hosted = (path, name) => (port) => Buffer.from([`GET ${path} HTTP/1.1`, `Host: ${name}:${port}`, "", ""].join("\r\n"), "latin1");
+/** A JSON write to the `json-read` API, `Params` and a `Json<u32>` body in and `Json<u32>` out,
+ * with `fields` after `Host` and `after` after its type and length.
+ * @param {(port: number) => string[]} fields @param {(port: number) => string[]} [after] */
+const jsonWrite = (fields, after = () => []) => (/** @type {number} */ port) => Buffer.from([
+  "POST /read/sum/7 HTTP/1.1", `Host: localhost:${port}`, ...fields(port), "Content-Type: application/json", "Content-Length: 2",
+  ...after(port), "", "20",
+].join("\r\n"), "latin1");
 const post = (path, type, body, absolute = false) => (port) => {
   const origin = `http://localhost:${port}`;
   return Buffer.from([`POST ${absolute ? origin + path : path} HTTP/1.1`, `Host: localhost:${port}`, ...(absolute ? [`Origin: ${origin}`] : []), `Content-Type: ${type}`, `Content-Length: ${body.length}`, "", body].join("\r\n"), "latin1");
@@ -169,10 +188,13 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "discard" | "stalled-offer", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
+ * (`api-hsts`) sends it; `null` requires none.
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
+const jsonWritten = { configuration: "json-read", type: "application/json", body: "27" };
 const browserEncoding = "gzip, deflate, br, zstd";
 
 /** @type {Record<string, Case>} */
@@ -224,6 +246,13 @@ const off = {
   // `unstaged` to an app that names its hosts, with a name under `localhost`: the part before
   // `.localhost`, `seller-desk`, is read as a name, where `localhost` itself is matched alone.
   "unstaged-subdomain": { configuration: "api", request: hosted("/unstaged11?a=1&b=2", SUBDOMAIN), body: "3" },
+  // `unstaged` with two fields a traced service client adds, names the connection leaves to
+  // `http` to read and then classes for a planned read on every request.
+  "unstaged-fields": { configuration: "api", request: get("/unstaged11?a=1&b=2", FIELDS), body: "3" },
+  // `unstaged` and `pipeline` to an app whose policy says `hsts`: each answer carries the
+  // policy's `Strict-Transport-Security` too.
+  "unstaged-hsts": { configuration: "api-hsts", request: get("/unstaged11?a=1&b=2"), body: "3", hsts: HSTS },
+  "pipeline-hsts": { configuration: "api-hsts", request: get("/pipeline"), body: "ok", hsts: HSTS },
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
@@ -234,13 +263,18 @@ const off = {
   "json-read-nginx": { ...jsonRead, request: get("/read/7", [
     "X-Forwarded-For: 192.0.2.7", "User-Agent: curl/8.23.0", "Accept: */*",
   ]) },
-  "json-read-node": { ...jsonRead, request: get("/read/7", [
-    "Connection: keep-alive", "Accept: */*", "Accept-Language: *", "Sec-Fetch-Mode: cors", "User-Agent: node",
-    "Accept-Encoding: gzip, deflate",
-  ]) },
+  "json-read-node": { ...jsonRead, request: nodeRead() },
+  // Node's head with its coding offer, then a bearer token, as an authenticated app's `fetch`
+  // sends it: a credential the plan admits, sent after every other admitted name.
+  "json-read-node-auth": { ...jsonRead, request: nodeRead(["Authorization: Bearer probe"]) },
+  // The same head with an app's own key instead: a name outside the plan's list, sent last.
+  "json-read-node-apikey": { ...jsonRead, request: nodeRead(["X-Api-Key: probe"]) },
   "json-read-browser": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0") },
   "json-read-corten": { ...jsonRead, request: firefoxRead("application/json", browserEncoding, "u=4") },
   "json-read-identity": { ...jsonRead, request: firefoxRead("application/json", "identity", "u=4") },
+  // The browser head with its coding offer, then a credential the plan admits, sent after
+  // every other admitted name.
+  "json-read-browser-cookie": { ...jsonRead, request: firefoxRead("*/*", browserEncoding, "u=0", ["Cookie: probe=1"]) },
   // curl's fields, then one outside the admitted list: the plan reads them all and declines last.
   "json-read-api-key": { ...jsonRead, request: get("/read/7", ["User-Agent: curl/8.23.0", "Accept: */*", "X-Api-Key: probe"]) },
   // The wire test's wide head: fifteen admitted names after `Host`, more than a staged answer's
@@ -250,6 +284,34 @@ const off = {
     "Referer: http://localhost/", "Priority: u=4", "Sec-Fetch-Dest: empty", "Sec-Fetch-Mode: cors",
     "Sec-Fetch-Site: same-origin", "Sec-Fetch-User: ?1", "Sec-CH-UA: \"Chromium\"", "Sec-CH-UA-Mobile: ?0",
     "Sec-CH-UA-Platform: \"Windows\"", "X-Forwarded-For: 192.0.2.7",
+  ]) },
+  // A buffered JSON write: a client with no Origin (not a browser), then a same-origin page's
+  // Origin, which the same-origin check compares with Host. The stages check both on every write.
+  "json-write": { ...jsonWritten, request: jsonWrite(() => []) },
+  "json-write-origin": { ...jsonWritten, request: jsonWrite((port) => [`Origin: http://localhost:${port}`]) },
+  // Another site's write, which the same-origin check refuses (403): the stages answer it.
+  "json-write-cross-site": {
+    configuration: "json-read", status: 403, type: "application/problem+json",
+    body: '{"title":"Forbidden","status":403,"detail":"Cross-site request refused."}',
+    request: jsonWrite(() => ["Origin: https://elsewhere.test"]),
+  },
+  // A session cookie, which neither reader can read: the write plan admits it.
+  "json-write-cookie": { ...jsonWritten, request: jsonWrite(() => ["Cookie: probe=1"]) },
+  // curl's fields, the write's own, then one outside the admitted list: the plan reads every
+  // field before it declines and takes the ordinary stages, the declined control.
+  "json-write-api-key": {
+    ...jsonWritten, request: jsonWrite(() => ["User-Agent: curl/8.23.0", "Accept: */*"], () => ["X-Api-Key: probe"]),
+  },
+  // A same-origin `fetch` POST with a session cookie, in Firefox's field order, with the
+  // read rows' Firefox 159 fields: its coding offer declines the plan before admission is
+  // read, and the ordinary stages answer it (the two-byte body is below the compression
+  // threshold).
+  "json-write-browser": { ...jsonWritten, request: jsonWrite((port) => [
+    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+    "Accept: */*", "Accept-Language: en-US", `Accept-Encoding: ${browserEncoding}`, `Referer: http://localhost:${port}/`,
+  ], (port) => [
+    `Origin: http://localhost:${port}`, "Connection: keep-alive", "Cookie: probe=1", "Sec-Fetch-Dest: empty",
+    "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
   ]) },
   "cookie-path": {
     configuration: "response-fields", request: get("/cookie-path"), body: "1",
@@ -356,12 +418,20 @@ const historicalCases = {
     .../** @type {Case} */ (off[name]), ...ownAnswer[name], own: /** @type {const} */ (true),
     ...(parkedRefusals.has(name) && { parkedFin: /** @type {const} */ (true) }),
   }])),
+  // gzip takes the tie up to 16 KiB; a build that predates that change answers Brotli, which
+  // release-differences.mjs selects from the measured commit's history.
+  "json-compressed-own": {
+    configuration: "planned-json", own: true, request: get("/json/50?m=1", ["Accept-Encoding: gzip, br"]),
+    type: "application/json", encoding: "gzip",
+    body: JSON.stringify(Array.from({ length: 50 }, (_, id) => ({ id, name: "A row of the JSON listing", marker: 1 }))),
+  },
   "get-handed-own": { .../** @type {Case} */ (off.get), own: true, before: "post" },
   "get-10-log-own": { .../** @type {Case} */ (off["get-10"]), own: true, accessLog: true },
   "reset-own": { .../** @type {Case} */ (off.get), own: true, turnover: "reset" },
   "unsendable-head-own": { configuration: "unsendable-head", own: true, turnover: "no-answer", request: get("/unsendable-head"), body: "" },
   "quiet-timeout-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.1", request: get("/wait"), status: 503, body: "" },
   "quiet-timeout-10-own": { configuration: "quiet", own: true, turnover: "close", quiet: "1.0", request: get("/wait", [], "1.0"), status: 503, body: "" },
+  "idle-feed-own": { configuration: "idle-feed", own: true, turnover: "close", request: get("/feed"), body: "D\r\nretry: 1000\n\n\r\n" },
   "half-close-reply-own": { configuration: "fin-reply", own: true, turnover: "close", replyAfterFin: true, request: get("/wait"), type: "text/plain; charset=utf-8", body: "waited" },
   "abandoned-upload-cap-own": {
     configuration: "discard", own: true, turnover: "close", discardUpload: true, status: 503, body: "",
@@ -467,9 +537,9 @@ function isImfFixdate(value) {
   return date.length === 29 && new Date(date).toUTCString() === date;
 }
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location" | "hsts"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
  * @param {{ kept?: boolean, saved?: boolean }} [options] */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, fileTag }, answer, { kept = false, saved = false } = {}) {
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, hsts, fileTag }, answer, { kept = false, saved = false } = {}) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -477,7 +547,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const version = quiet ?? (keep10 ? "1.0" : "1.1");
   if (!head.startsWith(`HTTP/${version} ${status} `)) return `not a ${status}: ${head.split("\r\n")[0]}`;
   const file = name.startsWith("static-");
-  kept ||= file || turnover === "reset" || setCookie !== undefined || location !== undefined;
+  const compressedJson = name === "json-compressed-own";
+  kept ||= file || compressedJson || turnover === "reset" || setCookie !== undefined || location !== undefined;
   if ((kept || replyAfterFin || closingDrain || (status !== 200 && status !== 101)) && !hasValidFields(head)) return "invalid response header field name";
   if ((file || replyAfterFin || closingDrain || discardUpload) && head.split("\r\n").some((line) => /[\x00-\x08\x0a-\x1f\x7f]/.test(line))) return "invalid response header byte";
   const one = (/** @type {string} */ field, /** @type {string} */ value, insensitive = false) => {
@@ -504,6 +575,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     value.split(",").some((token) => token.trim().toLowerCase() === "close"));
   if (setCookie !== undefined && !one("set-cookie:", Buffer.from(setCookie).toString("latin1"))) return "wrong or duplicate Set-Cookie";
   if (location !== undefined && !one("location:", Buffer.from(location).toString("latin1"))) return "wrong or duplicate Location";
+  if (hsts === null && fieldValues(head, "strict-transport-security:").length) return "unexpected Strict-Transport-Security";
+  if (typeof hsts === "string" && !one("strict-transport-security:", hsts)) return "wrong or duplicate Strict-Transport-Security";
   if (turnover === "switch") {
     if (!one("connection:", "upgrade", true)) return "expected a single Connection: upgrade";
     if (!one("upgrade:", "websocket", true)) return "expected a single Upgrade: websocket";
@@ -531,6 +604,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
+  if (compressedJson && !one("vary:", "accept-encoding", true)) return "wrong compressed JSON Vary";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
     if (types.length !== 1 || types[0] !== type) return `expected a single Content-Type of ${type}`;
@@ -551,10 +625,13 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   if (encoding === "zstd") {
     // Node's zlib has zstd from 22.15; the repository's .node-version is later.
     if (typeof zlib.zstdDecompressSync !== "function") throw new Error(`${name}: this Node's zlib has no zstd to read the answer with (22.15 or later has)`);
+  }
+  if (encoding !== undefined) {
     try {
-      bytes = zlib.zstdDecompressSync(bytes);
+      bytes = encoding === "zstd" ? zlib.zstdDecompressSync(bytes)
+        : encoding === "gzip" ? zlib.gunzipSync(bytes) : zlib.brotliDecompressSync(bytes);
     } catch (error) {
-      return `not a zstd body: ${/** @type {Error} */ (error).message}`;
+      return `not a ${encoding} body: ${/** @type {Error} */ (error).message}`;
     }
   }
   const sent = bytes.latin1Slice();
@@ -604,6 +681,21 @@ export class Answers {
  * @param {Omit<Case, "status"> & { status?: number }} [expected] A paired run may name a source-selected historical expectation.
  * @param {{ live?: boolean }} [options] A live capture cannot supply a previously masked Date. */
 export function recorded(name, bytes, expected = cases[name], { live = false } = {}) {
+  // FIN cuts the subscription, not a finished chunked response. Never pass this exception
+  // to the ordinary complete-answer parser.
+  if (expected?.configuration === "idle-feed") {
+    const end = bytes.indexOf("\r\n\r\n");
+    const head = bytes.latin1Slice(0, end);
+    const dates = fieldValues(head, "date:");
+    if (end < 0 || !head.startsWith("HTTP/1.1 200 OK\r\n") || !hasValidFields(head) ||
+        head.split("\r\n").some(line => /[\x00-\x08\x0a-\x1f\x7f]/.test(line)) ||
+        dates.length !== 1 || !(isImfFixdate(dates[0]) || (!live && dates[0] === "-")) ||
+        fieldValues(head, "content-type:").join() !== "text/event-stream" ||
+        fieldValues(head, "transfer-encoding:").join() !== "chunked" ||
+        ["content-length:", "content-encoding:", "connection:"].some(field => fieldValues(head, field).length) ||
+        bytes.latin1Slice(end + 4) !== expected.body) return { bytes, why: "not one idle feed opening chunk" };
+    return { bytes: masked(bytes, true), why: null };
+  }
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
   if (expected?.turnover === "switch") {

@@ -359,6 +359,7 @@ pub const COMPONENTS: &[corten::Component] = &[
     ShipForm,
     Reader,
     FormNested,
+    ChoiceRow,
     PastForm,
     FormText,
     ScopedPage,
@@ -736,11 +737,20 @@ struct TextFormId;
 
 /// A hole two elements into a form: its class reads the form's first child.
 #[component(view)]
-fn FormNested<'a>(label: &'a str) -> impl Render {
+fn FormNested<'a>(label: &'a str, selected: bool) -> impl Render {
     html! {
-        <form id={NestedFormId}>
+        <form id={NestedFormId} class={selected.then_some("danger")}>
             <p><span>{label}</span></p>
         </form>
+    }
+}
+
+#[component(view, css = StyledNote)]
+fn ChoiceRow(id: u32, selected: bool) -> impl Render {
+    html! {
+        <li key={id} class={selected.then_some(Note)}>
+            <span class={selected.then_some("danger")}>{id}</span>
+        </li>
     }
 }
 
@@ -761,14 +771,17 @@ fn FormText<'a>(text: &'a str) -> impl Render {
     html! { <form id={TextFormId}>{text}</form> }
 }
 
-/// The three views, and outside them a control joined to each form for every member a view's
+/// Views, and outside them a control joined to each form for every member a view's
 /// path reads: each is the form's member of that name.
 async fn views_page(req: Req) -> HtmlResult {
     req.page(html! {
         <Layout req={&req} title="Views" viewer={None} head="">
-            <FormNested label="Nested" />
+            <FormNested label="Nested" selected />
             <PastForm note="Past" />
             <FormText text="" />
+            <ul data-choices><ChoiceRow id={1} selected /></ul>
+            <template data-choice><ChoiceRow id={0} selected={false} /></template>
+            <input type="hidden" name="classList" value="kept" form={NestedFormId}>
             <input type="hidden" name="firstElementChild" value="kept" form={NestedFormId}>
             <input type="hidden" name="nextElementSibling" value="kept" form={NestedFormId}>
             <input type="hidden" name="textContent" value="kept" form={NestedFormId}>

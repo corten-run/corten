@@ -1,0 +1,1 @@
+- Request Cost now counts a live feed from subscription through release when the client disconnects while the feed is idle. [#3259 Count an idle feed stream's teardown on client disconnect in Request Cost](https://github.com/corten-run/corten/issues/3259)

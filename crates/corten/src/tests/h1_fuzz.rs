@@ -4264,7 +4264,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // Exact for each feature set. CI's `rust-release` job rechecks the measured class counts.
         // Behind an unused Upgrade, hyper drops the part of a parser refusal it has not flushed
         // when its connection ends, and how much that is depends on the bytes of the answers before it, which
-        // `compress` changes (`vary: accept-encoding`): so the fourth class's cuts, and the
+        // `compress` or `compress-rust` changes (`vary: accept-encoding`): so the fourth class's cuts, and the
         // replays that hold some of them, differ with that feature and with the bytes written before a refusal.
         // Keeping Allow on the router's own 405 and trimming default headers on staged host refusals
         // each change where the refusal is cut. Alike, then
@@ -4277,9 +4277,11 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // by a refused CONNECT. Stream 120458 is alike in both builds: both connections refuse
         // a path-form CONNECT before dispatch.
         // See docs/design.md#choice-own-http1 for the accounting.
-        let (features, expected) = if cfg!(feature = "compress") {
+        // `compress-rust` alone (no zstd) writes the same `vary` line, and its run gives the same
+        // totals: counted with `-p corten-run --features compress-rust`.
+        let (features, expected) = if cfg!(feature = "compress-rust") {
             (
-                "with `compress` (as `--all-features` builds it, and CI)",
+                "with `compress` or `compress-rust` (as `--all-features` builds it, and CI)",
                 (255_739, 2_079, [268, 5, 59, 269, 0, 26, 0, 3, 959, 0, 253, 50, 41, 106, 40], 30, 3, 0),
             )
         } else {

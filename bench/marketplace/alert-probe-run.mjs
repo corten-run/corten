@@ -83,7 +83,7 @@ const same = (actual, expected, message) => { if (actual !== expected) throw new
 // with the owner key or a key in its dot-delimited namespace (`${ownerKey}.*`, which holds the
 // attempt key) would take the resource out of this run's ownership checks and label scans; it is
 // refused before any Docker command. Other keys, even with the same literal prefix, are ordinary.
-// `key` is the owner key of the resources they go on (steady-run.mjs passes its own).
+// `key` is the owner key of the resources they go on.
 export function callerLabels(labels, key = ownerKey) {
   assert.ok(Array.isArray(labels) && labels.length % 2 === 0, "labels are --label KEY=VALUE pairs");
   for (let i = 0; i < labels.length; i += 2) {
@@ -116,10 +116,8 @@ export function runClock({ total = Infinity, reserve = teardownReserve, now = Da
 // `owner` is the owner label key; each create's attempt label is `${owner}.create`. Cleanup-phase
 // commands are sent with `cleanup: true`, so a runner that refuses new work after an interrupt
 // (bench/catalog/output.mjs commandRunner) still runs them; the probe's own docker ignores it.
-// By default Docker failures keep only a fixed operation and status. The steady runner supplies
-// its own transport/description, which keeps Docker output separately in its raw errors.log.
-// The record is published (the probe's cleanup.json is a CI artifact, and a pass copies its counts
-// into summary.json), so it names an ID only once this run has it from its own create or has
+// The probe's cleanup.json is a CI artifact. It records only a fixed Docker operation and
+// status on failure, and names an ID only once this run has it from its own create or has
 // confirmed the run's owner label on it. An ID a listing returned is untrusted until then: a failure
 // on it, a listing's own failure and what survived teardown are recorded as fixed messages and counts.
 export function ownedResources({ docker, runId, labels = [], timeout = commandTimeout, clock = runClock(), window = reconcileWindow, owner: key = ownerKey, describe }) {
@@ -197,7 +195,7 @@ export function ownedResources({ docker, runId, labels = [], timeout = commandTi
     known.add(id); pending.set(id, { kind, id, name }); record.created.push({ kind, id, name, label });
     return id;
   }
-  // Whether `id` still exists, from a lookup by that ID (as bench/fullstack/idle-close.mjs present):
+  // Whether `id` still exists, from a lookup by that ID:
   // only an empty answer is absence, and exactly that ID is presence. Any other answer (another
   // full ID, or several) leaves the removal unconfirmed, a teardown failure; the message names the
   // ID that was asked for, already validated, and never the one returned (nor that one, where the
@@ -244,8 +242,7 @@ export function ownedResources({ docker, runId, labels = [], timeout = commandTi
     async start(id) { await inspect(work, id); same(await work(["start", id]), id, `docker start did not confirm ${id}`); },
     // Start and attach; the container's own exit status is the command's.
     async attach(id, deadline) { await inspect(work, id); return work(["start", "-a", id], { timeout: deadline }); },
-    // `options` reach the caller's runner (steady-run.mjs gives a file, or asks for stdout alone).
-    async logs(id, options = {}) { await inspect(clean, id); return clean(["logs", id], { combined: true, ...options }); },
+    async logs(id) { await inspect(clean, id); return clean(["logs", id], { combined: true }); },
     remove,
     has: (id) => pending.has(id),
     async teardown() {

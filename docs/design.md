@@ -119,6 +119,12 @@ rules something out.
    markup calls with the elements it uses, run by one delegated listener per event type; there
    is no component instance, lifecycle class or hydration in the browser. Rows a script changes
    often are views: generated classes that read and write the server-rendered elements.
+   A boolean can switch one class with `class={selected.then_some(Selected)}`. The compiler
+   resolves `Selected` to [the stylesheet's](#choice-plain-css) class for both the server's
+   markup and the generated view, whatever else has that name there. A fixed outside
+   name (`selected.then_some("danger")`) has no component constant to check, so the markup
+   names it once. The handler still sees only a boolean. No writable class string or inline
+   style crosses that boundary.
    One replaceable branch can use `view(host, View, template)`: a DOM operation beside `rows`,
    not another component model. Its server-rendered root id identifies the branch; existing
    `keep`, typed events and `signal` still own state, communication and cleanup.
@@ -152,7 +158,9 @@ rules something out.
    measures takeover again
    ([#1222 Taking over 1,000 server-rendered rows rose from 6.0 to 10.2 ms in round browser-4 while Solid's, Svelte's, Vue's and React's fell](https://github.com/corten-run/corten/issues/1222)));
    reasoned (nested branches need the same typed-template check and CSP custom-property
-   application as rows; centralizing those does not require tracking application state); value
+   application as rows; centralizing those does not require tracking application state);
+   platform (`classList.contains` and forced `toggle` let a view read and change one token
+   without replacing the others; a data attribute alone cannot select an outside rule); value
    (one way to give an element behavior, Values 5).
 
    Revisit when: a client framework takes over server-rendered rows as fast as views in the
@@ -161,7 +169,8 @@ rules something out.
    handlers keep repeating state that crosses components, which a framework would hold once. The
    nested deck preview exercises that boundary: draft data stays in its owner, while `view` owns
    only adoption and cloning. Revisit that split if more screens need another state/lifecycle
-   mechanism, or if its root-id identity cannot express their branches.
+   mechanism, or if its root-id identity cannot express their branches. Revisit the single-class
+   binding if handlers still have to edit class lists by hand to reflect a boolean.
 
    Last checked: 2026-11-11, the client-heavy table, round browser-4 on a Xeon Platinum 8358, on
    `3fb4b1ac`; 2026-10-23, round browser-3 on a Xeon Platinum 8280, on `77002fe`; 2026-10-23,
@@ -169,7 +178,8 @@ rules something out.
    2026-11-11, an A/B of `3fb4b1ac` against `77002fe` with `bench/browser/ssr.mjs` on an Intel
    Core i9-10885H laptop, Chromium 156.0.8078.4; 2026-11-11, paired runs of `8c2a1b71` against
    `8c9e84fd` (the startup change), the same laptop and Chromium; 2026-11-06, nested deck preview
-   and connected-tree measurements on `fc09b98d`.
+   and connected-tree measurements on `fc09b98d`. Class binding: 2026-12-13, the watchlist
+   generated-view smoke for server-rendered, retained and cloned rows and a named form control.
 
 5. <a id="choice-handlers-checked-where-called"></a>**Handlers are checked where they are called.** The compiler reads each script's JSDoc, so a
    call with a ref on the wrong element, an event of the wrong type, a value of the wrong type or
@@ -222,10 +232,7 @@ rules something out.
    The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
    `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
-   as `node_modules/.bin/tsc`, as it finds an app's. The benchmark harness's consumers of the
-   classic compiler API (`createSourceFile`, `forEachChild`, `transpileModule`) in
-   `bench/fullstack-browser` and `bench/workloads` have their own package, `bench/package.json`,
-   pinned exactly to TypeScript 6.0.3, the newest release with that API);
+   as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
    component behavior is exported functions, not classes; the runtime has two hand-written
    classes, `<corten-live>` (its fields `source` and `applied`) and `corten/read`'s `ReadError`
@@ -245,9 +252,8 @@ rules something out.
    was read, and none's value is used as a type it is not; the unstable parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
    maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The benchmark package's own install keeps the harness's classic API without holding Corten's
-   checks or the CLI's compiler lookup to an older compiler. The exact pin and negative parser
-   fixtures bound this dependency, but do not make the API stable); measured (deck-builder's and
+   The exact pin and negative parser fixtures bound this dependency, but do not make the API
+   stable); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -272,9 +278,7 @@ rules something out.
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
    show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or benchmark tooling moves
-   off the classic compiler API, so `bench/package.json` can be removed; or a TypeScript release
-   newer than 6.0.3 still ships that API, for the benchmark package to move to; or the
+   update changes the unstable sync, filesystem or AST APIs they use; or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
@@ -322,8 +326,7 @@ rules something out.
    root module exports inspected at `e8d4165cd`: only version information is stable, and all
    parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
-   2026-11-14, at `face427ab` and the change: browser evidence's classic-API failure reproduced
-   in `binding-effects.test.mjs`. Root `typescript` 5.9.3 restored solely for those benchmark
+   2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
    and AST checks. This corrects the earlier assumption that app-local pins covered all bench
    consumers: the evidence harness also imports the root compiler;
@@ -343,29 +346,8 @@ rules something out.
    stable 6.0.0, while 6.0.1 and 7.0.0 prereleases are above it. The CLI's version-boundary
    regression was reproduced with 6.0.0-dev.20250801 and the boundary cases checked at
    `f46913f75` and the change;
-   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: the harness's classic API
-   consumers moved to `bench/package.json`, pinned exactly to TypeScript 6.0.3 (npm's newest
-   6.x, whose `lib/typescript.d.ts` declares `createSourceFile`, `forEachChild` and
-   `transpileModule`), installed by `npm --prefix bench ci`, and the root `typescript` became
-   7.0.2, npm's `latest` that day, so the checkout's compiler alias and the CLI's lookup for it
-   were removed. Node's resolver gave 6.0.3 for `typescript` from the harness importers checked,
-   `bindings.mjs`, `binding-artifact.mjs`, `binding-effects.mjs`, `binding-links.mjs`,
-   `binding-modules.mjs`, `scopes.mjs` and four tests in `bench/fullstack-browser`, and 7.0.2
-   from `scripts/`. Apps under `bench/fullstack/apps` were not checked and keep their own
-   packages' compilers. Those importers now load the compiler by path through
-   `bench/typescript.mjs`, which fails with the install hint (`npm --prefix bench ci`) when the
-   compiler is absent. The cloud validator's worker resolves imports only against the captured
-   allowlist, without filesystem or package lookup: its own loader maps `typescript` to
-   `bench/node_modules/typescript/lib/typescript.js`, pinned by SHA-256 to the bytes of the npm
-   archive matching the bench lock's integrity, and capture also requires the measured commit's
-   bench manifest and lock to pin that version, archive and integrity. The browser binding
-   extraction with 5.9.3 (main's locked archive) and with 6.0.3 gave identical output on the
-   same inputs: the emitted scripts of two local production Next.js images (21 scripts each,
-   5,185 and 5,193 functions: inventory and locations, module registrations, React contracts and
-   their closures, free names, form handler discovery and URL resolution), and the 12,526 calls
-   the browser evidence tests made to the extractor's exported functions. Of those calls' inputs,
-   2,593 were seen under both compilers, all with the same output. Another 338 per run carry
-   per-run random values, so they never recur across runs and were not compared;
+   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: separating the benchmark
+   parser let the root move to 7.0.2 and removed the compiler alias and CLI lookup for it;
    2026-11-22, at `06d7a766a` and the change, with TypeScript 6.0.3 and 7.0.2 on `jsconfig.json`:
    the scripts it checks, searched for a class with 7.0.2's parser (`scripts/escapes.mjs`), have
    `<corten-live>` and `ReadError`, besides the typing fixture's two and the declarations of
@@ -378,7 +360,10 @@ rules something out.
    class's plain write fails the scan at that line). `tsc` also accepted
    `Object.assign(this, { redirecetd: redirected })` in `ReadError`'s constructor, after which a
    redirect's error had `redirected` false, and the scan refuses that form too. 7.0.2 refused the fields declared with no value
-   (TS2564), 6.0.3 accepted them.
+   (TS2564), 6.0.3 accepted them;
+   2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
+   parser removed the last benchmark harness import of the classic API. Its separate package
+   and install steps are gone. The framework still checks both supported compilers.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -1195,7 +1180,7 @@ rules something out.
    served no request took 87 to 112 ms of CPU a minute with the tuned settings (the background
    thread and a 64 KiB thread cache, as the image then set; so the tuned image below) and 83 to 91
    without them (`alloc-faults.mjs` with `IDLE_SECONDS=60`, cgroup `usage_usec`, three rounds,
-   `results/alloc-idle`), with three more threads; capping them at one (`max_background_threads:1`)
+   [`results/alloc-idle`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-idle)), with three more threads; capping them at one (`max_background_threads:1`)
    left one more thread and 79 to 113 ms, so the image leaves jemalloc's default. A flooded app's
    idle time, while the thread returns the flood's memory, was not measured
    ([the app guide](guide/app.md),
@@ -1454,6 +1439,19 @@ rules something out.
    495,521-byte pages on which the larger cache saved cycles above still take the original path.
    The short-body measurement does not establish the image's RSS after a mixed workload.
 
+   Revisited for gzip before Brotli ([Choice 82](#choice-request-gzip-first)): a client that offers
+   gzip and Brotli at one weight and not zstd, which got Brotli 1 when this limit was set, now gets
+   Corten's own gzip 1 for a body up to 16 KiB and still Brotli 1 past it. The gzip coder, about
+   332 KiB, is made once a thread and kept, so the thread cache does not decide whether it is
+   mapped again, and the thread keeps its output space up to 64 KiB; a longer answer, which only a
+   client that ranks gzip first or takes no Brotli gets, has its output grown past that and freed
+   after it, which this limit keeps up to 512 KiB, as it kept Brotli's. Brotli 1's buffers past
+   16 KiB serve the same clients as when the runs above asked (`br`), so their numbers stand for
+   the long pages. Keep the setting; gzip's page faults with each limit were not measured. The
+   small Brotli scratch above, for bodies up to 16 KiB, now serves only a client that takes Brotli
+   without gzip or ranks Brotli above gzip, since gzip takes the tie there; it stays, as a thread
+   keeps it only once it has served such a client, and is not measured again for them.
+
    Stands on: measured (memory after eight floods, three runs each, seven allocator settings; page
    faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; instructions a
    request under callgrind, five runs each; for the limit, page faults a request by page length and
@@ -1471,7 +1469,8 @@ rules something out.
    may keep); bet (an app's image is Debian with that package; a page compressed per request is
    seldom past 200 KB, where this limit stops holding every buffer; an app's container has room for
    what its threads' caches keep, 3 to 5 MiB a CPU here; enough of an app's long pages go to a
-   client without zstd, which gets brotli, to be worth that memory; the first declared run's
+   client without zstd, which gets Brotli 1 past 16 KiB unless it ranks gzip above Brotli
+   ([Choice 82](#choice-request-gzip-first)), to be worth that memory; the first declared run's
    miss on the uncompressed page was its protocol's spread and not a cost of this limit, which
    is this Choice's bet on the two later runs; the maintainer's judgment was on the gate alone,
    and no rule clears the miss); reasoned (an image package
@@ -1488,9 +1487,11 @@ rules something out.
    not in the cycles runs; the probe's CPU ticks had the two within their rounds for brotli pages
    from 20 KB with this limit); brotli pages past 200 KB are common enough to want 1 MiB; the brotli
    encoder or its level changes what it allocates (the table is brotli 1's, of the `brotli` crate
-   9.1.3); Debian's jemalloc changes its thread cache's default, how many objects a cache keeps or
-   when it trims, or drops `background_thread`; or an allocator Debian ships returns a flood's
-   memory with no settings.
+   9.1.3); no client that matters takes Brotli without gzip or ranks Brotli above gzip, so the
+   small Brotli scratch serves none and can go, or such clients are shown common enough that its
+   180,727 bytes a thread should be measured for them again; Debian's jemalloc changes its thread
+   cache's default, how many objects a cache keeps or when it trims, or drops `background_thread`;
+   or an allocator Debian ships returns a flood's memory with no settings.
 
    Last checked: 2026-11-06, the callgrind runs on `547b54ae`, recorded at `b179987a`; 2026-11-08,
    the floods, the page faults and the rounds, images of `81f1f8ef` (but for the tuned image in
@@ -1504,7 +1505,10 @@ rules something out.
    the second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two
    with a Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and
    the third on the two with an 8280, the same image; 2026-12-09, the small-body scratch bound
-   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5.
+   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5;
+   2026-12-12, which clients get Brotli 1 and what gzip's path allocates, read in `compress.rs` at
+   `c013c3c4f4` (not measured); 2026-12-12, which clients the small Brotli scratch serves, read in
+   `compress.rs` at `ebbf6e5f98` (not measured).
 
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
@@ -2606,36 +2610,140 @@ rules something out.
     the ordinary host check with `Host` present. Each additional field is on a closed list:
     `User-Agent`, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`,
     `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`, `Sec-CH-UA`,
-    `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Accept` of `*/*` or
-    `application/json` (for a text read too, since the staged API path does not read `Accept`),
-    `Connection` of `keep-alive` or a single `Connection: close`, or
-    `Accept-Encoding` of `identity`. Every occurrence must pass. The API does not choose a page
-    mode, language, or kept answer, it has no allowed origins, the same-origin check is for writes,
-    and nothing reads the request's cache directives or client hints here. Only `ClientIp` reads
-    `X-Forwarded-For`, and the handler cannot take it. The native parser has already decided
-    persistence and framing, and the planned writer honors its decision to close. Credentials,
-    `Origin`, validators, ranges, framing fields, upgrades, all other encoding offers, and unknown
-    fields go through the ordinary stages.
+    `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Cookie`,
+    `Authorization`, `Accept` of `*/*` or `application/json` (for a text read too, since the
+    staged API path does not read `Accept`),
+    `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding`: any
+    offer with `compress`, `identity` alone without it. Every occurrence must pass. The API does
+    not choose a page mode, language, or kept answer, it has no allowed origins, the same-origin
+    check is for writes, and nothing reads the request's cache directives or client hints here.
+    Only `ClientIp` reads `X-Forwarded-For`, and the handler cannot take it. The native parser has
+    already decided persistence and framing, and the planned writer honors its decision to close.
+    Credentials do not make a planned read's answer personal, for the reasons given for a write
+    below: `Params` cannot read them, and no stage answers a buffered answer with no `Cache` mark
+    differently for them, so the plan's fixed fields hold no decision about who asks and are the
+    stages' for every caller and for none. Each request still runs the handler: nothing one caller
+    is given is kept for another, and an answer that does depend on who asks comes from a handler
+    that reads a `Caller`, which takes the stages. A proxy's credentials, `Origin`, validators,
+    ranges, framing fields, upgrades and unknown fields (an `X-Api-Key` among them, which only an
+    app's own caller reads) go through the ordinary stages, as do encoding offers other than
+    `identity` without `compress`.
+
+    The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
+    followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
+    app with no kept answers (only the stages count a write against them). Admission adds
+    `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list, which
+    has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
+    `identity`: a write that offers a coding the stages can apply goes to them before its fields
+    are read, so the plan never compresses; the parser has already checked the framing. Credentials
+    do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
+    can read them, and no stage answers this shape differently for them. With no CORS origins the
+    same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
+    that carries one, and the plan never runs where an API has any). The caller, a redirect's
+    notice and the visitor's zone are read only through readers this shape cannot take
+    (`Caller`, `Req`, `ClientZone`), and the zone the stages put on the request's signal reaches
+    only a page's render and a streamed answer's fragments. `Cache-Control` and `Vary: cookie`
+    depend on a request's credentials only for an answer with a `Cache` mark, which `Json<T>`
+    does not carry, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
+    that carries the visitor's credentials is the case the same-origin check exists for, and it
+    is refused before any of the app's code like any other. It then runs
+    the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
+    app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
+    code. A refused host, like any field off the list, takes the stages, which answer it there. A
+    refused origin is answered by the plan with what the stages send an API with no CORS origins
+    for it: the same 403 (`security::cross_site_refusal`), shaped by the same JSON failure
+    conversion, with the policy's headers and settled private, its unread body dropped. The
+    handler never sees a refused write on either path. The same-origin check is not moved or
+    weakened: it runs after the host check and before the handler on both paths, and the wire
+    tests compare the refusal's bytes with the stages'. The body reader is given the scope's
+    limit instead of reading it from a request signal, which no reader on the plan can observe;
+    the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
+    JSON failures are the stages'. A body the handler never reads is left to the connection as
+    after the stages. An admitted write is written with the plan's compiled fields, as a planned
+    read is, and those carry the scope's same policy lines, so it is never deferred; a write the
+    plan declines takes the ordinary stages, which may still defer the scope's fixed API policy
+    lines under the separate gate below, from the same router dispatch
+    (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
+
+    Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
+    base that already carries the deferred API policy below and the planned reads that take a
+    coding offer): an admitted write went from 15,853 to 12,600 instructions with no `Origin`,
+    from 18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session
+    cookie, which is now admitted, each with 10 allocations instead of 15; a refused cross-site
+    write went from 21,018 to 20,440. A write the plan declines pays for the admission check and
+    the planned stages' entry; compression recognizing an exact `application/json` response type
+    without rescanning it, as it already did for plain text, pays that back. Curl's fields
+    followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
+    browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
+    25,692 (-89). The reads the plan declines on a trailing credential, which take the same
+    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163; the read plan has admitted
+    credentials since). Before that shortcut the late
+    decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
+    write through the ordinary stages instance instead, which asks the plan without negotiating a
+    coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
+    count on an earlier head (from 18,066 and 25,619 on its base), so it was not kept. It claims
+    no cycle, time or throughput change on any path. A handler neither plan can bind compiles
+    neither planned future: each binding hangs on a constant of the handler's own
+    (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
+    planned write, and the release build of the crate's tests no longer fit the hosted runner's
+    memory.
 
     The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
     the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
     `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
     staged because the plan is for ordinary HTTP/1.1 reads. A proxy that passes the browser's
-    or Node `fetch`'s default coding offer leaves the read staged for encoding negotiation;
-    one that adds `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded` also leaves it staged
-    because those names are not on the closed list. `Host`, not a forwarding field, still
-    determines whether Corten serves the request.
+    or Node `fetch`'s default coding offer keeps the read planned with `compress`; one that adds
+    `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded` leaves it staged because those names
+    are not on the closed list. `Host`, not a forwarding field, still determines whether Corten
+    serves the request.
 
-    With compression enabled, a multi-field candidate reads the ordinary encoding offer before
-    checking the other admission rules. A supported coding goes straight to the ordinary stages
-    with the result of that read, not through a second lookup; only the planned stages hold
-    that result, so the ordinary stages' future keeps its size. An offer with no supported coding
-    is still held to the exact `identity` rule. The field names are read next, once each in
-    order, before the method and version, and the read stops at the first name outside the list.
-    Only after every name passes are the values of `Accept-Encoding`, `Accept` and `Connection`
-    read, every line of each, so a name outside the list declines before any value lookup.
-    `Cookie`, `Authorization`, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are
-    refused on the standard name's tag without reading its spelling; `If-Match`,
+    With compression enabled, a multi-field candidate reads the ordinary encoding offer once,
+    before checking the other admission rules, and that one negotiation serves both paths. A
+    declined read hands it to the ordinary stages, not through a second lookup; only the planned
+    stages hold it, so the ordinary stages' future keeps its size. An admitted read takes the
+    winning coding from it, and admission does not read the `Accept-Encoding` values again. The
+    winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
+    the same and zstd lower, gzip up to 16 KiB and brotli past it, which the body's length
+    settles once the handler has answered, as on the ordinary path
+    ([Choice 82](#choice-request-gzip-first)). A
+    request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already matches
+    each name as it reads the head, by the bytes of the spellings it takes itself and by the tag
+    `http` gives the rest, and it classes the name there as the plan's one list does
+    (`PlannedRead::names`): a name outside the list declines, and `Accept`, `Connection` and,
+    without `compress`, `Accept-Encoding` have values to read. The head's read gives the classes,
+    with a mark that it read the head, beside the request it made, and the connection notes them
+    in a thread-local only through the guard it holds for its call of the service with that
+    request, which clears the note once the call returns or unwinds; a refused head makes no
+    request and notes nothing. The planned stages read
+    the note first: a name outside the list declines the read before the plan reads a field,
+    whatever coding it offers and wherever the name comes, and an admitted head goes straight to
+    its values. A request no connection of Corten's read finds no note, and the plan reads its
+    names itself, as below. The trade is a cost on every request the connection reads, which
+    grows with the names `http` reads for it rather than the connection by their bytes: at
+    `fb6b6c2579` the hosted count put it at 13 to 21 instructions on the rows whose heads have a
+    few lines (`get` and `unstaged` 15, `pipeline` 14), 29 to 31 with a browser's lines, 36 on
+    `post-absolute`, 43 on `reset-own` and `body-reset-own`, 63 on the four conditional range rows
+    and 100 on `switch`, for a decline that
+    does not grow with the head and an admission that does not read the names twice
+    (`json-read-wide`, sixteen admitted lines, 196 fewer). `unstaged-fields` counts that growth on
+    an ordinary route whose head has two names `http` reads, `X-Request-Id` and `Traceparent`.
+    Noting only the ten names every plan
+    declines left a trailing name outside the list, such as `X-Api-Key`, to the plan, which read
+    every admitted name first (`json-read-node-apikey` +153 over its base, budget 95); classing
+    every name in the plan's list alone, as a match on the name after it was read, compared each
+    custom name's bytes a second time (the declined browser read +264, budget 108); returning the
+    class beside the name copied the name once more a line (that read +107); a pass comparing
+    each name's tag with `Cookie` left a bearer token to the plan's scan (`json-read-node-auth`
+    +202); and hashed lookups of `Cookie` and `Authorization` cost an admitted Node `fetch` read
+    about 250 instructions.
+    For a request the connection did not read, the field names are read next, once each in order,
+    before the method and version, and the read stops at the first name outside the list.
+    Only after every name passes are the values of `Accept` and `Connection` (and, without
+    `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
+    before any value lookup.
+    In the scan, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are refused, and
+    `Cookie` and `Authorization` admitted, on the standard name's tag without reading its
+    spelling; `If-Match`,
     `If-Unmodified-Since`, `If-Range` and other standard names off the list are refused as names
     outside it. The body carries the scope's compiled type,
     security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
@@ -2643,13 +2751,23 @@ rules something out.
     compiled fields into one, while that storage has no more room than a staged answer's map
     starts with (`APP_HEADERS`, twelve slots). The connection decodes its next request in it, so
     a larger decoded map goes with the request, as after a staged answer, instead of staying with
-    an idle connection. HEAD uses that storage for its length. An explicit HEAD handler is
-    classified separately. No second path match or author option. Forms of the answer that can
-    bring their own headers, status or stream stay staged, as do routes outside an API, where HEAD
-    can get a page tag and failures can use an error page. The public service, an outer layer, an
-    access log, requests with a field outside the list, and error responses never use the
-    planned writer. A request that declines the plan takes the ordinary stages and may still
-    defer its fixed API policy lines under the separate gate below.
+    an idle connection. After the handler succeeds, the buffered size threshold and one-shot
+    encoder are the ordinary stage's. The selected coding goes in that storage (a new map once a
+    wide request took its own), and the body still holds exactly one pointer to its compiled
+    fields. The writer adds the selected
+    coding after the compiled fields and frames the encoded length. A HEAD runs the same
+    selection before the router removes the body, and uses that storage for its length. An
+    explicit HEAD handler is classified separately. No second path match or author option.
+    On a planned read the method borrows `MatchedPath` once and passes it directly to each
+    `Params` reader. The reader itself is the private proof that the argument needs only the
+    URL. No middleware or earlier argument can rewrite it, so the matched query is still the
+    request's. The ordinary path keeps the matched ranges but reads the current query: an
+    app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
+    of the answer that can bring their own headers, status or stream stay staged, as do routes
+    outside an API, where HEAD can get a page tag and failures can use an error page. The public
+    service, an outer layer, an access log, requests with a field outside the list, and error
+    responses never use the planned writer. A request that declines the plan takes the ordinary
+    stages and may still defer its fixed API policy lines under the separate gate below.
 
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
@@ -2847,8 +2965,8 @@ rules something out.
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
-    `ReadPlans::for_scope` (the ordinary stages a declined planned read takes) and `Wire::of`
-    (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
     through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
@@ -2861,9 +2979,41 @@ rules something out.
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
-    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. The pass leaves
-    to the stages every answer they would treat differently (one with a header that is not its
-    type, a request that took its nonce,
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. A page
+    scope's own document takes the same deferral on the same native server
+    ([#3094 Bind page routes without bypassing validators, layout or CSP](https://github.com/corten-run/corten/issues/3094)):
+    the answer `Req::page` makes, its `Content-Type` exactly the page type first and then only
+    `Vary`, `Content-Language` and the shell key, with no mark of any kind on it (a style block,
+    a cache mark, a relayed page), to a `GET` for a document (not the runtime's navigation or
+    action, not data) that names no tag and accepts no coding, from a route whose scope is fixed,
+    outside `corten dev`, under the same status, nonce, personal and submit-key checks
+    (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
+    `Applied::document` give that answer, compiled once from a representative of it by
+    `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
+    stages put theirs, or before a `Connection` it adds itself, so the order holds. A request that names a tag is left to the stages, so
+    a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
+    answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
+    a caller or the runtime's request says of it is read as before. A public or kept page is not
+    deferred: a kept copy holds its map, and what deferral would save there against cache hits
+    and invalidation is not measured.
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
+    bytes with deferral on and off under each policy, masking only `Date` and a taken nonce, for
+    each answer it takes and each it leaves (a `HEAD`, a `304` and a stale tag, a coding offered,
+    each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
+    a relayed page), `a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred` a
+    page whose layout reads a value, and `only_a_page_s_own_document_defers_its_lines` holds the
+    compiled lines to the two stages' and each refusal to an untouched answer.
+    Under `Policy::hsts` an unstaged route's lane (`route::Lane`) writes its three lines
+    (`nosniff`, `sandbox`, `Strict-Transport-Security`) the same way, from one block the router
+    compiles once for every lane: for a `GET` on that native server, and an answer that is a `200`,
+    holds nothing or one `Content-Type` before the lines, is not `NoStore` and has a plain whole
+    buffered body (`route::wired`). Every other answer, and every lane without `hsts`, has them
+    inserted as before. The block's values (`route::HSTS_LINES`) repeat the three that
+    `unstaged_headers` inserts: a second list, kept equal by a test rather than derived.
+    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
+    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
+    pass leaves to the stages every answer they would treat differently (one with a header that
+    is not its type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of
@@ -3229,17 +3379,17 @@ rules something out.
     leaves the larger map with its request, so the next request is decoded into a new map, as
     after a staged answer: both paths take six allocations more than for curl's head. That count
     reproduced the other rows here within one instruction at the candidate and three at the base.
-    The `Host`-only control,
-    planned in both builds, took 9,625 instead of 9,602, and `text-planned` 9,999 instead of
-    9,976 (+23 each, +0.24%), for the inlined field scan's wider planned method and the check of
-    the decoded map's room; the scan is inlined into each planned handler's method, so every
-    planned route carries its own copy. Node 24.22.1 `fetch`, Firefox 159 `fetch` and Corten's
-    `read()` in that browser sent coding offers and stayed staged, taking 15 instructions more each (+0.08%,
-    +0.07%, +0.07%). The planned text route's Cookie fallback took 15,052 instead of 15,003
-    (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which the scan declines on its last
-    name, 16,189 instead of 16,111 (+78, +0.48%), with 13 allocations in both. At the previous
-    head `d1aa0da232`, counted the same way, the scan looked up `Accept`'s value before reaching
-    the declining name: that head took 16,379 (+1.66%) and the Cookie fallback 15,070 (+0.45%).
+    The `Host`-only control, planned in both builds, took 9,625 instead of 9,602, and
+    `text-planned` 9,999 instead of 9,976 (+23 each, +0.24%), for the inlined field scan's wider
+    planned method and the check of the decoded map's room; the scan is inlined into each planned
+    handler's method, so every planned route carries its own copy. Node 24.22.1 `fetch`, Firefox
+    159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed staged, taking
+    15 instructions more each (+0.08%, +0.07%, +0.07%). The planned text route's Cookie fallback
+    took 15,052 instead of 15,003 (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which
+    the scan declines on its last name, 16,189 instead of 16,111 (+78, +0.48%), with 13
+    allocations in both. At the previous head `d1aa0da232`, counted the same way, the scan looked
+    up `Accept`'s value before reaching the declining name: that head took 16,379 (+1.66%) and
+    the Cookie fallback 15,070 (+0.45%).
     Reading every name before any value took the late decline to 16,232, and inlining the scan
     into the planned method, which saved a call's registers, to the figure above. An earlier head
     took the Cookie fallback to 15,164 (+1.15%) in another build directory. `get`, `unstaged`,
@@ -3534,14 +3684,30 @@ rules something out.
     saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
     `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
     all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
-    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510));
+    measured (deferring a page document's lines, `bench/request-cost`, `8953ae2692` against
+    `282ab54baa`, Callgrind 3.24.0, rustc 1.100.1, median of three counts: `page` went from
+    31,096 to 28,611 instructions a request, 2,485 fewer, and `prefill-f32` and `prefill-f64`,
+    whose pages are deferred too, saved 2,483 and 2,484. Answers that decline cost a little
+    more: `page-public` 40, `screen-json` 36, `text` 28, `json` 26, `post` 25, `get` 20,
+    `page-browser` and `get-browser` 12 and 13, `unstaged`, `pipeline` and the planned JSON
+    rows 1 to 4, none over 0.2%. Allocations were the same on all 18 rows, and the 36 answers
+    were byte for byte the same with `Date` masked. Hosted Request Cost on `f88028ae9b` against
+    `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
+    +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
+    `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
+    no allocation rising and all 114 slots the same); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
     Revisit when: a planned handler can fail on its own (every non-200 is now treated as
-    Corten's own failure), another reader enters the fixed response path, its scope's
-    lines change, an admitted field starts to affect a stage, or a different answer class wins a
+    Corten's own failure), a write stage other than the host and same-origin checks comes to run
+    before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
+    `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
+    rule or a `Vary` on credentials), another reader enters the fixed response path, its scope's
+    lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
+    planned writer already applies) starts to affect a stage, or a different answer class wins a
     byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
@@ -3587,6 +3753,18 @@ rules something out.
     it too, with no change to the stages, and so does a change that shrinks a future by that
     much, which only lowers the measurement. Measure both profiles again before moving a
     measurement.
+    Move the class of each name out of the head when planned reads come to be served by a
+    connection that does not write it, or behind app layers, whose router can run after the
+    connection has cleared the note; when plans come to admit different names, or a name's class
+    to depend on more than the name; when anything between the head's read and the planned stages
+    can change the request's fields, which the note stands on: it is of the fields as the
+    connection read them, and a layered router that runs synchronously inside the service's call
+    runs inside the note's window, so a layer that changed the fields first would be planned on
+    names the request no longer has (a debug build asserts the note against the fields in
+    `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
+    (14 at `495e81b986`). Give `Expect` back to `http` when the head stops classing names: it is
+    taken by its bytes in `field_name` only so that its class costs no more than its bytes' match,
+    where [Choice 78](#choice-own-http1) keys that list to the names a browser sends.
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
@@ -3609,11 +3787,161 @@ rules something out.
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
     deferred field, or the saved work no longer justifies the larger box on plain buffered
-    answers that never defer.
+    answers that never defer. Revisit deferring a page's document lines if the native writer and
+    the stages disagree on a page's lines or their order, a stage after `Layer::secure` comes to
+    read a document line, a public or kept page is to defer (measure cache hits and invalidation
+    first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
+    `8953ae2692`, Stands on).
+    Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
+    `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
+    comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
+    for it.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
+    Last checked: 2026-12-13, planned reads with credentials:
+    `planned_json_read_with_credentials_matches_the_layered_service_for_each_caller` (anonymous
+    traffic and two callers by cookie and by bearer token, with zones and HTTPS only or not, a
+    grant changed between requests, the URL's parse, a panic and the deadline, and a `Caller`,
+    `NoStore` and `Public` route on the stages, comparing `Cache-Control` and bodies), and the
+    Request Cost rows counted locally at `af5680556f` against `1e2b955ad9` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, three windows of 1,000, two rounds): `json-read-node-auth`
+    19,121 to 15,413, `json-read-browser-cookie` 21,610 to 18,011 and `text-planned-cookie`
+    14,031 to 10,859, each from 12 allocations to 7, and 24 other rows (`get`, `unstaged`,
+    `pipeline`, `json`, every other `json-read` and `json-write` row, `cookie-path`) within 2 of
+    base with their allocations unchanged, all 27 captured answers the same;
+    2026-12-13, a page document's lines deferred at `8953ae2692` against
+    `282ab54baa`, the request-cost counts Stands on gives, and
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head;
+    2026-12-13, an unstaged lane's lines written as one block under `hsts`, at
+    `cd876c8e05` against `7e4dd13a63` (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1,
+    native HTTP/1.1, three windows of 1,000, two rounds in both orders, each window within 1 of
+    its round's median at depth one): `unstaged-hsts` 10,652 to 9,744 instructions a request and
+    `pipeline-hsts` 9,326 to 8,417, and 8,228 to 7,321 and 6,902 to 5,993 sixteen at a time.
+    `unstaged` and `pipeline` (without `hsts`) 10,316 to 10,317 and 8,995 to 8,996, `get`,
+    `text` and `unstaged-fields` within 2. Allocations a request the same in every case and
+    every captured answer the same byte for byte with `Date` masked. A first head that passed
+    the block to `laned` as a value (`8743ad34e8`) cost `unstaged`, `pipeline` and
+    `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
+    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
+    bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
+    three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
+    per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
+    stayed at 15,119 and 12,670 respectively. The two rows kept seven and fourteen allocations
+    per request respectively at depth 1. These are instruction counts, not timings.
+    2026-12-13, the planned JSON write composed with the planned reads that take a
+    coding offer: the six `json-write` rows and the `json-read` rows in hosted Request Cost at
+    `b1cb78ffee` against `c8e6b338cc`, all 112 slots answering the same, and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write composed with the deferred policy in the
+    original body box and the exact JSON compression shortcut: the six `json-write` rows in hosted
+    Request Cost at `2c3b7d3b3e` against `50a0d96e37` and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write with credentials, after main's deferred API
+    policy: `planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler`,
+    `planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies`,
+    `planned_json_write_or_its_stages_write_the_scope_s_policy`, and the six `json-write` Request
+    Cost rows counted locally at `b14e8e5869` against `9c1f109edc`, both builds counted the same
+    way, and the ordinary-stages variant counted the same way on that head, not kept;
+    2026-12-13, the head's names given to the guard that notes them, and `Expect`
+    taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
+    instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
+    Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
+    HTTP/1.1, three windows of 1,000, two sessions in both orders) that head cost 48 more and
+    then 174 less than its base. Its profile put 40 of it in the classing of `Expect`
+    (`h1::head::build` 31, `StandardHeader::as_str` 6, the parse 2), and the rest in the
+    runtime's timer and poll turns, which grow with how long a window of that case runs. Taking
+    `Expect` by its bytes took that row 85 and 86 below its base in two sessions. The whole local
+    plan at `d74daefb14` against `a09ef9220b` (the hosted job's `job.sh` and `compare.mjs`)
+    passed as counted: `abandoned-upload-cap-own` 36,444 to 36,407, `get`, `unstaged` and
+    `pipeline` +16, `page-browser` +32, `switch-own` +107 (budget 196), the four conditional
+    range rows +64 or +65 and `static-range` +33, `json-read-host` +29 (budget 48),
+    `json-read-wide` -194, Node `fetch` 18,248 to 14,485, with
+    every allocation count and idle reading equal to or below base's and all 104 answers matching
+    byte for byte with `Date` masked. Giving the names in `Head` rather than setting the note in
+    `build` cost `get` 2 instructions, and passing `build` the guard instead cost it 3. The byte
+    sits in room `Head` had: it and the `Result` that `build` returns stay 232 bytes on x86-64
+    Linux, as a struct without the byte measures there;
+    2026-12-12, the planned JSON write: `planned_json_write_never_runs_its_handler_for_a_refused_write`
+    (no handler run and no plan for any refused write, under both HTTPS settings and both target
+    forms), `planned_json_write_wire_matches_the_layered_service`, its pipeline, deadline and
+    client-leaves tests (only `Date` masked), and the four `json-write` Request Cost rows
+    counted locally at `6cbb482add` (the code of `17c4f7bb61`) against `438f3c461b`, both
+    builds counted the same way;
+    2026-12-12, every name classed for the plan as the connection reads the head,
+    counted by the new `json-read-node-apikey` row (Node `fetch`'s head with a trailing
+    `X-Api-Key`): at `495e81b986` against `a09ef9220b`, `bench/request-cost` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same
+    way) took it from 19,130 to 19,180 instructions a request (+50, +0.26%, budget 95), where
+    noting only the ten names every plan declines took it to 19,284 (+153, at `8c2226fa1b`). The
+    bearer-token read went from 19,165 to 19,214 (+49) and the declined browser read from 21,654
+    to 21,699 (+45), each with its base's allocations. Every request the connection reads paid 14
+    more (`get`, `unstaged`, `pipeline`) and `page-browser` 30. The planned rows without an offer
+    moved by -6 to +27 (curl's head -6, `Host` alone +27), `json-read-wide` fell by 196 and the
+    `X-Api-Key` read without an offer by 24. Node `fetch` took 18,248 to 14,484, Firefox `fetch`
+    21,156 to 17,402 and `read()` 21,171 to 17,466 (12 allocations to 7), the identity head
+    17,984 to 17,583, and `json-compressed-own` 179,011 to 174,448 (19 to 14). All 19 captured
+    answers matched byte for byte with `Date` masked. The planned read layout test read 1,736
+    bytes for the stage future, 128 for the handler's, 56 for the plan and 40 for the body box
+    payload in release, and `staged_page_future_sizes` 2,168 for the stage and 760 for the
+    handler's;
+    2026-12-12, the names every plan declines noted as the connection reads the
+    head, counted by the new `json-read-node-auth` row (Node `fetch`'s head with a trailing
+    `Authorization`): at `7c6c923374` against `a09ef9220b`, `bench/request-cost` (Callgrind
+    3.24.0, rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted
+    the same way) took it from 19,165 to 19,177 instructions a request (+12, +0.06%), where the
+    `Cookie` pass took it to 19,367 (+202, +1.05%, at `9b601c59d3`), and the declined browser
+    read 21,654 to 21,672 (+18), both with 12 allocations. Every request the connection reads
+    paid 7 to 10 more (`get` 14,766 to 14,773, `unstaged` and `pipeline` +8, `page-browser`
+    +10), the planned rows without an offer rose by 27 to 70 (at most +0.43%, curl's head), the
+    Cookie fallback fell by 25 and the `X-Api-Key` decline rose by 8. Node `fetch` took 18,248 to
+    14,611, Firefox `fetch` 21,156 to 17,659 and `read()` 21,171 to 17,724 (12 allocations to
+    7), the identity head 17,984 to 17,840, and `json-compressed-own` 179,011 to 174,476 (19 to
+    14). All 18 captured answers matched byte for byte with `Date` masked. The planned read
+    layout test read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
+    40 for the body box payload in release, and `staged_page_future_sizes` 2,168 for the stage
+    and 760 for the handler's;
+    2026-12-12, the browser read declined after its coding offer, counted by the
+    new `json-read-browser-cookie` row (the Firefox head with a trailing `Cookie`): at
+    `18839765a9` against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
+    native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same way) took it
+    from 21,653 to 21,735 instructions a request (+82, +0.38%) with 12 allocations on both. Before
+    the `Cookie` pass it took 21,921 (+268, +1.24%), reading every admitted name first, where
+    the base declines a coded offer unread. With hashed lookups of `Cookie` and `Authorization`
+    it took 21,764, and with a tag pass for both, 21,767. The other rows moved as before: Node
+    `fetch` 18,248 to 14,660, Firefox `fetch` 21,156 to 17,723 and `read()` 21,172 to 17,788 (12
+    allocations to 7), `json-compressed-own` 179,011 to 174,496 (19 to 14), the identity head
+    17,983 to 17,829, the planned rows without an offer up by 21 to 45 (at most +0.40%, curl's
+    head), the Cookie and `X-Api-Key` fallbacks by one, and `get`, `unstaged`, `pipeline` and
+    `page-browser` by at most one. All 17 captured answers matched byte for byte with `Date`
+    masked. The planned read layout test read 1,736 bytes for the stage future and 128 for the
+    handler's, and now holds them, as `staged_page_future_sizes` does, within a request of that;
+    2026-12-12, compressed planned reads merged with the admitted client fields, the
+    planned stages' one negotiation also giving an admitted read its coding: at `6f1eb2c8b5`
+    against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1, native HTTP/1.1,
+    depth 1, three windows of 1,000, both builds counted the same way) took Node `fetch`'s head
+    18,267 to 14,606 instructions a request, Firefox `fetch`'s 21,192 to 17,663 and `read()`'s
+    21,188 to 17,709, each from 12 allocations to 7, now that their offers plan, and
+    `json-compressed-own` 179,031 to 174,480 and 19 allocations to 14. The declined rows did not
+    rise: the Cookie fallback 15,035 to 15,031 and the late `X-Api-Key` decline 16,197 to 16,193.
+    The other planned rows rose by 10 to 27 (at most +0.23%), and `get`, `unstaged`, `pipeline`
+    and `page-browser` moved by at most one. Every captured answer matched byte for byte with
+    `Date` masked. The planned read layout test read 1,736 bytes for the stage future and 128 for
+    the handler's, and `staged_page_future_sizes` 2,168 (release) and 2,832 (debug) for the stage
+    and 760 for the handler's, on both commits;
+    2026-12-12, compressed planned reads merged onto the shared text and JSON plan:
+    at `f658e525b7` against `507faeb654`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
+    jemalloc, native HTTP/1.1, depth 1) took 178,997 to 174,544 instructions a request on
+    `json-compressed-own` (three windows of 1,000, ranges 178,997 to 179,000 and 174,544 to
+    174,547) and 19 to 14 allocations a request (one window per side), with the same 184-byte
+    Brotli answer on both, `Date` masked. The planned read layout test (x86-64 Linux, all
+    features) read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
+    40 for the body box payload, including 8 for its compiled-fields pointer, on both commits
+    in debug and release. `planned_text_and_json_compression_matches_the_layered_service` now
+    also compares a text route;
+    2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
     `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
     case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's
     `unstaged` and `get` cases (which set no `hsts`) counted within 1 instruction of `9a14402477` in
@@ -3631,6 +3959,26 @@ rules something out.
     2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
     `planned_text_matches_staged_wire_answers` (all features and no default features), which
     compares the responses with the ordinary stages and masks only `Date`;
+    2026-12-11, at `7d8a4830db` against `7205a01c34`, the planned JSON layout
+    test (x86-64 Linux, rustc 1.100.1, debug, all features) read 1,720 bytes for the stage future,
+    128 for the no-argument handler's, and 40 for the body box payload, including 8 for its
+    compiled-fields pointer, on both. The wider wire test also compared fallback writing with
+    coding, a mixed-offer pipeline, compressed deadline and panic failures, and HSTS. The same
+    pair, `bench/request-cost` with Callgrind 3.26.0 and rustc 1.100.1, took 180,034 to 174,761
+    instructions a request on `json-compressed-own` (three matched windows of 1,000, ranges
+    180,034 to 180,034 and 174,760 to 174,761) and 19 to 14 allocations a request (one window
+    per side). Replies matched byte for byte with `Date` masked. This was a single-case reading;
+    2026-12-11, compressed buffered JSON phase diagnostic based on `f38e5db20b`
+    (Callgrind 3.26.0, rustc 1.100.1, release, all features; three identical windows of 1,000
+    calls per phase). For the 50-row fixture's 2,791 identity bytes and 184 Brotli bytes, reading
+    the `gzip, br` offer took 680 instructions per call (coding selection outside that wrapper),
+    copying the 305-byte compiled scope block to a reused buffer 100, and whole-body Brotli 1
+    encoding 147,632. These are separate in-process counts, not socket or savings figures;
+    2026-12-11, reopened against `9775f49abe` for
+    [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092).
+    The planned JSON wire test compares the native and staged answers for GET and HEAD,
+    including competing codings, ignored offers, the size boundary and a compressible error.
+    The counted fixture is [`json-compressed-own`](../bench/request-cost/README.md#the-cases);
     2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
     covered the missing-context rule, including both forms of a missing deadline context;
     2026-12-11, reopened because a generated tag now distinguishes an answer
@@ -4045,6 +4393,8 @@ rules something out.
     it has is acceptable, as a stream past the budget already does, rather than answer 406). A
     streamed `Media` follows the same rule though a download ends, so its tail is never held for
     long: one rule for every stream, at the cost of gzip's bytes for a client without zstd.
+    A build with `compress-rust` alone has no zstd, so it streams gzip 3 to every client that
+    accepts gzip, zstd's included ([Choice 83](#choice-compress-rust)).
     Gzip sends more than brotli 4 did, most for a large region (`what_a_redraw_sends`, ten redraws
     of a list with one row changed): of 40 rows (2.7 KB) 60 to 69 bytes against 20 to 40, of 250 (17
     KB) 477 to 524 against 23 to 91, and of 640 (45 KB, past deflate's 32 KiB window, so most of the
@@ -4782,7 +5132,7 @@ rules something out.
 
     Stands on: measured (`bench/nodelay`, two runs of each build alternated, 20 rounds of five
     streams per app and gap each, on Docker Desktop's Linux 6.18 VM on a workstation running other
-    builds, `results/before-*.json` and `results/after-*.json`, and one packet capture of 87
+    builds, [`results/before-*.json` and `results/after-*.json`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/results), and one packet capture of 87
     bursts, observed once and not committed; callgrind on `what_a_request_over_tcp_costs` in the
     crate's tests, at 200 and 1,200 requests, two runs of each build alternated); platform (Nagle's
     algorithm holds a small write until the last is acknowledged, RFC 896; Linux, the app's and
@@ -7733,6 +8083,19 @@ rules something out.
     point wraps that service to clone and insert an extension. All three use the same listener
     loop, connection permit, watch and drain; the step still runs after accept, inside the
     header timeout and connection limit.
+    The connection's task makes the step in a scope of its own and lends the connection served
+    on the IO it gives to one future, `until_done`, awaited once, so the task has room for the
+    larger of the two, not for both: what a task keeps across several awaits has room of its own
+    beside every await's, and what it keeps across one shares its room with the others'. A step
+    holds its stream while it runs (a TLS handshake holds a whole TLS connection). A task that
+    captured the step, or awaited the connection at several points, kept room for the step's
+    state beside the connection's for as long as the connection lived, and `serve_wrapped`'s
+    and `serve_wrapped_with`'s adapters, `async` blocks that awaited the step they captured, kept
+    room for it twice; they map the step's output with a combinator now. `until_done` is an
+    `async` block rather than an `async fn`, which kept second copies of its arguments in room of
+    their own, and keeps the drain's deadline in a scope that ends before a cut connection is
+    counted, so a plain connection's task is smaller than it was. What a held TLS 1.3 connection
+    over tokio-rustls takes is measured below.
     No TLS library or new dependency belongs to Corten.
 
     Changing `serve_wrapped`'s return shape would break existing apps for a feature they do not
@@ -7773,7 +8136,9 @@ rules something out.
     certificates across repeated requests and `Identify`, a forged header cannot replace one,
     reads make answers private, a plain connection has none, the metadata step obeys
     connection and header limits and shutdown, and a documented API's handler takes the value,
-    required or optional, with its operation in the document unchanged); value (correctness
+    required or optional, with its operation in the document unchanged); measured (a held
+    connection's memory with the step in a scope of its own, two runs a build, in Last
+    checked under 2026-12-12); value (correctness
     before speed, one way to do each thing and a small default surface, README Values).
 
     Revisit when: a change to the connection task, whichever way it is declared, raises a plain
@@ -7849,6 +8214,40 @@ rules something out.
     from totals at exit, as this harness reads one, when the clock's thread ends before the
     process). Revisit when was
     restated that day as each change's own budget, by the maintainer's decision.
+    2026-12-12, the connection task with the step in a scope of its own and the connection
+    awaited once, `ecd6e95b83` against the merge base `8ccb5e0ff6`, rustc 1.100.1 on x86-64
+    Linux, every reading in
+    [`evidence/held-connection-memory`](https://github.com/corten-run/corten/tree/evidence/held-connection-memory/held-connection-memory):
+    the plain connection task the kit's probe spawns (`-Zprint-type-sizes`, the release profile's
+    optimization) took 1,248 bytes before and 1,168 after. With `until_done` an `async fn`
+    (`8216da7071`) it took 1,288: `until_done` was 416 bytes, as it kept second copies of four of
+    its arguments (32 bytes) and the drain's deadline (`closing`, `until`, `by`, 88 bytes) in room
+    of their own, where the `async` block takes 296, and a connection opened for one request paid
+    about 124 instructions more in the `close` case, 84 in copying the task, 39 in polling the
+    extra layer and 11 in dropping it, less 9 in `serve_listener` and under 1 across the rest
+    (by function, two windows a build).
+    The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
+    `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
+    bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
+    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. The same test
+    serves through the free `serve_wrapped` and `serve_wrapped_with` too, by way of `run_wrapped`
+    and `run_wrapped_with`, called with a stop of the test's. Those readings came after the
+    evidence tag and are in
+    [#3223 Hold less memory for each idle connection](https://github.com/corten-run/corten/pull/3223)'s
+    description, not here. An app serving HttpArena's routes over plain HTTP and over TLS 1.3
+    through `serve_wrapped` (tokio-rustls 0.26.6, rustls 0.23 with ring, jemalloc 5.3.0
+    preloaded), held by keep-alive connections that each send one `GET` every four seconds, read
+    its cgroup's `memory.current` at 1,024 and 100,000 connections, two runs a build alternating:
+    TLS 23,298 and 23,285 bytes a connection before, 17,530 and 17,509 after, and plain 9,895 and
+    9,901 before, 9,638 and 9,630 after. The kit (Callgrind 3.24.0, two sessions of three windows
+    a build, each session's medians) read the rows this Choice names 11 to 13 instructions a
+    request higher one request at a time in both sessions (`get` 14,791 to 14,803 and 14,791 to
+    14,802, `unstaged` 10,293 to 10,305, `pipeline` 8,951 to 8,963, `text` 14,807 to 14,820,
+    between 0.07% and 0.14%) and 1 or 2 higher at 16, inside the budget, a connection opened for
+    one request 9 to 44 higher (`close`, `switch` and `reset-own`, 0.174% at most), and a wrapped
+    one about 370 lower (`stalled-offer-own`). No allocation more in any of those rows, and
+    allocator live bytes over 5,000 idle connections the same values on both builds in all four
+    idle readings.
 
 61. <a id="choice-access-logs"></a>**Access logging is an opt-in `App` switch, off in every app the template's included,
     and an event through the existing tracing subscriber after the response is finished.**
@@ -11253,8 +11652,9 @@ rules something out.
     across placements, which that Choice estimates at about 4.1 to 8.4 hours of turns for one
     workload on a setup with no eligible A/A. A count is the other way about.
     [`bench/request-cost`](../bench/request-cost/README.md) counts the serving thread's
-    instructions for a kept connection and all probe threads' instructions for a turnover case.
-    On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
+    instructions for a kept connection and all probe threads' instructions for a turnover case,
+    except for `abandoned-upload-cap-own`, which counts only its connection task's polls on the
+    serving thread (below). On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
     at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
     probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
     counts were up to 4 apart. Those kept-connection counts repeated to a few instructions,
@@ -11344,6 +11744,19 @@ rules something out.
     through the reset on one build. Keep the within-build refusal: that check does not bound
     spread on hosted runners or on either build in a future comparison. The budget and the
     measured way are unchanged.
+
+    For [#3251 Make Request Cost's abandoned-upload-cap-own windows count the same work, so timer noise stops failing unrelated changes](https://github.com/corten-run/corten/issues/3251),
+    the Intel gap's measured standard deviation was 178 instructions against a budget of
+    about 186. A real timer still has to expire to exercise this case. Count the inclusive
+    [connection task polls](../bench/request-cost/README.md#how-a-number-is-read) instead of
+    charging the request for a variable number of reactor turns. Hold the head through the
+    first would-block read so the task starts the same way. This gives up seeing work
+    outside that task in this instruction row, not the wire, cleanup or all-thread allocation
+    checks. Moving work across the boundary is not evidence of a saving: the count refuses a
+    profile whose timer arm or last write is not made inside those polls, and a window where
+    a socket splits or retries either reply's send. Both builds use
+    the new scope and the same +0.5% rule, not a larger allowance for a noisy case.
+
     The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
@@ -11948,7 +12361,31 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
+    Last checked: 2026-12-13, `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
+    timer arm or last write outside the task's polls and a split or retried reply, read the
+    [PR's identical base and head probe](https://github.com/corten-run/corten/actions/runs/49141403824)
+    (`sha256:3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe`) as three
+    successive pairs of three-window medians on each of four hosted runners. Second minus
+    first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675604)
+    -1, -1, +1 (sample standard deviation 1.15),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675665)
+    0, +1, 0 (0.58),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675240)
+    0, +1, 0 (0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675689)
+    -1, 0, -1 (0.58), against 131 allowed. Observations on one runner each, not bounds;
+    2026-12-13, `parked-upload-task/v1` at `9f7090ebd`, the
+    [same head probe](https://github.com/corten-run/corten/actions/runs/49134952284)
+    (`sha256:f8185b07489edc1eb51833d22bb1b4949a6559205e21b9ddf653afc26ca9dad9`),
+    three successive pairs of three-window medians on each hosted runner.
+    Second minus first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982289)
+    +1, 0, +1 (sample standard deviation 0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982556)
+    -1, +1, 0 (1.00), against 132 allowed. These are observations on one runner each,
+    not bounds or a comparison of server versions;
+    2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
     cases, the strict +0.5% boundary and same-head rows that leave earlier readings intact, without
     a PMU run;
     2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
@@ -12715,7 +13152,8 @@ rules something out.
     `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
     dev-dependencies for the differential gate. Comparisons below are historical measurements
     or tests of the reference, not runtime choices. The alternate writer for planned JSON and
-    text reads emits the fixed fields with the ordinary connection's length, date and close rules.
+    text reads emits the fixed fields, and with `compress` one `Content-Encoding` the response
+    added, with the ordinary connection's length, date and close rules.
     A response outside that shape restores the fields and uses the ordinary encoder. With the
     `json` feature the HTTP/1.1 differential compares a planned GET and HEAD with only `Host`
     on one connection against hyper's ordinary service and counts both native writes. Separate
@@ -13794,6 +14232,280 @@ rules something out.
 
     Last checked: 2026-12-10, the framing and referrer rules, the browser compatibility sources
     above, and the API answer before the change at `628589f586`.
+
+82. <a id="choice-request-gzip-first"></a>**A body compressed as it is sent is zstd, then gzip, then
+    Brotli where the client's weights tie, up to 16 KiB, and zstd, then Brotli, then gzip past it;
+    its gzip is Corten's own level 1, in safe Rust, with one coder a thread; stored forms stay
+    Brotli first.** A page, a patch or JSON made for one request goes out in the coding the client
+    ranks highest (its q-values), and among codings it ranks the same, in the server's order: zstd
+    1, gzip 1, Brotli 1 for a body up to 16 KiB, and zstd 1, Brotli 1, gzip 1 past it. That gzip is
+    made by `compress/deflate.rs`, a deflate encoder that follows libdeflate's level 1 (libdeflate
+    1.27, MIT, whose notice the file keeps) and writes the same bytes, with no `unsafe` and no new
+    dependency (its CRC-32 is flate2's, which `crc32fast` already computes for flate2). Each thread
+    that gzips makes one coder at its first such answer and keeps it for its life, with up to
+    64 KiB of output space; its match table holds positions that keep counting from one answer to
+    the next, so it is not cleared for each answer, and an earlier answer's positions are always
+    past the window and never read, so nothing carries from one answer to the next. An answer made
+    while the thread's coder is in use (none is, today), or a body past 1 GiB, falls back to
+    flate2's gzip 1. Stored forms are unchanged: the runtime and assets are Brotli 11 and gzip 9,
+    held JSON Brotli 9 and gzip 9, both by flate2 for gzip, and Brotli first for a client that
+    takes both. A stream stays zstd or flate2's gzip 3 ([Choice 32](#choice-stream-coding)), since
+    this coder compresses only a whole body in one buffer.
+
+    Before this Choice the order was zstd, Brotli, gzip at every length, with flate2's gzip. What
+    changes is the answer to a client that offers gzip and Brotli at one weight and zstd at none or
+    a lower one, for a body up to 16 KiB: Safari before 26.3 and Playwright's WebKit over HTTPS
+    (`gzip, deflate, br`, or `deflate, gzip, br` on Windows), an HTTP client that sends both, and
+    every request that comes through CloudFront with gzip and Brotli both on in its cache policy
+    from a viewer that names both: CloudFront then sends the app `Accept-Encoding: br,gzip`, without
+    the viewer's other values or weights (a viewer that names one of them is sent that one alone)
+    ([cache policies, Compression
+    support](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-key-understand-cache-policy.html#cache-policy-compressed-objects)),
+    so behind it every current browser's page up to 16 KiB, since every one names both, now leaves
+    the app as gzip where it was Brotli 1, and a longer one is Brotli 1 as before. A client that
+    sends gzip without Brotli, or ranks gzip higher, gets this gzip in place of flate2's at every
+    length. Chrome, Edge, Firefox and Safari from 26.3 send zstd and still get zstd from an app they
+    reach directly; a client that takes only Brotli, or ranks it above gzip, still gets Brotli 1.
+    An app built with `compress-rust` has no zstd, so to those browsers it sends what this Choice
+    sends a client that offers gzip and Brotli alike ([Choice 83](#choice-compress-rust)).
+
+    The probe, the sweep, the load scripts, their outputs and their SHA-256 digests are kept under
+    the tag `evidence/request-gzip-rust`, whose history also holds the prototype and coder commits
+    named below. The program that pins the seeded answers' digest to libdeflate's, and the
+    Request Cost kit's readings of the coder at `ebbf6e5f98` against main `f739eadf1d`, are kept
+    under the tag `evidence/request-gzip-rust-2`.
+
+    Measured codec by codec on one Linux x86-64 host (a probe built with fat LTO, one thread's CPU
+    time over 3,000 calls a round on one pinned CPU, the codecs' order turned each round, the
+    median of the rounds; nine rounds on HttpArena's three JSON answers of 4,190, 6,707 and 8,397
+    bytes, five on card-market's item page of 9,804 bytes; bytes the mean of the three answers;
+    miniz_oxide's as raw deflate in a gzip frame, `fdeflate`'s with zlib's frame, 12 bytes shorter
+    than gzip's). The host was also running other builds: on the JSON one to four of each codec's
+    nine rounds (six of `libflate`'s) were more than 1% from its median, the slowest up to 37.6%
+    above it, and on the item page at most one of five (three of `libflate`'s, up to 8.2%); the
+    medians are what the table gives. Corten's gzip is called as `compress.rs` calls it. Three rows
+    are not: Brotli 1 is the stock `brotli::CompressorWriter`, as `compress.rs` writes a body past
+    16 KiB, where a body up to 16 KiB goes through `compress.rs`'s kept scratch and one finishing
+    call (`small_brotli`), which this probe did not time; and flate2's deflate on `miniz_oxide`
+    and on `zlib-rs` keep one compressor a thread and reset it each call, where `compress.rs`'s
+    flate2 gzip makes a new encoder for each body. So the Brotli 1 row is the stock path's CPU, and
+    `small_brotli`'s, the one a client that takes only Brotli gets up to 16 KiB, may be lower:
+
+    | Codec | JSON answers: bytes, µs | Item page: bytes, µs |
+    |---|---|---|
+    | Brotli 1 (`brotli` 9.1.3) | 1,505, 13.18 | 2,473, 20.19 |
+    | Corten's gzip 1 (this Choice) | 1,380, 8.96 | 2,310, 12.54 |
+    | libdeflate's gzip 1 (`libdeflater` 1.27.1, C, not a dependency) | 1,380, 8.48 | 2,310, 11.51 |
+    | flate2's deflate 1 (`miniz_oxide` 0.9.1) | 1,645, 10.41 | 2,608, 14.10 |
+    | flate2's deflate 2 (`miniz_oxide` 0.9.1) | 1,451, 17.58 | 2,340, 25.59 |
+    | flate2's gzip 1 on `zlib-rs` 0.6.8 | 1,769, 6.54 | 2,918, 10.44 |
+    | flate2's gzip 2 on `zlib-rs` 0.6.8 | 1,436, 13.75 | 2,379, 20.41 |
+    | `fdeflate` 0.3.7, its one level | 9,555, 3.45 | 14,632, 5.28 |
+    | `libflate` 2.3.2 | 1,590, 113.40 | 2,469, 174.71 |
+    | `yazi` 0.2.2 at its best speed (raw deflate in a gzip frame) | 1,640, 17.48 | 2,461, 23.96 |
+    | `deflate` 1.0.0 at its fast level, unmaintained (as `yazi`) | 1,639, 18.07 | 2,461, 25.06 |
+
+    The last two rows are from a later run of the same probe, in which Brotli 1, libdeflate and
+    this gzip each measured 0.0% to 0.8% below the table's figures, and every round of every codec
+    was within 1% of its median.
+
+    Corten's gzip 1 wrote the same bytes as libdeflate's level 1 on all 22,601 inputs it was
+    checked on (every length from 0 to 4,096 of noise, repeating text, runs, the bodies' text and
+    zeros; the fifteen bodies here whole and cut at the block limits from 1 KiB to 128 KiB; noise,
+    repeating text, runs and one byte repeated from 64 KiB to 3 MiB; text past 1 MiB; 2,000 bodies
+    built from a fixed seed of noise, text, runs and copies at every distance), and flate2's
+    decoder read each back to its input; `compress.rs`'s tests repeat the
+    lengths up to 4,096, bodies past 1 MiB and 600 seeded bodies against flate2's decoder on every
+    run, pin the CRC-32 and length of those 600 answers to libdeflate 1.27's level 1 on the same
+    bodies, start the coder's positions again at the edge of `u32::MAX`, and write a stored block
+    after a coded one at every count of bits left waiting. On the four bodies above (4,190 to
+    9,804 bytes) it took 5.7% (JSON) and 8.9% (item page) more CPU than libdeflate's at the same
+    bytes, and as a codec alone 32% to 38% less than the stock Brotli 1 writer, which is not the
+    path these bodies took before (`small_brotli`, not timed), so no gain in a request's CPU is
+    read from it.
+
+    Sizes by length, against Brotli 1: the bodies of the sweep in
+    [#1971 Compress a request's small body with gzip by libdeflate for a client without zstd](https://github.com/corten-run/corten/pull/1971)
+    (kept under the tag `evidence/request-gzip-1971`; card-market's pages made again from today's
+    tree, and HttpArena's current 12,482-byte dataset in place of the 13,298-byte one it had), twelve
+    bodies cut from 1 KB up, 161 in all, of which seven are counted twice: the item page's cuts
+    from 1 KiB to 8 KiB are the same bytes as the long item page's, so 154 are distinct. Up to
+    16 KiB gzip was smaller on 99 of 103 distinct bodies, by 0.5% to 10.1%, and
+    larger on four, all cut from card-market's smoke fixture (8 to 16 KiB, by 2.8% to 11.6%). Past
+    16 KiB it was larger on 23 of 51, by up to 30.5% (a body that repeats, as a list does, gains
+    most from Brotli's longer window), and smaller on the rest, by up to 7.4%. Since its bytes are
+    libdeflate's, #1971's own sweep reads the same. A limit of 8 KiB would give Brotli the 28 other
+    cuts past 8 KiB and up to 16 KiB, of ten bodies, where gzip was 4.3% to 10.1% smaller, to win
+    back three of the smoke fixture's four (its 8 KiB cut, 2.8% larger, would stay gzip); a limit
+    past 16 KiB would let through the 20 KB bodies that are up to 30.5% larger. So the limit stays
+    at 16 KiB.
+
+    Measured under load: HttpArena's `json-comp` requests (`GET /json/{25,40,50}`, offering gzip
+    and Brotli, not zstd), its Corten entry built with features `json` and `compress` from main
+    `9a14402477` (base), from the libdeflate prototype at `f8e993fc45`, and from this change at
+    `c013c3c4f4`, each server in a container on four logical CPUs (two cores), `gcannon` on
+    sixteen others of the same host with 512 connections of 25 requests each, 3 s of warm-up and
+    10 s counted, the server's CPU read from its cgroup; five rounds, the builds' order turned each
+    round. The host was running other work throughout: the load averages kept with the evidence
+    read 27.3, 36.5 and 33.6 just before the rounds and 8.9, 17.3 and 25.0 just after them, and
+    none was read during them; and the base's own rounds ranged from 851,670 to 1,222,824
+    responses, so these readings are wide. Per round, against base:
+
+    | Reading | Base | libdeflate | This gzip | This gzip against base: median, range |
+    |---|---|---|---|---|
+    | Responses in 10 s, median | 1,037,464 | 1,559,609 | 1,513,629 | +26.6%, +5.7% to +77.7% |
+    | Server CPU a response, median | 39.13 µs | 25.79 µs | 26.65 µs | -20.8%, -6.3% to -43.5% |
+
+    The run kept each round's responses and CPU, not its answers. The three answers' bytes, by
+    the probe on the base's answers, are 1,084, 1,554 and 1,876 as Brotli 1 and 1,012, 1,421 and
+    1,708 as this gzip and libdeflate's, 8.3% fewer in all. Against the
+    libdeflate prototype this gzip's CPU a response was +3.2% at the median (+0.2% to +11.4%),
+    within what code placement alone moves a Brotli answer's cycles
+    ([#2337 A Brotli answer's cycles spread 4.6% across placements on two CPU models, so no change to that path can be read under the placement rule](https://github.com/corten-run/corten/issues/2337)),
+    so the load run cannot tell the two apart; against the base the median, -20.8%, is far past
+    that spread, but one round of five, -6.3%, is only 1.7 points past it, and the codec figures
+    above, not this run, carry the size of the gain. Base wrote these answers, all under 16 KiB,
+    through `small_brotli`, the path this change replaces for them, which the probe did not time;
+    so the load run reads no gain over that path. The placement reading below does.
+
+    Measured across placements: the declared reading of this change at `9480ab38dd` against main
+    `438f3c461b`
+    ([result](https://github.com/corten-run/corten/pull/3226#issuecomment-7676318199)), on one
+    fresh host at one visible CPU, user plus kernel cycles a request, the change's median and its
+    upper bound at K placements of four recorded pairs. On the four workloads whose answers went
+    from `small_brotli`'s Brotli 1 to this gzip 1 (gzip and Brotli offered at one weight, no
+    zstd; JSON of 1,447 and 16,371 bytes and text of 1,513 and 16,340 bytes decoded;
+    [Choice 72](#choice-placement-runs)'s `brotli` class, K = 80), the change read -19.91% (bound
+    -19.76%) on the small JSON, -20.80% (-19.67%) on the large, -23.77% (-23.68%) on the small
+    text and -23.26% (-23.16%) on the large: each establishes the declared 2% reduction, with
+    every A/A resolved. A client offering gzip alone, now sent this gzip in place of flate2's on
+    the 16,340-byte text, read -11.52% (bound -10.83%; `ordinary` class, K = 23), a margin pass
+    with no benefit declared for it. The zstd (-0.09%, bound +0.25%) and identity (+0.12%, bound
+    +0.52%) controls passed the +2% margin, so those answers are unchanged within it. The
+    catalog's page and JSON were inside the band, not decided. These are fewer cycles on that
+    host and probe, not lower latency, and say nothing of other sizes, offers, worker counts or
+    TLS. Neither build had main's planned reads
+    ([#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)),
+    so each JSON and text gate above was read as an ordinary-path request. A planned read now
+    takes the same order, its one-byte winner settled by the body's length
+    ([Choice 28](#choice-fixed-stages)), and calls the same `encode(.., Level::Fast)`, so the
+    saving is expected to carry to it, but no cycle reading has run on that path. Request Cost's
+    planned JSON (`json-compressed-own`, 2,791 bytes of 50 near-identical rows) is one body this
+    gzip makes larger: 210 bytes against Brotli 1's 184 (+14.1%).
+
+    What it costs: about 840 lines of safe Rust to own (`compress/deflate.rs`, the libdeflate
+    notice included), which must stay valid deflate for every input; the tests above decode every
+    answer they make. Each thread that gzips holds one coder, 339,840 bytes as glibc counts it
+    (`mallinfo2` around `Gzip::new`), most of it a match table of 32-bit positions that is not
+    cleared between answers (only when positions near `u32::MAX`; each answer takes its length
+    and 32 KiB more, so for bodies of 1 to 16 KiB every 87,000 to 127,000 answers on one thread,
+    estimated from the code), and up to 64 KiB of output space. Not
+    chosen: libdeflate through `libdeflater` and `libdeflate-sys` (Apache-2.0, libdeflate's C MIT),
+    5% to 8% cheaper at the same bytes, but C compiled into every build with the feature by `cc`
+    and `unsafe` behind the binding (Value 6); flate2 on its pure-Rust `zlib-rs` backend, which at
+    level 1 costs less than every row above save `fdeflate` but is 17.5% larger than Brotli 1 on
+    the JSON answers, and at
+    level 2 is smaller but costs more than Brotli 1, so no level of it is both smaller and
+    cheaper, which is what lets gzip take a tie; flate2's default backend, larger than Brotli 1 at
+    level 1 and costlier at 2; `fdeflate`, made for PNG's fast path, six to seven times larger on
+    these bodies; `libflate`, about 8.6 times Brotli 1's CPU; gzip at every length, as the
+    prototype before this Choice sent it, which is up to 30.5% larger past 16 KiB; and a C Brotli
+    encoder, which keeps Brotli's bytes and was not measured.
+
+    Stands on: measured (codec bytes and one thread's CPU time on four bodies, nine or five rounds,
+    one host under other load; byte identity with libdeflate on 22,601 inputs; sizes on 161 cut
+    bodies, 154 distinct, one pass, bytes fixed by the encoders; rate and CPU a response under load,
+    five interleaved rounds on that host; cycles a request across placements, the declared reading
+    of `9480ab38dd` against `438f3c461b` on one fresh host, four `brotli`-class gates at K = 80 and
+    three `ordinary` at K = 23; the coder's memory, one call); platform (Chrome, Edge,
+    Firefox and Safari from 26.3 send zstd, and Playwright's WebKit sends gzip and Brotli without
+    it; CloudFront sends the app `br,gzip` with both compressions on when the viewer names both);
+    bet (pages, patches and JSON compressed per request are mostly under 16 KiB, where gzip 1 is the
+    smaller; a body that cuts like the smoke fixture between 8 and 16 KiB is rare enough that its 3%
+    to 12% does not show); value (bytes and CPU at the user's end, Value 1, without a C dependency,
+    Value 6, at 5% to 9% of the codec's CPU and a deflate encoder to own).
+
+    Revisit when: a maintained pure-Rust deflate is as small as this gzip 1 at no more CPU on these
+    bodies, so Corten can drop its own; zstd reaches every client that matters, so the gzip path
+    is no longer taken (Safari before 26.3 and Playwright's WebKit gone, CloudFront or its peers
+    pass zstd on); a Brotli 1 encoder matches this gzip's CPU at its bytes; pages compressed per
+    request past 16 KiB are shown to take Brotli's CPU where gzip's bytes would do, or ones under
+    it shown larger as gzip by enough that its bytes show at the user's end; libdeflate's level 1
+    changes in a way this coder should follow; or CloudFront stops rewriting the field.
+
+    Last checked: 2026-12-12, the codecs, the sizes and the coder's memory with `brotli` 9.1.3,
+    `libdeflater` 1.27.1, `miniz_oxide` 0.9.1, `zlib-rs` 0.6.8, `fdeflate` 0.3.7, `libflate` 2.3.2,
+    `yazi` 0.2.2 and `deflate` 1.0.0, on the coder at `c013c3c4f4`; 2026-12-12, the load on base
+    `9a14402477`, the prototype `f8e993fc45` and `c013c3c4f4`; 2026-12-12, CloudFront's
+    cache-policy documentation as it read that day, against `compress.rs` at `c013c3c4f4`;
+    2026-12-12, CloudFront's Compression support section read again for which viewers it sends
+    `br,gzip` for, against `compress.rs` at `ebbf6e5f98`; 2026-12-12, the codec rounds, the sweep's
+    cuts and the load readings read again from the tag `evidence/request-gzip-rust` (commit
+    `5d138140a0`); 2026-12-12, the pinned digest of the 600 seeded answers
+    with `libdeflater` 1.27.1, against the coder at `ebbf6e5f98`; 2026-12-12, that base
+    `9a14402477` wrote Brotli 1 up to 16 KiB through `small_brotli`, read from its `compress.rs`;
+    2026-12-13, the placement reading of `9480ab38dd` against `438f3c461b`, read from its posted
+    result.
+
+83. <a id="choice-compress-rust"></a>**libzstd stays the zstd coder; `compress-rust` builds without C.**
+    `compress` keeps zstd from libzstd (`zstd-sys`, which compiles libzstd's C sources unless it
+    finds a system libzstd), with Brotli and gzip, and the starter keeps `compress`. An app that
+    must build with no C compiler (a cross build, a C-less image or CI) changes the word to
+    `compress-rust`: the same module, coders and levels without zstd, all Rust (`brotli`, and
+    `flate2` on `miniz_oxide`, and Corten's own gzip). Such a build has no zstd coding at all
+    (`Coding::Zstd` exists only with `compress`) and reads an offered `zstd` as a coding it does
+    not know, so negotiation, `Vary` and the browser-line fast path are otherwise unchanged: a
+    browser that offers `gzip, deflate, br, zstd` gets gzip 1 for a page up to 16 KiB and
+    Brotli 1 past it ([Choice 82](#choice-request-gzip-first)) and gzip 3 for a stream
+    ([Choice 32](#choice-stream-coding)), and a zstd-only offer gets the body as it is. `compress`
+    turns `compress-rust` on, so naming both, or a dependency that names `compress`, is
+    `compress` with zstd; nothing on the wire of an app that names `compress` changes. No header
+    or format of Corten's own is added ([Rule 10](#rule-standard-formats) asks for no Choice); this records why the default
+    keeps C.
+
+    Not chosen: (a) a pure-Rust zstd crate as the coder: `ruzstd` has one encoder level and no
+    flush that keeps a frame open, so a stream could send only one frame an event; `mzstd` writes
+    libzstd 1.6.0's bytes but doubles a clean build and counts about +31% codec instructions a
+    page. (b) zstd out of `compress`, so the starter builds without C: every zstd browser would
+    pay the bytes and CPU below for a build-time saving the starter's Dockerfile already has.
+    (d) a port of zstd level 1 into Corten, as `deflate` was: an estimated 4,000 to 6,000 lines
+    of entropy coding Corten would own, with `mzstd`, a faithful safe port, as the measured
+    proxy for what it would reach.
+
+    Stands on: measured (in [#3268 A Corten app needs a C compiler only for zstd: four ways to remove it, measured, and a pure-Rust compress-rust feature recommended](https://github.com/corten-run/corten/issues/3268),
+    on one shared 16-core Linux host in `rust:1-trixie`: a clean release build of the starter
+    at `51c4113a13`, three runs each on 8 CPUs, 17.0 s compiling zstd, 14.1 s linking the system
+    libzstd, 13.9 s without zstd, and two each on 2 CPUs, 40.5 and 44.6 s against 35.8 and
+    32.4 s; `mzstd` added 15 s, compiling for 19.8 s on the critical path; codec only, one coder a
+    thread, card-market's 500 item pages: zstd 1 2,207.6 bytes and 229,174 instructions a page,
+    Brotli 1 2,378.4 and 705,313, Corten's own gzip 1 (the coder of
+    [Choice 82](#choice-request-gzip-first), which `51c4113a13` does not have, measured beside them) 2,224.9 and 333,211, `mzstd`
+    the same bytes as zstd and 301,367; a stream event of a 40-row redraw, 10,000 events, zstd 1
+    33,952 instructions and gzip 3 187,697; the Request Cost kit's `page-browser`, three windows
+    of 1,000 requests, medians: 786 bytes in zstd and 209,130 instructions a request at
+    `51c4113a13`, 1,238 bytes in Brotli and 619,659 on it with zstd left out; with Corten's own
+    gzip, 787 bytes in zstd and 209,225 at `9480ab38dd`, 1,144 bytes in gzip and 343,173 on it
+    with zstd left out; 20 allocations each; with `CC=false`, and under `cargo check` for three targets
+    with no cross C toolchain, the starter failed in `zstd-sys` and one without zstd built);
+    platform (`zstd-sys` is the starter's one C build: `cargo tree -i cc` on a fresh starter
+    shows only that path on six targets; `ruzstd` 0.9.1 encodes only `Fastest`; `mzstd` 0.2.17
+    first released in October 2026, 19 releases in six weeks from one publisher; Chromium,
+    Firefox and Safari over HTTPS offer zstd); value (performance at the user's end before
+    developer convenience: an app that names `compress` keeps zstd, Values order).
+
+    Revisit when: a pure-Rust zstd encoder, a crate or a port into Corten, writes libzstd's
+    level-1 bytes, streams with a flush that keeps the window, counts within the Request Cost
+    budget on `page-browser` and within a few percent a stream event, and builds faster than
+    `zstd-sys`: make it the zstd coder and drop `compress-rust`'s reason; `mzstd`, or another,
+    has a year of releases from more than one maintainer and builds in a few seconds: measure it
+    again; browsers stop offering zstd; or the starter's Dockerfile stops linking the system
+    libzstd.
+
+    Last checked: 2026-12-13, the builds, codec counts and kit counts above at `51c4113a13`,
+    except Corten's own gzip, whose codec counts are the coder [Choice 82](#choice-request-gzip-first) added and whose kit counts are at
+    `9480ab38dd`, with zstd 0.14.5 (`zstd-sys` 2.2.0+zstd.1.6.0), brotli 9.1.5 and flate2 1.1.11 on
+    miniz_oxide 0.9.1 as a fresh starter resolved them, `mzstd` 0.2.17, `ruzstd` 0.9.1 and
+    rustc 1.100.1.
 
 ## Rules
 

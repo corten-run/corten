@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { inspectJson, recheckSavedPhases, renderJson } from './report.mjs';
-import { descriptor, runtimeContext, loadConfig, deriveLoad, timingPlan, scheduledProducerSchema } from './contract.mjs';
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { inspectJson, renderJson } from './report.mjs';
+import { descriptor, runtimeContext, loadConfig, verifyRuntime, timingPlan, upstreamObservationTailMs } from './contract.mjs';
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { gateFunctionalFixture, productionFixture, phaseFixture } from './production-fixtures.mjs';
@@ -11,9 +11,8 @@ import { deriveProductionPhase } from './production.mjs';
 import { capturePhase, withPhaseCleanup } from './phase.mjs';
 import { readFixedStreamSync } from './fixed-stream.mjs';
 import { loadResourceCaptureSchema } from './load-resource-proof.mjs';
-import { writer, reader } from './artifacts.mjs';
 import { deriveTimedObservation, timedCaseProjection } from './timed-outcomes.mjs';
-import { replayTimedRun, verifyAggregates } from './evidence.mjs';
+import { joinWorkers, verifyRun, verifyAggregates, verifyCold } from './evidence.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 test('production v2 dispatch retains missing matrix cells instead of rejecting the schema', () => {
@@ -27,16 +26,21 @@ test('production v2 dispatch retains missing matrix cells instead of rejecting t
   }
 });
 
-test('marked scheduled production replay requires app sysctls in cold and each timed bookend', async (t) => {
+test('scheduled capture requires app sysctls, both upstream workers and per-process headroom', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'json-scheduled-socket-replay-'));
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
   const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
   const commit = execFileSync('git', ['--no-replace-objects', 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 5000 }).trim();
-  const f = await productionFixture(folder, { scheduled: true, commit });
+  const f = await productionFixture(folder, { commit });
   assert.deepEqual(f.summary.failures, []);
   const entry = f.summary.apps[app], run = entry.runs[profile.key][0];
   const context = runtimeContext(f.summary, profile);
-  const replay = (pass) => replayTimedRun(pass, run.identity, f.summary.options, f.load, f.summary.tools, context);
+  const check = pass => {
+    const cold = f.load(pass.cold.raw);
+    const previous = { ids: new Set(), workers: {}, reads: { [profile.payload]: cold.upstreamReads.before }, lives: {}, end: 0 };
+    verifyRun(cold, [pass.warmup, ...Object.values(pass.phases)].map(s => f.load(s.raw)), f.load(pass.tail), previous);
+    return previous.workers[profile.payload];
+  };
   const expected = { 'net.ipv4.ip_local_port_range': '1024 65535', 'net.ipv4.tcp_tw_reuse': '1' };
   const receipts = [[['cold'], f.load(run.cold.raw).runtime]];
   for (const [stage, saved] of [['warmup', run.warmup], ...Object.entries(run.phases)]) {
@@ -45,10 +49,158 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   }
   assert.equal(receipts.length, 9);
   for (const [label, runtime] of receipts) assert.deepEqual(runtime.configuration.sysctls, expected, label.join('/'));
-  const out = replay(run);
-  assert.ok(out.window);
-  assert.deepEqual(Object.keys(out.phases), ['fixed', 'sat64', 'sat256']);
-  assert.ok(Object.values(out.phases).every(p => p.observationComplete && p.targetOutcome === 'passed'));
+  const previous = check(run);
+  const next = structuredClone(previous);
+  next.control.workers[0].identity.pid += 10;
+  assert.throws(() => joinWorkers(previous, next), /worker changed between cases/);
+  assert.throws(() => joinWorkers(previous, { ...previous, samples: f.load(run.warmup.raw).processes.map(p => p.samples[0]) }), /counters reset/);
+  assert.deepEqual(Object.keys(run.phases), ['fixed', 'sat64', 'sat256']);
+  assert.ok(Object.values(run.phases).every(({ metrics: p }) => p.observationComplete && p.targetOutcome === 'passed'));
+  const api = f.load(run.phases.sat64.raw);
+  const derive = raw => deriveProductionPhase(raw, run.identity, 'sat64', f.summary.options, f.summary.tools, context);
+  api.samples.upstream[0].cpu = 120;
+  assert.equal(derive(api).observationComplete, true, 'two workers can use more than one core');
+  // The second pair precedes a tick at +1570 ms merged with its 230 ms tail.
+  for (const pair of [[620, 1150], [360, 830]]) {
+    const delayed = structuredClone(api);
+    const ticks = delayed.processes[1].samples;
+    const stop = delayed.command.clock.finishedAt + upstreamObservationTailMs;
+    delayed.after.at = stop + 10;
+    delayed.settledAt = stop + 20;
+    for (const [i, afterExit] of [...pair, upstreamObservationTailMs].entries()) {
+      const row = ticks.at(i - 3), at = delayed.command.clock.finishedAt + afterExit;
+      for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + (at - row.wallMs) * 1e6);
+      row.wallMs = at;
+    }
+    assert.ok(stop - ticks.at(-2).wallMs >= 250, 'Catalog must retain the second delayed tick');
+    assert.equal(derive(delayed).observationComplete, true);
+  }
+  for (const change of [
+    r => { r.samples.upstream[0].cpu = 160; },
+    r => { r.samples.upstream.push({ t: r.after.at, cpu: 160, mem: 8 }); },
+    r => { r.counters.upstream.after = r.counters.upstream.before + r.clock.k6DurationMs * 1600; },
+    r => { // 370 ms of CPU in as little as 410 ms between reads, not 500 ms.
+      const rows = r.processes[1].samples;
+      rows[2].endNs = String(Number(rows[2].beginNs) + 90000000);
+      for (const row of rows.slice(3)) row.cpuUsec = rows[2].cpuUsec + 370000;
+    },
+    ...[0, 1, 2].map(i => r => {
+      const rows = r.processes[i].samples;
+      for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000; // 85% for 500 ms, then idle
+    }),
+    r => { for (const s of r.processes[2].samples) s.cpuUsec = Math.round((s.wallMs - r.command.clock.startedAt) / 3900 * r.clock.k6DurationMs * 800); },
+  ]) {
+    const busy = structuredClone(api); change(busy);
+    assert.match(derive(busy).incompleteReasons.join(','), /lacks-observed-headroom/);
+  }
+  for (const change of [
+    r => r.processes.pop(), r => r.processes[1].samples.shift(),
+    r => { for (const row of r.processes[1].samples) row.cpuUsec = 100; },
+    r => { for (const row of r.processes[1].samples.slice(0, -1)) row.cpuUsec = 100; },
+    r => { // Only the first tick after startup differs from the later flat readings.
+      const rows = r.processes[1].samples;
+      for (const row of rows.slice(2)) row.cpuUsec = rows[1].cpuUsec + 1;
+    },
+    r => { for (const row of r.processes[1].samples) row.cpuUsec = row.wallMs <= r.command.clock.finishedAt ? 100 : 101; },
+    r => { // First advance is at 2600 ms, indistinguishable from an update after exit.
+      const rows = r.processes[1].samples;
+      for (const row of rows.slice(5, 8)) {
+        row.wallMs += 100;
+        for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) + 100000000);
+      }
+      for (const row of rows) row.cpuUsec = row.wallMs < r.command.clock.finishedAt ? 100 : 101;
+    },
+    r => { // Still a valid 300 ms last interval, but 100 ms short of the observation tail.
+      const row = r.processes[1].samples.at(-1);
+      row.wallMs -= 100;
+      for (const key of ['beginNs', 'endNs']) row[key] = String(Number(row[key]) - 100000000);
+    },
+    r => r.processes[2].samples.splice(-2, 1), // terminal sample alone could hide an in-load peak
+    r => { // Removing the busy tick would turn 85% then idle into an apparent 42.5%.
+      const rows = r.processes[1].samples;
+      for (const s of rows.slice(3)) s.cpuUsec = rows[2].cpuUsec + 425000;
+      rows.splice(3, 1);
+    },
+    r => { r.processes[2].identity.pid++; },
+    r => { r.after.upstreamControl.workers[1].requests.synthetic = 1; },
+    r => { r.settledControl.workers[0].completed[200]--; },
+    r => { r.before.participants.upstream.configuration.command.pop(); },
+  ]) {
+    const bad = structuredClone(api); change(bad);
+    assert.throws(() => derive(bad));
+  }
+  const borrowed = structuredClone(api);
+  borrowed.after.upstreamControl.workers[0].completed[200]--;
+  borrowed.after.upstreamControl.workers[1].completed[200] = 1;
+  assert.match(derive(borrowed).incompleteReasons.join(','), /upstream-not-observed/);
+  const changed = structuredClone(run), shifted = f.load(changed.phases.fixed.raw);
+  for (const control of [shifted.before.upstreamControl, shifted.after.upstreamControl, shifted.settledControl]) {
+    control.epoch++;
+    for (const w of control.workers) w.epoch++;
+  }
+  changed.phases.fixed.raw = f.put(shifted);
+  assert.throws(() => check(changed), /upstream workers changed between phases/);
+  // The cold probe keeps each worker's receipt, on the processes and epoch the warmup joins.
+  const epochOn = control => { control.epoch++; for (const w of control.workers) w.epoch++; };
+  const coldCheck = (r) => verifyCold(r, run.identity, f.summary.options, context);
+  for (const [change, message, joined] of [
+    [r => { delete r.upstreamControl; }, /cold upstream worker receipts missing/],
+    [r => { epochOn(r.upstreamControl.after); }, /upstream coordinator changed/],
+    // A consistent cold observation in another epoch passes the live cold check, but not the run's join.
+    [r => { epochOn(r.upstreamControl.before); epochOn(r.upstreamControl.after); }, /upstream coordinator changed/, true],
+    [r => { r.upstreamControl.after.workers[1].identity.pid += 10; }, /worker changed between cases/],
+    [r => { r.upstreamControl.after.workers[0].requests = {}; }, /worker counts disagree/],
+    [r => { r.upstreamControl.before = structuredClone(r.upstreamControl.after); }, /cold upstream worker reads or status differ/],
+    // Forged finishes in the same epoch: an abort, a 503 status, or a read that never finished with 200.
+    [r => { r.upstreamControl.after.workers[0].aborted = 7; }, /cold upstream worker did not finish its reads with 200/],
+    [r => { for (const c of [r.upstreamControl.after, ...r.upstreamControl.after.workers]) c.status = 503; }, /cold upstream worker reads or status differ/],
+    [r => { const w = r.upstreamControl.after.workers.find(w => w.completed[200]); w.completed = { 503: w.completed[200] }; },
+      /cold upstream worker did not finish its reads with 200/],
+    [r => { r.upstreamControl.before.configuration = r.upstreamControl.after.configuration = 'f'.repeat(64);
+      for (const w of [...r.upstreamControl.before.workers, ...r.upstreamControl.after.workers]) w.configuration = 'f'.repeat(64); }, /upstream not reset/],
+  ]) {
+    const pass = structuredClone(run), cold = f.load(pass.cold.raw);
+    change(cold); pass.cold.raw = f.put(cold);
+    if (joined) { assert.ok(coldCheck(cold)); assert.throws(() => check(pass), message); }
+    else assert.throws(() => coldCheck(cold), message);
+  }
+  // A read still pending at the first boundary, from an earlier phase in the same epoch, may
+  // finish with 200 or abort during the probe; nothing else may finish, and no more than it.
+  // Checked on the cold observation alone, since an earlier read would also move the warmup join.
+  const pending = (r, after, i = 1) => {
+    const id = Object.keys(r.upstreamControl.after.requests)[0];
+    for (const at of ['before', 'after']) {
+      const c = r.upstreamControl[at], w = c.workers[i];
+      c.requests = { ...c.requests, [id]: (c.requests[id] ?? 0) + 1 }; w.requests = { ...w.requests, [id]: (w.requests[id] ?? 0) + 1 };
+      r.upstreamReads[at] = c.requests;
+    }
+    after(r.upstreamControl.after.workers[i]);
+  };
+  assert.ok(coldCheck(f.load(run.cold.raw)));
+  for (const [change, passes] of [
+    [r => pending(r, () => {}), true],
+    [r => pending(r, a => { a.completed = { ...a.completed, 200: (a.completed[200] ?? 0) + 1 }; }), true],
+    [r => pending(r, a => { a.aborted++; }), true],
+    [r => pending(r, a => { a.completed = { ...a.completed, 200: (a.completed[200] ?? 0) + 2 }; }), false],
+    [r => pending(r, a => { a.aborted++; a.completed = { ...a.completed, 200: (a.completed[200] ?? 0) + 1 }; }), false],
+    [r => pending(r, a => { a.completed = { ...a.completed, 503: 1 }; }), false],
+    // On the worker that served the probe: one of its reads aborts while the earlier one stays pending.
+    [r => pending(r, a => { assert.ok(a.completed[200] >= 1); a.completed = { ...a.completed, 200: a.completed[200] - 1 }; if (!a.completed[200]) delete a.completed[200]; a.aborted++; }, 0), false],
+  ]) {
+    const cold = f.load(run.cold.raw); change(cold);
+    if (passes) assert.ok(coldCheck(cold));
+    else assert.throws(() => coldCheck(cold), /cold upstream worker did not finish its reads with 200/);
+  }
+  for (const field of ['cpuUsec', 'beginNs']) {
+    const pass = structuredClone(run), reset = f.load(pass.phases.fixed.raw);
+    const samples = reset.processes[1].samples, origin = Number(samples[0][field]);
+    for (const s of samples) {
+      if (field === 'cpuUsec') s.cpuUsec -= origin;
+      else { s.beginNs = String(Number(s.beginNs) - origin); s.endNs = String(Number(s.endNs) - origin); }
+    }
+    pass.phases.fixed.raw = f.put(reset);
+    assert.throws(() => check(pass), /upstream process counters reset or windows overlap/);
+  }
   const report = inspectJson(f.summary, { load: f.load, commit });
   assert.deepEqual(report.warnings, []);
   assert.equal(report.attemptComplete, true);
@@ -62,28 +214,17 @@ test('marked scheduled production replay requires app sysctls in cold and each t
   stoppedRun.warmup = { raw: f.put(warmup), metrics: null };
   stoppedRun.complete = false;
   stoppedRun.phases = {};
-  const diagnose = () => recheckSavedPhases(stopped, f.load).rows.filter(r => r.app === app && r.case === profile.key);
-  assert.deepEqual(diagnose().map(r => r.state), ['passed', 'missing', 'missing', 'missing']);
   assert.equal(inspectJson(stopped, { load: f.load, commit }).baseline, false);
-  warmup.captureErrors.push('failed resource capture');
-  stoppedRun.warmup.raw = f.put(warmup);
-  assert.match(diagnose()[0].reason, /capture recorded apparatus errors/);
-  warmup.captureErrors.pop();
-  warmup.files.summary.sha256 = '0'.repeat(64);
-  stoppedRun.warmup.raw = f.put(warmup);
-  assert.match(diagnose()[0].reason, /raw byte digest differs/);
-
   for (const [[stage, side]] of receipts) {
     const pass = structuredClone(run);
     const saved = stage === 'cold' || stage === 'warmup' ? pass[stage] : pass.phases[stage];
     const raw = f.load(saved.raw);
     delete (side ? raw[side] : raw).runtime.configuration.sysctls;
-    saved.raw = f.put(raw);
-    assert.throws(() => replay(pass), /runtime app namespace sysctls differ/, [stage, side].filter(Boolean).join('/'));
+    assert.throws(() => verifyRuntime((side ? raw[side] : raw).runtime, run.identity, context), /runtime app namespace sysctls differ/);
   }
 });
 
-test('production full official matrix retains normal99, continues and independently replays saved outcomes', async (t) => {
+test('production full official matrix retains normal99, continues and reports outcomes', async (t) => {
   const stage = (label) => { if (process.env.JSON_V2_STAGE_LOG) appendFileSync(process.env.JSON_V2_STAGE_LOG, `${Date.now()} ${label}\n`); };
   stage('fixture-start');
   const folder = mkdtempSync(join(tmpdir(), 'json-v2-production-'));
@@ -116,8 +257,8 @@ test('production full official matrix retains normal99, continues and independen
     ['abnormal', r => r.command.exit.signal = 'SIGTERM'], ['expired', r => r.command.exit.expired = true],
     ['stderr truncation', r => r.command.stderrBytes = 67], ['recorded capture fault', r => r.captureErrors.push('sampler')],
     ['source runtime', r => r.before.runtime.source = 'fixture'], ['load execution', r => r.after.participants.load.configuration.args.push('override')],
-    ['load budget', r => r.before.participants.load.quota = 1], ['missing generator resources', r => delete r.samples.load],
-    ['generator memory at budget', r => r.samples.load[0].mem = 2048],
+    ['load budget', r => r.before.participants.load.quota = 1], ['missing generator resources', r => delete r.loadResources],
+    ['generator memory at budget', r => r.loadResources.rows[0].memoryCurrent = 3 * 2 ** 30],
     ['invalid memory', r => r.samples.app[0].mem = -1], ['counter missing', r => delete r.counters.app],
     ['counter decrease', r => r.counters.upstream.after = 0], ['lifetime OOM', r => r.after.liveness.app.oomKilled = true],
     ['lifetime restart', r => r.after.liveness.upstream.restartCount = 1], ['lifetime start', r => r.after.liveness.load.startedAt = '2026-11-18T00:00:00Z'],
@@ -131,72 +272,38 @@ test('production full official matrix retains normal99, continues and independen
   batched.samples.app.push({ ...sample, mem: 1024 }, { ...sample, t: batched.before.at - 1, mem: 2048 });
   assert.equal(derive(batched).targetOutcome, 'failed', 'resource cadence must not hide failed requests');
   assert.equal(derive(batched).memMaxMiB, 1024);
-  for (const mutate of [r => r.samples.load[0].cpu = 320, r => r.samples.upstream[0].cpu = 80,
-    r => r.counters.upstream.after = r.counters.upstream.before + 1000000]) {
+  for (const mutate of [r => r.loadResources.rows[1].usageUsec = 3_200_000, r => r.samples.upstream[0].cpu = 160,
+    r => r.counters.upstream.after = r.counters.upstream.before + 2_000_000]) {
     const busy = structuredClone(raw); mutate(busy); const observed = derive(busy);
     assert.equal(observed.observationComplete, false); assert.equal(observed.targetOutcome, null);
   }
-  // Preserve the fixed stream but give this synthetic wrapper a longer
-  // lifetime so multiple independently required load slots fit inside it.
-  const scheduled = structuredClone(raw), start = scheduled.command.clock.startedAt, finish = start + 4500;
-  const live = scheduled.after.liveness.load;
-  live.finishedAt = new Date(finish).toISOString();
-  scheduled.command.clock.finishedAt = finish;
-  scheduled.after.at = finish + 10;
-  scheduled.settledAt = finish + 20;
-  delete scheduled.samples.load;
-  const participant = { pid: 42, processObject: '1:2', startTicks: '1234', path: `/system.slice/docker-${live.containerId}.scope`,
-    mount: '36 27 0:29 / /sys/fs/cgroup rw - cgroup2 cgroup rw', groupObject: '3:4', populated: true };
-  scheduled.loadResources = { schema: loadResourceCaptureSchema, live: { id: live.containerId, pid: 42, startedAt: live.startedAt },
-    rows: Array.from({ length: 3 }, (_, sequence) => {
-      const at = start + 1050 + sequence * 1000;
-      return { sequence, begin: { at, monotonic: at - start }, end: { at, monotonic: at - start },
-        before: participant, after: participant, usageUsec: sequence * 100000, memoryCurrent: 9 * 2 ** 20, inactiveFile: 2 ** 20 };
-    }) };
-  const deriveScheduled = (r) => deriveProductionPhase(r, run.identity, 'fixed', f.summary.options, f.summary.tools,
-    { ...context, producerSchema: scheduledProducerSchema }, { stream });
-  const updated = deriveScheduled(scheduled), legacy = derive(raw);
-  assert.equal(updated.failed, legacy.failed);
-  assert.equal(updated.cpuUsec, legacy.cpuUsec);
+  const start = raw.command.clock.startedAt, updated = derive(raw);
   assert.equal(updated.apparatus.load.memMaxBytes, 8 * 2 ** 20);
   assert.equal(updated.apparatus.load.loadHasHeadroom, true);
-  assert.throws(() => derive(scheduled), /apparatus resource samples/);
-  assert.throws(() => deriveScheduled(raw), /apparatus resource samples/);
   for (const [mutate, message] of [
     [(r) => delete r.loadResources, /load resource evidence differs/],
-    [(r) => r.loadResources.rows.pop(), /scheduled load resource coverage/],
+    [(r) => r.loadResources.rows.pop(), /invalid load acquisition schedule/],
     [(r) => r.loadResources.live.startedAt = new Date(start + 1000).toISOString(), /live resource observation differs/],
     [(r) => { const life = r.after.liveness.load; life.finishedAt = [life.finishedAt]; }, /load finish clock invalid/],
     [(r) => { const life = r.after.liveness.load; life.startedAt = [life.startedAt]; }, /participant start clock missing/],
-  ]) { const bad = structuredClone(scheduled); mutate(bad); assert.throws(() => deriveScheduled(bad), message); }
-  const busy = structuredClone(scheduled);
-  busy.loadResources.rows[1].usageUsec = busy.loadResources.rows[2].usageUsec = 3_200_000;
-  assert.ok(deriveScheduled(busy).incompleteReasons.includes('load-generator-with-added-stock-output-lacks-observed-headroom'));
-  const incomplete = structuredClone(raw);
-  const readKey = 'synthetic';
-  --incomplete.upstreamReads.after[readKey];
-  --incomplete.after.upstreamReads[readKey];
-  --incomplete.upstreamReads.settled[readKey];
-  --incomplete.after.upstreamResponses.completed[200];
-  --incomplete.settledResponses.completed[200];
-  const missingRead = derive(incomplete);
-  assert.equal(missingRead.targetOutcome, null);
-  assert.ok(missingRead.incompleteReasons.includes('failed-API-request-without-observed-upstream-completion'));
-
-  // An actual disk writer/reader also replays the full stream, not a saved reduction.
-  const put = writer(folder), disk = reader(folder), diskRef = put('phase.json', raw);
-  assert.equal(derive(disk(diskRef), disk.stream(raw.eventStream)).failed, 2);
-  assert.throws(() => disk.stream({ path: raw.eventStream.path }), /reference/);
-  assert.throws(() => disk.stream({ ...raw.eventStream, path: '../outside' }), /unsafe/);
-  assert.throws(() => disk.stream({ ...raw.eventStream, receipt: { ...raw.events, events: raw.events.events + 1 } }), /receipt differs/);
+  ]) { const bad = structuredClone(raw); mutate(bad); assert.throws(() => derive(bad), message); }
+  assert.equal(derive(raw, readFixedStreamSync(join(folder, raw.eventStream.path), raw.events)).failed, 2);
+  assert.throws(() => readFixedStreamSync(join(folder, raw.eventStream.path), { ...raw.events, events: raw.events.events + 1 }), /receipt differs/);
   stage('disk-controls-done');
 
   const drop = phaseFixture('fixed', ['ok', 'ok'], raw.command.clock.startedAt - Date.parse('2026-11-17T00:00:00Z'), 1), dropped = structuredClone(raw), dropFile = join(folder, 'drops.jsonl');
   writeFileSync(dropFile, drop.bytes()); const dropStream = readFixedStreamSync(dropFile);
   dropped.k6 = drop.summary; dropped.clock = drop.clock; dropped.command = { ...drop.command, stdoutBytes: dropStream.receipt.bytes };
+  dropped.command.clock.finishedAt = raw.command.clock.finishedAt;
   dropped.events = dropStream.receipt;
   const reads = { ...dropped.upstreamReads.before, synthetic: (dropped.upstreamReads.before.synthetic ?? 0) + 2 };
   dropped.upstreamReads.after = dropped.after.upstreamReads = dropped.upstreamReads.settled = reads;
+  for (const control of [dropped.after.upstreamControl, dropped.settledControl]) {
+    control.requests = control.workers[0].requests = reads;
+    control.workers[0].completed[200]--;
+  }
+  dropped.after.upstreamResponses.completed[200]--;
+  dropped.settledResponses.completed[200]--;
   const unattributed = derive(dropped, dropStream);
   assert.equal(unattributed.observationComplete, false); assert.equal(unattributed.targetOutcome, null);
   assert.match(unattributed.incompleteReasons.join(','), /monotonic-last-offer/);
@@ -211,24 +318,17 @@ test('production full official matrix retains normal99, continues and independen
   entry.aggregates[failure.key].fixed.passes++;
   assert.throws(() => verifyAggregates(entry.aggregates[failure.key], entry.runs[failure.key], 3), /aggregate differs/);
   entry.aggregates[failure.key].fixed.passes--;
-  const tailRef = run.tail, tail = f.load(tailRef); tail.after = { extra: 1 }; run.tail = f.put(tail);
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /teardown/); run.tail = tailRef;
-  const rawRef = saved.raw, truncated = structuredClone(raw); delete truncated.files.clock;
-  saved.raw = f.put(truncated);
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /auxiliary byte references/);
-  saved.raw = rawRef;
-  const stderrPath = join(folder, raw.files.stderr.path), stderr = readFileSync(stderrPath);
-  writeFileSync(stderrPath, 'unretained stderr fault');
-  assert.throws(() => replayTimedRun(run, run.identity, f.summary.options, f.load, f.summary.tools, context), /raw byte length differs/);
-  writeFileSync(stderrPath, stderr);
-  assert.throws(() => deriveLoad(raw, run.identity, 'fixed', f.summary.options, f.summary.tools, context), /container identity/);
+  const tail = f.load(run.tail), cold = f.load(run.cold.raw);
+  tail.after = { extra: 1 };
+  assert.throws(() => verifyRun(cold, [run.warmup, ...Object.values(run.phases)].map(s => f.load(s.raw)), tail,
+    { ids: new Set(), reads: { [cold.identity.payload]: cold.upstreamReads.before }, workers: {}, lives: {}, end: 0 }), /teardown/);
   // Identically serialized fixture bodies have independent artifact paths/mutations.
   const a = f.put({ marker: 1 }), b = f.put({ marker: 1 });
   assert.notEqual(a.path, b.path); f.artifacts.set(a.path, JSON.stringify({ marker: 2 }));
   assert.equal(f.load(b).marker, 1); assert.throws(() => f.load(a), /digest/);
 });
 
-test('production healthy full roster and explicit missing passes use saved-replay report gates', async (t) => {
+test('production healthy full roster and explicit missing passes use report gates', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'json-v2-positive-'));
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
   const f = await productionFixture(folder);
@@ -276,7 +376,7 @@ test('paced API warmup replays only with matching raw config and inspected conta
   assert.match(renderJson(report), /API warmup: paced/);
 });
 
-test('paced warmup enforces its maximum request count in the native reader and strict report', async (t) => {
+test('paced warmup enforces its maximum request count in the native reader', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'json-v2-pace-bound-'));
   t.after(() => { assert.ok(resolve(folder).startsWith(resolve(tmpdir()) + sep)); rmSync(folder, { recursive: true, force: true }); });
   const group = descriptor(), app = group.apps[0], profile = group.cases.find(p => p.source === 'api');
@@ -308,17 +408,6 @@ test('paced warmup enforces its maximum request count in the native reader and s
   const legacy = structuredClone(tooMany);
   delete legacy.config.minIterationDuration;
   assert.equal(deriveTimedObservation(legacy, 'warmup', { ...f.summary.options, paceApiWarmup: undefined }, { source: profile.source }).requests, 161);
-  // Rebind both retained native files so replay reaches the count check rather than a hash/byte mismatch.
-  const save = writer(folder);
-  for (const [name, value] of [['summary', drainTooMany.k6], ['clock', drainTooMany.clock]]) {
-    const ref = save(`paced-${name}.json`, value);
-    drainTooMany.files[name] = { ...ref, bytes: readFileSync(join(folder, ref.path)).length };
-  }
-  run.warmup.raw = f.put(drainTooMany);
-  const report = inspectJson(f.summary, { load: f.load });
-  const warning = `${app} ${profile.key} timing pass 1: paced warmup exceeded its request bound`;
-  assert.ok(report.warnings.includes(warning), report.warnings.find(w => w.startsWith(`${app} ${profile.key} timing pass 1`)));
-  assert.equal(report.baseline, false);
 });
 
 test('production capture saves abnormal, I/O and bad99 evidence before rejecting, never target blame', async (t) => {

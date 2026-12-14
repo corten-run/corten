@@ -3,15 +3,15 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { allApps, jsonPeers } from "../fullstack/inventory.mjs";
 import { contractSha256, definition, registrySchema, selectedApps } from "../workloads/registry.mjs";
-import { aggregate, cpuSettings as catalogCpus, phases, readLoad } from "../catalog/contract.mjs";
+import { aggregate, cpuSettings as catalogCpus, phases } from "../catalog/contract.mjs";
 import { records as catalogRecords } from "../catalog/fixtures.mjs";
 import { records as marketplaceRecords } from "../marketplace/fixtures.mjs";
 import { summarizeSamples } from "../catalog/stats.mjs";
 
 export { aggregate, phases };
-export const schema = "json-api-results/v1";
 export const timedSchema = "json-api-results/v2";
 export const scheduledProducerSchema = "json-api-producer/v3";
+export const upstreamCommand = path => ["node", "--max-old-space-size=64", "/bench/json-api/upstream.mjs", path];
 export const appUpstreamSocketPolicy = "wide-ports-tcp-tw-reuse-v1";
 const clientSocketSysctls = Object.freeze({
   "net.ipv4.ip_local_port_range": "1024 65535",
@@ -19,7 +19,6 @@ const clientSocketSysctls = Object.freeze({
 });
 export const clientSocketArgs = Object.freeze(Object.entries(clientSocketSysctls).flatMap(([key, value]) => ["--sysctl", `${key}=${value}`]));
 export const apiWarmupMinIterationMs = 214;
-export const scheduledProducerMarker = "bench/json-api/load-resource-capture.mjs";
 export const nodeImage = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
 export { k6Image } from "../load-tool.mjs";
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -27,15 +26,10 @@ export const payloads = Object.freeze({
   "catalog-v1": { path: "catalog", first: "record_1", fixture: "bench/catalog/fixtures/catalog.json", records: catalogRecords, errors: [503] },
   "marketplace-v2": { path: "marketplace", first: "item_1", fixture: "bench/marketplace/fixtures/marketplace.json", records: marketplaceRecords, errors: [302, 503] },
 });
-const nineAppContract = "b0015ffc90e28f85823f1e7a392e8ed5a97f2f2a6e56cf6c9287934589325fb9";
-export function descriptor(savedHash) {
+export function descriptor() {
   const group = "json-api";
-  const previous = savedHash === nineAppContract;
-  const cases = previous ? ["catalog-v1", "marketplace-v2"].flatMap((payload) => ["fixture", "api"].map((source) => ({
-    key: `${payload}-${source}-neutral-json`, payload, source, locale: null, target: "json",
-  }))) : structuredClone(definition(group).cases);
-  return { schema: "json-api-group/v1", registrySchema, group, contractSha256: previous ? nineAppContract : contractSha256(group),
-    apps: previous ? ["corten", "aspnet", "fastapi", "express", "spring", "axum-maud", "drogon", "gin", "aspnet-aot"] : selectedApps(group), cases, targets: ["json"],
+  return { schema: "json-api-group/v1", registrySchema, group, contractSha256: contractSha256(group),
+    apps: selectedApps(group), cases: structuredClone(definition(group).cases), targets: ["json"],
     payloads: Object.keys(payloads), sources: ["fixture", "api"], nativeProfile: "framework-default", encoding: "identity" };
 }
 export function parseArgs(args) {
@@ -67,8 +61,8 @@ export function cpuSettings(env) {
   return catalogCpus(Object.fromEntries(["APP", "LOAD", "API"].map((role) => [`CATALOG_${role}_CPUS`, env[`JSON_API_${role}_CPUS`]])));
 }
 export const route = (profile, id = payloads[profile.payload].first) => `/api/${payloads[profile.payload].path}/${id}`;
-export function timingPlan(options, savedHash) {
-  const group = descriptor(savedHash);
+export function timingPlan(options) {
+  const group = descriptor();
   assert.deepEqual(options.apps, group.apps, "exact registry selection required");
   assert.ok([1, 3, 5].includes(options.passes), "invalid timing pass count");
   // Same across-pass rotation as the native marketplace pass plan. Profiles stay
@@ -89,14 +83,14 @@ export function buildPlan(app, payload) {
   return { context, dockerfile: app === "corten" ? `bench/${payloads[payload].path}/corten/Dockerfile` : `${context}/Dockerfile`,
     image: `cb-json-api-${payload}-${app}`, app, payload };
 }
-export function imageLabels(commit, dirty, app, payload, savedHash) {
+export function imageLabels(commit, dirty, app, payload) {
   return { "run.corten.json-api.commit": commit, "run.corten.json-api.dirty": String(dirty),
-    "run.corten.json-api.contract": descriptor(savedHash).contractSha256, "run.corten.json-api.app": app,
+    "run.corten.json-api.contract": descriptor().contractSha256, "run.corten.json-api.app": app,
     "run.corten.json-api.payload": payload, "run.corten.json-api.profile": descriptor().nativeProfile };
 }
-export function verifyImage(image, commit, app, payload, savedHash) {
+export function verifyImage(image, commit, app, payload) {
   assert.match(image?.imageId ?? "", /^sha256:[0-9a-f]{64}$/, "missing immutable native image identity");
-  assert.deepEqual(image.labels, imageLabels(commit, false, app, payload, savedHash), "native image build provenance differs or is dirty");
+  assert.deepEqual(image.labels, imageLabels(commit, false, app, payload), "native image build provenance differs or is dirty");
   verifyImageExecution(image.execution);
 }
 export function verifyImageExecution(execution) {
@@ -130,10 +124,7 @@ export function runtimeContext(summary, profile) {
     toolExecutions: summary.toolExecutions,
     // The opt-in c-16 layout records the cold probe's own CPUs (report.mjs checks that record); the default has none.
     ...(summary.measurement?.generatorPlacement === undefined ? {} : { coldProbe: summary.measurement.generatorPlacement.coldProbe }),
-    ...(summary.schema === timedSchema ? { timed: true,
-      runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt, producerSchema: summary.producer?.schema } : {}),
-    ...(summary.schema === timedSchema && summary.producer?.schema === scheduledProducerSchema
-      && summary.producer.appUpstreamSockets === appUpstreamSocketPolicy ? { checkAppSysctls: true } : {}),
+    runStartedAt: summary.startedAt, runFinishedAt: summary.finishedAt,
     appExecutions: Object.fromEntries(Object.entries(summary.apps ?? {}).map(([app, entry]) => [app, entry.images?.[profile.payload]?.execution])) };
 }
 function observedConfiguration(info, expected, context, role) {
@@ -141,8 +132,8 @@ function observedConfiguration(info, expected, context, role) {
   const env = {};
   for (const item of info.Config?.Env ?? []) {
     const at = item.indexOf("="), key = item.slice(0, at);
-    const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", "K6_MIN_ITERATION_DURATION", ...(context.timed ? ["JSON_PROTOTYPE_OUTPUT"] : [])]
-      : role === "upstream" ? ["NODE_OPTIONS"]
+    const keys = role === "load" ? ["BASE", "PAYLOAD", "DURATION", "MODE", "RATE", "VUS", "K6_MIN_ITERATION_DURATION", "JSON_PROTOTYPE_OUTPUT"]
+      : role === "upstream" ? ["NODE_OPTIONS", "CATALOG_FIXTURE_PATH"]
       : [`${payloads[expected.payload].path.toUpperCase()}_SOURCE`, `${payloads[expected.payload].path.toUpperCase()}_FIXTURE_PATH`, "API_BASE", "PROFILE"];
     if (keys.includes(key)) {
       assert.ok(!Object.hasOwn(env, key), "duplicate runtime environment key"); env[key] = item.slice(at + 1);
@@ -151,8 +142,8 @@ function observedConfiguration(info, expected, context, role) {
   const mounts = (info.Mounts ?? []).map((m) => ({ type: m.Type, source: m.Source?.replaceAll("\\", "/"), destination: m.Destination, writable: m.RW }))
     .sort((a, b) => a.destination.localeCompare(b.destination));
   return { name: info.Name, network: Object.keys(info.NetworkSettings?.Networks ?? {}).sort(),
-    owner: info.Config?.Labels?.["run.corten.json-api"], mounts, ...(["app", "load"].includes(role) || role === "upstream" && context.timed && (context.cold || context.load) ? { env } : {}),
-    ...(role === "app" && context.checkAppSysctls ? { sysctls: info.HostConfig?.Sysctls ?? {} } : {}),
+    owner: info.Config?.Labels?.["run.corten.json-api"], mounts, ...(["app", "load"].includes(role) || role === "upstream" ? { env } : {}),
+    ...(role === "app" ? { sysctls: info.HostConfig?.Sysctls ?? {} } : {}),
     entrypoint: info.Config?.Entrypoint ?? null, command: info.Config?.Cmd ?? null, path: info.Path, args: info.Args };
 }
 function expectedConfiguration(expected, context, role) {
@@ -162,9 +153,10 @@ function expectedConfiguration(expected, context, role) {
   const names = { app: `${context.runId}-app`, upstream: `${context.runId}-${p.path}-api`, load: `${context.runId}-k6`, probe: `${context.runId}-app-probe` };
   const image = role === "app" ? context.appExecutions?.[expected.app] : context.toolExecutions?.[role === "load" ? "k6" : "node"];
   verifyImageExecution(image);
-  const command = role === "app" ? image.Cmd : role === "upstream" ? ["node", `/bench/${p.path}/upstream.mjs`]
+  const command = role === "app" ? image.Cmd
+    : role === "upstream" ? upstreamCommand(p.path)
     : role === "probe" ? ["node", "/bench/json-api/cold.mjs", `http://${context.runId}-app:8080`, route(expected), String(context.startupTimeout)]
-    : context.timed ? timedLoadCommand(context.load) : ["run", "--quiet", "--summary-export", "/tmp/json-summary.json", "/bench/json-api/load.js"];
+    : timedLoadCommand(context.load);
   const argv = [...(image.Entrypoint ?? []), ...(command ?? [])];
   return { name: `/${names[role]}`, network: [context.network], owner: context.runId,
     mounts: role === "app" ? [mount(context.fixtureSource, "/fixtures")]
@@ -173,9 +165,9 @@ function expectedConfiguration(expected, context, role) {
       : role === "load" ? { env: { BASE: `http://${context.runId}-app:8080`, PAYLOAD: expected.payload, DURATION: `${context.load.seconds}s`,
         MODE: context.load.mode, RATE: String(context.load.rate), VUS: String(context.load.vus),
         ...(context.load.minIterationDuration === undefined ? {} : { K6_MIN_ITERATION_DURATION: context.load.minIterationDuration }),
-        ...(context.timed && context.load.mode === "fixed" ? { JSON_PROTOTYPE_OUTPUT: "/tmp" } : {}) } }
-      : role === "upstream" && context.timed && (context.cold || context.load) ? { env: { NODE_OPTIONS: "--import=/bench/json-api/upstream-observer.mjs" } } : {}),
-    ...(role === "app" && context.checkAppSysctls ? { sysctls: expected.source === "api" ? clientSocketSysctls : {} } : {}),
+        ...(context.load.mode === "fixed" ? { JSON_PROTOTYPE_OUTPUT: "/tmp" } : {}) } }
+      : role === "upstream" ? { env: {} } : {}),
+    ...(role === "app" ? { sysctls: expected.source === "api" ? clientSocketSysctls : {} } : {}),
     entrypoint: image.Entrypoint, command, path: argv[0], args: argv.slice(1) };
 }
 export function runtimeReceipt(info, expected, context) {
@@ -187,7 +179,7 @@ export function runtimeReceipt(info, expected, context) {
 export function verifyRuntime(observed, expected, context) {
   assert.match(observed?.containerId ?? "", /^[0-9a-f]{64}$/, "missing runtime container identity");
   const configuration = expectedConfiguration(expected, context, "app");
-  if (context.checkAppSysctls) assert.ok(isDeepStrictEqual(observed.configuration?.sysctls, configuration.sysctls),
+  assert.ok(isDeepStrictEqual(observed.configuration?.sysctls, configuration.sysctls),
     "runtime app namespace sysctls differ");
   assert.deepEqual(observed, { containerId: observed.containerId, imageId: expected.imageId, source: expected.source, payload: expected.payload,
     memoryBytes: 2 ** 30, quota: expected.cpus.app.quota, cpuset: expected.cpus.app.cpuset,
@@ -254,69 +246,41 @@ export function summarizeResourceWindow(rows, start, end) {
 }
 
 export const upstreamCpuBoundPct = 80;
+export const upstreamTickMaxMs = 750;
+// Two retained ticks even at the cadence limit, plus Catalog's merge threshold and margin.
+export const upstreamObservationTailMs = 2 * upstreamTickMaxMs + 250 + 50;
+// k6 is stopped this long after its configured duration. The request that ends the workers'
+// observation is bounded too. Both, with the runner's stop grace, end before the workers'
+// own observation deadline (upstream.test.mjs checks the order).
+export const loadTimeoutSlackMs = 25000;
+export const commandStopGraceMs = 5000;
+export const upstreamObserveRequestMs = 5000;
+// Node's cluster gives each worker whole connections, so one worker can serve most reads.
+export const upstreamWorkerCount = 2;
+
+export function workerSnapshot(control) {
+  const { workers, coordinator, requests, status, epoch, configuration } = control;
+  assert.ok(Array.isArray(workers) && workers.length === 2, "upstream worker pair missing");
+  assert.deepEqual([coordinator, ...workers.map(w => w.identity)].map(id => id.role), ["coordinator", "worker-1", "worker-2"]);
+  const reads = {}, completed = {};
+  let aborted = 0;
+  for (const w of workers) {
+    assert.ok(w.epoch === epoch && w.status === status && w.configuration === configuration, "worker controls disagree");
+    for (const [from, to] of [[w.requests, reads], [w.completed, completed]]) {
+      upstreamReadDelta({ before: {}, after: from });
+      for (const [key, count] of Object.entries(from)) to[key] = (to[key] ?? 0) + count;
+    }
+    assert.ok(Number.isSafeInteger(w.aborted) && w.aborted >= 0);
+    aborted += w.aborted;
+  }
+  assert.deepEqual(reads, requests, "upstream worker counts disagree");
+  return { upstreamControl: control, upstreamReads: reads, upstreamResponses: { status, completed, aborted } };
+}
 
 // The sampler can deliver a row after k6 exits that reflects CPU used during load.
 // It can veto headroom through the terminal observation, but cannot supply coverage.
-export function delayedUpstreamAtBound(rows, end, observedAt) {
+export function delayedUpstreamAtBound(rows, end, observedAt, bound = upstreamCpuBoundPct) {
   return Array.isArray(rows) && Number.isFinite(observedAt) && rows.some((s) =>
-    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= upstreamCpuBoundPct
+    s?.t > end && s.t <= observedAt && Number.isFinite(s.cpu) && s.cpu >= bound
     && Number.isFinite(s.mem) && s.mem > 0);
-}
-
-export function deriveLoad(raw, expected, phase, options, tools, context) {
-  context = { ...context, load: loadConfig(options, phase) };
-  assert.deepEqual(raw.identity, expected, "wrong raw load identity");
-  verifyRuntime(raw.runtime, expected, context);
-  verifyParticipants(raw, expected, context, ["upstream", "load"]);
-  assert.deepEqual(raw.tools, { nodeImageId: tools.node.imageId, k6ImageId: tools.k6.imageId }, "raw load tool identity differs");
-  assert.equal(raw.phase, phase, "wrong raw phase");
-  assert.deepEqual(raw.config, loadConfig(options, phase), "wrong raw load configuration");
-  const metrics = readLoad(raw.k6);
-  assert.ok(Number.isSafeInteger(metrics.requests) && metrics.requests > 0, "invalid request count");
-  const clock = raw.clock, start = Date.parse(clock?.startedAt), end = Date.parse(clock?.finishedAt), elapsed = end - start;
-  const duration = clock?.k6DurationMs, requested = raw.config.seconds * 1000;
-  assert.ok(Number.isFinite(start) && start > 0 && Number.isFinite(end) && elapsed >= duration && elapsed <= duration + 10000, "missing/inconsistent phase clock");
-  assert.ok(Number.isFinite(duration) && duration >= requested && duration <= requested + 10000, "phase did not run its configured duration/grace");
-  const rate = metrics.requests * 1000 / duration;
-  assert.ok(Math.abs(metrics.rps - rate) <= Math.max(1e-9, rate * 1e-9), "request count/rate/phase duration differ");
-  if (phase === "fixed") {
-    // Historical v1 has no scheduler observations that can certify extra arrivals.
-    assert.equal(metrics.requests, options.rate * options.duration,
-      "historical v1 fixed phase must complete exactly the configured offer");
-    // v1 captures need not retain these counters. When present, they must agree
-    // with this script's one request per completed iteration and zero drops.
-    if (Object.hasOwn(raw.k6.metrics, "iterations")) {
-      const iterations = raw.k6.metrics.iterations?.values ?? raw.k6.metrics.iterations;
-      assert.equal(iterations?.count, metrics.requests, "JSON requests/completed iterations differ");
-      if (Object.hasOwn(iterations, "rate")) assert.ok(Math.abs(iterations.rate - rate) <= Math.max(1e-9, rate * 1e-9),
-        "iteration count/rate/phase duration differ");
-    }
-    if (Object.hasOwn(raw.k6.metrics, "dropped_iterations")) {
-      const dropped = raw.k6.metrics.dropped_iterations?.values ?? raw.k6.metrics.dropped_iterations;
-      assert.equal(dropped?.count, 0, "load dropped iterations missing or nonzero");
-      if (Object.hasOwn(dropped, "rate")) assert.equal(dropped.rate, 0, "load dropped iteration rate differs");
-    }
-  }
-  const named = raw.k6.root_group?.checks;
-  assert.deepEqual(Object.keys(named ?? {}).sort(), ["JSON content type", "JSON status 200"], "wrong/missing JSON load checks");
-  for (const check of Object.values(named)) { assert.equal(check.passes, metrics.requests); assert.equal(check.fails, 0); }
-  const checks = raw.k6.metrics.checks.values ?? raw.k6.metrics.checks;
-  assert.equal(checks.passes, metrics.requests * 2, "JSON status/type checks must cover every request");
-  const roles = expected.source === "api" ? ["app", "upstream"] : ["app"];
-  assert.deepEqual(Object.keys(raw.counters).sort(), [...roles].sort(), "wrong CPU counter roles");
-  assert.deepEqual(Object.keys(raw.samples).sort(), [...roles].sort(), "wrong stats roles");
-  const stats = {};
-  for (const role of roles) {
-    const counter = raw.counters[role];
-    assert.ok(Number.isSafeInteger(counter.before) && counter.before >= 0 && Number.isSafeInteger(counter.after) && counter.after > counter.before, "invalid CPU counters");
-    stats[role] = summarizeResourceWindow(raw.samples[role], start, end);
-  }
-  const cpuUsec = raw.counters.app.after - raw.counters.app.before;
-  const upstream = expected.source === "api" ? { ...stats.upstream,
-    cpuUsec: raw.counters.upstream.after - raw.counters.upstream.before } : null;
-  {
-    const delta = upstreamReadDelta(raw.upstreamReads);
-    assert.equal(delta, upstream ? metrics.requests : 0, upstream ? "load requires exactly one upstream read per JSON request" : "fixture timing must perform zero upstream reads");
-  }
-  return { ...metrics, ...stats.app, cpuUsec, perCpuSecond: metrics.requests / (cpuUsec / 1e6), upstream };
 }

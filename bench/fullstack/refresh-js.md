@@ -121,11 +121,9 @@ certified by these checks.
 
 After installing the unchanged root lock's tooling locally, `npm run check` reached 210 tests:
 208 passed, 1 failed, 1 skipped. The failure is
-`bench/fullstack/builds.test.mjs:211`, which checks Dockerfile/recipe command parity:
+[the former recipe test](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.test.mjs#L211), which checks Dockerfile/recipe command parity:
 `nextjs: its Dockerfile runs npm ci --no-audit --no-fund, which its recipe does not`.
-The shared `node()` recipe in `bench/fullstack/builds.mjs` still names `npm install`.
-The parent must reconcile that recipe with these lock-consuming Dockerfiles; this file is
-outside the authorized lane. The root tooling, tests and registry are not altered to hide it.
+The shared `node()` recipe in [the retired builder](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs) still names `npm install`.
 The rest of CONTRIBUTING's framework/Rust/example-image battery and before/after performance
 measurements were not run by this dependency lane. Fresh independent review is still required.
 The staged change also passed the Markdown documentation and design-reference checks.

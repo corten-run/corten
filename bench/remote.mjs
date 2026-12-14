@@ -267,8 +267,7 @@ tar -xf "../$node_tar" -C /usr/local --strip-components=1
 node --version
 docker --version
 npm ci --no-audit --no-fund
-${p.group === "fullstack-browser" ? `npm --prefix bench ci --no-audit --no-fund
-upstream=$(grep -oE 'node:[[:alnum:].-]+@sha256:[a-f0-9]{64}' bench/fullstack-browser/run.mjs | sort -u)
+${p.group === "fullstack-browser" ? `upstream=$(grep -oE 'node:[[:alnum:].-]+@sha256:[a-f0-9]{64}' bench/fullstack-browser/run.mjs | sort -u)
 docker pull "$upstream"` : ""}
 ${p.group === "client-heavy" ? `npm --prefix bench/browser ci --no-audit --no-fund
 apt-get install -y -qq build-essential

@@ -34,7 +34,7 @@ not remove that requirement.
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
 | Logs | errors, warnings and other `tracing` events at `INFO` and above to stdout, one line each, as `tracing-subscriber`'s `fmt()` writes them without targets (`2026-11-06T21:20:29.018154Z  WARN corten: ...`), in its colors when stdout is a terminal and `NO_COLOR` is unset; control characters other than a tab are escaped in every field, so request text cannot start a line of its own or send the terminal a command; spans are not printed (feature `log`, a subscriber of Corten's own with no dependency) | set your own `tracing` subscriber first (`tracing_subscriber::fmt().init()` for spans, filters such as `RUST_LOG` or JSON lines); `serve` then leaves it alone |
 | Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, at a measured cost ([below](#access-logs)) |
-| Compression | pages per request (zstd, brotli, gzip), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | |
+| Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design.md#choice-request-gzip-first)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
 | Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design.md#choice-network-only-preload)) |
 | A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)) |
 | Languages | none | `.messages::<Msg>()`: `req.t()` and `req.lang()` follow `Accept-Language`, or the locale a page's URL names (a `Locale<Msg>` route field the handler gives `req.set_locale`, [Views](views.md#a-locale-in-the-url)); each page says its locale in `Content-Language` |
@@ -1435,26 +1435,48 @@ never touch the session store.
 A JSON API handler returning `Json<T>`, or a text one returning `String` or `&'static str`, and
 taking only `Params` or no arguments needs no extra configuration. For a native HTTP/1.1 `GET`
 or `HEAD`, Corten can run that handler and its stages in one future and write the scope's fixed
-response fields together. The host check, the scope's deadline, and the private JSON failure
-responses still apply.
+response fields together. Each `Params` reads the same matched URL directly, with the usual
+path decoding and query checks. The host check, the scope's deadline, and the private JSON
+failure responses still apply.
 
 Alongside `Host`, the plan allows fields such as curl's `User-Agent` and `Accept: */*`,
 `Accept: application/json`, `X-Forwarded-For`, `Connection: keep-alive` and a single
-`Connection: close`. The [deploy guide's nginx recipe](deploy.md#nginx) can forward a curl
+`Connection: close`, and a browser's `Cookie` or a client's `Authorization`. Such a handler
+cannot read the credentials and its answer goes out `private` to every caller alike, so they
+change nothing it sends; each request still runs the handler, and nothing one caller is sent is
+kept for another. A handler whose answer depends on who asks takes a `Caller`, and uses the
+ordinary stages. The [deploy guide's nginx recipe](deploy.md#nginx) can forward a curl
 read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neither
 `Connection` nor `Upgrade` for that read. What reaches Corten counts. An upstream HTTP/1.0
-request or an upgrade uses the ordinary stages, as do requests with credentials, `Origin`,
-conditional fields, ranges, body framing or fields outside the
+request or an upgrade uses the ordinary stages, as do requests with `Origin`, conditional
+fields, ranges, body framing or fields outside the
 [allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
-`X-Forwarded-Host` and `Forwarded`. The plan accepts `Accept-Encoding: identity` only;
-browser and Node `fetch` reads with their default compression offers still use the ordinary
-stages for encoding negotiation, even through a proxy that passes the offers on. Both paths
-give the same answer.
+`X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. In a build
+with `compress` the plan also takes any
+`Accept-Encoding`, so browser and Node `fetch` reads with their default compression offers use
+it too: the offer is negotiated once for the request, and the planned answer is compressed with
+the coding, size threshold and `Vary` the ordinary stages would use. Without `compress` the plan
+accepts `Accept-Encoding: identity` only. Both paths give the same answer.
 
 Dev mode, stored `Json<Raw>` responses, routes that can match more than one API scope, apps
 with outer layers or an access log, and scopes with middleware or CORS (allowed origins)
 also use the ordinary stages. `App::router()` and `App::test()` always use those stages; use
 a running server to test the planned wire response.
+
+A JSON API `POST` whose handler takes `Params` (or nothing) and then `Json<T>`, and returns
+`Json<T>`, is planned the same way on a native HTTP/1.1 connection. The write must pass the
+host check and then the same-origin check the stages make for every write, with the app's
+allowed origins and its HTTPS-only setting. A write the host check refuses takes the ordinary
+stages; one the same-origin check refuses gets the same 403 the stages send. Its handler never
+runs. The body is read with the scope's limit and deadline, so a body over the limit is still a
+413, one that stops arriving a 408 and one that is not JSON a 415, 400 or 422, answered as on
+the stages. Besides the read's fields the
+plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`. Neither reader
+can read the credentials, and a cross-site write that carries them is refused before the
+handler like any other. `Expect` and coding offers take the stages.
+An app with a `Public` route counts
+its writes against the answers it keeps, which only the stages do, so none of its writes is
+planned.
 
 Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
 axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
@@ -1587,7 +1609,12 @@ Public routers, outer layers, access logging and `corten dev` keep the ordinary 
 does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
 excludes: among others, a request sent with `Accept-Encoding: br`, a status other than `200`, a
 request marked personal, and an answer with any header but one `Content-Type` before the policy
-is added.
+is added. A page's own document takes the same deferral when served directly: the page
+`Req::page` makes, with nothing added to it, to a plain `GET` for the document that names no
+`If-None-Match` and accepts no coding, outside `corten dev`. Its security lines are what the
+stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
+`GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
+a redirect and the error page keep the ordinary path.
 The original one-pass change was counted with
 `crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
 differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
@@ -1628,12 +1655,12 @@ For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can 
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
 str`, or buffered `Json<T>`. When the request carries `Host` and only the client fields listed
 [above](#the-request-path), and the host check accepts it, the writer sends the compiled scope
-headers without allocating a response header map. The handler still runs under its deadline, its
-failures use the API's error response, and the wire answer is unchanged. A GET and a POST may
-share a route, but use a separate handler if the POST reads a body. APIs with allowed origins,
-apps in dev mode, scopes with middleware, an outer app layer or access logging, and other
-requests or answer types keep the ordinary stages. The public `Router` always returns the
-headers in its response.
+headers, and any negotiated coding, without allocating a response header map. The handler still
+runs under its deadline, its failures use the API's error response, and the wire answer is
+unchanged. A GET and a POST may share a route, but use a separate handler if the POST reads a
+body. APIs with allowed origins, apps in dev mode, scopes with middleware, an outer app layer or
+access logging, and other requests or answer types keep the ordinary stages. The public `Router`
+always returns the headers in its response.
 
 ## Your own middleware
 

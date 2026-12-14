@@ -56,11 +56,6 @@ npm's `latest` verified on 2026-11-20, and also type-checks `jsconfig.json` with
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
 7.0.2's unstable native API ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
-The benchmark harness's classic compiler API consumers (`bench/fullstack-browser` and
-`bench/workloads`) use TypeScript 6.0.3 from `bench/package.json`, loaded only through
-`bench/typescript.mjs`: run `npm --prefix bench ci` before `npm run check:workloads`,
-`check:catalog`, `check:json-api` and the `check:groups` suites, which otherwise stop at import
-naming that command.
 
 After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
 type-check the browser benchmark's view apps with the repository's pinned
@@ -113,6 +108,14 @@ report their results. A skipped step, a scoped no-op, or a run for another head 
 for that check. Local results do not replace required GitHub checks. This changes neither the
 review nor the release checks.
 
+The `corten-run` library needs Tokio 1.47. CI checks that floor in the starter app it
+generates outside the workspace: after the `compress-rust` check it runs
+`cargo update -p tokio --precise 1.47.0` and `cargo check --locked -p corten-run --lib`
+there. Only the starter's lock changes. The crate's own tests need Tokio 1.50 for
+`TcpStream::set_zero_linger` and normally run with the workspace lock. To try their floor
+in a disposable checkout, run `cargo update -p tokio-util --precise 0.7.19` first
+(0.7.20 needs Tokio 1.51), then `cargo update -p tokio --precise 1.50.0`.
+
 A draft pull request runs only CI's `rust-checks` and `msrv`. The `smoke` groups (with
 `npm run check` and the browser smokes), `rust-release`, `Request Cost`, `Catalog Contract` and
 `Benchmark Evidence` skip it, and the required `rust`, `browser` and `request-cost` verdicts fail
@@ -138,26 +141,24 @@ checks and portable evidence suites, but do not start the native benchmark fixtu
 A push that reaches scope with no usable base commit runs all Evidence jobs.
 Evidence is not a publication gate; Release calls CI only.
 They need Node 24 or later, the installed pinned Playwright Chromium, current Git,
-the full repository history and the integrity-checked npm cache used by `npm ci` and
-`npm --prefix bench ci`.
+and the full repository history.
 The scope and portable jobs run on hosted Ubuntu 26.04. The portable jobs use the
 existing Git-capable Noble Playwright image and serial test files;
 they do not mount a Docker socket or qualify native framework images. The separate native
 Linux job checks Mixed source mounts and JSON resource reads on disposable Docker fixtures.
 Editing the author-side Request Cost reader or its unit test selects portable evidence but not
-that native job. Browser CI excludes only the optional historical `retained real w28` capture.
+that native job. The browser suite runs a [Fullstack Browser](bench/fullstack-browser/README.md)
+journey against a local test page and checks Client Heavy.
 Neither portable nor kernel fixtures qualify a benchmark. Use the [remote runner guide](bench/REMOTE.md)
 for remote groups, or run each group’s own local entry point.
 
 `Catalog Contract` runs the harness and Corten parity for framework-only changes; app
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
-(`bench/fullstack/server-refresh.md`), the workload overview and its exact tooling paths
-(`bench/workloads/README.md`, `docs.mjs`, and `plan.test.mjs` in that directory), the standalone Fullstack build script
-(`bench/fullstack/build.mjs`), and the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/fullstack/server-refresh.md`), the workload overview
+(`bench/workloads/README.md`), and the Corten Live and Marketplace apps' `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
-app builds. The offline plan test still runs in
-`check:workloads`. Changes to the actual workload plan or registry still select all adapters.
+app builds. Changes to the workload registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
@@ -248,7 +249,7 @@ on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-
 ```powershell
 $checkout = Split-Path -Leaf $PWD
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && cd /src && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo check -p corten-run --no-default-features --features json --all-targets && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
 docker build -f examples/watchlist/Dockerfile -t corten-watchlist .
@@ -304,7 +305,8 @@ the HTTP/1.1 differential tests ([Choice 78](docs/design.md#choice-own-http1)). 
 its own `rust,ignore`, and a complete program
 that serves forever `rust,no_run`. The second's `corten check` runs `--no-script-types`, since
 the Rust image has no Node; CI's `rust-checks` job installs TypeScript and type-checks the new app's
-scripts. The second ends by packaging every published crate and
+scripts. It then checks the app with `compress-rust` in place of `compress` and `CC=false`, in a
+target of its own, so a dependency that compiles C fails it. The second ends by packaging every published crate and
 building each from its `.crate` file, as crates.io will (`cargo publish --dry-run`). It unpacks
 sources into a throwaway `--tmpfs` over the registry's `src`: the dry run unpacks Corten's own
 crates there too, and since their version never changes, a shared copy would be the first one
@@ -320,10 +322,8 @@ browser smokes in three groups, one engine of the watchlist's smoke in each. The
 restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
 pull request's own would be readable by that pull request alone and would push `main`'s out of
 the repository's cache. The required checks `rust` and `browser` normally pass only when every
-job under them ran and passed. For a pull
-request into `main` that only edits the [multicore guide](bench/workloads/multicore/README.md)
-plus optional changelog fragments, use a `codex/prose-` branch to ask CI to reuse Rust coverage.
-A `codex/bench-input-` branch can do the same for edits to existing regular dependency files
+job under them ran and passed. A `codex/bench-input-` branch can ask CI to reuse Rust coverage
+for edits to existing regular dependency files
 in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
 for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
 `requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.
@@ -698,9 +698,8 @@ available in custody for later authorized reviews. This exception changes only g
 publication, not collection, validation, or any other benchmark's publishing procedure.
 
 A benchmark's `.gitignore` keeps part of its default raw output out of `git add`, not all of it.
-`bench/fullstack` ignores a round's packed `raw.tar.xz`, but not the loose raw files of a round
-not yet packed; `node bench/fullstack/pack.mjs <round>` packs them and prints the archive's
-SHA-256, and does not publish it or write the round's `raw.txt`. `bench/live` and
+`bench/fullstack` ignores historical packed archives but not loose counter output.
+The standalone round packer is retired. `bench/live` and
 `bench/recoverable-live` ignore the gzip files `parity.mjs` writes under their `results/`,
 leaving its `coverage.json`, `plan.json` and other JSON visible. Catalog and Marketplace ignore
 their results directories. An output path given explicitly is used as given.
@@ -779,12 +778,11 @@ establish a general ranking.
       request under callgrind (`valgrind --tool=callgrind`). Count a test that sends 1,200
       requests through the router in process with `oneshot` and one that
       sends 200: the difference over 1,000 leaves out startup and setup. Over a real socket,
-      `bench/fullstack/count.mjs` counts with `perf stat`, and three count the whole request
-      under callgrind (reading it, the connection and writing the answer, which the in-process
-      test leaves out): `bench/fullstack/cost-by-crate.sh` and `cost-by-default.sh` for
-      card-market's page and JSON, and [`bench/request-cost`](bench/request-cost/README.md) for
-      a small probe built against a named commit, with its allocations and the memory an idle
-      connection holds; its page says which to use. A count barely moves with other load
+      `bench/fullstack/count.mjs` counts with `perf stat`. The optional per-crate and
+      per-default tools are retired. Use [Request Cost](bench/request-cost/README.md)
+      for the whole request under callgrind, allocations and idle memory, or the
+      [paired counter](bench/fullstack/README.md#the-catalog-count-and-its-aa) for the item page
+      and JSON. Neither attributes costs by crate or by removing defaults. A count barely moves with other load
       on the machine, so it shows a difference of a few percent that times on a laptop or
       Docker Desktop hide. Reading JSON: `read_cost` in `examples/card-market` reads the
       fixture's 500 item API responses once each, and its doc comment gives the command.
@@ -1538,13 +1536,15 @@ establish a general ranking.
       in the Linux container, with the fixture `bench/fullstack/fixtures/fetch.mjs` writes from
       the item API on `:18400`.
    3. Waiting and concurrency (I/O, locks, channels, timers, feeds, streaming, startup): time,
-      because a count does not see waiting or how well work overlaps. `bench/fullstack/ab.mjs`
-      runs the two builds' images on one CPU for latency and throughput under load, and
-      `bench/fullstack/cold-start.mjs` times cold start. Take these on a quiet Linux host: on
+      because a count does not see waiting or how well work overlaps. The standalone latency
+      A/B and cold-start tools are retired. Use comparable [group results](bench/results/README.md)
+      for load and cold start, and [placement](bench/placement/README.md) for weekly and release
+      trends instead of the retired Fullstack trend. Take times on a quiet Linux host: on
       Docker Desktop one image's throughput moved by up to 25% between rounds.
    4. What the client receives: bytes shipped (the document, patches, the minified runtime,
       assets), raw and compressed. `render_cost` gives the page's per encoding, and
-      `bench/fullstack/bytes.mjs` every script and stylesheet a page loads.
+      [Fullstack Browser](bench/fullstack-browser/README.md) records encoded and decoded
+      resource sizes where available. The standalone asset byte tool is retired.
 
    Measure release builds and alternate runs of the two. Give the tool, the number of runs and
    their median and range; when one build's runs vary more than the two builds differ, say so

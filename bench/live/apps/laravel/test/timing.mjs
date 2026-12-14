@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { join, resolve } from 'node:path';
-import { verifyRound } from '../../../verify.mjs';
+import { verifyArtifact } from '../../../parity.mjs';
 import { negativeRequests } from '../../../admission.mjs';
 import { scenarios } from '../../../native.mjs';
 
 const directory = resolve(process.argv[2]);
-const round = await verifyRound(directory);
+const round = JSON.parse(await readFile(join(directory, 'coverage.json')));
+assert.equal(round.group, 'recoverable-live');
+const plan = JSON.parse(await readFile(join(directory, 'plan.json')));
+assert.equal(plan.group, round.group);
+const cell = round.cells.find(c => c.app === 'laravel');
+let provenance, passed = 0;
 const distribution = values => {
   const sorted = values.toSorted((a, b) => a - b);
   return { samples: values.length, meanMs: values.reduce((sum, value) => sum + value, 0) / values.length,
@@ -16,6 +21,22 @@ const distribution = values => {
 };
 for (const scenario of scenarios('recoverable-live')) {
   const artifact = JSON.parse(gunzipSync(await readFile(join(directory, `laravel-${scenario}.json.gz`))));
+  assert.equal(artifact.app, 'laravel');
+  assert.equal(artifact.group, round.group);
+  assert.equal(artifact.scenario, scenario);
+  provenance ??= artifact.provenance;
+  assert.deepEqual(artifact.provenance, provenance);
+  for (const key of ['commit', 'diffSha256', 'contractSha256', 'code']) assert.deepEqual(provenance[key], plan[key]);
+  if (artifact.schema === 'native-live-evidence/v1') {
+    assert.deepEqual(artifact.summary, verifyArtifact(artifact, { app: 'laravel', group: round.group, scenario }));
+    passed++;
+  } else {
+    assert.equal(cell.parity, 'failed');
+    assert.equal(cell.measurement, 'not-run');
+    assert.equal(artifact.schema, 'native-live-failure/v1');
+    assert.ok(artifact.error && !artifact.summary);
+    assert.equal(round.readyForLoad, false);
+  }
   assert.equal(artifact.profile, 'native-feed');
   assert.deepEqual(artifact.controls.map(control => control.request), negativeRequests(artifact.workload, 'native-feed'));
   assert.deepEqual(artifact.controls.map(control => control.status), [400, 400, 400, 400]);
@@ -52,4 +73,7 @@ for (const scenario of scenarios('recoverable-live')) {
     nativeEvents: nativeEvents.length, firstNative: nativeEvents[0], lastNative: nativeEvents.at(-1), resumes,
     summary: artifact.summary, browserErrors: artifact.failures }));
 }
+assert.ok(cell.reason.startsWith(`${passed}/${scenarios(round.group).length} bounded native browser journeys passed`));
+if (cell.parity === 'passed') assert.equal(passed, scenarios(round.group).length);
+else assert.equal(round.readyForLoad, false);
 console.log(JSON.stringify({ qualification: round }));

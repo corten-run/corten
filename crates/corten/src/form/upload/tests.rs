@@ -1220,10 +1220,7 @@ async fn a_body_read_past_its_limit_at_the_deadline_is_the_413() {
     assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
 }
 
-/// So is a body `String` (or `Bytes`, `Json`, `Form`) reads whole, over its 2 MiB: still being
-/// read past at the deadline, it is the 413, not a 408 that would have the client send it again.
-#[tokio::test(start_paused = true)]
-async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
+async fn whole_body_413_after_sending(sent: usize) {
     async fn whole(text: String) -> String {
         text
     }
@@ -1234,11 +1231,23 @@ async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
         "/up",
         "accept: text/html\r\n",
         Some(bytes.len()),
-        (std::time::Duration::ZERO, &bytes[..(5 << 19)]),
+        (std::time::Duration::ZERO, &bytes[..sent]),
     )
     .await;
     assert!(page.starts_with("HTTP/1.1 413"), "{page}");
-    assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
+    // We time through EOF. After the 413 at 30 s, unread bytes can start a 50 ms closing
+    // drain. Tokio 1.51.1 advances the paused clock even when EOF wakes the reader, to the
+    // first 64 ms timer-wheel boundary for that drain (30,016 ms), not its expiry.
+    let deadline = std::time::Duration::from_secs(30);
+    let slack = std::time::Duration::from_millis(16);
+    assert!((deadline..=deadline + slack).contains(&took), "at the default deadline: {took:?}");
+}
+
+/// A body `String` (or `Bytes`, `Json`, `Form`) reads whole, over its 2 MiB: still being read
+/// past at the deadline, it is the 413, not a 408 that would have the client send it again.
+#[tokio::test(start_paused = true)]
+async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
+    whole_body_413_after_sending(5 << 19).await;
 }
 
 /// A whole body whose length says it is over the limit is read past from its first piece, none
@@ -1246,21 +1255,7 @@ async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
 /// deadline: kept, its wait would have been a read of the body, answered 408.
 #[tokio::test(start_paused = true)]
 async fn a_whole_body_declared_over_its_limit_that_stalls_early_is_the_413() {
-    async fn whole(text: String) -> String {
-        text
-    }
-    let app = crate::App::new(crate::Routes::from(crate::router::Table::new().route("/up", crate::router::post(whole))));
-    let bytes = vec![b'a'; 3 << 20];
-    let (page, took) = stalled_over_a_socket(
-        app,
-        "/up",
-        "accept: text/html\r\n",
-        Some(bytes.len()),
-        (std::time::Duration::ZERO, &bytes[..(1 << 20)]),
-    )
-    .await;
-    assert!(page.starts_with("HTTP/1.1 413"), "{page}");
-    assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
+    whole_body_413_after_sending(1 << 20).await;
 }
 
 /// What reading an upload costs per piece of its body: `UPLOAD_READS` (200) reads of a form with

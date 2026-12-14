@@ -1692,7 +1692,7 @@ pub struct Field {
 }
 
 /// What `#[component(view)]` generates: a class whose properties are the component's holes (a
-/// parameter that is the whole text of an element, or an attribute's whole value), read from and
+/// parameter that is the whole text of an element, a whole attribute or a class switch), read from and
 /// written to the page. Scripts import it from `corten/views`.
 ///
 /// ```
@@ -1718,6 +1718,61 @@ pub struct Field {
 /// // `key={id}` keys the rows.
 /// assert!(view.js.contains(r#"static key(el) { return el.getAttribute("data-key") ?? ""; }"#));
 /// # }
+/// ```
+///
+/// A boolean switches one class. Use the component's own constant, or a fixed outside name
+/// (`class={hot.then_some("danger")}`). Handlers write the boolean, not the class name.
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: bool) -> impl Render {
+///     html! { <ul class={hot.then_some(Hot)}></ul> }
+/// }
+///
+/// # fn main() {
+/// assert_eq!(BadgeList { hot: true }.to_html(), r#"<ul class="badge-list__hot"></ul>"#);
+/// assert_eq!(BadgeList { hot: false }.to_html(), "<ul></ul>");
+/// let view = BadgeList.view.unwrap();
+/// assert!(view.js.contains(r#"this.el.classList.contains("badge-list__hot")"#));
+/// assert!(view.ts.contains("hot: boolean;"));
+/// # }
+/// ```
+///
+/// A name in the component's sheet is not an outside class, even inside `then_some`:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: bool, count: u32) -> impl Render {
+///     html! { <span class={hot.then_some("hot")}>{count}</span> }
+/// }
+/// ```
+///
+/// An arbitrary class name is not a hole:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(name: &'a str) -> impl Render {
+///     html! { <tr class={name}></tr> }
+/// }
+/// ```
+///
+/// Nor is a switch to a name read at run time (`on.then_some(name)`): the server renders it, but
+/// a script could not tell which class it switches, so `on` is no property. The switch is a
+/// `bool`:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: u32, count: u32) -> impl Render {
+///     html! { <ul class={hot.then_some(Hot)}><li>{count}</li></ul> }
+/// }
 /// ```
 ///
 /// A hole on a `<form>` is read and written through Element's own members, since a form's

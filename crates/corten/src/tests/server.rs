@@ -5710,3 +5710,156 @@ async fn how_late_a_deadlines_answer_is() {
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
+
+/// A request's extension map that its extractors give back is kept for the next request read on
+/// the thread, empty: the values it held are dropped as it is given back. One that holds seven
+/// entries is kept and one that holds eight is not; neither is one whose value panics as it is
+/// dropped, nor an empty one, which leaves the spare kept before it in place.
+#[test]
+fn a_given_back_extension_map_comes_back_empty() {
+    use crate::h1::head::{give_back_extensions, spare_extensions, KEPT_EXTENSIONS};
+    use std::sync::Arc;
+    #[derive(Clone)]
+    struct Mark(#[allow(dead_code)] Arc<()>);
+    #[derive(Clone)]
+    struct PanicsAsDropped;
+    impl Drop for PanicsAsDropped {
+        fn drop(&mut self) {
+            panic!("an extension's drop");
+        }
+    }
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let held = Arc::new(());
+    let mut used = spare_extensions();
+    used.insert(Mark(held.clone()));
+    let before = kept();
+    give_back_extensions(used);
+    assert_eq!(kept(), before + 1, "kept");
+    assert_eq!(Arc::strong_count(&held), 1, "its value dropped as it was given back");
+    let spare = spare_extensions();
+    assert!(spare.is_empty() && spare.get::<Mark>().is_none());
+    assert_eq!(kept(), before + 1);
+    // Seven entries, as many as the table a map grows to at its fourth holds, are kept; eight are
+    // not.
+    let mut seven = spare;
+    seven.insert(Mark(held.clone()));
+    seven.insert(1u8);
+    seven.insert(1u16);
+    seven.insert(1u32);
+    seven.insert(1u64);
+    seven.insert(1u128);
+    seven.insert(1i8);
+    give_back_extensions(seven);
+    assert_eq!((kept(), Arc::strong_count(&held)), (before + 2, 1), "kept, and its values dropped");
+    let mut many = spare_extensions();
+    assert!(many.is_empty());
+    many.insert(Mark(held.clone()));
+    many.insert(1u8);
+    many.insert(1u16);
+    many.insert(1u32);
+    many.insert(1u64);
+    many.insert(1u128);
+    many.insert(1i8);
+    many.insert(1i16);
+    give_back_extensions(many);
+    assert_eq!((kept(), Arc::strong_count(&held)), (before + 2, 1), "not kept, and dropped");
+    assert!(spare_extensions().is_empty());
+    // An empty map given back, with no table or with one, does not take the place of the spare
+    // that was kept before it.
+    let mut kept_one = spare_extensions();
+    kept_one.insert(1u8);
+    give_back_extensions(kept_one);
+    assert_eq!(kept(), before + 3);
+    give_back_extensions(http::Extensions::new());
+    let mut emptied = http::Extensions::new();
+    emptied.insert(1u8);
+    emptied.remove::<u8>();
+    give_back_extensions(emptied);
+    assert_eq!(kept(), before + 3, "the spare kept before them stays");
+    let mut panics = http::Extensions::new();
+    panics.insert(Mark(held.clone()));
+    panics.insert(PanicsAsDropped);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| give_back_extensions(panics))).is_err());
+    // Whether its other value is dropped depends on the order the map drops them in.
+    assert_eq!(kept(), before + 3, "not kept");
+    let next = spare_extensions();
+    assert!(next.is_empty() && next.get::<Mark>().is_none());
+}
+
+/// A route's extractor that takes the router's value out of the request's extension map and puts
+/// one of its own in, so the map holds as many values as the router left in it.
+struct Marks;
+
+/// How many values [`Marks`] has put in a request's map that are not dropped yet.
+static MARKS_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many values the last request [`Marks`] read held in its map.
+static MARKS_FOUND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Mark;
+
+impl Clone for Mark {
+    fn clone(&self) -> Self {
+        Mark::new()
+    }
+}
+
+impl Mark {
+    fn new() -> Self {
+        MARKS_HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Mark
+    }
+}
+
+impl Drop for Mark {
+    fn drop(&mut self) {
+        MARKS_HELD.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl<S: Sync> crate::extract::FromRequestParts<S> for Marks {
+    type Rejection = std::convert::Infallible;
+
+    /// Under a path ending `/panics` it panics after putting its value in.
+    async fn from_request_parts(parts: &mut http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        MARKS_FOUND.store(parts.extensions.len(), std::sync::atomic::Ordering::SeqCst);
+        assert!(parts.extensions.get::<Mark>().is_none(), "a value of an earlier request");
+        let matched = parts.extensions.remove::<crate::router::MatchedPath>().expect("the router's own");
+        assert_eq!(matched.as_str(), parts.uri.path(), "this request's route");
+        parts.extensions.insert(Mark::new());
+        if parts.uri.path().ends_with("/panics") {
+            panic!("an extractor");
+        }
+        Ok(Marks)
+    }
+}
+
+/// Requests read one after another on one thread each find their extension map holding only what
+/// was put in it for them, whatever the request before put in its own, including one whose
+/// extractor panicked with its value in the map; the values are dropped with each request.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
+    use crate::h1::head::KEPT_EXTENSIONS;
+    use std::sync::atomic::Ordering::SeqCst;
+    let routes = Table::new()
+        .route("/marks", get(|_: Marks| async { "marked" }))
+        .route("/marks/panics", get(|_: Marks| async { "never" }));
+    let (addr, stop, server) = listening(App::new(Routes::from(routes))).await;
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let json = "accept: application/json\r\n";
+    let before = kept();
+    for _ in 0..3 {
+        assert!(raw_get(addr, "/marks", json).await.starts_with("HTTP/1.1 200"));
+        assert_eq!(MARKS_HELD.load(SeqCst), 0);
+    }
+    let found = MARKS_FOUND.load(SeqCst);
+    assert_eq!(kept(), before + 3, "each map, of {found} values, was kept for the next request");
+    assert!(raw_get(addr, "/marks/panics", json).await.starts_with("HTTP/1.1 500"));
+    assert_eq!((kept(), MARKS_HELD.load(SeqCst)), (before + 3, 0), "not kept");
+    for _ in 0..2 {
+        assert!(raw_get(addr, "/marks", json).await.starts_with("HTTP/1.1 200"));
+    }
+    assert_eq!((kept(), MARKS_HELD.load(SeqCst)), (before + 5, 0));
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}

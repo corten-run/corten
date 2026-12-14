@@ -504,7 +504,10 @@ pub trait ToJson {
 /// # }
 /// ```
 #[derive(Clone)]
-pub struct Raw(#[cfg(feature = "compress")] Arc<crate::compress::Precompressed>, #[cfg(not(feature = "compress"))] Bytes);
+pub struct Raw(
+    #[cfg(feature = "compress-rust")] Arc<crate::compress::Precompressed>,
+    #[cfg(not(feature = "compress-rust"))] Bytes,
+);
 
 /// Bytes [`Raw::new`] was given that are not one JSON value in UTF-8, and where they stop being
 /// one.
@@ -543,9 +546,9 @@ impl Raw {
         // UTF-8 first: the parser skips a string it ignores without checking its bytes.
         let text = std::str::from_utf8(&bytes).map_err(|e| InvalidJson(InvalidJsonKind::Utf8(e)))?;
         serde_json::from_str::<serde::de::IgnoredAny>(text).map_err(|e| InvalidJson(InvalidJsonKind::Json(e)))?;
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         return Ok(Raw(Arc::new(crate::compress::Precompressed::held(bytes))));
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         Ok(Raw(bytes))
     }
 
@@ -555,15 +558,17 @@ impl Raw {
     }
 
     fn bytes(&self) -> &Bytes {
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         return self.0.identity();
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         &self.0
     }
 }
 
-#[cfg(all(test, feature = "compress"))]
+#[cfg(all(test, feature = "compress-rust"))]
 impl Raw {
+    /// For the test that reads a held value's zstd answer (`compress`).
+    #[cfg(feature = "compress")]
     pub(crate) fn stored_started(&self) -> bool {
         self.0.started()
     }
@@ -598,9 +603,9 @@ impl ToJson for Raw {
     }
 
     fn __into_response(self) -> crate::answer::sealed::JsonBody {
-        #[cfg_attr(not(feature = "compress"), allow(unused_mut))]
+        #[cfg_attr(not(feature = "compress-rust"), allow(unused_mut))]
         let mut res = Response::new(Body::from(self.bytes().clone()));
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         res.extensions_mut().insert(crate::compress::Stored(self.0));
         crate::answer::sealed::JsonBody(res)
     }
@@ -1458,23 +1463,49 @@ pub mod __private {
 impl<T: FromJson, S: Send + Sync> FromRequest<S> for Json<T> {
     const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
     type Rejection = BodyRejection;
+    const PLANNED_BODY: crate::handler::PlannedBody = crate::handler::PlannedBody(true);
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
-        let kind = req.headers().get(header::CONTENT_TYPE);
-        // The content type every client sends compared whole first, so most bodies skip the parse.
-        if !kind.is_some_and(|kind| kind.as_bytes() == crate::api::JSON.as_bytes() || kind.to_str().is_ok_and(is_json)) {
-            return Err(BodyRejection::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "Expected request with `Content-Type: application/json`",
-            ));
-        }
+        json_body(req.headers().get(header::CONTENT_TYPE))?;
         let bytes = crate::extract::whole(req.into_body(), limit).await?;
-        if let Some(value) = std::str::from_utf8(&bytes).ok().and_then(read::fast) {
-            return Ok(Json(value));
-        }
-        from_bytes(&bytes).map(Json)
+        parse_body(&bytes)
     }
+
+    /// The same reader with the scope's limit given by the planned write: the type is checked
+    /// before any of the body is read, and the body is read whole up to the limit as above.
+    async fn __from_planned(
+        headers: &http::HeaderMap,
+        body: crate::body::Body,
+        limit: usize,
+        _: &S,
+    ) -> Result<Self, BodyRejection> {
+        json_body(headers.get(header::CONTENT_TYPE))?;
+        let bytes = crate::extract::whole(body, limit).await?;
+        parse_body(&bytes)
+    }
+}
+
+/// `Json`'s 415 for a body that does not say it is JSON.
+#[inline(always)]
+fn json_body(kind: Option<&HeaderValue>) -> Result<(), BodyRejection> {
+    // The content type every client sends compared whole first, so most bodies skip the parse.
+    if !kind.is_some_and(|kind| kind.as_bytes() == crate::api::JSON.as_bytes() || kind.to_str().is_ok_and(is_json)) {
+        return Err(BodyRejection::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected request with `Content-Type: application/json`",
+        ));
+    }
+    Ok(())
+}
+
+/// A whole body read as `T`: Corten's reader, or serde_json where it gives up.
+#[inline(always)]
+fn parse_body<T: FromJson>(bytes: &[u8]) -> Result<Json<T>, BodyRejection> {
+    if let Some(value) = std::str::from_utf8(bytes).ok().and_then(read::fast) {
+        return Ok(Json(value));
+    }
+    from_bytes(bytes).map(Json)
 }
 
 /// Whether a `Content-Type` value is JSON, read as axum 0.8.9 read it with mime 0.3.17's grammar

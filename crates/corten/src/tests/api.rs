@@ -23,9 +23,21 @@ async fn planned_json_fields_reach_only_the_native_writer() {
     let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
     let public = app().router();
     let router = app().build_router(true);
-    // Inspect the returned bodies themselves: a public router must never defer fields.
-    for method in ["GET", "HEAD"] {
-        let make = || request(method).body(Body::empty()).unwrap();
+    // Inspect the returned bodies themselves: a public router must never defer fields. The plan
+    // answers a request with credentials with the same fields as one without: a buffered answer
+    // with no `Cache` mark goes out alike to every caller and to none.
+    let credentials: &[&[(&str, &str)]] =
+        &[&[], &[("cookie", "a=b")], &[("authorization", "Bearer abc")], &[("cookie", "a=b"), ("authorization", "Bearer abc")]];
+    let mut anonymous = None;
+    for (method, credential) in ["GET", "HEAD"].into_iter().flat_map(|method| credentials.iter().map(move |sent| (method, *sent)))
+    {
+        let make = || {
+            let mut req = request(method);
+            for (name, value) in credential {
+                req = req.header(*name, *value);
+            }
+            req.body(Body::empty()).unwrap()
+        };
         let eager = public.clone().oneshot(make()).await.unwrap();
         assert!(eager.body().read_fields().is_none());
         let mut expected = Vec::new();
@@ -35,8 +47,12 @@ async fn planned_json_fields_reach_only_the_native_writer() {
             expected.extend_from_slice(value.as_bytes());
             expected.extend_from_slice(b"\r\n");
         }
+        if credential.is_empty() {
+            anonymous = Some(expected.clone());
+        }
+        assert_eq!(Some(&expected), anonymous.as_ref(), "{credential:?}: the stages answer every caller alike");
         let native = router.clone().oneshot(make()).await.unwrap();
-        assert_eq!(native.body().read_fields().unwrap().bytes(), expected);
+        assert_eq!(native.body().read_fields().expect("planned").bytes(), expected, "{method} {credential:?}");
         assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
         assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
     }
@@ -45,10 +61,50 @@ async fn planned_json_fields_reach_only_the_native_writer() {
         assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
         assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
     };
-    for (name, value) in [("accept-encoding", "gzip"), ("authorization", "Bearer abc"), ("cookie", "a=b")] {
+    // The proxy's credentials, origin, conditions and range every plan declines. A request given
+    // to the router itself has no note from a connection, so the plan reads its names and
+    // declines each. Without compression a coding offer declines it too; with it, the plan
+    // answers the offer.
+    let date = "Wed, 11 Dec 2024 00:00:00 GMT";
+    #[cfg_attr(feature = "compress-rust", allow(unused_mut))]
+    let mut declined = vec![
+        ("proxy-authorization", "Basic YTpi"),
+        ("x-api-key", "probe"),
+        ("origin", "http://localhost"),
+        ("if-match", "*"),
+        ("if-none-match", "*"),
+        ("if-modified-since", date),
+        ("if-unmodified-since", date),
+        ("if-range", "\"x\""),
+        ("range", "bytes=0-0"),
+    ];
+    #[cfg(not(feature = "compress-rust"))]
+    declined.push(("accept-encoding", "gzip"));
+    for (name, value) in declined {
         let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
         let got = router.clone().oneshot(req()).await.unwrap();
         let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
+    }
+    // With compression the plan answers a coding offer, so a declined read that offers one needs
+    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // read without the offer and must not defer it with one.
+    #[cfg(feature = "compress-rust")]
+    {
+        let req = |offer: Option<&'static str>| {
+            let mut req = request("GET").header("x-api-key", "probe");
+            if let Some(offer) = offer {
+                req = req.header("accept-encoding", offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let plain = router.clone().oneshot(req(None)).await.unwrap();
+        assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
+        let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "the key declines the plan");
+        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
         eager_map(&expected);
         assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
     }
@@ -167,9 +223,11 @@ async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
     }
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+/// The stages negotiate a repeated offer once, across every line, and the plan answers with
+/// the coding the ordinary stages would have chosen.
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
-async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
+async fn planned_json_answers_repeated_coding_offers_with_the_negotiated_coding() {
     let app = || {
         App::new(Routes::new())
             .dev(false)
@@ -189,10 +247,19 @@ async fn planned_json_refuses_coding_offers_without_changing_negotiation() {
         };
         let got = native.clone().oneshot(req()).await.unwrap();
         let expected = staged.clone().oneshot(req()).await.unwrap();
-        assert!(got.body().read_fields().is_none(), "{first}, {second}");
-        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip");
         assert_eq!(got.status(), expected.status());
-        assert_eq!(got.headers(), expected.headers());
+        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        assert_eq!(expected.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        let mut fields = Vec::new();
+        for (name, value) in expected.headers() {
+            if name != header::CONTENT_LENGTH && name != header::CONTENT_ENCODING {
+                fields.extend_from_slice(name.as_str().as_bytes());
+                fields.extend_from_slice(b": ");
+                fields.extend_from_slice(value.as_bytes());
+                fields.extend_from_slice(b"\r\n");
+            }
+        }
+        assert_eq!(got.body().read_fields().expect("the plan admits the offer").bytes(), fields, "{first}, {second}");
         assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
     }
 }
@@ -322,6 +389,103 @@ async fn planned_json_classifies_an_explicit_head_separately() {
 }
 
 #[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_readers_share_the_match_and_the_ordinary_refusals() {
+    #[derive(crate::Route)]
+    #[route("/api/show/{name}/{id}.txt")]
+    struct Show<'a> {
+        name: &'a str,
+        id: i32,
+        page: u16,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/files/{a}/{b}/{c}/{d}/{*rest}")]
+    struct Files<'a> {
+        a: u8,
+        b: u8,
+        c: u8,
+        d: u8,
+        rest: &'a str,
+    }
+    async fn show(a: Params<Show<'_>>, b: Params<Show<'_>>) -> String {
+        format!("{}:{}:{}", a.name, b.id, b.page)
+    }
+    async fn head(Params(at): Params<Show<'_>>) -> String {
+        at.name
+    }
+    async fn files(at: Params<Files<'_>>) -> String {
+        format!("{}:{}:{}:{}:{}", at.a, at.b, at.c, at.d, at.rest)
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.route::<Show>(crate::route::get(show).__merge(crate::route::head(head))).route::<Files>(crate::route::get(files))
+        })
+    };
+    let (native, ordinary) = (app().build_router(true), app().router());
+    for (method, uri, status, body) in [
+        ("GET", "/api/show/a%2Fb/%2D7.txt?page=%32", 200, "a/b:-7:2"),
+        ("HEAD", "/api/show/a%2Fb/%2D7.txt?page=2", 200, ""),
+        ("GET", "/api/files/1/2/3/4/a//b%2Fc", 200, "1:2:3:4:a//b/c"),
+        ("GET", "/api/files/1/2/3/4/", 404, ""),
+        ("GET", "/api/show/a/7.xml?page=2", 404, ""),
+        ("GET", "/api/show/a/.txt?page=2", 404, ""),
+        ("GET", "/api/show/a/no.txt?page=2", 400, ""),
+        ("GET", "/api/show/%FF/7.txt?page=2", 400, ""),
+        ("GET", "/api/show/x/7.txt?page=bad", 400, ""),
+        ("GET", "/api/show/x/7.txt", 400, ""),
+    ] {
+        let req = || Request::builder().method(method).uri(uri).header("host", "localhost").body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = ordinary.clone().oneshot(req()).await.unwrap();
+        assert_eq!(got.status(), status, "{uri}");
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.body().read_fields().is_some(), status == 200, "{uri}");
+        if method == "HEAD" {
+            assert_eq!(got.headers()[http::header::CONTENT_LENGTH], "3");
+        }
+        let bytes = got.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, expected.into_body().collect().await.unwrap().to_bytes(), "{uri}");
+        if status == 200 {
+            assert_eq!(bytes, body, "{uri}");
+        } else {
+            assert!(!bytes.is_empty(), "{uri}");
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn an_app_reader_still_sees_the_match_and_can_change_the_query() {
+    #[derive(crate::Route)]
+    #[route("/api/seen/{id}")]
+    struct Seen {
+        id: u32,
+        page: u32,
+    }
+    struct Edit;
+    impl crate::extract::FromRequestParts<()> for Edit {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            let matched = parts.extensions.get::<crate::middleware::MatchedPath>().unwrap();
+            assert_eq!(matched.as_str(), "/api/seen/{id}");
+            parts.uri = "/api/seen/99?page=2".parse().unwrap();
+            Ok(Edit)
+        }
+    }
+    let router = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| {
+            api.route::<Seen>(crate::route::get(|_: Edit, at: Params<Seen>| async move { crate::Json(at.id + at.page) }))
+        })
+        .build_router(true);
+    let req = Request::builder().uri("/api/seen/7?page=1").header("host", "localhost").body(Body::empty()).unwrap();
+    let got = router.oneshot(req).await.unwrap();
+    assert!(got.body().read_fields().is_none());
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "9");
+}
+
+#[cfg(feature = "json")]
 pub(super) fn planned_read_app() -> App {
     #[derive(crate::Route)]
     #[route("/api/read/{id}")]
@@ -337,6 +501,44 @@ pub(super) fn planned_read_app() -> App {
             }
         }))
     })
+}
+
+/// A planned read, with an argument or none, and a planned write give their request's extension
+/// map back for the next request read on the thread, as a route whose last argument reads only
+/// the parts does.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
+    use crate::h1::head::KEPT_EXTENSIONS;
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let read = Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let before = kept();
+    let got = planned_read_app().build_router(true).oneshot(read).await.unwrap();
+    assert!(got.body().read_fields().is_some(), "the read was planned");
+    assert_eq!(kept(), before + 1, "a planned read gives its map back");
+    let bare = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+        .build_router(true);
+    let read = Request::builder().uri(ApiSlow::PATH).header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let got = bare.oneshot(read).await.unwrap();
+    assert!(got.body().read_fields().is_some(), "the read with no argument was planned");
+    assert_eq!(kept(), before + 2, "a planned read with no argument gives its map back");
+    let runs = Arc::new(AtomicUsize::new(0));
+    let router = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true);
+    let write = Request::builder()
+        .method("POST")
+        .uri("/api/write/7")
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("20"))
+        .unwrap();
+    let plans = crate::app::PLANNED_WRITE_RUNS.get();
+    let got = router.oneshot(write).await.unwrap();
+    assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "the write was planned");
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
+    assert_eq!(kept(), before + 3, "a planned write gives its map back");
 }
 
 #[cfg(feature = "json")]
@@ -1130,7 +1332,7 @@ async fn head_failure_media_type_advertises_the_replacement_get_length() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 async fn digest_responses_keep_their_bytes(status: StatusCode, content_type: &'static str) {
     const ORIGINAL: &[u8] = &[b'x'; 2048];
     const DIGEST: &str = "sha-256=:HRgB91PM2fpXlmxG82BYXK+DM3o5Sl8jjU5OfWAFeI0=:";
@@ -1171,19 +1373,19 @@ async fn digest_responses_keep_their_bytes(status: StatusCode, content_type: &'s
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn passed_through_failure_media_type_keeps_digest_bytes() {
     digest_responses_keep_their_bytes(StatusCode::BAD_REQUEST, "text/plainx").await;
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn successful_response_keeps_digest_bytes() {
     digest_responses_keep_their_bytes(StatusCode::OK, "text/plain").await;
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn event_stream_response_keeps_digest_bytes() {
     digest_responses_keep_their_bytes(StatusCode::OK, "text/event-stream").await;
@@ -1239,7 +1441,7 @@ async fn failure_media_type_respects_transfer_coding_on_http1() {
     // Concatenated gzip members are valid, and this body is large enough to exercise
     // the app's compression stage rather than passing only because it is too small.
     let encoded = http::Bytes::from(GZIP_BAD_INPUT.repeat(80));
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     assert!(encoded.len() as u64 >= crate::compress::MIN_SIZE);
     let empty = move || async move { failure(Body::empty()) };
     let coded = {
@@ -1729,4 +1931,334 @@ paths! { ApiAdmin = "/api/admin" }
 #[should_panic(expected = "the area \"/api/admin\" is under App::api(\"/api\")")]
 fn an_area_under_an_api_prefix_fails_at_startup() {
     let _ = App::new(Routes::new()).api::<ApiRoot>(|api| api).area::<ApiAdmin>(|admin| admin).router();
+}
+
+/// A JSON write whose handler counts each run before anything else: the side effect a refused
+/// write must never reach. `0` then waits past the deadline and `1` panics.
+#[cfg(feature = "json")]
+pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, policy: crate::security::Policy) -> App {
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    App::new(Routes::new()).dev(false).policy(policy).api::<ApiRoot>(|api| {
+        api.deadline(Duration::from_millis(300)).body_limit(16).route::<Write>(crate::route::post(
+            move |crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match at.id {
+                    0 => std::future::pending().await,
+                    1 => panic!("write failed"),
+                    id => crate::Json(i64::from(id) + n),
+                }
+            },
+        ))
+    })
+}
+
+/// The write plan admits a write only past the stages' host and same-origin checks. A write either
+/// refuses never reaches the handler, on any target form or policy, and gets the stages' answer:
+/// from the stages for a refused host, and from the plan, with the stages' bytes, for a refused
+/// origin. An admitted one runs the handler once, as the stages do.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let policy = |hsts: bool| {
+        let policy =
+            crate::security::Policy::new().host("localhost").host("shop.example").allow_origin("https://partner.example");
+        if hsts {
+            policy.hsts()
+        } else {
+            policy
+        }
+    };
+    let local = "/api/write/7";
+    let absolute = "http://localhost/api/write/7";
+    // Target, Host, fields, whether each policy admits it (without and with `hsts`).
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], [bool; 2]);
+    let cases: &[Case] = &[
+        (local, "localhost", &[], [true; 2]),
+        (absolute, "localhost", &[], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost")], [true; 2]),
+        (absolute, "localhost", &[("origin", "http://localhost")], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin")], [true; 2]),
+        (local, "localhost", &[("sec-fetch-site", "none")], [true; 2]),
+        (local, "localhost", &[("origin", "https://partner.example")], [true; 2]),
+        (local, "localhost", &[("origin", "https://partner.example"), ("sec-fetch-site", "cross-site")], [true; 2]),
+        // A plain-http page on the app's own name writes only when the app is not HTTPS only.
+        ("/api/write/7", "shop.example", &[("origin", "http://shop.example")], [true, false]),
+        ("/api/write/7", "shop.example", &[("origin", "https://shop.example")], [true; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test")], [false; 2]),
+        (absolute, "localhost", &[("origin", "https://elsewhere.test")], [false; 2]),
+        (local, "localhost", &[("origin", "null")], [false; 2]),
+        (local, "localhost", &[("origin", "http://localhost:8080")], [false; 2]),
+        (local, "localhost", &[("origin", "capacitor://localhost")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "cross-site")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "same-site"), ("origin", "http://localhost")], [false; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test"), ("authorization", "Bearer t")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "cross-site"), ("cookie", "session=1")], [false; 2]),
+        (
+            local,
+            "localhost",
+            &[("sec-fetch-site", "same-site"), ("origin", "http://localhost"), ("cookie", "session=1")],
+            [false; 2],
+        ),
+        (local, "localhost", &[("origin", "null"), ("cookie", "session=1"), ("authorization", "Bearer t")], [false; 2]),
+        (absolute, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        // Credentials change no check: a write that passes both carries them to the handler's plan.
+        (local, "localhost", &[("cookie", "session=1")], [true; 2]),
+        (local, "localhost", &[("authorization", "Bearer t")], [true; 2]),
+        (
+            local,
+            "localhost",
+            &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin"), ("cookie", "session=1")],
+            [true; 2],
+        ),
+        // An origin the app's policy allows writes with cookies on both paths, as before.
+        (local, "localhost", &[("origin", "https://partner.example"), ("cookie", "session=1")], [true; 2]),
+        (local, "elsewhere.test", &[("cookie", "session=1")], [false; 2]),
+        // The target's authority is the one both checks read, not the Host line.
+        ("http://elsewhere.test/api/write/7", "localhost", &[], [false; 2]),
+        ("http://localhost/api/write/7", "elsewhere.test", &[("origin", "http://elsewhere.test")], [false; 2]),
+        (local, "elsewhere.test", &[], [false; 2]),
+    ];
+    for hsts in [false, true] {
+        let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let native = planned_write_app(planned.clone(), policy(hsts)).build_router(true);
+        let public = planned_write_app(staged.clone(), policy(hsts)).router();
+        for (target, host, fields, admitted) in cases {
+            let admitted = admitted[usize::from(hsts)];
+            let label = format!("hsts {hsts}: {target} for {host} with {fields:?}");
+            let request = || {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(*target)
+                    .header(header::HOST, *host)
+                    .header(header::CONTENT_TYPE, "application/json");
+                for (name, value) in *fields {
+                    req = req.header(*name, *value);
+                }
+                req.body(Body::from("20")).unwrap()
+            };
+            let before = (planned.load(SeqCst), staged.load(SeqCst));
+            let (plans, refusals) = (crate::app::PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+            let got = native.clone().oneshot(request()).await.unwrap();
+            let plans = crate::app::PLANNED_WRITE_RUNS.get() - plans;
+            let refusals = crate::app::PLANNED_REFUSALS.get() - refusals;
+            let expected = public.clone().oneshot(request()).await.unwrap();
+            let ran = (planned.load(SeqCst) - before.0, staged.load(SeqCst) - before.1);
+            assert_eq!(got.status(), expected.status(), "{label}");
+            assert_eq!(got.body().read_fields().is_some(), admitted, "{label}");
+            assert_eq!(plans, usize::from(admitted), "{label}: a refused write reached the plan's handler");
+            // A host the app does not answer to is the stages' refusal; an origin the same-origin
+            // check refuses, past that, is the plan's, with the stages' bytes (below).
+            // The host check reads an absolute target's authority, and the Host line otherwise.
+            let host_refused = if target.starts_with("http") { target.contains("elsewhere") } else { *host == "elsewhere.test" };
+            assert_eq!(refusals, usize::from(!admitted && !host_refused), "{label}: planned refusals");
+            if admitted {
+                assert_eq!(got.status(), StatusCode::OK, "{label}");
+                assert_eq!(ran, (1, 1), "{label}");
+            } else {
+                assert!(got.status().is_client_error(), "{label}: {}", got.status());
+                assert_eq!(ran, (0, 0), "{label}: the handler ran for a refused write");
+                assert_eq!(got.headers(), expected.headers(), "{label}");
+            }
+            if fields.iter().any(|(name, value)| *name == "origin" && value.contains("elsewhere")) && host == &"localhost" {
+                assert_eq!(got.status(), StatusCode::FORBIDDEN, "{label}");
+            }
+            let (got, expected) =
+                (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+            assert_eq!(got, expected, "{label}");
+            if admitted {
+                assert_eq!(&got[..], b"27", "{label}");
+            }
+        }
+    }
+}
+
+/// A bound write the plan admits is written with the plan's compiled fields; one it declines
+/// takes the ordinary stages, which still defer the scope's fixed API policy on the native
+/// router where their gate allows (docs/design.md#choice-fixed-stages), with the public
+/// router's head and body.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let policy = || crate::security::Policy::new().host("localhost");
+    let native = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).build_router(true);
+    let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).router();
+    // Fields, whether the write plan admits it, and whether the stages it declines to defer the
+    // scope's fixed API policy (docs/design.md#choice-fixed-stages): a write the plan declines is
+    // the stages' and keeps their deferral; a coding offer is outside that gate, as for any answer.
+    type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+    let cases: &[Case] = &[
+        (&[], true, false),
+        (&[("cookie", "session=1")], true, false),
+        (&[("authorization", "Bearer t")], true, false),
+        (&[("x-api-key", "probe")], false, true),
+        (&[("cookie", "session=1"), ("x-api-key", "probe")], false, true),
+        (&[("accept-encoding", "gzip")], false, false),
+    ];
+    for (fields, planned, deferred) in cases {
+        let label = format!("{fields:?}");
+        let request = || {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/write/7")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in *fields {
+                req = req.header(*name, *value);
+            }
+            req.body(Body::from("20")).unwrap()
+        };
+        let got = native.clone().oneshot(request()).await.unwrap();
+        let expected = public.clone().oneshot(request()).await.unwrap();
+        assert_eq!(got.status(), StatusCode::OK, "{label}");
+        assert_eq!(got.body().read_fields().is_some(), *planned, "{label}");
+        assert!(expected.body().policy().is_none() && expected.body().read_fields().is_none(), "{label}");
+        if !planned {
+            assert_eq!(got.body().policy().is_some(), *deferred, "{label}");
+            assert_eq!(staged_head(&native, &got, false, true), staged_head(&public, &expected, false, true), "{label}");
+        }
+        let (got, expected) =
+            (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+        assert_eq!(got, expected, "{label}");
+    }
+}
+
+/// The plan admits a write's credentials, so a cross-site write that carries them (a page on
+/// another site posting with the visitor's session cookie, or a token) is the CSRF case the
+/// same-origin check exists for: it is refused with the stages' 403 before any of the app's code,
+/// and its handler never runs, with or without HTTPS only.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let credentials: &[&[(&str, &str)]] = &[
+        &[("cookie", "session=1")],
+        &[("authorization", "Bearer t")],
+        &[("cookie", "session=1"), ("authorization", "Bearer t")],
+        &[("cookie", "corten-zone=America/Chicago; session=1"), ("cookie", "b=2")],
+    ];
+    let sites: &[&[(&str, &str)]] = &[
+        &[("origin", "https://elsewhere.test")],
+        &[("origin", "https://elsewhere.test"), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "cors")],
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site"), ("origin", "https://shop.localhost")],
+        &[("origin", "null")],
+    ];
+    for hsts in [false, true] {
+        let policy = crate::security::Policy::new().host("localhost");
+        let policy = if hsts { policy.hsts() } else { policy };
+        let runs = Arc::new(AtomicUsize::new(0));
+        let native = planned_write_app(runs.clone(), policy).build_router(true);
+        for credential in credentials {
+            for site in sites {
+                let label = format!("hsts {hsts}: {credential:?} from {site:?}");
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/write/7")
+                    .header(header::HOST, "localhost")
+                    .header(header::CONTENT_TYPE, "application/json");
+                for (name, value) in credential.iter().chain(site.iter()) {
+                    req = req.header(*name, *value);
+                }
+                let (plans, refusals) = (crate::app::PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+                let res = native.clone().oneshot(req.body(Body::from("20")).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::FORBIDDEN, "{label}");
+                assert_eq!(crate::app::PLANNED_REFUSALS.get() - refusals, 1, "{label}: the plan's refusal");
+                assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{label}: the plan's handler");
+                assert!(!res.headers().contains_key(header::SET_COOKIE), "{label}");
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                assert!(std::str::from_utf8(&body).unwrap().contains("Cross-site request refused."), "{label}");
+            }
+        }
+        assert_eq!(runs.load(SeqCst), 0, "hsts {hsts}: the handler ran for a cross-site write");
+    }
+}
+
+/// Only a `POST` whose last reader is Corten's own `Json<T>` and whose others read the URL alone
+/// takes the write plan, and only in a scope the read plan could serve, in an app that counts no
+/// writes against kept answers.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_declines_other_readers_and_scopes() {
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    // A route that may keep its answer makes the app count writes against kept answers.
+    async fn kept_answer() -> Public<&'static str> {
+        Public::new(Duration::from_secs(60), "text")
+    }
+    let kept = || Table::new().route("/kept", crate::route::get(kept_answer).0);
+    assert!(kept().keeps(), "the control keeps answers");
+    let post = || {
+        crate::route::post(|crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+            crate::Json(i64::from(at.id) + n)
+        })
+    };
+    let base = || App::new(Routes::new()).dev(false);
+    let planned = base().api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true);
+    let request = || {
+        Request::builder()
+            .method("POST")
+            .uri("/api/write/7")
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("20"))
+            .unwrap()
+    };
+    assert!(planned.oneshot(request()).await.unwrap().body().read_fields().is_some(), "the positive control");
+    let routers = [
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(
+                    |_: Signal, crate::Json(n): crate::Json<i64>| async move { crate::Json(n) },
+                ))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|_: crate::http::HeaderMap, crate::Json(n): crate::Json<i64>| async move {
+                    crate::Json(n)
+                }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|r: Result<crate::Json<i64>, crate::extract::BodyRejection>| async move {
+                    crate::Json(r.map_or(0, |crate::Json(n)| n))
+                }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| api.route::<Write>(crate::route::post(|_: crate::http::Bytes| async { crate::Json(27_i64) })))
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|crate::Json(n): crate::Json<i64>| async move {
+                    Ok::<_, crate::Error>(crate::Json(n))
+                }))
+            })
+            .build_router(true),
+        base().api::<ApiRoot>(|api| api.route::<Write>(post()).middleware(Step("api", false))).build_router(true),
+        base().api::<ApiRoot>(|api| api.allow_origin("https://partner.example").route::<Write>(post())).build_router(true),
+        base().dev(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        base().access_log(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        // Only the stages count a write.
+        App::new(Routes::from(kept())).dev(false).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        base().api::<ApiRoot>(|api| api.route::<Write>(post())).router(),
+    ];
+    for (at, router) in routers.into_iter().enumerate() {
+        let res = router.oneshot(request()).await.unwrap();
+        assert!(res.status().is_success(), "router {at}: {}", res.status());
+        assert!(res.body().read_fields().is_none(), "router {at} took the write plan");
+    }
 }
