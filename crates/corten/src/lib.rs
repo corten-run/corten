@@ -799,6 +799,10 @@ pub struct Component {
 
 /// What most files need: `use corten::prelude::*;`.
 pub mod prelude {
+    // Free markup helpers retain the construction owner of their caller. Each
+    // component shadows this with its own declaration, including nested items.
+    #[doc(hidden)]
+    pub const __CORTEN_LOCAL_ROOT: bool = true;
     pub use crate::{
         component,
         extract::State,

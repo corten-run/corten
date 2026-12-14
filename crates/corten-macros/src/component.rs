@@ -368,10 +368,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         &[TokenTree::Ident(name.clone()).into(), stream(generics.clone()), stream(where_clause.clone())],
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-    let mut scope = q(
-        "#[allow(unused_imports)] use ::corten::script::__private::__A0 as __CortenBoundary;",
-        &[q(if scoped { "LocalBoundary" } else { "NoBoundary" }, &[])],
-    );
+    let mut scope = q("const __CORTEN_LOCAL_ROOT: bool = __A0;", &[q(if scoped { "true" } else { "false" }, &[])]);
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
     let mut guarded: Vec<(&str, String, bool)> = Vec::new();

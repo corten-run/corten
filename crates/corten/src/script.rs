@@ -3765,24 +3765,9 @@ pub mod __private {
     /// `signal`: aborts when the element with the `on:` leaves the page.
     #[derive(Clone, Copy)]
     pub struct SignalKw;
-    pub struct Boundary;
-    pub trait LocalBoundary {
-        fn __corten_scope(self) -> ScopeKw<true>;
-    }
-    pub trait NoBoundary {
-        fn __corten_scope(self) -> ScopeKw<false>;
-    }
-    pub trait FreeBoundary {
-        fn __corten_scope(self) -> ScopeKw<true>;
-    }
-    impl LocalBoundary for &&Boundary {
-        fn __corten_scope(self) -> ScopeKw<true> { ScopeKw(ScopeValue(*markup_scope())) }
-    }
-    impl NoBoundary for &&Boundary {
-        fn __corten_scope(self) -> ScopeKw<false> { ScopeKw(ScopeValue(None)) }
-    }
-    impl FreeBoundary for &Boundary {
-        fn __corten_scope(self) -> ScopeKw<true> { ScopeKw(ScopeValue(*markup_scope())) }
+    impl ScopeValue {
+        pub fn capture() -> Self { Self(*markup_scope()) }
+        pub fn keyword<const LOCAL: bool>(self) -> ScopeKw<LOCAL> { ScopeKw(self) }
     }
 
     #[derive(Clone, Copy)]

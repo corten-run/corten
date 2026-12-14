@@ -212,10 +212,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
 fn bind_scope() -> TokenStream {
-    q("let __A0 = {
-        use ::corten::script::__private::FreeBoundary as _;
-        (&&::corten::script::__private::Boundary).__corten_scope()
-    };", &[scope_var(Span::call_site())])
+    q("let __A0 = ::corten::script::__private::ScopeValue::capture();", &[scope_var(Span::call_site())])
 }
 
 fn scope_var(at: Span) -> TokenStream {
@@ -3364,7 +3361,7 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
                     _ => {
-                        out.extend(scope_var(id.span()));
+                        out.extend(q("__A0.keyword::<__CORTEN_LOCAL_ROOT>()", &[scope_var(id.span())]));
                         continue;
                     }
                 };
