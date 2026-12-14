@@ -52,9 +52,9 @@ serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 
 1. **Rust 1.89 or later**, the workspace's `rust-version`, which CI checks the workspace with
    ([MSRV policy](docs/design.md#choice-msrv)).
-2. **A C compiler** for the starter app, whose `compress` feature builds `zstd-sys`. Remove
-   `features = ["compress"]` from the app's `corten` dependency to build without one and without
-   response compression ([Response compression](docs/guide/deploy.md#response-compression)).
+2. **A C compiler** for the starter app, whose `compress` feature builds `zstd-sys`. Change it to
+   `compress-rust` to build without one, with Brotli and gzip but no zstd
+   ([Response compression](docs/guide/deploy.md#response-compression)).
 3. **Node.js and TypeScript 6.0 or later** for `corten check`, which type-checks the app's scripts
    with `tsc`; `corten stub` needs Node.js too. `corten dev`, `corten build` and the built app
    need neither: an app has no JavaScript build step.

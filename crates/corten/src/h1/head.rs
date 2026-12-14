@@ -726,7 +726,7 @@ impl Output<'_> {
         };
         let coding = match headers.len().checked_sub(usize::from(head_length.is_some())) {
             Some(0) => None,
-            Some(1) if cfg!(feature = "compress") => match headers.get(header::CONTENT_ENCODING) {
+            Some(1) if cfg!(feature = "compress-rust") => match headers.get(header::CONTENT_ENCODING) {
                 Some(value) => Some(value),
                 None => return self.ordinary(fields, length),
             },

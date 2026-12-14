@@ -623,7 +623,7 @@ async fn a_limited_private_is_not_private() {
 }
 
 #[tokio::test]
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 async fn a_partial_page_keeps_no_transform_without_keeping_another_lines_lifetime() {
     let later = "public, max-age=999, s-maxage=1, No-Transform";
     let private = r#"private, max-age=60, note="x, s-maxage=1", no-transform"#;
@@ -697,7 +697,7 @@ async fn a_partial_page_preserves_redaction_on_joined_cache_control() {
 }
 
 #[tokio::test]
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
     for (failed, replacement, coded) in [
         (Some("no-store"), "NO-TRANSFORM", false),
@@ -740,7 +740,7 @@ async fn an_error_page_carries_no_store_but_uses_its_own_compression_policy() {
 }
 
 #[tokio::test]
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() {
     let routes = Table::new().route(
         "/",
@@ -767,7 +767,7 @@ async fn a_page_setting_a_cookie_keeps_no_transform_but_not_a_shared_lifetime() 
     assert!(bytes.len() > 4096 && bytes.windows(10).any(|part| part == b"unchanged "));
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 mod no_store_coding {
     use super::*;
 
@@ -4656,7 +4656,7 @@ async fn the_router_s_refusal_of_a_named_post_is_not_shared() {
     assert!(wrong.is_empty(), "the router's refusal of a named post, open to a CDN: {wrong:#?}");
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[crate::routes]
 mod kept_refused_url {
     #[route("/kept/{id}", get = kept_item)]
@@ -4671,14 +4671,14 @@ mod kept_refused_url {
 }
 
 /// A `Public` JSON answer the app keeps as a whole body, long enough to be one it compresses.
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 async fn kept_item(crate::Params(at): crate::Params<kept_refused_url::Item>) -> Public<JsonResult<String>> {
     let item: JsonResult<String> = Ok(Json(format!("{} {}", at.id, "kept ".repeat(300))));
     Public::new(Duration::from_secs(60), item)
 }
 
 /// A `Public` text answer the app keeps as a whole body.
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 async fn kept_text(crate::Params(at): crate::Params<kept_refused_url::Text>) -> Public<String> {
     Public::new(Duration::from_secs(60), format!("{} {}", at.id, "kept ".repeat(300)))
 }
@@ -4687,7 +4687,7 @@ async fn kept_text(crate::Params(at): crate::Params<kept_refused_url::Text>) -> 
 /// the router a method the route lacks (501), as for any route: never kept, and never shared,
 /// whatever a staged middleware wrote, in any form, the router's JSON failure included. Asked
 /// without a cookie, as a request the kept answer could take the place of is.
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn a_route_whose_body_is_kept_never_shares_a_refusal() {
     let mut wrong = Vec::new();
@@ -4843,6 +4843,9 @@ async fn a_public_answer_takes_a_header_and_is_still_compressed() {
     assert_eq!(headers.get_all("link").iter().count(), 2, "{headers:?}");
     #[cfg(feature = "compress")]
     assert_eq!(headers["content-encoding"], "zstd", "{headers:?}");
+    // Without zstd (`compress-rust` alone), gzip, which takes a tie with brotli for a short body.
+    #[cfg(all(feature = "compress-rust", not(feature = "compress")))]
+    assert_eq!(headers["content-encoding"], "gzip", "{headers:?}");
     assert_eq!(headers["cache-control"], "public, max-age=60", "{headers:?}");
     // An error is the error page, without the answer's headers.
     let res = router.clone().oneshot(Request::get("/gone").body(Body::empty()).unwrap()).await.unwrap();
@@ -4864,14 +4867,14 @@ async fn a_page_get_needs_an_explicit_coding_for_an_unrequested_tag() {
         (Some("gzip, br"), true),
         (Some("gzip;Q=0"), false),
         (Some("br;q=0.000"), false),
-        (Some("*"), !cfg!(feature = "compress")),
+        (Some("*"), !cfg!(feature = "compress-rust")),
         (Some("*;q=0"), false),
         (Some("*;q=0, gzip;q=0.001"), true),
-        (Some("gzip;q=0, *;q=0.500"), !cfg!(feature = "compress")),
+        (Some("gzip;q=0, *;q=0.500"), !cfg!(feature = "compress-rust")),
         (Some(""), false),
         (Some("gzip;q=bogus"), false),
         (Some("invalid coding"), false),
-        (Some("deflate"), !cfg!(feature = "compress")),
+        (Some("deflate"), !cfg!(feature = "compress-rust")),
     ] {
         let mut req = Request::builder().uri("/");
         if let Some(encoding) = encoding {
@@ -5076,7 +5079,7 @@ async fn a_page_s_get_is_tagged_and_a_tag_the_client_has_is_answered_not_modifie
     let big = tag_of(&plain).unwrap();
     let (_, zipped, _) = send(router(), "GET", "/big", &[("accept-encoding", "br")]).await;
     assert_eq!(tag_of(&zipped).as_deref(), Some(big.as_str()));
-    assert_eq!(zipped.get("content-encoding").is_some(), cfg!(feature = "compress"));
+    assert_eq!(zipped.get("content-encoding").is_some(), cfg!(feature = "compress-rust"));
     let (status, headers, body) = send(router(), "GET", "/big", &[("accept-encoding", "br"), ("if-none-match", &big)]).await;
     assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
     assert!(!headers.contains_key("content-encoding"));
@@ -5265,7 +5268,13 @@ async fn a_kept_page_head_has_its_get_headers_and_no_content() {
         assert!(!fill.contains_key(header::AGE), "a HEAD miss did not fill the store");
         assert!(!fill.contains_key(header::ETAG), "admission alone does not request a tag");
         let mut identity_tag = None;
-        for offer in ["identity", "gzip", "br", "zstd"] {
+        // zstd only where the build has it, or has no compression to read the offer for.
+        let offers: &[&str] = if cfg!(feature = "compress") || !cfg!(feature = "compress-rust") {
+            &["identity", "gzip", "br", "zstd"]
+        } else {
+            &["identity", "gzip", "br"]
+        };
+        for &offer in offers {
             let (mut get, length) = ask("GET", offer, 200).await;
             let (mut head, head_length) = ask("HEAD", offer, 200).await;
             assert_eq!(runs.count(), before + 2, "{offer}: a kept HEAD skipped the handler");
@@ -5279,7 +5288,7 @@ async fn a_kept_page_head_has_its_get_headers_and_no_content() {
             }
             assert_eq!(
                 head.get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()),
-                (cfg!(feature = "compress") && offer != "identity").then_some(offer)
+                (cfg!(feature = "compress-rust") && offer != "identity").then_some(offer)
             );
             assert!(head.remove(header::AGE).is_some() && get.remove(header::AGE).is_some());
             head.remove(header::DATE);
@@ -5712,7 +5721,13 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
     let (runs, each) = (Runs::default(), Runs::default());
     let kept = App::new(Routes::from(kept_routes(&runs))).router();
     let none = App::new(Routes::from(kept_routes(&each))).kept_answers(0).router();
-    for coding in ["zstd", "br", "gzip", "identity", "br", "zstd", "gzip"] {
+    // zstd only where the build has it, or has no compression to read the offer for.
+    let codings: &[&str] = if cfg!(feature = "compress") || !cfg!(feature = "compress-rust") {
+        &["zstd", "br", "gzip", "identity", "br", "zstd", "gzip"]
+    } else {
+        &["br", "gzip", "identity", "br", "gzip"]
+    };
+    for &coding in codings {
         let asked = [("accept-encoding", coding)];
         let (_, made, body) = fetch(&none, "GET", "/", &asked).await;
         let (_, mut given, same) = fetch(&kept, "GET", "/", &asked).await;
@@ -5724,7 +5739,7 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
         assert_eq!(again.as_ptr(), same.as_ptr(), "{coding}: the bytes made once");
         let (_, _, each) = fetch(&none, "GET", "/", &asked).await;
         assert_ne!(each.as_ptr(), body.as_ptr(), "{coding}: an app that keeps none makes them each time");
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         assert_eq!(given.get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap()), (coding != "identity").then_some(coding));
         assert_eq!(given, made, "{coding}");
         assert_eq!(given.contains_key(header::ETAG), coding != "identity", "{coding}");
@@ -5733,7 +5748,7 @@ async fn a_kept_page_has_the_tag_and_the_coded_bytes_of_the_handler_s_answer() {
             assert_eq!(fetch(&kept, "GET", "/", &asked).await.0, StatusCode::NOT_MODIFIED, "{coding}");
         }
     }
-    assert_eq!((runs.count(), each.count()), (1, 14), "one render for all of them");
+    assert_eq!((runs.count(), each.count()), (1, 2 * codings.len()), "one render for all of them");
 }
 
 /// A write drops what is kept at its path, whatever the query and whatever it is answered (the
@@ -8042,7 +8057,7 @@ fn an_answer_s_type_says_whether_its_body_is_kept() {
     assert!(!whole::<Json<crate::json::Raw>>());
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn public_json_sends_one_cookie_and_encoding_vary_line_even_on_a_304() {
     for keep in [false, true] {
@@ -8050,17 +8065,19 @@ async fn public_json_sends_one_cookie_and_encoding_vary_line_even_on_a_304() {
         let routes = Routes::from(Table::new().route("/items", crate::route::get(items).0));
         let app = App::new(routes);
         let router = if keep { app } else { app.kept_answers(0) }.router();
-        let zstd = ("accept-encoding", "zstd");
+        // zstd where the build has it, gzip without it (`compress-rust` alone).
+        let coding = if cfg!(feature = "compress") { "zstd" } else { "gzip" };
+        let offer = ("accept-encoding", coding);
         let (status, plain, _) = fetch(&router, "GET", "/items", &[("accept-encoding", "identity")]).await;
         assert_eq!(status, StatusCode::OK);
         assert!(!plain.contains_key(header::CONTENT_ENCODING));
         assert!(!plain.contains_key(header::AGE));
-        let (status, coded, _) = fetch(&router, "GET", "/items", &[zstd]).await;
+        let (status, coded, _) = fetch(&router, "GET", "/items", &[offer]).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(coded[header::CONTENT_ENCODING], "zstd");
+        assert_eq!(coded[header::CONTENT_ENCODING], coding);
         assert_eq!(coded.contains_key(header::AGE), keep);
         let tag = coded[header::ETAG].to_str().unwrap();
-        let (status, unchanged, body) = fetch(&router, "GET", "/items", &[zstd, ("if-none-match", tag)]).await;
+        let (status, unchanged, body) = fetch(&router, "GET", "/items", &[offer, ("if-none-match", tag)]).await;
         assert_eq!(status, StatusCode::NOT_MODIFIED);
         assert!(body.is_empty());
         assert_eq!(unchanged.contains_key(header::AGE), keep);
@@ -8175,7 +8192,7 @@ async fn a_public_json_or_text_answer_is_kept_and_given_again() {
     // Coded where the build compresses; as they are where it does not, and tagged either way.
     assert_eq!(
         first.get(header::CONTENT_ENCODING).map(HeaderValue::as_bytes),
-        cfg!(feature = "compress").then_some(&b"gzip"[..])
+        cfg!(feature = "compress-rust").then_some(&b"gzip"[..])
     );
     let tag = first[header::ETAG].to_str().unwrap();
     let (status, _, none) = fetch(&router, "GET", "/text", &[("accept-encoding", "gzip"), ("if-none-match", tag)]).await;
@@ -8211,7 +8228,7 @@ async fn a_whole_body_is_kept_from_1024_bytes() {
             // One copy for both ways of asking: the second pair runs no handler where it is kept.
             let ran = if !kept { 2 } else { usize::from(asked.is_empty()) };
             assert_eq!(runs.count() - before, ran, "{path} {asked:?}");
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             assert_eq!(again.contains_key(header::CONTENT_ENCODING), path == "/at" && !asked.is_empty(), "{path}: {again:?}");
         }
     }
@@ -8342,7 +8359,7 @@ async fn a_file_is_kept_from_1024_bytes() {
     assert_eq!(cards[header::CONTENT_DISPOSITION], "attachment; filename=\"cards.csv\"");
     assert_eq!(cards[header::CACHE_CONTROL], "public, max-age=60");
     assert!(cards.contains_key(header::AGE), "{cards:?}");
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     assert_eq!(cards[header::CONTENT_ENCODING], "gzip");
     // A kept picture is given to a request that names a coding as it is, with a tag, and the
     // tag answers `304` with no handler run: what keeping one is for, since its tag's hash is
@@ -9618,7 +9635,7 @@ async fn an_unheld_exact_body_past_the_bound_is_not_read_for_a_tag() {
 /// goes out as such a body of another type does: uncoded, with its length and its trailers,
 /// whatever coding the request accepts, and uncoded as read after a tag that did not match. An
 /// event stream of no stated size is still coded one event at a time.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn an_unheld_exact_event_stream_is_sent_uncoded() {
     use http_body::Body as _;
@@ -9666,13 +9683,13 @@ async fn an_unheld_exact_event_stream_is_sent_uncoded() {
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn relayed_head_of_an_exact_unheld_body_matches_get() {
     relayed_head_matches_get(true, true).await;
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn relayed_head_of_an_unsized_body_matches_get() {
     relayed_head_matches_get(false, true).await;
@@ -9680,7 +9697,7 @@ async fn relayed_head_of_an_unsized_body_matches_get() {
     relayed_head_matches_get(false, false).await;
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_head() {
     use std::io::Read;
@@ -9697,7 +9714,7 @@ async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_he
     assert_eq!(flate2::read::GzDecoder::new(bytes.as_ref()).read_to_end(&mut Vec::new()).unwrap(), 0);
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 fn event_table(exact: bool) -> Table {
     let route = get(move || async move {
         let body = if exact {
@@ -9710,7 +9727,7 @@ fn event_table(exact: bool) -> Table {
     Table::new().route("/", route)
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
     let inner = event_table(exact);
     let inner = if inner_stages { App::new(Routes::from(inner)).router() } else { Router::from(inner) };
@@ -9718,7 +9735,7 @@ fn relayed_events(exact: bool, inner_stages: bool) -> App<RelaysAnotherApp> {
 }
 
 /// Count 1,200 requests less 200 under Callgrind, as for the router_cost integration probe.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 #[ignore]
 async fn relayed_head_cost() {
@@ -9739,7 +9756,7 @@ async fn relayed_head_cost() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 async fn relayed_head_matches_get(exact: bool, inner_stages: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -9780,7 +9797,7 @@ async fn relayed_head_matches_get(exact: bool, inner_stages: bool) {
     server.await.unwrap().unwrap();
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn an_unheld_empty_event_stream_stays_uncoded_after_a_tag_miss() {
     use http_body::Body as _;
@@ -9808,7 +9825,7 @@ async fn an_unheld_empty_event_stream_stays_uncoded_after_a_tag_miss() {
 
 /// The empty answer sent in place of an event stream whose body failed as it was read for a tag
 /// is not coded either, whatever coding the request accepts: it was never the app's whole body.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn the_empty_answer_for_a_failed_event_stream_tag_read_is_not_coded() {
     let routes = Table::new().route(
@@ -9873,7 +9890,7 @@ async fn the_empty_answer_for_a_failed_tag_read_drops_the_transfer_coding() {
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn compression_distinguishes_held_bytes_from_exact_frame_bodies() {
     use crate::compress::{encode, finish, negotiate, Coding, Level};
@@ -9928,7 +9945,7 @@ async fn compression_distinguishes_held_bytes_from_exact_frame_bodies() {
     assert!(body.frame().await.is_none());
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     use crate::compress::{finish, negotiate};
@@ -9950,6 +9967,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     }
 }
 
+// zstd: the coding a held value is compressed in per request, beside its stored brotli.
 #[cfg(all(feature = "compress", feature = "json"))]
 #[tokio::test]
 async fn tag_leaves_a_held_values_stored_form_available_to_compression() {

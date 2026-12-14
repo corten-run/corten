@@ -30,6 +30,8 @@ are disclosed exceptions; logging remains native, not normalized.
 
 See the [generated report](results/r20/report.md), [saved summary](results/r20/summary.json),
 [exact measured commit](results/r20/commit.txt) and [archive checksum receipt](results/r20/archive-sha256.txt).
+The [archived r20 files](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/marketplace/results/r20)
+include the raw checks, logs and sample streams. The original archive itself is outside Git.
 
 Each admitted adapter completed 8 profiles in 3 rotated passes: pages in
 en-US, fr-FR, de-DE and locale-neutral JSON once per source/pass, using memory and uncached HTTP

@@ -270,10 +270,10 @@ async fn a_rebuilt_static_refusal_does_not_draw_the_error_page() {
     assert_eq!(ERROR_PAGES.load(Ordering::Relaxed), 0);
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 struct Captions;
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 impl crate::assets::Embed for Captions {
     const DIR: &'static str = "";
     const OWNER: &'static str = "tests::assets::Captions";
@@ -281,9 +281,10 @@ impl crate::assets::Embed for Captions {
         &[("captions.vtt", &[b'x'; 2048]), ("short.vtt", b"WEBVTT\n"), ("picture.png", &[b'x'; 2048])];
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 const CAPTIONS_URL: &str = "/assets/000000000000/captions.vtt";
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn a_matching_static_range_agrees_with_and_without_middleware() {
@@ -371,7 +372,7 @@ async fn a_matching_static_range_agrees_with_and_without_middleware() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn a_matching_static_range_has_its_headers_and_bytes_on_the_connection() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -443,6 +444,7 @@ async fn a_matching_static_range_has_its_headers_and_bytes_on_the_connection() {
     }
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn a_matching_static_range_still_obeys_middleware_and_other_validators() {
@@ -484,7 +486,7 @@ async fn a_matching_static_range_still_obeys_middleware_and_other_validators() {
     assert!(refused.into_body().collect().await.unwrap().to_bytes().is_empty());
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn a_late_static_range_does_not_slice_a_wrapped_body() {
     struct Wrap;
@@ -510,7 +512,7 @@ async fn a_late_static_range_does_not_slice_a_wrapped_body() {
     assert_eq!(&response.into_body().collect().await.unwrap().to_bytes()[..], &[b'x'; 2048]);
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn late_static_refusals_cannot_be_shared() {
     let app = App::new(policy_url::router())
@@ -543,6 +545,7 @@ async fn late_static_refusals_cannot_be_shared() {
     }
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn if_match_uses_the_static_representation_the_app_will_send() {
@@ -614,6 +617,7 @@ async fn if_match_uses_the_static_representation_the_app_will_send() {
     assert!(unsatisfied.into_body().collect().await.unwrap().to_bytes().is_empty());
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn revalidation_uses_the_selected_files_tag() {
@@ -654,7 +658,7 @@ async fn revalidation_uses_the_selected_files_tag() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn revalidation_keeps_a_small_or_incompressible_files_strong_tag() {
     let app = App::new(Routes::new()).assets(Captions).router();
@@ -675,6 +679,7 @@ async fn revalidation_keeps_a_small_or_incompressible_files_strong_tag() {
     }
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn asset_revalidation_uses_the_offer_before_middleware() {
@@ -729,7 +734,7 @@ async fn asset_revalidation_uses_the_offer_before_middleware() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn rebuilt_asset_request_can_replace_the_representation_before_revalidation() {
     struct Replace;
@@ -762,6 +767,7 @@ async fn rebuilt_asset_request_can_replace_the_representation_before_revalidatio
     assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), "replacement");
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
@@ -807,6 +813,7 @@ async fn static_conditions_respect_the_assets_actual_coding_after_middleware() {
     );
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1() {
@@ -935,6 +942,7 @@ async fn deferred_asset_ranges_and_refusals_with_an_app_transfer_coding_on_http1
     tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
@@ -1004,6 +1012,7 @@ async fn weak_static_revalidation_accepts_the_same_tag_after_middleware() {
     }
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn streamed_static_revalidation_uses_the_whole_response_tag_without_polling() {
@@ -1069,6 +1078,7 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
     }
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn wildcard_static_revalidation_does_not_need_an_etag_on_the_unchanged_file() {
@@ -1109,6 +1119,7 @@ async fn wildcard_static_revalidation_does_not_need_an_etag_on_the_unchanged_fil
     }
 }
 
+// zstd: the coding a file is compressed in as it is sent, never stored.
 #[cfg(feature = "compress")]
 #[tokio::test]
 async fn middleware_content_does_not_inherit_an_asset_precondition() {
@@ -1150,7 +1161,7 @@ async fn middleware_content_does_not_inherit_an_asset_precondition() {
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn wrapping_or_rebuilding_the_same_response_keeps_the_assets_conditions() {
     struct WrapBody {

@@ -110,7 +110,7 @@ this commit. Groups measured from it record the Debian 13 images; earlier rounds
 images they recorded. Debian 13 brings a different glibc (2.41 against 2.36) and OS
 packages. No speedup or slowdown is measured or implied.
 
-Not changed: historical results, saved evidence (`bench/live/evidence/`), recorded job
+Not changed: historical results, [archived Live evidence](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/live/evidence), recorded job
 fixtures (`bench/workloads/test-fixtures/`), and the lines in `CHANGELOG.0.2.0.md`,
 `docs/design.md`, `docs/guide/deploy.md` and `bench/http2/README.md` that record where an
 earlier measurement was taken.

@@ -243,20 +243,20 @@ pub(crate) fn favicon(assets: Option<&Arc<Assets>>, staged: bool) -> Table {
 }
 
 struct File {
-    #[cfg(not(feature = "compress"))]
+    #[cfg(not(feature = "compress-rust"))]
     body: Bytes,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     body: crate::compress::Precompressed,
     content_type: &'static str,
     hash: u64,
     identity_tag: HeaderValue,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     weak_identity_tag: Option<HeaderValue>,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     stored_tags: [std::sync::OnceLock<HeaderValue>; 2],
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 impl File {
     fn stored_tag(&self, body: &Bytes, coding: crate::compress::Coding) -> HeaderValue {
         use crate::compress::Coding;
@@ -264,6 +264,7 @@ impl File {
         let slot = match coding {
             Coding::Brotli => &self.stored_tags[0],
             Coding::Gzip => &self.stored_tags[1],
+            #[cfg(feature = "compress")]
             Coding::Zstd => unreachable!("static files store only Brotli and gzip"),
         };
         // The encoder can change without changing the identity bytes or the URL.
@@ -621,11 +622,11 @@ impl Assets {
             digest = fnv::extend(digest, url.as_bytes());
             digest = fnv::extend(digest, &hash.to_le_bytes());
             let content_type = content_type(&url);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let body = crate::compress::Precompressed::new(body, content_type);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let (identity_tag, weak_identity_tag) = file_identity_tags(hash, body.worth_coding());
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             let identity_tag = etag(hash, None);
             files.insert(
                 url.clone(),
@@ -634,9 +635,9 @@ impl Assets {
                     content_type,
                     hash,
                     identity_tag,
-                    #[cfg(feature = "compress")]
+                    #[cfg(feature = "compress-rust")]
                     weak_identity_tag,
-                    #[cfg(feature = "compress")]
+                    #[cfg(feature = "compress-rust")]
                     stored_tags: Default::default(),
                 },
             );
@@ -903,30 +904,30 @@ impl Assets {
         let Some(file) = self.files.get(path) else {
             return crate::cache::unshared(StatusCode::NOT_FOUND.into_response());
         };
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let (body, coding) = file.body.pick(headers);
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         let body = file.body.clone();
         let etag = if url == Url::Fixed {
             // Its URL is revalidated: keep the same weak content tag while background
             // compression changes the encoded bytes. Versioned files keep per-coding tags.
             weak_etag(file.hash)
         } else {
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             {
                 match coding {
                     Some(coding) => file.stored_tag(&body, coding),
                     None => file.identity_tag.clone(),
                 }
             }
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             {
                 file.identity_tag.clone()
             }
         };
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let ranged = url != Url::Fixed && coding.is_none() && method == Method::GET;
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         let ranged = url != Url::Fixed && method == Method::GET;
         let strong = match_file(headers, &etag);
         // Compared weakly, as RFC 9110 has `If-None-Match` compared: a proxy that marks the tag
@@ -935,7 +936,7 @@ impl Assets {
         let named = headers.get_all(header::IF_NONE_MATCH).iter().find(|line| crate::cache::names(line.as_bytes(), opaque));
         // A whole identity file can still be encoded after middleware returns. Neither the
         // request headers here nor the response headers here decide that last encoding.
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         let may_encode = url != Url::Fixed
             && coding.is_none()
             && (body.len() as u64) >= crate::compress::MIN_SIZE
@@ -949,7 +950,7 @@ impl Assets {
                         }
                         _ => false,
                     }));
-        #[cfg(not(feature = "compress"))]
+        #[cfg(not(feature = "compress-rust"))]
         let may_encode = false;
         // An App refusal is sent after error rendering, even if middleware discarded extensions.
         let late = !matches!(delivery, Delivery::Direct) && (strong == Some(FileMatch::Miss) || may_encode);
@@ -959,7 +960,7 @@ impl Assets {
         if !late && named.is_some() {
             // With no App or scoped middleware the offer and whole file would reach compression
             // unchanged. This version's cache line never says `no-transform`.
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let etag = if matches!(delivery, Delivery::AppUnchanged)
                 && strong.is_none()
                 && url != Url::Fixed
@@ -972,7 +973,7 @@ impl Assets {
             };
             #[allow(unused_mut)]
             let mut res = (StatusCode::NOT_MODIFIED, [(header::ETAG, etag), (header::CACHE_CONTROL, cache)]).into_response();
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             crate::compress::encoded_headers(res.headers_mut(), file.content_type, None);
             return res;
         }
@@ -998,15 +999,15 @@ impl Assets {
                     (ConditionalAnswer::Existing(body.clone()), &etag)
                 }
                 Some(_) => {
-                    #[cfg(feature = "compress")]
+                    #[cfg(feature = "compress-rust")]
                     let cached = may_encode && strong.is_none();
-                    #[cfg(feature = "compress")]
+                    #[cfg(feature = "compress-rust")]
                     if let Some(tag) = file.weak_identity_tag.as_ref().filter(|_| cached) {
                         (ConditionalAnswer::RevalidateWithWeakTag, tag)
                     } else {
                         (ConditionalAnswer::Revalidate, &etag)
                     }
-                    #[cfg(not(feature = "compress"))]
+                    #[cfg(not(feature = "compress-rust"))]
                     (ConditionalAnswer::Revalidate, &etag)
                 }
                 None => match may_encode.then(|| range_header(headers, &etag, ranged)).flatten() {
@@ -1020,7 +1021,7 @@ impl Assets {
             let headers = res.headers_mut();
             headers.insert(header::CACHE_CONTROL, cache);
             headers.insert(header::ETAG, etag);
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             crate::compress::encoded_headers(headers, file.content_type, coding);
             return res;
         }
@@ -1041,7 +1042,7 @@ impl Assets {
             }
             Some(Err(())) => return unsatisfiable(body.len()),
         };
-        #[cfg(feature = "compress")]
+        #[cfg(feature = "compress-rust")]
         crate::compress::encoded_headers(res.headers_mut(), file.content_type, coding);
         res
     }
@@ -1091,13 +1092,13 @@ fn match_list<'a>(first: &'a [u8], mut rest: impl Iterator<Item = &'a [u8]>, eta
     }
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[derive(Clone, Copy)]
 struct IdentityOffer;
 
 /// Remember the App's original identity offer for an asset conditional. If middleware adds
 /// a condition later or rebuilds the request without its extensions, resolve it at the end.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 pub(crate) fn mark_identity_offer(req: &mut crate::http::Request) {
     if req.headers().contains_key(header::IF_NONE_MATCH) {
         req.extensions_mut().insert(IdentityOffer);
@@ -1116,7 +1117,7 @@ enum ConditionalAnswer {
     Whole,
     Range(HeaderValue),
     Revalidate,
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     // PendingMatch holds the file-owned weak identity tag, not its strong suffix.
     RevalidateWithWeakTag,
     // The wildcard asks about existence, not a validator. Retain the exact file bytes so
@@ -1132,11 +1133,11 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
         return false;
     }
     let strong = condition.strong == Some(FileMatch::Strong);
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     let cached_weak = matches!(condition.answer, ConditionalAnswer::RevalidateWithWeakTag);
-    #[cfg(not(feature = "compress"))]
+    #[cfg(not(feature = "compress-rust"))]
     let cached_weak = false;
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     if encoded && cached_weak && condition.strong.is_none() && res.headers().len() <= crate::response::APP_HEADERS {
         if let Some(settled) = finish_cached_match(res, &condition.etag) {
             return settled;
@@ -1167,7 +1168,7 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
             _ => {}
         }
     }
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     if encoded {
         // Only our strong identity tag is a quoted 16-digit hash without a coding suffix.
         if unchanged && file_tag.len() == IDENTITY_TAG_LEN {
@@ -1205,7 +1206,7 @@ pub(crate) fn finish_match(condition: &PendingMatch, res: &mut Response, encoded
 
 /// For the small map of an ordinary encoded 304, find the ETag and the fields to discard in
 /// one pass. Leave multiple values to the usual first-value lookup and replacement.
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 fn finish_cached_match(res: &mut Response, weak: &HeaderValue) -> Option<bool> {
     let headers = res.headers_mut();
     let mut tag = None;
@@ -1288,10 +1289,10 @@ fn weak_etag(hash: u64) -> HeaderValue {
     HeaderValue::try_from(format!("W/\"{hash:016x}\"")).expect("hex tag")
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 const IDENTITY_TAG_LEN: usize = b"\"0000000000000000\"".len();
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 fn file_identity_tags(hash: u64, worth_coding: bool) -> (HeaderValue, Option<HeaderValue>) {
     if !worth_coding {
         return (etag(hash, None), None);
@@ -1308,7 +1309,7 @@ fn file_identity_tags(hash: u64, worth_coding: bool) -> (HeaderValue, Option<Hea
     (strong, Some(weak))
 }
 
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 fn weak_identity_etag(etag: &HeaderValue) -> HeaderValue {
     let mut weak = *b"W/\"0000000000000000\"";
     weak[2..].copy_from_slice(etag.as_bytes());
@@ -1749,7 +1750,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn the_files_identity_tags_share_one_buffer_and_replace_duplicate_etags() {
         let (strong, weak) = file_identity_tags(42, true);
@@ -1785,7 +1786,7 @@ mod tests {
         assert!(tags.next().is_none());
     }
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn cached_asset_match_keeps_the_same_header_rules_in_small_and_large_maps() {
         use http_body::Body as _;
@@ -1843,7 +1844,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[test]
     fn encoded_conditional_assets_weaken_the_original_tag() {
         use crate::compress::Coding;
@@ -2099,7 +2100,7 @@ mod tests {
 
     /// Captions compressed for the client are sent whole: an encoded body's offsets are not the
     /// file's. A client that takes them unencoded gets its range.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[tokio::test]
     async fn an_encoded_file_is_sent_whole() {
         let captions = format!("WEBVTT\n\n{}", "00:00.000 --> 00:01.000\nA line of captions.\n\n".repeat(60));
@@ -2167,7 +2168,7 @@ mod tests {
     /// Through compression as `App` applies it, a range of a compressible file sent as it is stored
     /// (before its compressed forms exist, or to a client that takes only zstd) stays the exact
     /// bytes asked for: compression never encodes an answer that has a `Content-Range`.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[tokio::test]
     async fn compression_leaves_a_range_as_it_is() {
         let captions = format!("WEBVTT\n\n{}", "00:00.000 --> 00:01.000\nA line of captions.\n\n".repeat(60));
@@ -2268,7 +2269,7 @@ mod tests {
     }
 
     /// The fixed icon's content is unchanged when its background-compressed form becomes ready.
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     #[tokio::test]
     async fn the_favicon_tag_survives_background_compression() {
         let svg = format!("<svg>{}</svg>", "<path d=\"M0 0h1v1\"/>".repeat(200));
@@ -2651,9 +2652,9 @@ mod tests {
         let carried = Assets::build(None, &[GRID], "/assets").unwrap();
         assert_eq!(carried.events(), Some(carried.url(EVENTS)));
         let module = |a: &Assets| {
-            #[cfg(feature = "compress")]
+            #[cfg(feature = "compress-rust")]
             let body = a.files[EVENTS].body.identity();
-            #[cfg(not(feature = "compress"))]
+            #[cfg(not(feature = "compress-rust"))]
             let body = &a.files[EVENTS].body;
             String::from_utf8(body.to_vec()).unwrap()
         };

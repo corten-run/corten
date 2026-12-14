@@ -4,7 +4,7 @@
 //! of its own and is the only test here. Only the test's own thread is counted, so the harness's
 //! threads add nothing. The level and the reservation repeat `compress.rs`'s
 //! `GZIP_STREAM_LEVEL` and `GZIP_STREAM_BYTES`; a change to either changes both.
-#![cfg(feature = "compress")]
+#![cfg(feature = "compress-rust")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
