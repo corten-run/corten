@@ -24,6 +24,13 @@ on:
       - crates/**
       - Cargo.toml
       - Cargo.lock
+      # Files outside it that the site embeds with include_str!: a change to one changes a page.
+      - CHANGELOG.md
+      - README.md
+      - docs/design.md
+      - docs/guide/getting-started.md
+      - docs/performance.md
+      - bench/results/**
       - .github/workflows/site.yml
   workflow_dispatch:
 
