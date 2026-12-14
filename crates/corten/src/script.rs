@@ -404,6 +404,7 @@
 //!     use ::corten;
 //!     corten::html! { <button on:click={shared::run(scope)}></button> }
 //! }
+//! # fn main() {}
 //! ```
 //!
 //! Both alternatives of a function pointer must accept the argument. The owner's
