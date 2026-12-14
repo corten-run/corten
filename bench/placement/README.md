@@ -148,7 +148,9 @@ worker on separate cache lines. The counts start at zero. The driver reads them 
 requests. Use a single ordinary GET with status 200, not a batch. At most one request
 per connection can still lack a counted reply. The kit refuses a shortfall or more than
 64 extra requests. Even after subtracting **all** extras from each worker in turn, each
-must account for at least 10% of completed requests. Keep this accounting in both builds
+must account for at least 10% of completed requests. The 10% floor is a participation
+safeguard, not a calibrated contention threshold: it allows an uneven split and refuses a
+worker that served only a token share. Keep this accounting in both builds
 when adapting the probe. It measures participation in one load window, not a lock wait
 or simultaneous execution at a particular instant.
 
