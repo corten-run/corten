@@ -515,6 +515,7 @@ pub struct App<M = ()> {
     layout_reads: Vec<Arc<dyn crate::layout::Erased>>,
     /// How many bytes of `Public` answers the app keeps ([`App::kept_answers`]).
     kept: usize,
+    invalidation: Option<crate::KeptAnswers>,
     middleware: M,
 }
 
@@ -1042,6 +1043,7 @@ impl App {
             access_log: false,
             layout_reads: Vec::new(),
             kept: crate::kept::BOUND,
+            invalidation: None,
             middleware: (),
         }
     }
@@ -1085,12 +1087,77 @@ impl App {
             access_log: self.access_log,
             layout_reads: self.layout_reads,
             kept: self.kept,
+            invalidation: self.invalidation,
             middleware,
         }
     }
 }
 
 impl<M: Middleware> App<M> {
+    /// Make an app and give its setup a handle to the answers it will keep. Put the handle in
+    /// the state of the routes that name a change, or capture it in a task. A route's whole state
+    /// is cloned for each of its requests, so a handle in the app's shared state costs every
+    /// request under it a shared count's increment and decrement ([`crate::KeptAnswers`]); here
+    /// the writes are in an area whose own state holds it. It has no effect until the router is
+    /// built. Call once for the app whose answers the handle will drop.
+    ///
+    /// ```
+    /// use corten::{prelude::*, KeptAnswers};
+    ///
+    /// #[derive(Clone, Default)]
+    /// struct Items(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    ///
+    /// /// What the editing routes share: the items and the handle.
+    /// #[derive(Clone, FromRef)]
+    /// struct Editing {
+    ///     items: Items,
+    ///     kept: KeptAnswers,
+    /// }
+    ///
+    /// #[derive(Route)]
+    /// #[route("/admin")]
+    /// struct Admin;
+    ///
+    /// #[corten::routes(state = Items)]
+    /// mod url {
+    ///     #[route("/items", get = crate::items)]
+    ///     pub struct Items;
+    /// }
+    ///
+    /// #[corten::routes(area = super::Admin, state = Editing)]
+    /// mod admin {
+    ///     #[route("/admin/items", post = crate::edit)]
+    ///     pub struct EditItems;
+    /// }
+    ///
+    /// async fn items(State(items): State<Items>) -> Public<String> {
+    ///     let list = items.0.lock().unwrap().join("\n");
+    ///     Public::new(std::time::Duration::from_secs(60), format!("{list}\n{}", "item\n".repeat(256)))
+    /// }
+    ///
+    /// async fn edit(State(items): State<Items>, State(kept): State<KeptAnswers>) -> corten::http::StatusCode {
+    ///     items.0.lock().unwrap().push("new".into());
+    ///     // Once the change is visible to readers:
+    ///     kept.changed(&url::Items);
+    ///     corten::http::StatusCode::NO_CONTENT
+    /// }
+    ///
+    /// # fn main() {
+    /// let app = App::with_kept_invalidation(|kept| {
+    ///     let items = Items::default();
+    ///     App::new(url::router(items.clone())).area(|area| admin::area(area, Editing { items, kept }))
+    /// });
+    /// # let _ = app.router();
+    /// # }
+    /// ```
+    pub fn with_kept_invalidation(make: impl FnOnce(crate::KeptAnswers) -> Self) -> Self {
+        let kept = crate::KeptAnswers::new();
+        let mut app = make(kept.clone());
+        assert!(app.invalidation.is_none(), "corten: kept invalidation is set twice for one app");
+        app.invalidation = Some(kept);
+        app
+    }
+
     /// Receives authority-form HTTP/1.1 CONNECT requests after the syntax and same-origin
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
@@ -1386,7 +1453,8 @@ impl<M: Middleware> App<M> {
     /// URL asked for once seldom takes a page's room and a page's handler runs twice before
     /// its page is kept. A write to a page's path drops what is
     /// kept there, whatever it is answered, and so does one that redirects to it; a
-    /// change made any other way (a task, another instance) shows when the lifetime ends. None is kept
+    /// handler or app task can also name a changed path with [`crate::KeptAnswers::changed`].
+    /// A change made in another instance shows here when the lifetime ends. None is kept
     /// under `corten dev`, where the log says instead, once for each route and verdict, whether a
     /// release build would keep a `Public` route's answer to a `GET` that shows nothing about who
     /// asks while its store has room, and if not the first reason (a bound of 0 among them); an
@@ -2156,6 +2224,8 @@ impl<M: Middleware> App<M> {
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
+        let invalidation =
+            self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
             table = table.telling();
         }
@@ -2181,11 +2251,11 @@ impl<M: Middleware> App<M> {
         for wrap in self.layers {
             router = wrap(router);
         }
-        if self.access_log {
-            router.access_log(outside)
-        } else {
-            router
+        let router = if self.access_log { router.access_log(outside) } else { router };
+        if let Some((handle, answers)) = invalidation {
+            handle.bind(&answers);
         }
+        router
     }
 }
 
