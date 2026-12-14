@@ -57,12 +57,22 @@
 // So the code `html!` generates (`::corten::view::...`) also compiles inside this crate.
 extern crate self as corten;
 
+// Free templates have no declaration to check. Component expansions select
+// the lexical value without requiring the prelude or a named macro import.
+#[doc(hidden)]
+pub const __CORTEN_LOCAL_ROOT: bool = true;
+
 /// What Corten's derives name in the code they generate, so an app needs no dependency of its own
 /// for it: serde, whose `Deserialize` `#[derive(Fields)]` and `#[derive(UrlValue)]` implement. Not
 /// a public API.
 #[doc(hidden)]
 pub mod __private {
     pub use serde;
+
+    pub mod without_root {
+        pub use crate::*;
+        pub const __CORTEN_LOCAL_ROOT: bool = false;
+    }
 }
 
 /// What `#[derive(ToJson)]` and `#[derive(FromJson)]` wrap their JSON Schema impls in: kept with

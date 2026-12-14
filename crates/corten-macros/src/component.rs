@@ -368,12 +368,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         &[TokenTree::Ident(name.clone()).into(), stream(generics.clone()), stream(where_clause.clone())],
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-    // Free markup uses the borrowed fallback. In an unrooted component
-    // the by-value method wins, including inside another macro's expansion.
+    // Give every component body its own capability, including nested items.
+    // Unqualified corten paths still resolve to the same public API.
     let mut scope = if scoped {
-        TokenStream::new()
+        q("#[allow(unused_imports)] use ::corten;", &[])
     } else {
-        q("#[allow(unused_imports)] use ::corten::script::__private::WithoutRoot as _;", &[])
+        q("#[allow(unused_imports)] use ::corten::__private::without_root as corten;", &[])
     };
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
@@ -522,7 +522,14 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
     let draw = if scoped {
         q(
-            &format!("::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {render_fn}(::corten::view::__private::marked(&__A0), __corten_component_out));"),
+            &format!(
+                "let _: ::corten::view::__private::RootDrawn = ::corten::script::__private::scoped_into(
+                    &::core::option::Option::Some(__A1), __corten_component_out,
+                    |__corten_component_out| ::corten::view::__private::draw_marked(
+                        &__A0, |root| {render_fn}(root, __corten_component_out)
+                    )
+                );"
+            ),
             &[TokenTree::Group(body).into(), literal(&scope_name)],
         )
     } else {
@@ -550,11 +557,13 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     if returns_doc {
         let draw = "::corten::view::Document::render_part(&__A0, __corten_component_out, __corten_part)";
         let draw = if scoped {
-            let draw = "::corten::view::Document::render_part(::corten::view::__private::marked(&__A0), __corten_component_out, __corten_part)";
             q(
-                &format!(
-                    "::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {draw});"
-                ),
+                "let _: ::corten::view::__private::RootDrawn = ::corten::script::__private::scoped_into(
+                    &::core::option::Option::Some(__A1), __corten_component_out,
+                    |__corten_component_out| ::corten::view::__private::draw_marked(
+                        &__A0, |root| ::corten::view::Document::render_part(root, __corten_component_out, __corten_part)
+                    )
+                );",
                 &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
             )
         } else {

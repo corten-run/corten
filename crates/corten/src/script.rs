@@ -3912,34 +3912,15 @@ pub mod __private {
 
     // Capture before deferring the view. LOCAL is the supplying component's
     // declaration, not a guess from the owner's name or the current output.
-    impl ScopeValue {
+    #[derive(Clone, Copy)]
+    pub struct ScopeKw<const LOCAL: bool>(Option<&'static str>);
+
+    impl<const LOCAL: bool> ScopeKw<LOCAL> {
         #[inline]
         pub fn capture() -> Self {
             Self(*markup_scope())
         }
     }
-
-    pub trait FreeScope {
-        fn __corten_scope(&self) -> ScopeKw<true>;
-    }
-    impl FreeScope for ScopeValue {
-        fn __corten_scope(&self) -> ScopeKw<true> {
-            ScopeKw(self.0)
-        }
-    }
-    pub trait WithoutRoot {
-        fn __corten_scope(self) -> ScopeKw<false>;
-    }
-    impl WithoutRoot for ScopeValue {
-        fn __corten_scope(self) -> ScopeKw<false> {
-            ScopeKw(self.0)
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    pub struct ScopeKw<const LOCAL: bool>(Option<&'static str>);
-    #[derive(Clone, Copy)]
-    pub struct ScopeValue(Option<&'static str>);
     pub enum Shared {}
     pub enum Rootless {}
 

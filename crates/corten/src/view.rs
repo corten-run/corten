@@ -2665,9 +2665,14 @@ pub mod __private {
     /// even if called through an alias. An arbitrary macro returning Render cannot.
     pub struct Marked<V>(pub V);
 
+    // The scoped closure must return this rather than (), so a bare return
+    // before the marked template cannot skip the root.
+    pub struct RootDrawn(());
+
     #[inline]
-    pub fn marked<V>(view: &Marked<V>) -> &V {
-        &view.0
+    pub fn draw_marked<V>(view: &Marked<V>, draw: impl FnOnce(&V)) -> RootDrawn {
+        draw(&view.0);
+        RootDrawn(())
     }
 
     pub const fn with_root(shell: u64, name: &str) -> u64 {

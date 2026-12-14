@@ -120,7 +120,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let root = scope.as_deref().map_or_else(TokenStream::new, |name| {
                 q("let key = ::corten::view::__private::with_root(key, __A0);", &[literal(name)])
             });
-            let draw = render_closure(inside, Some("::corten::view::Part"), gen.finish(), scope.is_some());
+            let draw = render_closure(inside, Some("::corten::view::Part"), gen.finish());
             q(
                 "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
@@ -150,7 +150,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                     __A1
                     ::corten::view::__private::Built { props: __A0, owner: ::corten::script::__private::markup_scope() }
                 }",
-                &[built, bind_scope(false)],
+                &[built, bind_scope()],
             )
         }
         // `let`s, then one component: a view that owns what the `let`s make (a title it formats,
@@ -162,7 +162,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let Node::Component { path, props, children } = component else { unreachable!() };
             let built = gen.component(path, props, children, false);
             gen.code(q("(&&&::corten::view::__private::OneOf(&__A0)).__one(__OUT, __PART)", &[built]));
-            let draw = render_closure(inside, Some("::std::option::Option<::corten::view::Part>"), gen.finish(), false);
+            let draw = render_closure(inside, Some("::std::option::Option<::corten::view::Part>"), gen.finish());
             q(
                 "::corten::view::__private::One::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
@@ -203,7 +203,7 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 body.extend(q("::corten::view::__private::TextOrElementWithoutId", &[]));
                 body
             };
-            let draw = render_closure(inside, None, body, scope.is_some());
+            let draw = render_closure(inside, None, body);
             q(
                 "::corten::view::Html::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
@@ -223,23 +223,18 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
-fn bind_scope(rooted: bool) -> TokenStream {
-    // A marked template has its own root even if its component is defined
-    // inside another, unrooted component. Its children share this capture.
-    let capture = q("::corten::script::__private::ScopeValue::capture()", &[]);
-    let value = if rooted {
-        q("::corten::script::__private::FreeScope::__corten_scope(&__A0)", &[capture])
-    } else {
-        q("{ #[allow(unused_imports)] use ::corten::script::__private::FreeScope as _; __A0.__corten_scope() }", &[capture])
-    };
-    q("let __A0 = __A1;", &[scope_var(Span::call_site()), value])
+fn bind_scope() -> TokenStream {
+    q(
+        "let __A0 = ::corten::script::__private::ScopeKw::<{ corten::__CORTEN_LOCAL_ROOT }>::capture();",
+        &[scope_var(Span::call_site())],
+    )
 }
 
 fn scope_var(at: Span) -> TokenStream {
     TokenTree::Ident(Ident::new("__corten_markup_scope", Span::mixed_site().located_at(at))).into()
 }
 
-fn render_closure(inside: bool, part: Option<&str>, body: TokenStream, rooted: bool) -> TokenStream {
+fn render_closure(inside: bool, part: Option<&str>, body: TokenStream) -> TokenStream {
     let params = format!("__OUT: &mut ::std::string::String{}", part.map_or_else(String::new, |ty| format!(", __PART: {ty}")));
     let traits = match part {
         None => ", ProofPatch as _, ProofOther as _, ProofId as _, ProofNotId as _",
@@ -255,7 +250,7 @@ fn render_closure(inside: bool, part: Option<&str>, body: TokenStream, rooted: b
             __A0
         }}"
         ),
-        &[body, bind_scope(rooted)],
+        &[body, bind_scope()],
     );
     let capture = if inside { "" } else { "move " };
     q(&format!("{capture}|{params}| __A0"), &[body])
@@ -2696,15 +2691,17 @@ impl Gen {
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
-            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| {{ __A0 }}"), &[body]);
+            let scope = scope_var(Span::call_site());
+            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String, __A1| {{ __A0 }}"), &[body, scope.clone()]);
             // Keep the closure type visible: an opaque wrapper can outlive the
             // locals a child borrows from the enclosing markup.
             fields.extend(q(
                 "children: ::corten::view::Html::child({
                     let __corten_draw = __A0;
-                    move |__OUT: &mut ::std::string::String| ::corten::view::__private::draw_child(__corten_draw, __OUT)
+                    move |__OUT: &mut ::std::string::String|
+                        ::corten::view::__private::draw_child(|out| __corten_draw(out, __A1), __OUT)
                 }),",
-                &[draw],
+                &[draw, scope],
             ));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
