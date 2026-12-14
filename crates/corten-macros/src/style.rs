@@ -1935,6 +1935,13 @@ impl Css {
                         _ => String::new(),
                     };
                 }
+                // A longer attribute name (`data-class`, `on:click`) is not `class`, even where it ends in it.
+                TokenTree::Ident(_) if markup && crate::html::attr_name_end(&tokens, i) > i + 1 => {
+                    let end = crate::html::attr_name_end(&tokens, i);
+                    out.extend(tokens[i..end].iter().cloned());
+                    i = end;
+                    continue;
+                }
                 TokenTree::Ident(id)
                     if markup
                         && id.to_string() == "class"
