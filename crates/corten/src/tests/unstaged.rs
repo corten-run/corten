@@ -150,6 +150,7 @@ async fn unstaged_relayed_no_store() -> NoStore<crate::Relay> {
     ] {
         headers.insert(http::HeaderName::from_static(name), http::HeaderValue::from_static(value));
     }
+    headers.append(http::header::CACHE_CONTROL, http::HeaderValue::from_static("NO-TRANSFORM"));
     NoStore(crate::Relay::new(StatusCode::OK, headers, Body::from("once")))
 }
 
@@ -158,6 +159,7 @@ async fn unstaged_shared_cookie() -> crate::response::Response {
     crate::response::Response::builder()
         .header("set-cookie", "id=fresh")
         .header("cache-control", "public, max-age=60")
+        .header("cache-control", "no-transform")
         .header("cdn-cache-control", "max-age=600")
         .header("vercel-cdn-cache-control", "max-age=600")
         .header("surrogate-control", "max-age=600")
@@ -191,6 +193,32 @@ async fn unstaged_page(req: Req) -> HtmlResult {
 async fn unstaged_serves(req: Req) -> String {
     let serves = |path: &str| req.serves(&crate::Local::parse(path).unwrap());
     format!("{} {}", serves("/ping"), serves("/page"))
+}
+
+#[tokio::test]
+async fn unstaged_plain_answers_leave_room_to_reuse_a_wide_request_map() {
+    let router = App::new(unstaged_url::router()).router();
+    let wide = [
+        ("host", "localhost"),
+        ("accept", "text/plain"),
+        ("accept-encoding", "identity"),
+        ("accept-language", "en-US"),
+        ("cache-control", "no-cache"),
+        ("user-agent", "test"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-dest", "document"),
+    ];
+    let mut small = http::HeaderMap::new();
+    small.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("text/plain"));
+    assert!(small.capacity() < wide.len());
+    for (path, text) in [("/ping", "pong"), ("/where/7", "7 /where/7")] {
+        let narrow = call_with_any(router.clone(), "GET", path, &wide[..1]).await;
+        let broad = call_with_any(router.clone(), "GET", path, &wide).await;
+        assert_eq!((narrow.0, narrow.2.as_str()), (StatusCode::OK, text));
+        assert_eq!(broad, narrow, "only allocation capacity differs: {path}");
+        assert_eq!(narrow.1.capacity(), small.capacity(), "compact map on a narrow request: {path}");
+        assert!(broad.1.capacity() >= wide.len(), "the decoder can reuse this map without growing it: {path}");
+    }
 }
 
 /// `unstaged` sends the handler's answer as it made it, with `nosniff` and
@@ -250,7 +278,7 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     assert_eq!(headers["cache-control"], "private, no-cache");
     // Whatever caching it says, a CDN's own header too, and `no-store` where it says one.
     let (_, headers, _) = call_with(router.clone(), "GET", "/shared-cookie", None, None).await;
-    assert_eq!(headers["cache-control"], "private, no-cache");
+    assert_eq!(headers["cache-control"], "private, no-cache, no-transform");
     // Any `*cache-control`, as before, besides the names Corten lists that do not end so.
     for cdn in [
         "cdn-cache-control",
@@ -273,7 +301,7 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     // first that the upstream sent (any `*cache-control` too): a CDN would obey them over it.
     let (status, headers, body) = call_with(router.clone(), "GET", "/relayed-no-store", None, None).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "once"));
-    assert_eq!(headers["cache-control"], "private, no-store");
+    assert_eq!(headers["cache-control"], "private, no-store, no-transform");
     for cdn in [
         "cdn-cache-control",
         "cloudflare-cdn-cache-control",
@@ -342,6 +370,216 @@ async fn an_unstaged_route_meets_no_stage_and_the_routes_beside_it_meet_all() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers.contains_key("content-security-policy"), "an unknown URL is still answered inside the stages");
     assert!(body.contains("<html"), "with the error page: {body}");
+}
+
+/// In an app whose policy says `hsts`, an unstaged route's answer and every answer the router makes
+/// at its path (the host check's `421` and `400`, the router's `404`, `405` and `501`, an
+/// extractor's rejection and a panic's `500`) carry `Strict-Transport-Security`, as the staged
+/// answers beside them and the stages' own refusals (the `421`, the `400`, a cross-site write's
+/// `403`) do.
+/// Without `hsts` none of them carries it.
+#[tokio::test]
+async fn an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so() {
+    let rebound = [("host", "rebound.attacker.example")];
+    let not_a_host = [("host", "user@localhost")];
+    let cross_site = [("origin", "https://attacker.example"), ("sec-fetch-site", "cross-site")];
+    let none: &[(&str, &str)] = &[];
+    let cases = [
+        ("GET", "/ping", none, StatusCode::OK),
+        ("HEAD", "/ping", none, StatusCode::OK),
+        ("GET", "/cookie", none, StatusCode::OK),
+        ("GET", "/ping", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+        ("PUT", "/ping", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+        ("GET", "/ping", &not_a_host[..], StatusCode::BAD_REQUEST),
+        ("OPTIONS", "/ping", none, StatusCode::METHOD_NOT_ALLOWED),
+        ("PUT", "/ping", none, StatusCode::NOT_IMPLEMENTED),
+        ("GET", "/feeds/new", none, StatusCode::NOT_FOUND),
+        ("GET", "/raw/seven", none, StatusCode::BAD_REQUEST),
+        ("GET", "/boom", none, StatusCode::INTERNAL_SERVER_ERROR),
+        // The stages' own, beside it.
+        ("GET", "/page", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+        ("GET", "/page", &not_a_host[..], StatusCode::BAD_REQUEST),
+        ("POST", "/page", &cross_site[..], StatusCode::FORBIDDEN),
+    ];
+    for hsts in [false, true] {
+        let policy = if hsts { crate::security::Policy::new().hsts() } else { crate::security::Policy::new() };
+        let router = App::new(unstaged_url::router()).policy(policy).router();
+        for (method, uri, headers, expected) in cases {
+            let (status, headers, _) = call_with_any(router.clone(), method, uri, headers).await;
+            assert_eq!(status, expected, "{method} {uri}: {headers:?}");
+            let sent = headers.get_all("strict-transport-security").iter().collect::<Vec<_>>();
+            if hsts {
+                assert_eq!(sent, ["max-age=31536000; includeSubDomains"], "{method} {uri} {status}: {headers:?}");
+            } else {
+                assert!(sent.is_empty(), "{method} {uri} {status}: {headers:?}");
+            }
+        }
+    }
+}
+
+#[crate::routes]
+mod own_hsts_url {
+    #[route("/own-hsts", get = unstaged_own_hsts, unstaged)]
+    pub struct OwnHsts;
+}
+
+/// A handler that writes a `Strict-Transport-Security` of its own.
+async fn unstaged_own_hsts() -> crate::response::Response {
+    crate::response::Response::builder().header("strict-transport-security", "max-age=60").body(Body::from("own")).unwrap()
+}
+
+/// An unstaged handler that sets its own `Strict-Transport-Security` sends one line: the policy's
+/// value under `hsts`, as a staged answer's is, and its own without it.
+#[tokio::test]
+async fn an_unstaged_handler_s_own_hsts_is_replaced_under_hsts_and_kept_without_it() {
+    for (policy, expected) in [
+        (crate::security::Policy::new(), "max-age=60"),
+        (crate::security::Policy::new().hsts(), "max-age=31536000; includeSubDomains"),
+    ] {
+        let router = App::new(own_hsts_url::router()).policy(policy).router();
+        let (status, headers, _) = call_with_any(router, "GET", "/own-hsts", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let sent = headers.get_all("strict-transport-security").iter().collect::<Vec<_>>();
+        assert_eq!(sent, [expected], "{headers:?}");
+    }
+}
+
+#[crate::routes]
+mod lane_wire_url {
+    #[route("/lane/{kind}", get = lane_answer, unstaged)]
+    pub struct Kind<'a> {
+        pub kind: &'a str,
+    }
+
+    #[route("/page", get = unstaged_page)]
+    pub struct Page;
+}
+
+/// An unstaged answer by name: the ones a lane's block can ride on (a `200` that brings its
+/// `Content-Type` at most, with a whole body) and each kind of answer it cannot.
+async fn lane_answer(at: crate::Params<lane_wire_url::Kind<'_>>) -> crate::response::Response {
+    use crate::response::IntoResponse;
+    let own = |name: &'static str, value: &'static str| ([(name, value)], "own").into_response();
+    let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"a,b\n1,2\n"))]);
+    match &*at.kind {
+        "text" => "ok".into_response(),
+        "long" => "long ".repeat(400).into_response(),
+        "untyped" => crate::response::Response::new(Body::from(crate::http::Bytes::from_static(b"\x00\xff"))),
+        "json" => ([("content-type", "application/json")], r#"{"a":1}"#).into_response(),
+        "listed" => ([("content-type", "text/plain, text/html")], "<p>listed</p>").into_response(),
+        "nothing" => ().into_response(),
+        "stream" => crate::Media::stream("text/csv", chunks).into_response(),
+        "created" => (StatusCode::CREATED, "made").into_response(),
+        "no-content" => StatusCode::NO_CONTENT.into_response(),
+        "teapot" => (StatusCode::IM_A_TEAPOT, "short and stout").into_response(),
+        "failed" => (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response(),
+        "no-store" => NoStore("code").into_response(),
+        "cookie" => own("set-cookie", "seen=1"),
+        "two" => own("x-own", "1"),
+        "nosniff" => own("x-content-type-options", "nosniff"),
+        "own-hsts" => own("strict-transport-security", "max-age=60"),
+        "own-preload" => own("strict-transport-security", "max-age=63072000; includeSubDomains; preload"),
+        "boom" => panic!("unstaged and broken"),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Under `hsts`, Corten's own connection writes an unstaged route's lines as one block, after the
+/// answer's `Content-Type`, when the answer brings nothing else: each answer's bytes are those of
+/// the lines inserted in its header map, which every other answer, every lane without `hsts`, and
+/// an app with an access log still has. Each message carries the policy's one
+/// `Strict-Transport-Security` under `hsts`, and none but a handler's own without it.
+#[tokio::test]
+async fn an_unstaged_lane_s_lines_are_identical_with_and_without_deferral() {
+    use super::h1::{statuses, undated};
+    use crate::{h1::DEFERRED, security::Policy};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let capture = async |addr, request: &str| {
+        let before = DEFERRED.get();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        (undated(&bytes), DEFERRED.get() - before)
+    };
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n");
+    let text = "GET /lane/text HTTP/1.1\r\nHost: shop.example\r\n\r\n";
+    let post = "POST /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabc";
+    let head = "HEAD /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n";
+    let keep10 = "GET /lane/text HTTP/1.0\r\nHost: shop.example\r\nConnection: keep-alive\r\n\r\n";
+    let close10 = "GET /lane/json HTTP/1.0\r\nHost: shop.example\r\n\r\n";
+    let upgrade = "GET /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
+    let other_host = "GET /lane/text HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n";
+    let ok: &[u16] = &[200];
+    let cases: [(&str, String, &[u16], usize); 27] = [
+        ("text", get("/lane/text"), ok, 1),
+        ("long text", get("/lane/long"), ok, 1),
+        ("buffer without Content-Type", get("/lane/untyped"), ok, 1),
+        ("JSON", get("/lane/json"), ok, 1),
+        ("a type read as HTML", get("/lane/listed"), ok, 1),
+        ("upgrade offered, not taken", upgrade.into(), ok, 1),
+        ("HTTP/1.0 close", close10.into(), ok, 1),
+        ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
+        ("HTTP/1.1 pipeline", format!("{text}{text}{}", get("/lane/stream")), &[200, 200, 200], 2),
+        ("lane beside the stages", format!("{text}{}", get("/page")), &[200, 200], 1),
+        ("HEAD", head.into(), ok, 0),
+        ("unboxed empty body", get("/lane/nothing"), ok, 0),
+        ("stream", get("/lane/stream"), ok, 0),
+        ("buffered 201", get("/lane/created"), &[201], 0),
+        ("204", get("/lane/no-content"), &[204], 0),
+        ("418", get("/lane/teapot"), &[418], 0),
+        ("handler's 404", get("/lane/unknown"), &[404], 0),
+        ("handler's 500", get("/lane/failed"), &[500], 0),
+        ("panic", get("/lane/boom"), &[500], 0),
+        ("NoStore", get("/lane/no-store"), ok, 0),
+        ("cookie", get("/lane/cookie"), ok, 0),
+        ("header of its own", get("/lane/two"), ok, 0),
+        ("its own nosniff", get("/lane/nosniff"), ok, 0),
+        ("its own Strict-Transport-Security", get("/lane/own-hsts"), ok, 0),
+        ("its own preload", get("/lane/own-preload"), ok, 0),
+        ("another host", other_host.into(), &[421], 0),
+        ("a method no route here takes", post.into(), &[501], 0),
+    ];
+    for hsts in [false, true] {
+        for access_log in [false, true] {
+            let policy = Policy::new().host("shop.example");
+            let policy = if hsts { policy.hsts() } else { policy };
+            let app = || App::new(lane_wire_url::router()).policy(policy.clone()).access_log(access_log);
+            let (direct, stop_direct, serve_direct) = super::security::on_the_wire(app()).await;
+            let (eager, stop_eager, serve_eager) = super::security::on_the_wire(app().test_eager_policy(true)).await;
+            for (name, request, expected_statuses, deferred) in &cases {
+                let at = format!("{name} (hsts {hsts}, access log {access_log})");
+                let (actual, used) = capture(direct, request).await;
+                let (expected, eager_used) = capture(eager, request).await;
+                // The page beside the lane defers its document's lines with or without `hsts`.
+                let page = usize::from(*name == "lane beside the stages" && !access_log);
+                let deferred = (if hsts && !access_log { *deferred } else { 0 }) + page;
+                assert_eq!(used, deferred, "{at}: deferred answers");
+                assert_eq!(eager_used, 0, "{at}: the eager arm must not defer");
+                let wire = String::from_utf8_lossy(&actual);
+                assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{at}: {wire}");
+                assert_eq!(actual, expected, "{at}:\n{wire}\n!=\n{}", String::from_utf8_lossy(&expected));
+                let lines = wire.matches("\r\nstrict-transport-security: ").count();
+                let policy_lines = wire.matches("\r\nstrict-transport-security: max-age=31536000; includeSubDomains\r\n").count();
+                if hsts {
+                    assert_eq!((lines, policy_lines), (expected_statuses.len(), expected_statuses.len()), "{at}: {wire}");
+                } else if name.starts_with("its own") && !name.ends_with("nosniff") {
+                    assert_eq!((lines, policy_lines), (1, 0), "{at}: {wire}");
+                } else {
+                    assert_eq!(lines, 0, "{at}: {wire}");
+                }
+                if *name == "buffer without Content-Type" {
+                    let head_end = super::h1::find(&actual, b"\r\n\r\n").unwrap();
+                    assert!(super::h1::find(&actual[..head_end], b"\r\ncontent-type:").is_none(), "{wire}");
+                }
+            }
+            for (stop, serve) in [(stop_direct, serve_direct), (stop_eager, serve_eager)] {
+                stop.send(()).unwrap();
+                serve.await.unwrap().unwrap();
+            }
+        }
+    }
 }
 
 /// An unstaged route meets no stage, and the app keeps nothing for it: a file for everyone there,
@@ -667,6 +905,21 @@ async fn an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does() {
     assert!(body.contains(r#""type":"inner""#), "{body}");
     let (_, headers, _) = call_with_any(nested, "GET", "/lane/items/0", &[]).await;
     assert_eq!(headers["content-type"], problem, "the outer API's own route keeps the outer's");
+
+    // Under `hsts` its answers carry `Strict-Transport-Security`, the API's JSON for a failure and
+    // the host check's refusal included.
+    let https_only = App::new(Routes::new()).api(unstaged_api::api).policy(crate::security::Policy::new().hsts()).router();
+    let rebound = [("host", "rebound.attacker.example")];
+    for (uri, headers, expected) in [
+        ("/lane/items/7", &[][..], StatusCode::OK),
+        ("/lane/items/0", &[][..], StatusCode::NOT_FOUND),
+        ("/lane/boom", &[][..], StatusCode::INTERNAL_SERVER_ERROR),
+        ("/lane/items/7", &rebound[..], StatusCode::MISDIRECTED_REQUEST),
+    ] {
+        let (status, headers, _) = call_with_any(https_only.clone(), "GET", uri, headers).await;
+        assert_eq!(status, expected, "{uri}");
+        assert_eq!(headers["strict-transport-security"], "max-age=31536000; includeSubDomains", "{uri}: {headers:?}");
+    }
 }
 
 #[cfg(feature = "json")]
@@ -955,6 +1208,7 @@ fn upstream(body: String) -> crate::Public<crate::Relay> {
     let mut headers = http::HeaderMap::new();
     headers.insert("surrogate-control", http::HeaderValue::from_static("max-age=3600"));
     headers.insert(http::header::ETAG, http::HeaderValue::from_static("\"upstream\""));
+    headers.insert(http::header::LAST_MODIFIED, http::HeaderValue::from_static("Tue, 01 Dec 2026 00:00:00 GMT"));
     crate::Public::new(Duration::from_secs(60), crate::Relay::new(StatusCode::OK, headers, Body::from(body)))
 }
 
@@ -1000,8 +1254,8 @@ async fn an_unstaged_tuple_whose_part_refuses_with_a_keyed_public_answer_is_the_
 
 /// `NoStore` around a `Public` relay is watched as the relay is: one whose handler drew a key goes
 /// out `private, no-store` without the upstream's `Surrogate-Control`, which `no-store` does not
-/// replace, and without its tag; one without a key goes out `private, no-store` without that
-/// header too, as every unstaged `NoStore` answer does, and keeps its tag.
+/// replace, and without its tag or date; one without a key goes out `private, no-store` without
+/// that header too, as every unstaged `NoStore` answer does, and keeps its tag and date.
 #[tokio::test]
 async fn an_unstaged_no_store_answer_around_a_keyed_public_relay_keeps_no_cdn_header() {
     let router = App::new(unstaged_shared_url::router()).router();
@@ -1009,14 +1263,17 @@ async fn an_unstaged_no_store_answer_around_a_keyed_public_relay_keeps_no_cdn_he
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "private, no-store", "{headers:?}");
     assert!(!headers.contains_key("surrogate-control") && !headers.contains_key("etag"), "{headers:?}");
+    assert!(!headers.contains_key("last-modified"), "{headers:?}");
     assert!(body.contains("data-submit value="));
     let (_, headers, _) = call_with(router.clone(), "GET", "/no-store-relay-plain", None, None).await;
     assert_eq!(headers["cache-control"], "private, no-store", "{headers:?}");
     assert!(!headers.contains_key("surrogate-control") && headers["etag"] == "\"upstream\"", "{headers:?}");
+    assert!(headers.contains_key("last-modified"), "{headers:?}");
 }
 
-/// An unstaged answer whose handler drew a key goes out without a tag it was given, an upstream's
-/// here; a `Public` relay without one keeps the upstream's tag and caching header.
+/// An unstaged answer whose handler drew a key goes out without a tag or `Last-Modified` it was
+/// given, an upstream's here (`cache::drop_keyed_reuse`, as a staged one); a `Public` relay
+/// without one keeps the upstream's validators and caching header.
 #[tokio::test]
 async fn an_unstaged_answer_whose_handler_drew_a_submit_key_keeps_no_tag_it_was_given() {
     let router = App::new(unstaged_shared_url::router()).router();
@@ -1024,9 +1281,11 @@ async fn an_unstaged_answer_whose_handler_drew_a_submit_key_keeps_no_tag_it_was_
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "private, no-cache", "{headers:?}");
     assert!(!headers.contains_key("etag") && !headers.contains_key("surrogate-control"), "{headers:?}");
+    assert!(!headers.contains_key("last-modified"), "{headers:?}");
     let (_, headers, _) = call_with(router.clone(), "GET", "/relay-plain", None, None).await;
     assert_eq!(headers["cache-control"], "public, max-age=60", "{headers:?}");
     assert_eq!(headers["etag"], "\"upstream\"", "{headers:?}");
+    assert!(headers.contains_key("last-modified"), "{headers:?}");
     assert_eq!(headers["surrogate-control"], "max-age=3600", "{headers:?}");
 }
 

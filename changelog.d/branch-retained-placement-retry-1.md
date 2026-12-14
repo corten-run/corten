@@ -1,1 +1,0 @@
-- After a named benchmark replacement is verified retired, a higher reservation that never launched can be superseded on a different commit. The next approval binds the unchanged manifest. See [Independent Group Continuation](https://github.com/corten-run/corten/blob/main/bench/workloads/CLOUD.md#independent-group-continuation).

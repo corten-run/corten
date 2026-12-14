@@ -51,7 +51,7 @@ export async function generatedFormViews(browser) {
   try {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText } = await import("corten/views");
+      const { FormNested, PastForm, FormText, ChoiceRow, rows } = await import("corten/views");
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -76,8 +76,35 @@ export async function generatedFormViews(browser) {
           const read = nested.label;
           nested.label = "Set";
           const set = shown(nestedForm, "span");
-          FormNested.fill(nestedForm, { label: "Filled" });
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
           return `${read};${set};${shown(nestedForm, "span")}`;
+        }),
+        formClass: run(() => {
+          const read = nested.selected;
+          nested.selected = false;
+          // The server leaves out an empty class attribute; clearing the last class does too.
+          const cleared = !nested.selected && !own.hasAttribute.call(nestedForm, "class");
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
+          return read && cleared && own.getAttribute.call(nestedForm, "class") === "danger";
+        }),
+        choices: run(() => {
+          const list = rows(document.querySelector("[data-choices]"), ChoiceRow, document.querySelector("[data-choice]"));
+          const first = list.get("1");
+          const el = first.el;
+          const span = el.firstElementChild;
+          if (!first.selected || el.className !== "styled-note__note" || span.className !== "danger") return "server";
+          el.classList.add("kept");
+          first.selected = false;
+          if (first.selected || el.getAttribute("class") !== "kept" || span.hasAttribute("class")) return "clear";
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: true }]);
+          if (list.at(1).el !== el || !first.selected || !el.classList.contains("kept") || span.className !== "danger") return "refill";
+          const second = list.get("2");
+          if (!second.selected || second.el.firstElementChild.className !== "danger") return "clone";
+          second.selected = false;
+          if (second.selected || !first.selected || second.el.hasAttribute("class") || second.el.firstElementChild.hasAttribute("class")) return "unset";
+          list.replace([{ id: 3, selected: false }]);
+          const third = list.get("3");
+          return !third.selected && !third.el.hasAttribute("class") && !third.el.firstElementChild.hasAttribute("class");
         }),
         past: run(() => {
           const read = past.note;
@@ -102,7 +129,9 @@ export async function generatedFormViews(browser) {
     check("a generated view reads, writes and fills a hole two elements into a form with a control named firstElementChild", seen.nested === "Nested;Set;Filled", seen.nested);
     check("a generated view reads, writes and fills a hole past a form with a control named nextElementSibling", seen.past === "Past;Set;Filled", seen.past);
     check("a generated view reads, writes and fills a form's whole text with a control named textContent", seen.whole === "string:;string:Set:Set;Filled", seen.whole);
-    check("a generated view's named form controls are left as they were", seen.controls === Array(9).fill("kept/0").join(), seen.controls);
+    check("a class hole reads past a form control named classList", seen.formClass === "true", seen.formClass);
+    check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
+    check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
   } finally {
     await page.context().close();
   }
@@ -959,6 +988,27 @@ export async function formSubmission(browser) {
     const by = r.headers()["corten"] === "action" ? " (runtime)" : "";
     return `${r.method()} ${url.pathname}${url.search} ${r.postData() ?? ""}`.trim() + by;
   };
+  // No mutation observer or module load can run between insertion and submission.
+  const immediate = await firstSent("", () =>
+    forms.evaluate(() => {
+      const form = document.createElement("form");
+      form.setAttribute("data-patch", "");
+      const key = document.createElement("input");
+      key.type = "hidden";
+      key.name = "key";
+      key.setAttribute("data-submit", "");
+      const button = document.createElement("button");
+      button.formMethod = "post";
+      button.formAction = "/watch";
+      button.name = "seen";
+      form.addEventListener("submit", () => (button.value = key.value));
+      form.append(key, button);
+      document.body.append(form);
+      form.requestSubmit(button);
+      key.value = "too late";
+    }),
+  );
+  check("a form submitted as it joins the page sends the key its handler saw", /^POST \/watch key=([0-9a-f-]{36})&seen=\1 \(runtime\)$/.test(immediate));
   // A data-patch form reads its button as the browser does (#196): an invalid formmethod is a GET,
   // and an empty formaction is the page's own address.
   const invalid = await firstSent(

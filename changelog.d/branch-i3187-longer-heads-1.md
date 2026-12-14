@@ -1,0 +1,2 @@
+- After an HTTP/1.1 request head longer than 8 KiB, Corten offers the next head a read as large as the power of two that holds the last one, up to the smaller of the head limit and 256 KiB, so a run of such heads is read and parsed once each.
+  ([#3187 A new client waits about 4% longer under the redos-headers flood (heads over 8 KiB) on Corten's own connection than on v0.3.2](https://github.com/corten-run/corten/issues/3187))

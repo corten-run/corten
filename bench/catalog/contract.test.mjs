@@ -4,9 +4,11 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { records } from "./fixtures.mjs";
+import { apparatus } from "./apparatus.mjs";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { aggregate, articleHtml, cpuSettings, expectedArticle, filterPrefixes, parseArgs, readLoad, recordedLeanApps, representativeIds, validateCatalog, validateRecord } from "./contract.mjs";
-import { groupDescriptor, originalCatalogApps } from "./group.mjs";
+import { groupDescriptor } from "./group.mjs";
+const originalCatalogApps = groupDescriptor("catalog-page").apps.filter(app => !Object.hasOwn(catalogPeers, app));
 
 test("runtime observations are an explicit check-only standalone option", () => {
   const apps = { corten: {} };
@@ -34,7 +36,6 @@ test("a Catalog peer needs either the exact group or explicit standalone check-o
   }
   assert.deepEqual(parse("--apps", "gin,proa", "--check-only").apps, ["gin", "proa"]);
   assert.deepEqual(recordedLeanApps({ options: { apps: ["corten"], checkOnly: true } }), originalCatalogApps);
-  assert.deepEqual(recordedLeanApps({ options: { apps: ["proa"], checkOnly: false } }), originalCatalogApps);
   assert.deepEqual(recordedLeanApps({ group }), group.apps);
 });
 import { memoryMiB, summarizeSamples } from "./stats.mjs";
@@ -63,7 +64,7 @@ import { readCpu, usageUsec } from "./cgroup.mjs";
 
 test("CLI stays in the independent catalog namespace and selects only distinct page apps", () => {
   const apps = { corten: {}, other: {} };
-  assert.deepEqual(parseArgs(["c1"], apps).apps, ["corten", "other"]);
+  assert.deepEqual(parseArgs(["c1", "--check-only"], apps).apps, ["corten", "other"]);
   assert.deepEqual(parseArgs(["c15", "--apps", "other", "--passes", "3", "--build", "--check-only"], apps), { round: "c15", apps: ["other"], passes: 3, build: true, checkOnly: true, duration: 60, warmup: 30, rate: 150, startupTimeout: 120 });
   for (const args of [["r1"], ["m1"], ["../c1"], ["c0"], ["c01"], ["c1", "--apps", "unknown"], ["c1", "--apps", ""], ["c1", "--apps", "corten,corten"], ["c1", "--passes", "2"], ["c1", "--duration", "301"], ["c1", "--passes", "1.0"], ["c1", "--rate"], ["c1", "--unknown"], ["c1", "--build", "--build"]]) assert.throws(() => parseArgs(args, apps), args.join(" "));
 });
@@ -77,6 +78,18 @@ test("CPU placement is catalog-only, explicit, recorded, and cannot overlap pinn
   assert.equal(pinned.api.cpuset, "2-3");
   for (const env of [{ CATALOG_APP_CPUS: "2-0" }, { CATALOG_APP_CPUS: "0,0" }, { CATALOG_LOAD_CPUS: "-1" }, { CATALOG_API_CPUS: "0;stop" }, { CATALOG_APP_CPUS: "0", CATALOG_LOAD_CPUS: "0-1" }]) assert.throws(() => cpuSettings(env));
 });
+test("Catalog pins must exist on the host and leave one CPU per upstream worker", () => {
+  const onHost = (env, hostCpus, workers = apparatus.workers) => cpuSettings(env, undefined, { hostCpus, workers });
+  assert.throws(() => onHost({ CATALOG_API_CPUS: "2" }, 8), /CATALOG_API_CPUS must name at least 2 logical CPUs/);
+  assert.throws(() => onHost({}, 1), /2 upstream workers need at least 2 logical CPUs; this host has 1/);
+  for (const env of [{ CATALOG_API_CPUS: "0,8" }, { CATALOG_LOAD_CPUS: "4-8" }, { CATALOG_APP_CPUS: "8" }])
+    assert.throws(() => onHost(env, 8), /names a CPU this host does not have/);
+  for (const env of [{}, { CATALOG_API_CPUS: "0-1" }, { CATALOG_API_CPUS: "1,0" }])
+    assert.deepEqual(onHost(env, 2), cpuSettings(env));
+  const single = { CATALOG_API_CPUS: "0" };
+  assert.deepEqual(onHost(single, 1, 1), cpuSettings(single), "standalone parity uses one upstream process");
+});
+
 test("schema checks every key, record, nested string, array, and related reference", () => {
   assert.equal(Object.keys(validateCatalog(records())).length, 500);
   for (const mutate of [

@@ -1,0 +1,2 @@
+/* For the test in script/tests.rs: only `class` switches this sheet's class, not `data-class`. */
+.hot { color: red; }

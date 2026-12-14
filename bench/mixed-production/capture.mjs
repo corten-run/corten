@@ -1,6 +1,10 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { bindNativeForm, prepareResultsValidator, resultSchema, validateResults, workload } from "../workloads/mixed.mjs";
-import { parsePublicRecord } from "./response-evidence.mjs";
+import { bindNativeForm, outcomes, prepareResultsValidator, resultSchema, validateResults, workload } from "../workloads/mixed.mjs";
+import { parsePublicRecord, replayResponseEvidence } from "./response-evidence.mjs";
 
 export const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -19,12 +23,125 @@ const oracleFor = (validate) => (plan, capture, records) => {
 export const oracle = oracleFor(validateResults);
 export const prepareOracle = (plan, records) => oracleFor(prepareResultsValidator(plan, records));
 
-export function checkCell(plan, capture, records, request) {
+const gaps = new Set(["native-form-unavailable", "independent-alert-readback-unavailable", "native-body-extraction-failed",
+  "capture-failed-after-primary-start", "preparation-or-injector-failed", "native-preparation-failed"]);
+const equal = (a, b) => assert.ok(isDeepStrictEqual(a, b), "native observation differs");
+
+export function nativeObservation(value, request, folder, cell) {
+  assert.ok(outcomes.includes(value.row.outcome));
+  equal(value.row.request, request); equal([value.evidence.requestId, value.evidence.source], [request.id, request.source]);
+  assert.ok(Array.isArray(value.evidence.gaps) && value.evidence.gaps.every((v) => gaps.has(v)));
+  const stages = value.evidence.stages; assert.ok(Array.isArray(stages));
+  for (const stage of stages) {
+    assert.ok(["form-discovery", "primary", "native-redirect", "state-before", "state-after", "state-readback"].includes(stage.stage)
+      && Number.isFinite(stage.elapsedMs) && stage.elapsedMs >= 0);
+    assert.ok(Number.isInteger(stage.status) && stage.status >= 0 && stage.status <= 599);
+    assert.ok(Number.isSafeInteger(stage.decodedBodyBytes) && stage.decodedBodyBytes >= 0);
+    assert.match(stage.decodedBodySha256, /^(?!0{64}$)[a-f0-9]{64}$/);
+    assert.equal(stage.decodedBodyBytes === 0, stage.decodedBodySha256 === sha256(Buffer.alloc(0)));
+  }
+  const primaries = stages.filter((s) => s.stage === "primary");
+  assert.ok(primaries.length <= 1);
+  if (value.check?.error === "native primary capture incomplete") {
+    equal(value.check.passed, false);
+    equal(value.row, { ...unsent(request), outcome: "network-error", error: "network-error" });
+    assert.ok(!primaries.length && Number.isFinite(Date.parse(value.evidence.primaryStartedAt)));
+    return { ...value, incomplete: true };
+  }
+  const notSent = ["dropped", "not-run", "unsupported"].includes(value.row.outcome);
+  if (!notSent) {
+    assert.equal(primaries.length, 1, "actual primary receipt required");
+    const p = primaries[0];
+    // Redirect validation may refuse after a real POST response, but before
+    // the driver can normalize a row or read back the injector.
+    const refusedRedirect = request.method === "POST" && [302, 303].includes(p.status) && p.error === null
+      && value.evidence.gaps.includes("capture-failed-after-primary-start") && value.evidence.upstream === undefined
+      && value.row.outcome === "network-error" && value.row.status === 0;
+    if (refusedRedirect) {
+      equal(value.row, { ...unsent(request), outcome: "network-error", error: "network-error" });
+      assert.ok(stages.slice(stages.indexOf(p) + 1).every((s) => s.stage === "native-redirect" && [302, 303].includes(s.status)));
+    } else {
+      equal([p.status, p.contentType, p.contentEncoding, p.error], [value.row.status, value.row.contentType, value.row.contentEncoding, value.row.error]);
+      // A rejected body is still an observed HTTP attempt, never a pass.
+      if (cell) {
+        assert.ok(p.status === 0 ? ["network-error", "timeout", "cancelled"].includes(p.error) : p.error === null);
+        equal(responseOutcome(request, p), value.row.outcome);
+        Object.assign(cell, { status: p.status, outcome: value.row.outcome, passed: false });
+      }
+      equal(upstreamEvidence(value.evidence.upstream, request), value.row.upstream);
+    }
+  } else {
+    assert.equal(primaries.length, 0, "attempted operation relabeled unsent");
+    equal(value.row.status, 0);
+    for (const key of ["error", "contentType", "contentEncoding", "upstream", "page", "record", "form", "state"]) equal(value.row[key], null);
+  }
+  if (value.row.state) for (const stage of ["state-before", "state-after", "state-readback"]) {
+    const observed = stages.filter((s) => s.stage === stage);
+    assert.equal(observed.length, 1); equal([observed[0].status, observed[0].contentType], [200, "application/json"]);
+    assert.ok(observed[0].decodedBodyBytes > 0, "state from empty response");
+  }
+  if (value.row.page) {
+    const dom = value.evidence.redactedNativeDOM;
+    assert.ok(typeof dom === "string" && dom.startsWith("<!DOCTYPE html>") && /<html(?:\s|>)/i.test(dom)
+      && /<body(?:\s|>)/i.test(dom), "invalid native DOM receipt");
+    const visible = stages.filter((s) => ["primary", "native-redirect"].includes(s.stage)).at(-1);
+    assert.ok(visible && visible.contentType === "text/html");
+    assert.ok(visible.decodedBodyBytes > 0, "page from empty response");
+  }
+  if (value.row.record) assert.ok(primaries[0].decodedBodyBytes > 0, "record from empty response");
+  if (value.row.page || value.row.record || value.row.state || value.evidence.responseSchema)
+    equal(value.evidence.responseSchema, "mixed-native-response-source/v1");
+  assert.ok(replayResponseEvidence(value, request, (ref, path) => {
+    assert.match(ref.sha256, /^[a-f0-9]{64}$/);
+    assert.equal(ref.path, path);
+    const bytes = readFileSync(join(folder, path));
+    assert.equal(sha256(bytes), ref.sha256);
+    return JSON.parse(bytes);
+  }), "native response source missing or blocked");
+  if (value.operation !== undefined) {
+    const op = value.operation;
+    equal([op.requestId, op.category, op.locale, op.variant, op.client, op.outcome, op.status],
+      [request.id, request.category, request.locale, request.variant, request.client, value.row.outcome, value.row.status]);
+    assert.ok([op.startedMs, op.finishedMs, op.journeyMs].every((n) => Number.isFinite(n) && n >= 0));
+    assert.ok(op.finishedMs >= op.startedMs && Math.abs(op.finishedMs - op.startedMs - op.journeyMs) < 0.01);
+    if (notSent) equal([op.primaryStartedMs, op.primaryMs], [null, null]);
+    else {
+      assert.ok(Number.isFinite(op.primaryStartedMs) && Number.isFinite(op.primaryMs) && op.primaryMs >= 0
+        && op.primaryStartedMs >= op.startedMs && op.primaryStartedMs <= op.finishedMs);
+      // All three clocks come from the same monotonic worker clock. Allow only
+      // floating-point subtraction roundoff, not elapsed work in a zero span.
+      const span = op.finishedMs - op.primaryStartedMs;
+      const roundoff = Number.EPSILON * Math.max(1, op.finishedMs, op.primaryStartedMs) * 4;
+      assert.ok((op.primaryMs === 0 || span > 0) && op.primaryMs <= span + roundoff, "primary latency exceeds its clock span");
+      equal(op.primaryMs, primaries[0].elapsedMs);
+    }
+    // The native transport awaits every HTTP step serially within an operation.
+    // Retained durations must fit real clock spans; do not invent step timestamps.
+    const fits = (steps, start, end) => {
+      const elapsed = steps.reduce((total, step) => total + step.elapsedMs, 0), span = end - start;
+      const roundoff = Number.EPSILON * Math.max(1, start, end) * (steps.length + 4);
+      assert.ok((elapsed === 0 || span > 0) && elapsed <= span + roundoff, "HTTP work exceeds its monotonic lifetime");
+    };
+    fits(stages, op.startedMs, op.finishedMs);
+    if (!notSent) {
+      const primary = stages.indexOf(primaries[0]), before = stages.slice(0, primary), after = stages.slice(primary);
+      assert.ok(before.every((s) => ["form-discovery", "state-before"].includes(s.stage))
+        && after.slice(1).every((s) => ["native-redirect", "state-after", "state-readback"].includes(s.stage)), "HTTP step crosses primary boundary");
+      fits(before, op.startedMs, op.primaryStartedMs); fits(after, op.primaryStartedMs, op.finishedMs);
+    }
+    equal(op.nativeHttpResponses, stages.filter((s) => s.status > 0).length);
+  }
+  return value;
+}
+
+export function checkCell(plan, capture, records, request, reportOutcomeMismatch = true) {
   // Validate this cell with its real preceding state transitions, not fabricated success rows.
   const isolated = { ...capture, results: capture.results.map((row) => row.request.id === request.id || row.request.index < request.index
     && row.request.source === request.source && row.request.client === request.client && row.state !== null ? row : unsent(row.request, "unsupported")) };
   const checked = oracle(plan, isolated, records);
-  return { passed: checked.valid && capture.results[request.index].outcome === expectedOutcome(request), error: checked.error };
+  const actual = capture.results[request.index].outcome, expected = expectedOutcome(request);
+  const mismatch = reportOutcomeMismatch && actual !== expected ? `expected ${expected}, got ${actual}` : null;
+  return { passed: checked.valid && actual === expected, error: [checked.error, mismatch].filter(Boolean).join("; ") || null };
 }
 
 export function upstreamEvidence(observation, request) {
@@ -53,7 +170,7 @@ export function responseOutcome(request, response) {
 
 /** Execute in plan order. This is stricter than per-source/client ordering and makes injector
  * attribution unambiguous. Transport owns cookies/CSRF, never this module or the oracle. */
-export async function captureSource({ plan, records, app, source, transport, injector, settings, save }) {
+export async function captureSource({ plan, records, app, source, transport, injector, settings, save, reportOutcomeMismatch = true }) {
   const capture = emptyCapture(plan, app), cells = [];
   for (const request of plan.requests.filter((r) => r.source === source)) {
     const evidence = { requestId: request.id, source, stages: [], gaps: [], clock: "driver monotonic wall time, not CPU or load latency" };
@@ -110,7 +227,7 @@ export async function captureSource({ plan, records, app, source, transport, inj
       if (started && row.outcome === "not-run") row = { ...row, outcome: "network-error", error: "network-error" };
     }
     capture.results[request.index] = row;
-    const check = checkCell(plan, capture, records, request);
+    const check = checkCell(plan, capture, records, request, reportOutcomeMismatch);
     cells.push({ requestId: request.id, category: request.category, locale: request.locale, variant: request.variant,
       outcome: row.outcome, status: row.status, passed: check.passed, error: check.error, gaps: evidence.gaps });
     await save(request, { row, evidence, check }, "finished");
@@ -124,12 +241,27 @@ export function combine(plan, app, sources) {
   return capture;
 }
 
-// A caller cannot measure a subset or convert oracle rejection into permission to time it.
-export async function afterFunctionalGate({ apps, inventory, plan, captures, records }, measure) {
-  if (apps.length !== inventory.length || inventory.some((app) => !apps.includes(app))) throw new Error("timing blocked: incomplete inventory");
-  for (const app of inventory) {
-    const checked = oracle(plan, captures[app], records);
-    if (!checked.valid || !checked.result.functionalPassed) throw new Error("timing blocked: native functional evidence failed");
-  }
-  return measure();
+export function functionalFindings(plan, cells) {
+  const byId = new Map(cells.map((cell) => [cell.requestId, cell]));
+  return plan.requests.flatMap(({ id, index, variant }) => {
+    const cell = byId.get(id);
+    if (!cell || cell.passed) return [];
+    const reasons = [...new Set([cell.error, ...(cell.gaps ?? cell.reasons ?? [])].filter(Boolean))];
+    return [{ index, requestId: id, variant, reason: reasons.join("; ") || `native request ${cell.outcome}` }];
+  });
+}
+
+export function answeredFunctionalRequest(saved, request) {
+  if (saved?.row?.request?.id !== request.id || saved.evidence?.requestId !== request.id || saved.evidence.source !== request.source
+    || !Array.isArray(saved.evidence.stages)) return false;
+  return saved.evidence.stages.some(({ stage, status, elapsedMs }) =>
+    ["form-discovery", "primary", "native-redirect", "state-before", "state-after", "state-readback"].includes(stage)
+    && Number.isInteger(status) && status >= 100 && status <= 599 && Number.isFinite(elapsedMs) && elapsedMs >= 0);
+}
+
+export function timingExclusion(entry, answered) {
+  if (!entry.image) return "native image unavailable";
+  if (answered) return null;
+  return Object.values(entry.sources).some((source) => source.container)
+    ? "no functional requests answered" : "native app did not start";
 }

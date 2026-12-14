@@ -139,13 +139,14 @@ class MarketplaceTest {
             java.nio.file.Files.writeString(file, "{}");
             assertEquals(sample(), fixture.get("item_1"));
             assertNull(fixture.get("missing"));
-            var http = new MarketplaceSource(json, "http://127.0.0.1:" + server.getAddress().getPort(), null);
-            assertEquals(sample(), http.get("a/b ?"));
-            assertEquals(sample(), http.get("a/b ?"));
-            assertEquals(2, requests.get());
-            status.set(404); assertNull(http.get("a/b ?"));
-            status.set(503); assertThrows(IllegalStateException.class, () -> http.get("a/b ?"));
-            assertEquals(4, requests.get());
+            try (var http = new MarketplaceSource(json, "http://127.0.0.1:" + server.getAddress().getPort(), null)) {
+                assertEquals(sample(), http.get("a/b ?"));
+                assertEquals(sample(), http.get("a/b ?"));
+                assertEquals(2, requests.get());
+                status.set(404); assertNull(http.get("a/b ?"));
+                status.set(503); assertThrows(IllegalStateException.class, () -> http.get("a/b ?"));
+                assertEquals(4, requests.get());
+            }
         } finally { server.stop(0); java.nio.file.Files.delete(file); }
     }
 }

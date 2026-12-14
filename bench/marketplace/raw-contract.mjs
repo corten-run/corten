@@ -1,95 +1,25 @@
-// Retained Docker/k6 observations. This is evidence replay, not image attestation.
+// Retained Docker/k6 observations. These do not attest the image.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { locales } from "./contract.mjs";
-import { boundedDeadlineMs, boundedResponseBytes } from "./feature-contract.mjs";
-import { readLoadSummary } from "./run-contract.mjs";
+import { appUpstreamSysctls } from "./run-contract.mjs";
 
 export const evidenceVersion = "marketplace-raw/v3";
 export const maxStatsSamples = 1000;
 export const ownerLabel = "run.corten.marketplace";
-export const nodeImage = "node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067";
+export const nodeImage = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
 export { k6Image } from "../load-tool.mjs";
-export const upstreamInterpretation = "single-process upstream; a busy API may be the throughput limit, not the app";
-export const browserAcceptEncoding = "gzip, deflate, br, zstd";
-export const codingCategories = ["identity", ...browserAcceptEncoding.split(", "), "unsupported"];
-const codingPrefix = "marketplace_coding_";
-
-function fields(value, keys) {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
-}
-function observedCodings(counts) {
-  assert.ok(fields(counts, codingCategories), "missing or unexpected response coding categories");
-  assert.ok(codingCategories.every((key) => Number.isSafeInteger(counts[key]) && counts[key] >= 0), "invalid response coding count");
-  const sum = codingCategories.reduce((n, key) => n + counts[key], 0);
-  assert.ok(Number.isSafeInteger(sum), "invalid response coding total");
-  return sum;
-}
-export function validateCodingCoverage({ codingCounts, unobserved200s }, served) {
-  const observed = observedCodings(codingCounts);
-  assert.ok(Number.isSafeInteger(unobserved200s) && unobserved200s >= 0 && unobserved200s === served - observed,
-    "declared coding counts and unobserved successes must partition HTTP 200s");
-}
-export function readLoadWithCoding(summary, browser) {
-  const traffic = readLoadSummary(summary);
-  const metricNames = Object.keys(summary.metrics).filter((key) => key.startsWith(codingPrefix));
-  assert.ok(metricNames.every((key) => browser && codingCategories.includes(key.slice(codingPrefix.length))), "unexpected response coding metric");
-  if (!browser) return { traffic };
-  const codingCounts = Object.fromEntries(codingCategories.map((key) => {
-    const name = codingPrefix + key;
-    // k6 omits unsampled counters. Do not assign any unobserved success to a category.
-    if (!Object.hasOwn(summary.metrics, name)) return [key, 0];
-    const metric = summary.metrics[name];
-    assert.ok(metric && typeof metric === "object" && !Array.isArray(metric) &&
-      (!Object.hasOwn(metric, "type") || metric.type === "counter"), "wrong response coding metric type");
-    const values = Object.hasOwn(metric, "values") ? metric.values : metric;
-    assert.ok(values && typeof values === "object" && !Array.isArray(values) && Number.isFinite(values.rate) && values.rate >= 0,
-      "invalid response coding counter");
-    return [key, values.count];
-  }));
-  const served = traffic.requests - traffic.failed;
-  const observed = observedCodings(codingCounts);
-  assert.ok(observed <= served, "coding counts exceed HTTP 200s");
-  // The producer adds its sole coding counter before the status check. All
-  // completed iterations have both checks; a checked 200 cannot lack a
-  // coding sample. The ordinary reader already bounds unfinished work by VUs.
-  const checked200s = summary.root_group.checks["marketplace status 200"].passes;
-  const iterations = summary.metrics.iterations;
-  const unfinished = traffic.requests - (iterations.values ?? iterations).count;
-  const unobserved200s = served - observed;
-  assert.ok(unobserved200s <= Math.min(served - checked200s, unfinished), "coding counts do not cover checked HTTP 200s");
-  return { traffic, coding: { codingCounts, unobserved200s } };
-}
-
-// A bounded pair per route: declared coding and entity length, not a decode or timed total.
-export function validateEncodingSamples(value) {
-  assert.ok(fields(value, ["schema", "item", "browserAcceptEncoding", "samples"]) &&
-    value.schema === "marketplace-encoding-samples/v1" && value.item === "item_1" && value.browserAcceptEncoding === browserAcceptEncoding,
-  "invalid encoding sample envelope");
-  assert.ok(Array.isArray(value.samples) && value.samples.length === locales.length + 1, "missing or extra encoding samples");
-  for (const [i, locale] of [...locales, null].entries()) {
-    const row = value.samples[i];
-    assert.ok(fields(row, ["target", "locale", "identity", "browser"]) && row.locale === locale && row.target === (locale === null ? "json" : "page"),
-      "wrong encoding sample case");
-    for (const variant of ["identity", "browser"]) {
-      const reading = row[variant];
-      assert.ok(fields(reading, ["coding", "codedBodyBytes"]) &&
-        (variant === "identity" ? reading.coding === "identity" : codingCategories.includes(reading.coding) && reading.coding !== "unsupported"),
-      "unsupported sampled content coding");
-      assert.ok(Number.isSafeInteger(reading.codedBodyBytes) && reading.codedBodyBytes > 0 && reading.codedBodyBytes <= boundedResponseBytes,
-        "invalid sampled coded entity size");
-    }
-  }
-}
-export const encodingSampleWindowMs = 8 * boundedDeadlineMs + 1000;
 const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "DURATION", "MODE", "RATE", "VUS"];
 
 // Keep only the benchmark's explicit controls, never arbitrary image environment values.
 export function containerReceipt(i) {
+  const env = Object.fromEntries(i.Config.Env.map((s) => [s.slice(0, s.indexOf("=")), s.slice(s.indexOf("=") + 1)]).filter(([k]) => environment.includes(k)));
+  const configured = i.HostConfig.Sysctls ?? {};
+  const socketKeys = Object.keys(appUpstreamSysctls).filter((key) => Object.hasOwn(configured, key));
+  const recordSockets = env.MARKETPLACE_SOURCE === "api" || (env.MARKETPLACE_SOURCE === "fixture" && socketKeys.length > 0);
   return { id: i.Id, name: i.Name.replace(/^\//, ""), imageId: i.Image, image: i.Config.Image,
-    env: Object.fromEntries(i.Config.Env.map((s) => [s.slice(0, s.indexOf("=")), s.slice(s.indexOf("=") + 1)]).filter(([k]) => environment.includes(k))),
+    env, ...(recordSockets ? { appUpstreamSysctls: Object.fromEntries(socketKeys.map((key) => [key, configured[key]])) } : {}),
     cmd: i.Config.Cmd ?? null, entrypoint: i.Config.Entrypoint ?? null, owner: i.Config.Labels?.[ownerLabel], state: i.State,
     memoryBytes: i.HostConfig.Memory, nanoCpus: i.HostConfig.NanoCpus, cpuPeriod: i.HostConfig.CpuPeriod, cpuQuota: i.HostConfig.CpuQuota,
     cpuset: i.HostConfig.CpusetCpus, network: i.HostConfig.NetworkMode, ulimits: i.HostConfig.Ulimits,
@@ -117,32 +47,8 @@ export function sourceTree(commit) {
   return tree;
 }
 
-// run.mjs takes its schema from this export. Read the measured tree's literal,
-// not a saved copy or the working tree; never execute the committed module.
-export function producerSchema(tree, { browserRows = false } = {}) {
-  assert.match(tree, /^[a-f0-9]{40}$/);
-  const limit = 64 * 1024;
-  const entry = gitObject(["ls-tree", "-lz", tree, "--", "bench/marketplace/run-contract.mjs"], 1024);
-  const blob = /^100(?:644|755) blob ([a-f0-9]{40}) +([0-9]+)\tbench\/marketplace\/run-contract\.mjs\0$/.exec(entry);
-  assert.ok(blob && Number(blob[2]) > 0 && Number(blob[2]) <= limit, "measured producer schema source absent, nonregular or oversized");
-  const source = gitObject(["cat-file", "blob", blob[1]], limit);
-  assert.equal(Buffer.byteLength(source), Number(blob[2]), "measured producer schema source size differs");
-  const declarations = source.split(/^[ \t]*export\s+const\s+resultSchema\b/m);
-  const literal = declarations.length === 2 && /^\s*=\s*(["'])(marketplace-results\/v[56])\1\s*;/.exec(declarations[1]);
-  assert.ok(literal, "unrecognized or ambiguous measured producer schema");
-  if (browserRows) {
-    const browserDeclarations = source.split(/^[ \t]*export\s+const\s+browserRowsSchema\b/m);
-    assert.ok(literal[2] === "marketplace-results/v6" && browserDeclarations.length === 2 &&
-      /^\s*=\s*(["'])marketplace-results\/v7\1\s*;/.test(browserDeclarations[1]), "measured producer does not declare v7");
-    assert.match(gitObject(["ls-tree", "-lz", tree, "--", "bench/marketplace/load-browser.js"], 1024),
-      /^100(?:644|755) blob [a-f0-9]{40} +[1-9][0-9]*\tbench\/marketplace\/load-browser\.js\0$/, "measured browser load script absent or nonregular");
-    return "marketplace-results/v7";
-  }
-  return literal[2];
-}
-export function loadCommand(profile) {
-  return ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json",
-    profile.encoding === "browser" ? "/bench/marketplace/load-browser.js" : "/bench/marketplace/load.js"];
+export function loadCommand() {
+  return ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"];
 }
 export function loadEnvironment(s, profile, phase, name) {
   return { ...(profile.target === "page" ? { LOCALE: profile.locale } : {}), BASE: `http://${name}:8080`, TARGET: profile.target,

@@ -1,1 +1,0 @@
-- The benchmark inventory lists the Watchlist save-to-reload diagnostic as Corten-only and keeps matched cross-framework reload evidence marked unimplemented. [#1321 Benchmark groups: retain cold, efficiency, build, instruction and browser evidence by capability](https://github.com/corten-run/corten/issues/1321).

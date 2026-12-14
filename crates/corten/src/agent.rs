@@ -724,6 +724,10 @@ impl<A: Send + 'static> Tools<A> {
                     let mut parts = parts;
                     (crate::extract::body_limit(&parts.extensions), std::mem::take(&mut parts.headers))
                 };
+                let limit = match limit {
+                    Ok(limit) => limit,
+                    Err(error) => return error.into_response(),
+                };
                 match crate::extract::whole(body, limit).await {
                     Ok(body) => tools.handle(headers, &body).await,
                     Err(error) => error.into_response(),
@@ -780,7 +784,7 @@ impl<A: Send + 'static> Tools<A> {
             // A notification (`notifications/initialized`) or a response: nothing to answer.
             return answer(StatusCode::ACCEPTED.into_response());
         };
-        if message.get("jsonrpc") != Some(&json!("2.0")) || method.is_empty() {
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_empty() {
             return rpc_error(id, StatusCode::OK, -32600, "invalid request".into());
         }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -1133,7 +1137,7 @@ mod tests {
                 Ok(Adjusted { id: input.id, quantity: 10 + input.delta })
             })
             .read_tool("ping", "Answers pong", |_: Agent, _: Nothing| async { Ok(Pong { pong: true }) });
-        Router::from(Table::new().route("/mcp", tools.route().0))
+        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router()
     }
 
     async fn rpc(body: Value, auth: bool) -> (StatusCode, Value) {
@@ -1304,6 +1308,23 @@ mod tests {
         assert_eq!(malformed(batch, &[]).await, (StatusCode::OK, error.clone()));
         assert_eq!(malformed(batch, &["2025-06-18"]).await, (StatusCode::OK, error.clone()));
         assert_eq!(malformed(batch, &["nonsense"]).await, (StatusCode::BAD_REQUEST, error));
+    }
+
+    #[tokio::test]
+    async fn a_request_requires_the_exact_jsonrpc_version_string() {
+        let error = json!({ "jsonrpc": "2.0", "id": 7, "error": { "code": -32600, "message": "invalid request" } });
+        for body in [
+            r#"{"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":null,"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":2.0,"id":7,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.1","id":7,"method":"tools/list"}"#,
+        ] {
+            assert_eq!(malformed(body, &[]).await, (StatusCode::OK, error.clone()), "{body}");
+        }
+        let (status, body) = rpc(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/list" }), false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["id"], 7);
+        assert!(body["result"]["tools"].is_array());
     }
 
     #[tokio::test]
@@ -2173,7 +2194,7 @@ mod tests {
                 Ok(Placed { key: order.submit.map_or(order.sku, |key| key.as_str().to_string()) })
             })
             .idempotent_tool("stock.set", "Set the quantity", |(), _: Nothing| async { Ok(Pong { pong: true }) });
-        let app = Router::from(Table::new().route("/mcp", tools.route().0));
+        let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route().0))).router();
         let rpc = |body: Value| {
             let app = app.clone();
             async move {

@@ -18,6 +18,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) mod stub;
+
 /// Elements laid out inline: they fill lines with the text around them.
 const INLINE: &[&str] = &[
     "a", "abbr", "b", "bdi", "bdo", "br", "button", "cite", "code", "data", "dfn", "em", "i", "img", "input", "kbd", "label",
@@ -335,10 +337,10 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, String> {
         } else if src[i..].starts_with("/*") {
             let mut depth = 0;
             loop {
-                if src[i..].starts_with("/*") {
+                if bytes[i..].starts_with(b"/*") {
                     depth += 1;
                     i += 2;
-                } else if src[i..].starts_with("*/") {
+                } else if bytes[i..].starts_with(b"*/") {
                     depth -= 1;
                     i += 2;
                     if depth == 0 {
@@ -395,7 +397,7 @@ pub(crate) fn lex(src: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             Kind::Literal
-        } else if c.is_ascii_alphabetic() || c == b'_' || c >= 0x80 {
+        } else if c.is_ascii_alphabetic() || c == b'_' || (c >= 0x80 && src[i..].starts_with(char::is_alphanumeric)) {
             if src[i..].starts_with("r#") {
                 i += 2;
             }

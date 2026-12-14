@@ -16,7 +16,7 @@ namespace record_http
 {
 namespace
 {
-// Drogon 1.9.14 exposes a full-response timeout, but no HttpClient cancel method. Its public
+// The pinned Drogon exposes a full-response timeout, but no HttpClient cancel method. Its public
 // socket hook lets an exclusive request shut down its own connection on caller disconnect.
 // A duplicate descriptor cannot accidentally refer to a later, unrelated socket after reuse.
 struct Socket
@@ -56,12 +56,14 @@ struct Read
     trantor::TimerId watch = 0;
     bool completed = false;
 
-    void finish(Result result, const drogon::HttpResponsePtr &response)
+    void finish(Result result, const drogon::HttpResponsePtr &response, bool settleFailure = false)
     {
         if (completed) return;
         completed = true;
         loop->invalidateTimer(watch);
-        if (result == Result::Ok && response && !response->ifCloseConnection() && idle.size() < 16)
+        const bool pooled = result == Result::Ok && response && response->statusCode() >= drogon::k200OK &&
+                            !response->ifCloseConnection() && idle.size() < 16;
+        if (pooled)
         {
             client->idleSince = std::chrono::steady_clock::now();
             idle.push_back(std::move(client));
@@ -73,13 +75,21 @@ struct Read
         }
         caller.reset();
         auto callback = std::move(done);
-        callback(result, response);
+        if (settleFailure && !pooled)
+        {
+            // Drogon can keep the TCP client until its callback returns.
+            // Trantor then queues socket removal; queue the reply behind that removal.
+            loop->queueInLoop([loop = loop, callback = std::move(callback), result, response]() mutable {
+                loop->queueInLoop([callback = std::move(callback), result, response = std::move(response)] {
+                    callback(result, response);
+                });
+            });
+        }
+        else callback(result, response);
     }
 };
-}  // namespace
-
-void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
-         const trace_context::Context &trace)
+void readRecord(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+                const trace_context::Context &trace, bool settleFailure)
 {
     auto read = std::make_shared<Read>();
     read->caller = caller;
@@ -116,10 +126,23 @@ void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const 
         if (auto read = weak.lock(); read && !read->completed && !read->caller->connected())
             read->finish(Result::Aborted, nullptr);
     });
-    read->client->http->sendRequest(request, [read](drogon::ReqResult result, const drogon::HttpResponsePtr &response) {
+    read->client->http->sendRequest(request, [read, settleFailure](drogon::ReqResult result, const drogon::HttpResponsePtr &response) {
         read->finish(result == drogon::ReqResult::Ok ? Result::Ok :
-                     result == drogon::ReqResult::Timeout ? Result::Timeout : Result::Failed, response);
+                     result == drogon::ReqResult::Timeout ? Result::Timeout : Result::Failed, response, settleFailure);
     }, 10.0); // Covers connect, response headers and the complete body, not just time to headers.
+}
+}  // namespace
+
+void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+         const trace_context::Context &trace)
+{
+    readRecord(caller, prefix, id, std::move(done), trace, false);
+}
+
+void getJson(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+             const trace_context::Context &trace)
+{
+    readRecord(caller, prefix, id, std::move(done), trace, true);
 }
 
 drogon::HttpResponsePtr problem(drogon::HttpStatusCode status)

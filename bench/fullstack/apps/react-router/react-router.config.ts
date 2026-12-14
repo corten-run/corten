@@ -1,3 +1,4 @@
 import type { Config } from "@react-router/dev/config";
 
-export default { appDirectory: "app", ssr: true } satisfies Config;
+// This small, fixed route table does not need a document-wide discovery observer.
+export default { appDirectory: "app", ssr: true, routeDiscovery: { mode: "initial" } } satisfies Config;

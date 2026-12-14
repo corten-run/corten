@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { cpuSettings } from "./contract.mjs";
+import { run } from "./run.mjs";
+import { cpuSettings, upstreamCpuBoundPct } from "./contract.mjs";
 import { c16Env, c16Host, c16Layout, coldProbeCpus, layoutKey, loadSamplerCpus, placementCpus, recordedPlacement, runnerPlacement } from "./placement.mjs";
-import { fleetPlan, jsonFleetPlacement, providerCreateHost, reservation } from "../workloads/cloud-contract.mjs";
-import { remoteFiles } from "../workloads/cloud-remote.mjs";
-import { groupNames } from "../workloads/registry.mjs";
 
 const pinned = { JSON_API_APP_CPUS: "1", JSON_API_API_CPUS: "2-3", JSON_API_LOAD_CPUS: "4-7" };
 const without = (key) => Object.fromEntries(Object.entries(c16Env).filter(([name]) => name !== key));
@@ -48,12 +47,6 @@ test("the c-32 selector requires the exact pins and a 32-CPU host, and records a
     assert.throws(() => recordedPlacement(wrong));
 });
 
-test("the fleet's saved c-16 placement is this layout's pins and host", () => {
-  assert.deepEqual({ ...jsonFleetPlacement.cpuEnv, [layoutKey]: jsonFleetPlacement.loadLayout }, c16Env);
-  assert.equal(jsonFleetPlacement.host.size, c16Host.size);
-  assert.deepEqual(providerCreateHost(c16Layout), jsonFleetPlacement.host);
-});
-
 test("the cold probe stays on CPUs 4-7 while the load sampler accounts for all of k6's CPUs 4-15", () => {
   const wide = placementCpus(c16Env), measurement = { loadLayout: c16Layout, cpus: wide, generatorPlacement: generator };
   assert.deepEqual(coldProbeCpus(measurement), { quota: 4, cpuset: "4-7", placement: "explicit logical CPU pinning plus quota",
@@ -84,6 +77,39 @@ test("the c-16 selector refuses a host with fewer than 16 logical CPUs before an
   assert.deepEqual(runnerPlacement(pinned, 8), { cpus: cpuSettings(pinned) });
 });
 
+test("the runner refuses an upstream narrower than its two workers before any result folder", { timeout: 30000 }, async () => {
+  // Two workers time-sharing one CPU each sit near 50% and would pass every upstream bound.
+  for (const [env, cpus] of [[{ ...pinned, JSON_API_API_CPUS: "2" }, 8], [{ JSON_API_API_CPUS: "5" }, 8]])
+    assert.throws(() => runnerPlacement(env, cpus), /JSON_API_API_CPUS must name at least 2 logical CPUs/);
+  assert.throws(() => runnerPlacement({}, 1), /the 2 upstream workers need at least 2 logical CPUs; this host has 1/);
+  // Unpinned, the container is not limited to the runner's affinity (`taskset -c 0` on 8 CPUs).
+  assert.deepEqual(runnerPlacement({}, 1, 8), { cpus: cpuSettings({}) });
+  assert.throws(() => runnerPlacement({}, 8, 1), /this host has 1/);
+  for (const [env, cpus] of [[pinned, 8], [{ ...pinned, JSON_API_API_CPUS: "2,9" }, 16], [{ ...pinned, JSON_API_API_CPUS: "2-3,8" }, 16], [{}, 2]])
+    assert.deepEqual(runnerPlacement(env, cpus), { cpus: cpuSettings(env) });
+  assert.throws(() => runnerPlacement({ ...c16Env, JSON_API_API_CPUS: "2" }, 16), /requires JSON_API_API_CPUS=2-3/);
+  // A pin must name CPUs the host has, whichever role it is for.
+  for (const [env, cpus] of [[pinned, 4], [{ ...pinned, JSON_API_API_CPUS: "2,9" }, 8], [{ JSON_API_APP_CPUS: "8" }, 8]])
+    assert.throws(() => runnerPlacement(env, cpus), /names a CPU this host does not have; it has \d+ logical CPUs/);
+  // Counted against the host's online CPUs, so a runner restricted to four CPUs keeps its pins.
+  assert.deepEqual(runnerPlacement(pinned, 4, 8), { cpus: cpuSettings(pinned) });
+  assert.throws(() => runnerPlacement(pinned, 8, 4), /JSON_API_LOAD_CPUS=4-7 names a CPU this host does not have; it has 4 logical CPUs/);
+
+  // The runner applies the refusal before its result folder. With no PATH, a regression fails
+  // at its first git or Docker command instead of starting containers.
+  const round = `j${process.pid}${Date.now() % 100000}`, folder = fileURLToPath(new URL(`./results/${round}`, import.meta.url));
+  const saved = { JSON_API_API_CPUS: process.env.JSON_API_API_CPUS, PATH: process.env.PATH };
+  // CPU 0 exists on every host, so the narrow-pin refusal is the one that fires.
+  process.env.JSON_API_API_CPUS = "0"; process.env.PATH = "";
+  try { await assert.rejects(run([round, "--group", "json-api"]), /JSON_API_API_CPUS must name at least 2 logical CPUs/); }
+  finally {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    const created = existsSync(folder);
+    if (created) rmSync(folder, { recursive: true, force: true });
+    assert.equal(created, false, "refused run created its result folder");
+  }
+});
+
 test("a result names its placement with an explicit marker that must agree with its recorded CPUs", () => {
   assert.deepEqual(recordedPlacement({ cpus: cpuSettings(pinned) }), { placement: "default", cpus: cpuSettings(pinned) });
   assert.deepEqual(recordedPlacement({ cpus: cpuSettings({}) }), { placement: "default", cpus: cpuSettings({}) });
@@ -106,24 +132,9 @@ test("a result names its placement with an explicit marker that must agree with 
 test("the c-16 placement relies on the load bound scaling with the k6 quota and keeps the one-core upstream bound", () => {
   // Pins the existing fences this placement depends on; it changes none of them.
   const source = readFileSync(new URL("./production.mjs", import.meta.url), "utf8");
-  assert.ok(source.includes("expected.cpus.load.quota * 80"), "load headroom bound no longer scales with the k6 quota");
-  assert.ok(source.includes("stats.upstream.cpuMaxPct >= 80"), "single-process upstream bound changed");
+  assert.ok(source.includes("quota: expected.cpus.load.quota"), "load proof must receive the k6 quota");
+  assert.equal(upstreamCpuBoundPct, 80, "per-process upstream bound changed");
+  assert.ok(source.includes("p.peak >= upstreamCpuBoundPct") && source.includes("p.counted >= upstreamCpuBoundPct"));
   assert.equal(placementCpus(c16Env).load.quota * 80, 960);
   assert.equal(cpuSettings(pinned).load.quota * 80, 320);
-});
-
-test("the selector in the controller's environment cannot change a generated JSON API job", () => {
-  const commit = "a".repeat(40), tokens = Object.fromEntries(groupNames.map((group, i) => [group, (i + 1).toString(16).padStart(16, "0")]));
-  const fleet = fleetPlan({ round: "r21", commit, token: "f".repeat(16), tokens,
-    provider: { accountId: "user:synthetic-fixture", context: "synthetic-fixture" }, sshKey: "42" });
-  const state = reservation({ round: "r21", commit, token: tokens["json-api"], group: "json-api", fleet });
-  const before = remoteFiles(state), saved = Object.fromEntries(Object.keys(c16Env).map((key) => [key, process.env[key]]));
-  try {
-    Object.assign(process.env, c16Env);
-    assert.deepEqual(remoteFiles(state), before);
-  } finally {
-    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-  }
-  for (const bytes of Object.values(before)) assert.ok(!bytes.includes(c16Layout) && !bytes.includes(layoutKey));
-  assert.ok(!before["job.sh"].includes("--load-layout"));
 });

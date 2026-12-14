@@ -1,4 +1,4 @@
-// Holds the interface each `on:` event is typed as (crates/corten-macros/src/dom.rs, `event()`)
+// Holds the interface each `on:` event is typed as (crates/corten-macros/src/handler_types.rs, `event()`)
 // to TypeScript's lib.dom both ways: every event lib.dom types more narrowly than `Event` on an
 // element (`GlobalEventHandlersEventMap`, `ElementEventMap`, `HTMLElementEventMap`) has an arm with
 // lib.dom's interface, or is one of `plain` below, which an element fires as an `Event`; no arm
@@ -13,6 +13,10 @@ import { parse } from "./typescript.mjs";
 
 const read = (/** @type {string} */ path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const dom = read("crates/corten-macros/src/dom.rs");
+const types = read("crates/corten-macros/src/handler_types.rs");
+if (read("crates/corten-cli/src/handler_types.rs").replaceAll("\r\n", "\n") !== types.replaceAll("\r\n", "\n")) {
+  throw new Error("Copy crates/corten-macros/src/handler_types.rs to crates/corten-cli/src/handler_types.rs so stub and the compiler agree.");
+}
 const markers = read("crates/corten/src/script.rs");
 
 /** lib.dom's event maps, read with TypeScript's parser: event name to interface. */
@@ -32,8 +36,8 @@ for (const statement of file.statements) {
   }
 }
 
-/** dom.rs's `event()`: each name an arm lists, to the interface it returns. */
-const body = dom.slice(dom.indexOf("pub fn event(name: &str)"), dom.indexOf("pub fn is_runtime_event"));
+/** `event()`: each name an arm lists, to the interface it returns. */
+const body = types.split("pub fn event(name: &str)")[1]?.split("\n}")[0] ?? "";
 /** @type {Map<string, string>} */
 const ours = new Map();
 for (const [, names, iface] of body.matchAll(/((?:\|?\s*"[^"]+"\s*)+)=>\s*\{?\s*"(\w+)"/g)) {

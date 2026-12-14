@@ -119,6 +119,12 @@ rules something out.
    markup calls with the elements it uses, run by one delegated listener per event type; there
    is no component instance, lifecycle class or hydration in the browser. Rows a script changes
    often are views: generated classes that read and write the server-rendered elements.
+   A boolean can switch one class with `class={selected.then_some(Selected)}`. The compiler
+   resolves `Selected` to [the stylesheet's](#choice-plain-css) class for both the server's
+   markup and the generated view, whatever else has that name there. A fixed outside
+   name (`selected.then_some("danger")`) has no component constant to check, so the markup
+   names it once. The handler still sees only a boolean. No writable class string or inline
+   style crosses that boundary.
    One replaceable branch can use `view(host, View, template)`: a DOM operation beside `rows`,
    not another component model. Its server-rendered root id identifies the branch; existing
    `keep`, typed events and `signal` still own state, communication and cleanup.
@@ -152,7 +158,9 @@ rules something out.
    measures takeover again
    ([#1222 Taking over 1,000 server-rendered rows rose from 6.0 to 10.2 ms in round browser-4 while Solid's, Svelte's, Vue's and React's fell](https://github.com/corten-run/corten/issues/1222)));
    reasoned (nested branches need the same typed-template check and CSP custom-property
-   application as rows; centralizing those does not require tracking application state); value
+   application as rows; centralizing those does not require tracking application state);
+   platform (`classList.contains` and forced `toggle` let a view read and change one token
+   without replacing the others; a data attribute alone cannot select an outside rule); value
    (one way to give an element behavior, Values 5).
 
    Revisit when: a client framework takes over server-rendered rows as fast as views in the
@@ -161,7 +169,8 @@ rules something out.
    handlers keep repeating state that crosses components, which a framework would hold once. The
    nested deck preview exercises that boundary: draft data stays in its owner, while `view` owns
    only adoption and cloning. Revisit that split if more screens need another state/lifecycle
-   mechanism, or if its root-id identity cannot express their branches.
+   mechanism, or if its root-id identity cannot express their branches. Revisit the single-class
+   binding if handlers still have to edit class lists by hand to reflect a boolean.
 
    Last checked: 2026-11-11, the client-heavy table, round browser-4 on a Xeon Platinum 8358, on
    `3fb4b1ac`; 2026-10-23, round browser-3 on a Xeon Platinum 8280, on `77002fe`; 2026-10-23,
@@ -169,7 +178,8 @@ rules something out.
    2026-11-11, an A/B of `3fb4b1ac` against `77002fe` with `bench/browser/ssr.mjs` on an Intel
    Core i9-10885H laptop, Chromium 156.0.8078.4; 2026-11-11, paired runs of `8c2a1b71` against
    `8c9e84fd` (the startup change), the same laptop and Chromium; 2026-11-06, nested deck preview
-   and connected-tree measurements on `fc09b98d`.
+   and connected-tree measurements on `fc09b98d`. Class binding: 2026-12-13, the watchlist
+   generated-view smoke for server-rendered, retained and cloned rows and a named form control.
 
 5. <a id="choice-handlers-checked-where-called"></a>**Handlers are checked where they are called.** The compiler reads each script's JSDoc, so a
    call with a ref on the wrong element, an event of the wrong type, a value of the wrong type or
@@ -222,10 +232,7 @@ rules something out.
    The repository's AST checks import `typescript/unstable/sync`, `typescript/unstable/fs` and
    `typescript/unstable/ast`, with the root dependency pinned exactly to `7.0.2` in `package.json`
    and the lockfile, not a compatible-version range, and `corten check` in a checkout finds it
-   as `node_modules/.bin/tsc`, as it finds an app's. The benchmark harness's consumers of the
-   classic compiler API (`createSourceFile`, `forEachChild`, `transpileModule`) in
-   `bench/fullstack-browser` and `bench/workloads` have their own package, `bench/package.json`,
-   pinned exactly to TypeScript 6.0.3, the newest release with that API);
+   as `node_modules/.bin/tsc`, as it finds an app's);
    reasoned (with the check at the call, no declarations sit between markup and script to go stale;
    component behavior is exported functions, not classes; the runtime has two hand-written
    classes, `<corten-live>` (its fields `source` and `applied`) and `corten/read`'s `ReadError`
@@ -245,9 +252,8 @@ rules something out.
    was read, and none's value is used as a type it is not; the unstable parser API lets
    `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
    maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency.
-   The benchmark package's own install keeps the harness's classic API without holding Corten's
-   checks or the CLI's compiler lookup to an older compiler. The exact pin and negative parser
-   fixtures bound this dependency, but do not make the API stable); measured (deck-builder's and
+   The exact pin and negative parser fixtures bound this dependency, but do not make the API
+   stable); measured (deck-builder's and
    seller-desk's largest scripts and three small handlers, converted to TypeScript, surfaced no
    bug; esbuild 0.28.2's output (`--format=esm`), which stands in for either language since Corten
    serves esbuild's output for neither, with whitespace and comments removed was the same bytes,
@@ -272,15 +278,15 @@ rules something out.
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
    which they use); or a TypeScript release changes what the probes behind the measured premise
    show; or TypeScript ships a stable parsing API for these AST checks; or a TypeScript 7.x
-   update changes the unstable sync, filesystem or AST APIs they use; or benchmark tooling moves
-   off the classic compiler API, so `bench/package.json` can be removed; or a TypeScript release
-   newer than 6.0.3 still ships that API, for the benchmark package to move to; or the
+   update changes the unstable sync, filesystem or AST APIs they use; or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
    `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
    or TypeScript changes the checked-JavaScript inference differences at that minimum.
 
-   Last checked: 2026-11-07, at `cdbe4392`: every parameter a handler in the repository took as
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), an image's `error` was an `Event` and `new FormData(form)` fired a `FormDataEvent`;
+   2026-11-07, at `cdbe4392`: every parameter a handler in the repository took as
    any JSON value was listed (seven: six typed events imported in a JSDoc `@import`, now each its
    `#[event]` type, and one test script's object type, now a generated declaration), and the
    fallback now refuses the call
@@ -322,8 +328,7 @@ rules something out.
    root module exports inspected at `e8d4165cd`: only version information is stable, and all
    parsing entry points are explicitly unstable. The exact pin is retained. The AST checks
    and their negative parser fixtures are exercised by the root `npm run check`;
-   2026-11-14, at `face427ab` and the change: browser evidence's classic-API failure reproduced
-   in `binding-effects.test.mjs`. Root `typescript` 5.9.3 restored solely for those benchmark
+   2026-11-14, at `face427ab` and the change: the former browser harness reproduced a classic-API failure. Root `typescript` 5.9.3 restored solely for those benchmark
    consumers, with 7.0.2 under `typescript7` explicitly selected by Corten's CLI, root compiler
    and AST checks. This corrects the earlier assumption that app-local pins covered all bench
    consumers: the evidence harness also imports the root compiler;
@@ -343,29 +348,8 @@ rules something out.
    stable 6.0.0, while 6.0.1 and 7.0.0 prereleases are above it. The CLI's version-boundary
    regression was reproduced with 6.0.0-dev.20250801 and the boundary cases checked at
    `f46913f75` and the change;
-   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: the harness's classic API
-   consumers moved to `bench/package.json`, pinned exactly to TypeScript 6.0.3 (npm's newest
-   6.x, whose `lib/typescript.d.ts` declares `createSourceFile`, `forEachChild` and
-   `transpileModule`), installed by `npm --prefix bench ci`, and the root `typescript` became
-   7.0.2, npm's `latest` that day, so the checkout's compiler alias and the CLI's lookup for it
-   were removed. Node's resolver gave 6.0.3 for `typescript` from the harness importers checked,
-   `bindings.mjs`, `binding-artifact.mjs`, `binding-effects.mjs`, `binding-links.mjs`,
-   `binding-modules.mjs`, `scopes.mjs` and four tests in `bench/fullstack-browser`, and 7.0.2
-   from `scripts/`. Apps under `bench/fullstack/apps` were not checked and keep their own
-   packages' compilers. Those importers now load the compiler by path through
-   `bench/typescript.mjs`, which fails with the install hint (`npm --prefix bench ci`) when the
-   compiler is absent. The cloud validator's worker resolves imports only against the captured
-   allowlist, without filesystem or package lookup: its own loader maps `typescript` to
-   `bench/node_modules/typescript/lib/typescript.js`, pinned by SHA-256 to the bytes of the npm
-   archive matching the bench lock's integrity, and capture also requires the measured commit's
-   bench manifest and lock to pin that version, archive and integrity. The browser binding
-   extraction with 5.9.3 (main's locked archive) and with 6.0.3 gave identical output on the
-   same inputs: the emitted scripts of two local production Next.js images (21 scripts each,
-   5,185 and 5,193 functions: inventory and locations, module registrations, React contracts and
-   their closures, free names, form handler discovery and URL resolution), and the 12,526 calls
-   the browser evidence tests made to the extractor's exported functions. Of those calls' inputs,
-   2,593 were seen under both compilers, all with the same output. Another 338 per run carry
-   per-run random values, so they never recur across runs and were not compared;
+   2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: separating the benchmark
+   parser let the root move to 7.0.2 and removed the compiler alias and CLI lookup for it;
    2026-11-22, at `06d7a766a` and the change, with TypeScript 6.0.3 and 7.0.2 on `jsconfig.json`:
    the scripts it checks, searched for a class with 7.0.2's parser (`scripts/escapes.mjs`), have
    `<corten-live>` and `ReadError`, besides the typing fixture's two and the declarations of
@@ -378,7 +362,10 @@ rules something out.
    class's plain write fails the scan at that line). `tsc` also accepted
    `Object.assign(this, { redirecetd: redirected })` in `ReadError`'s constructor, after which a
    redirect's error had `redirected` false, and the scan refuses that form too. 7.0.2 refused the fields declared with no value
-   (TS2564), 6.0.3 accepted them.
+   (TS2564), 6.0.3 accepted them;
+   2026-12-13, at `fc6340860` and this change: removing the Fullstack Browser binding
+   parser removed the last benchmark harness import of the classic API. Its separate package
+   and install steps are gone. The framework still checks both supported compilers.
 
 6. <a id="choice-plain-css"></a>**Plain CSS files, scoped by the compiler, not utility classes or CSS-in-Rust.** Utility
    frameworks put unchecked strings in every view and need a scanner and a build step; CSS in
@@ -405,7 +392,11 @@ rules something out.
    token utilities, putting spacing, layout and type in views rather than in component files; or a
    CSP can allow values set from markup without a header source for each.
 
-   Last checked: 2026-11-18, CSS rule, declaration and priority boundaries in the shared
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), `style-src 'self'` blocked an inline style and an invalid `@property` value fell back to
+   its registered initial value. All 79 `scripts/css-scan.mjs` cases passed, with Firefox now keeping
+   the two declarations with a brace-wrapped `var()` name as WebKit does;
+   2026-11-18, CSS rule, declaration and priority boundaries in the shared
    stylesheet fixture against constructed and external sheets in Chromium 159, Firefox 159
    and WebKit 27.2.
    The CSP refusing an inline `style=` and `@property` registering a type were probed on
@@ -419,9 +410,9 @@ rules something out.
    (Declarative Partial Updates, on by default since Chrome 150) places it anywhere in the page's
    own markup: a `<?start name>` processing instruction marks its place, a fallback up to `<?end>`,
    and a `<template for>` sent later replaces that. Firefox and WebKit parse the marker as a comment
-   and leave the template inert, so there the fallback stays and the part never shows; and no engine
-   lets a script parse a stream into the page as the parser does (the streaming setters,
-   `streamHTMLUnsafe`) without Chromium's experimental flag, so the runtime's navigations, which
+   and leave the template inert, so there the fallback stays and the part never shows. Only Chromium
+   lets a script parse a stream into the page as the parser does (the streaming setters, including
+   `streamHTMLUnsafe`), now without a flag. In the other two engines the runtime's navigations, which
    swap `<main>` in from a fetched answer, could not place a part that comes later without a script
    of their own doing what the parser does. Declarative shadow DOM, in all three, places it only at
    a slot: a `<slot name>` in a `<template shadowrootmode="open">` shows its fallback, and an
@@ -454,9 +445,9 @@ rules something out.
    Stands on: bet (a page's sources are fetched together and the slowest is rarely slow enough for a
    part sent later to be worth its costs); measured (an uncompressed, untagged whole item page request
    takes 47 µs of CPU in the server benchmark, median of three load passes); platform (with
-   JavaScript off, Chromium 156 applies a `<template for>` sent later to a `<?start name>` range
-   inside the page's own markup, and Firefox 157 and WebKit 27.2 do not, keeping its fallback;
-   the streaming setters are in Chromium only behind `--enable-experimental-web-platform-features`;
+   JavaScript off, Chromium 160 applies a `<template for>` sent later to a `<?start name>` range
+   inside the page's own markup, and Firefox 162 and WebKit 27.2 do not, keeping its fallback;
+   only Chromium has the streaming setters on by default;
    a slot in a declarative shadow root shows its fallback until a child of its host for it
    arrives later in the response; a shadow root keeps the document's ids, fragments and
    stylesheets out of what it holds; an element for the slot sent elsewhere is not placed);
@@ -473,7 +464,11 @@ rules something out.
    app measures a first paint that streaming would bring forward by more than a part read once
    the page is on the screen does.
 
-   Last checked: 2026-11-16 for `<template for>` and declarative shadow DOM (the whole page in the
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), `node scripts/dsd-probe.mjs` again, with the same slot, id, style and fragment results.
+   Only Chromium applied `<template for>` with scripting off. It exposed the streaming setters
+   without a flag, and writing to `streamHTMLUnsafe()` produced a paragraph;
+   2026-11-16 for `<template for>` and declarative shadow DOM (the whole page in the
    shadow root, a layout's slots, a part sent inside the page's cell), in Chromium 156 with and
    without `--enable-experimental-web-platform-features`, Firefox 157 and WebKit 27.2 (Playwright
    1.64.1, JavaScript off for placing the part, on for the rest), by `node scripts/dsd-probe.mjs`
@@ -566,16 +561,45 @@ rules something out.
    to the shell key: a key would turn every link across sections into a full load, and a layout
    per section would repeat one document for each.
 
-   Stands on: measured (`render_cost` on the item page, eight alternating runs on Windows: a full
+   Give each document expansion a local Rust type. Mix its `TypeId` into the hash of
+   the source location and declared root. A single `macro_rules!` repetition can give
+   several documents the same location, but each still declares a different type.
+   The type is local, not the render closure's: changing the type of the page passed
+   as children must not change the layout key. All instantiations of one generic
+   document share that key. If a type parameter changes a retained header, use
+   separate document expansions or mark the changing element `page`.
+   The hash need only agree across copies of one binary, not Rust releases.
+   A document component draws its whole page through `render_part(Part::Full)` so
+   the whole page and a swap use one expansion. Publish the key after drawing:
+   a header can render another document's title without giving the page that
+   document's key. A navigation still skips the retained markup.
+
+   Hash the executable once at the first `App` and mix it into the existing key base.
+   Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
+   `current_exe()` before then can make the old process hash the new file. If reading
+   fails, warn once and keep the original key. Rust-only releases then cannot invalidate
+   open pages until the executable is readable at startup. Do not substitute randomness:
+   replicas with the same fallback must agree or a refused form can lose its input
+   ([Choice 66](#choice-write-own-page-whole)). Keep executable access consistent across
+   replicas. The hash cannot see configuration-only layout changes. Mark changing
+   content `page` and use layout reads for dynamic data on whole pages.
+
+   Stands on: platform (a local item does not inherit its enclosing function's generic
+   parameters, and distinct types have distinct `TypeId`s); measured (`render_cost` on
+   the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
-   into a full load); value (one way to change the document, Values 5).
+   into a full load; neither asset versions nor a document location identifies Rust markup
+   in a called component); value (one way to change the document, Values 5).
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
-   cover it.
+   cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-10-25, the eight runs, recorded at `80c4493b`.
+   Last checked: 2026-12-14, repeated document expansions and different child types on
+   Rust 1.89.0 and 1.100.1;
+   2026-12-14, build identity, short reads and the unreadable fallback at `a908ea5136`;
+   2026-10-25, the eight rendering runs recorded at `80c4493b`.
 
 11. <a id="choice-corten-request-header"></a>**A request says what it is with a `corten` header, not `Accept` or `Sec-Fetch-*`.** A
    navigation and an action both answer HTML, so no registered media type tells them apart, and
@@ -650,7 +674,10 @@ rules something out.
    Revisit when: a standard header says "part of a page" and a script may set it; or a registered
    preference says what a client can draw of an answer, which would replace `corten-draws`.
 
-   Last checked: 2026-10-30, no registered media type for a request's mode, as written at
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a `fetch` that set `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` arrived as
+   `cors` and `empty`;
+   2026-10-30, no registered media type for a request's mode, as written at
    `1e5c56e2`; 2026-11-06, a script's `Sec-Fetch-Mode` and `Sec-Fetch-Dest` replaced by the
    browser's, probed in Chromium 156, Firefox 157 and WebKit 27.2; 2026-11-15, `Prefer` weighed
    against a header of Corten's own, RFC 7240's text and its registry of preferences (`respond-async`,
@@ -698,15 +725,19 @@ rules something out.
    `fetch`; the runtime's prefetch then goes, and `Purpose: prefetch` with it, since the browser
    sends `Sec-Purpose`.
 
-   Last checked: 2026-11-06, each prefetch the engine sends and a `fetch` with `corten: nav` after
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a link prefetch in Chromium and Firefox and a Speculation Rules prefetch in Chromium,
+   neither in WebKit. With `Vary: corten`, a subsequent `fetch` with `corten: nav` reached the server
+   in every case, with the tag where there was a prefetch;
+   2026-11-06, each prefetch the engine sends and a `fetch` with `corten: nav` after
    it, probed in Chromium 156, Firefox 157 and WebKit 27.2.
 
 13. <a id="choice-prefixed-classes"></a>**Component CSS is scoped by prefixing its classes, not with `@scope`.** A prefixed class
    (`.offer-list__row`) matches nothing an app's global stylesheet or another component wrote, so
    a component looks the same on every page; with `@scope`, the class stays `.row` and any
    global `.row` rule still applies to it. A donut limit at nested components would also need every
-   component's root marked (`data-scope` marks only those with refs, kept state or a handler
-   taking `scope`), and a scoped selector competes on specificity and proximity where a prefixed
+   component's root marked (`data-scope` marks only those with refs, kept state or an explicit
+   `root`), and a scoped selector competes on specificity and proximity where a prefixed
    class is one class. The typed class constants do not depend on the prefix. The macro would
    emit `@scope` when it gives the same isolation from global rules, at the same specificity.
 
@@ -717,7 +748,9 @@ rules something out.
    Revisit when: the macro can emit `@scope`, or another CSS feature, that keeps global rules out of
    a component at one class's specificity.
 
-   Last checked: 2026-11-06, a global rule's other properties applying inside `@scope`, probed in
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), inside `@scope` a button kept a global rule's color alongside the scoped rule's weight;
+   2026-11-06, a global rule's other properties applying inside `@scope`, probed in
    Chromium 156, Firefox 157 and WebKit 27.2.
 
 14. <a id="choice-feed-patch-rows"></a>**A feed patch is keyed `upsert` and `remove` of whole rows, not JSON Patch or Merge Patch.**
@@ -789,7 +822,10 @@ rules something out.
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-11-06, a 303 followed with its fragment dropped, refused across origins
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
+   status 0 and no `Location`;
+   2026-11-06, a 303 followed with its fragment dropped, refused across origins
    without CORS, and opaque with `redirect: "manual"`, probed in Chromium 156, Firefox 157 and
    WebKit 27.2; 2026-11-06, the Fetch Posture proposal, read at `62eb57f7`.
 
@@ -814,7 +850,10 @@ rules something out.
    shows that a component rendering its element is wanted there. No platform change in sight would
    reopen it, since the DOM's shape is the reason.
 
-   Last checked: 2026-11-06, a wrapper with `display: contents` still the button's parent for
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a `display: contents` wrapper still broke `ul > button` and hid a wrapped summary until
+   its details opened;
+   2026-11-06, a wrapper with `display: contents` still the button's parent for
    `ul > button` and still hiding a `<summary>`, probed in Chromium 156, Firefox 157 and
    WebKit 27.2.
 
@@ -824,7 +863,7 @@ rules something out.
    takes only certain children, and a wrapper there is moved or breaks its parent: an `<x-row>`
    in a `<tbody>` is moved out of the table, and an `<x-sum>` around a `<summary>` hides the
    app's summary until its `<details>` opens, showing the browser's own label in its place
-   (measured in Chromium 156, Firefox 157 and WebKit 27.2, the engines the repository's
+   (measured in Chromium 160, Firefox 162 and WebKit 27.2, the engines the repository's
    Playwright runs). The standard's answer, a customized built-in (`<tr is="x-row">`), does not
    run in WebKit, whose standards position opposes it. Elsewhere a wrapper still changes the DOM
    ([Choice 16](#choice-looks-are-classes)), each element would be a class instance where a handler is a function ([Choice 4](#choice-plain-functions)),
@@ -845,7 +884,7 @@ rules something out.
    the compiler can check. Shadow DOM would fit a component that wants none of the app's styles,
    ids or form, which none of Corten's do.
 
-   Stands on: platform (probed in Chromium 156, Firefox 157 and WebKit 27.2: the parser moves an
+   Stands on: platform (probed in Chromium 160, Firefox 162 and WebKit 27.2: the parser moves an
    `<x-row>` out of a `<tbody>`, and a wrapper around a `<summary>` hides it; WebKit does not run
    customized built-ins); reasoned (a class instance per element, and attributes the compiler cannot
    check, [Choice 4](#choice-plain-functions) and [Choice 5](#choice-handlers-checked-where-called)).
@@ -854,7 +893,11 @@ rules something out.
    and with attributes the compiler can check. Customized built-ins in every engine would answer
    only where an element may stand.
 
-   Last checked: 2026-11-06, the `<x-row>` moved out of a `<tbody>`, the wrapped `<summary>` hidden
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), the parser moved `<x-row>` outside the table and a wrapped summary stayed hidden until its
+   details opened. Only Chromium and Firefox upgraded a `<tr is="x-built">` through
+   `customElements.define` with `extends: "tr"`;
+   2026-11-06, the `<x-row>` moved out of a `<tbody>`, the wrapped `<summary>` hidden
    until its `<details>` opens, and a customized built-in running in Chromium and Firefox but not
    WebKit, probed in Chromium 156, Firefox 157 and WebKit 27.2.
 
@@ -886,25 +929,33 @@ rules something out.
    Revisit when: browsers read `@custom-media`; the app then writes the token files' widths as rules
    and serves the names as written.
 
-   Last checked: 2026-11-06, `@custom-media` ignored by default and read in Firefox with
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), neither `@custom-media` nor `var()` in a width query matched by default. The custom media
+   query matched in Firefox with `layout.css.custom-media.enabled`;
+   2026-11-06, `@custom-media` ignored by default and read in Firefox with
    `layout.css.custom-media.enabled`, and `var()` ignored in a media query, probed in Chromium 156,
    Firefox 157 and WebKit 27.2.
 
 19. <a id="choice-head-size"></a>**A request's head may be 32 KiB unless the app raises it, and connections stay unbounded.**
-   hyper's own ceiling is its read buffer, about 400 KiB, so a client that sends large heads and
-   never finishes them held that much per connection for the header timeout: 4,000 of them took
-   card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit (four 8 KiB buffers, no line
-   over 8 KiB) and Kestrel's for headers (with 8 KiB more for its request line), and it holds what
-   Corten itself sends: its cookie (`corten-zone`) and headers (`corten`, the notice) are a few
-   hundred bytes, as is a route's URL. A larger head, or a URL past it, is answered 431 by hyper
-   (with the limit raised above 64 KiB, a URL over 64 KiB gets 414), before any request exists, so
-   it has no body and none of the app's headers, and a client still sending the rest may see the
-   connection reset instead; a request past the 100 headers hyper allows gets the same 431. The size
-   bounds the memory, so the count has no setting of its own. The limit also bounds a chunked body's
-   trailers (hyper's were 16 KiB). `App::max_request_head` raises it, past hyper's read buffer too,
-   for an app whose requests carry more. At 32 KiB, 4,000 unfinished heads took card-market (one
-   CPU, 1 GiB) from 3.4 to 225 MiB, about 57 KiB a connection, since hyper's read buffer grows past
-   the head it holds, and 300 KiB heads were answered 431 with its memory at 1.3 MiB
+   In the original measurements, hyper's ceiling was its read buffer, about 400 KiB, so a client
+   that sends large heads and never finishes them held that much per connection for the header
+   timeout: 4,000 of them took card-market to 913 MiB of its 1 GiB. 32 KiB matches nginx's limit
+   (four 8 KiB buffers, no line over 8 KiB) and Kestrel's for headers (with 8 KiB more for its
+   request line), and it holds what Corten itself sends: its cookie (`corten-zone`) and headers
+   (`corten`, the notice) are a few hundred bytes, as is a route's URL. A head that reaches the
+   limit before it ends, or ends past it, is refused, as is one with more than 100 header lines,
+   mostly with an empty 431 (a 400 where the parser finds it malformed first, a 501 where a method
+   longer than any registered one fills the limit); a well-formed head within the limit and 100
+   header lines whose target is over 65,534 bytes gets 414, and
+   [the app guide](guide/app.md#cortens-own-connection) gives further refusals of a head. These
+   refusals never reach the app and carry none of its headers, and a client still sending the rest
+   of a head may see the connection reset instead, since the connection drains only briefly before
+   it closes. The byte limit bounds the head itself, and also a chunked body's trailers; the
+   header count has no setting of its own.
+   `App::max_request_head` raises it for an app whose requests carry more. In the original
+   measurements on hyper at 32 KiB, 4,000 unfinished heads took card-market (one CPU, 1 GiB) from
+   3.4 to 225 MiB, about 57 KiB a connection, since its read buffer grew past the head it held, and
+   300 KiB heads were answered 431 with memory at 1.3 MiB
    ([#856 App::max_request_head: a request's head may be 32 KiB unless set (#822)](https://github.com/corten-run/corten/pull/856)).
    Memory not given back after a flood is the allocator keeping freed pages, not something kept per
    connection; [the app guide](guide/app.md) gives the figures for repeated floods and each
@@ -913,8 +964,10 @@ rules something out.
    `App::max_connections` stays unbounded unless set, as Kestrel's is: Corten cannot tell how much
    memory the process has to spare or how many connections its traffic needs, and a cap chosen for
    one host refuses real visitors on a larger one or does not protect a smaller one. The guide gives
-   what each connection may hold and the peak repeated floods reach, so an app exposed directly sets
-   it from its container's memory; a proxy in front bounds connections and heads before they reach
+   [the connection budget](guide/app.md#connection-budget), including a read buffer grown for
+   an earlier request body. The historical hyper head measurements compare allocator behavior,
+   not the memory budget of Corten's own connection. An app exposed directly sets the cap from
+   its container's memory; a proxy in front bounds connections and heads before they reach
    the app. The process's file-descriptor limit is not a memory budget and includes the app's own
    files and outbound sockets. The starter does not choose a cap without a deployment budget
    ([#2603 Decide whether serve caps connections by default: slow readers and undeadlined bodies are bounded only by max_connections](https://github.com/corten-run/corten/issues/2603)).
@@ -927,10 +980,13 @@ rules something out.
    connections stay unbounded).
 
    Revisit when: apps raise `App::max_request_head` for ordinary traffic (large cookies, long URLs);
-   hyper stops growing its read buffer past the head it holds; or Corten can read the memory its
-   container is given (cgroup v2's `memory.max`) well enough to choose a bound for connections.
+   the read buffer a fresh connection grows while reading its first head no longer holds
+   memory proportional to that head (a buffer kept from an earlier request, head or body, is
+   the connection budget's, above); or Corten can read the memory its container is given
+   (cgroup v2's `memory.max`) well enough to choose a bound for connections.
 
-   Last checked: 2026-11-04, the floods, recorded at `a4214e4a`; 2026-11-04, nginx's and Kestrel's
+   Last checked: 2026-12-08, the native head bound in `crates/corten/src/h1.rs` at `211d98fd0`;
+   2026-11-04, the floods, recorded at `a4214e4a`; 2026-11-04, nginx's and Kestrel's
    limits, as written at `a4214e4a` with no versions named, and not read since; 2026-11-06, hyper
    1.12.0's read buffer, 8 KiB and 400 KiB more.
 
@@ -1185,7 +1241,7 @@ rules something out.
    served no request took 87 to 112 ms of CPU a minute with the tuned settings (the background
    thread and a 64 KiB thread cache, as the image then set; so the tuned image below) and 83 to 91
    without them (`alloc-faults.mjs` with `IDLE_SECONDS=60`, cgroup `usage_usec`, three rounds,
-   `results/alloc-idle`), with three more threads; capping them at one (`max_background_threads:1`)
+   [`results/alloc-idle`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-idle)), with three more threads; capping them at one (`max_background_threads:1`)
    left one more thread and 79 to 113 ms, so the image leaves jemalloc's default. A flooded app's
    idle time, while the thread returns the flood's memory, was not measured
    ([the app guide](guide/app.md),
@@ -1422,9 +1478,10 @@ rules something out.
    took 11 that the probe's CPU time did not show (their rounds overlap), and kept more memory, so
    the limit stops at 512 KiB; a page of 984,641 bytes took 20 at both.
 
-   Not weighed: keeping the encoder's buffers between responses in `compress.rs` and leaving the
-   allocator's limit alone, which would reach an app on its own image and keep no other buffer; it
-   was not built or measured.
+   Not weighed when the setting was chosen: keeping the encoder's buffers between responses in
+   `compress.rs` and leaving the allocator's limit alone, which would reach an app on its own image
+   and keep no other buffer; it was not built or measured for the pages above. It has since been
+   built for small bodies only (below).
 
    The receipt is commit `a362507a3`, kept under the tag `evidence/thread-cache-1979-diagnostic`:
    the plans, the scripts as run and every result file. Its parent `5b38611b5`, under
@@ -1435,6 +1492,26 @@ rules something out.
    parent `5fcf9d73b`, under `evidence/thread-cache-1979-second`, is that receipt before the
    trial's logs were added. The third run's is commit `e3cdc9658`, under
    `evidence/thread-cache-1979-third`: its plan, its script, both hosts' logs and the readings.
+
+   Revisited for small Brotli responses: `compress.rs` now keeps its own scratch for whole bodies
+   up to 16 KiB at quality 1. On `a59d0b1656` it retained 180,727 requested heap bytes on one
+   thread after encoding lengths from 1,024 through 16,384 bytes, and none after that thread
+   exited (Rust allocation counter, not RSS). Keep the image setting: the 32,501-, 202,041- and
+   495,521-byte pages on which the larger cache saved cycles above still take the original path.
+   The short-body measurement does not establish the image's RSS after a mixed workload.
+
+   Revisited for gzip before Brotli ([Choice 82](#choice-request-gzip-first)): a client that offers
+   gzip and Brotli at one weight and not zstd, which got Brotli 1 when this limit was set, now gets
+   Corten's own gzip 1 for a body up to 16 KiB and still Brotli 1 past it. The gzip coder, about
+   332 KiB, is made once a thread and kept, so the thread cache does not decide whether it is
+   mapped again, and the thread keeps its output space up to 64 KiB; a longer answer, which only a
+   client that ranks gzip first or takes no Brotli gets, has its output grown past that and freed
+   after it, which this limit keeps up to 512 KiB, as it kept Brotli's. Brotli 1's buffers past
+   16 KiB serve the same clients as when the runs above asked (`br`), so their numbers stand for
+   the long pages. Keep the setting; gzip's page faults with each limit were not measured. The
+   small Brotli scratch above, for bodies up to 16 KiB, now serves only a client that takes Brotli
+   without gzip or ranks Brotli above gzip, since gzip takes the tie there; it stays, as a thread
+   keeps it only once it has served such a client, and is not measured again for them.
 
    Stands on: measured (memory after eight floods, three runs each, seven allocator settings; page
    faults a request, repeatable to 0.1 in every round; idle CPU, three rounds; instructions a
@@ -1453,7 +1530,8 @@ rules something out.
    may keep); bet (an app's image is Debian with that package; a page compressed per request is
    seldom past 200 KB, where this limit stops holding every buffer; an app's container has room for
    what its threads' caches keep, 3 to 5 MiB a CPU here; enough of an app's long pages go to a
-   client without zstd, which gets brotli, to be worth that memory; the first declared run's
+   client without zstd, which gets Brotli 1 past 16 KiB unless it ranks gzip above Brotli
+   ([Choice 82](#choice-request-gzip-first)), to be worth that memory; the first declared run's
    miss on the uncompressed page was its protocol's spread and not a cost of this limit, which
    is this Choice's bet on the two later runs; the maintainer's judgment was on the gate alone,
    and no rule clears the miss); reasoned (an image package
@@ -1464,15 +1542,17 @@ rules something out.
    readers, on eight CPUs); a run that can tell 1% on an uncompressed page shows it taking more
    cycles a request with this limit than with 64 KiB (the second declared run, which read 64 KiB
    against itself within 0.43%, had a bound of 0.20% more; the first's was 1.98% more, by a
-   protocol that read 64 KiB as 1.56% apart from itself); the encoder's buffers are kept in
-   `compress.rs`, which would leave this limit without its reason; a run under load on a quiet Linux
+   protocol that read 64 KiB as 1.56% apart from itself); `compress.rs` starts keeping the
+   encoder's buffers for the longer pages that benefit from this limit; a run under load on a quiet Linux
    host shows the image's settings taking more cycles a request than glibc's allocator (glibc was
    not in the cycles runs; the probe's CPU ticks had the two within their rounds for brotli pages
    from 20 KB with this limit); brotli pages past 200 KB are common enough to want 1 MiB; the brotli
    encoder or its level changes what it allocates (the table is brotli 1's, of the `brotli` crate
-   9.1.3); Debian's jemalloc changes its thread cache's default, how many objects a cache keeps or
-   when it trims, or drops `background_thread`; or an allocator Debian ships returns a flood's
-   memory with no settings.
+   9.1.3); no client that matters takes Brotli without gzip or ranks Brotli above gzip, so the
+   small Brotli scratch serves none and can go, or such clients are shown common enough that its
+   180,727 bytes a thread should be measured for them again; Debian's jemalloc changes its thread
+   cache's default, how many objects a cache keeps or when it trims, or drops `background_thread`;
+   or an allocator Debian ships returns a flood's memory with no settings.
 
    Last checked: 2026-11-06, the callgrind runs on `547b54ae`, recorded at `b179987a`; 2026-11-08,
    the floods, the page faults and the rounds, images of `81f1f8ef` (but for the tuned image in
@@ -1485,7 +1565,11 @@ rules something out.
    `src/tcache.c` and the size classes in jemalloc's manual as they read that day; 2026-11-23,
    the second declared run, card-market's image of `faba240cd` on three DigitalOcean c-16s (two
    with a Xeon Platinum 8280, one with an 8358), with that kernel, Docker, perf and `wrk`, and
-   the third on the two with an 8280, the same image.
+   the third on the two with an 8280, the same image; 2026-12-09, the small-body scratch bound
+   and the unchanged path for larger bodies on `a59d0b1656` with `brotli` 9.1.3 and 9.1.5;
+   2026-12-12, which clients get Brotli 1 and what gzip's path allocates, read in `compress.rs` at
+   `c013c3c4f4` (not measured); 2026-12-12, which clients the small Brotli scratch serves, read in
+   `compress.rs` at `ebbf6e5f98` (not measured).
 
 24. <a id="choice-openapi"></a>**An API's routes are described as an OpenAPI 3.1 document, with one extension for what it
    cannot say.** OpenAPI is the standard other services, gateways and client generators read, and
@@ -1509,25 +1593,29 @@ rules something out.
    Last checked: 2026-11-06, OpenAPI 3.1.1, which the document declares, as written at `93a16d2b`;
    2026-11-06, OpenAPI 3.2.0's `in: querystring`, as written at `92df8899`.
 
-25. <a id="choice-axum-router"></a>**Corten's request path is built from parts of its own on hyper, `http`, tokio and
-    matchit: a connection loop, stages, a router, handlers and the readers they take. axum left
-    it in four steps, each measured, and tower's traits stay only at its edges: `App::layer`
+25. <a id="choice-axum-router"></a>**Corten's request path is built from parts of its own using `http`, tokio and
+    matchit: a connection loop, stages, a router,
+    handlers and the readers they take. axum left it in four steps, each measured, and tower's
+    traits stay only at its edges: `App::layer`
     takes a tower layer, and the whole router is a tower `Service` for a server of the app's
     own.** Keep the layer available by default for work that must surround the final response,
     including an error page. Matched-route middleware cannot surround that work. Keeping the
     router a service separately lets an app drive it from its own server or test.
+    The native server alone can bypass the ordinary stage future with a startup plan for a
+    matched buffered JSON or fixed text read ([Choice 28](#choice-fixed-stages)). It does not bypass the
+    host check, deadline or error response. The public service and a pass-through layer keep
+    the ordinary stages and real HTTP fields. `planned_json_fields_reach_only_the_native_writer`
+    checks that boundary; the native and layered wire tests compare their complete replies.
     Each part of the request path is built on the one before it:
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
        `serve_wrapped`). UDP is only HTTP/3's, which [Limit 14](#limit-http1) leaves to the proxy.
-    2. Protocol: hyper's HTTP/1.1 reads and writes the connection. It stays: framing is where a
-       server's worst bugs live (request smuggling, chunked bodies, pipelining), hyper is tested
-       for them as Corten could not be, and nothing measured here points at it. That last is no
-       longer so, and [Choice 78](#choice-own-http1) reopens this step: an app that asks
-       (`App::own_http1`, off unless set) has a connection's requests read and answered by
-       Corten's own code, including request bodies and protocol switches, held to hyper's answers
-       by a differential test where the two share behavior. Every connection of an app that
-       does not ask stays hyper's.
+    2. Protocol: this step originally kept hyper's HTTP/1.1 to read and write the connection.
+       Framing is where a server's worst bugs live (request smuggling, chunked bodies, pipelining),
+       and nothing measured here pointed at hyper. [Choice 78](#choice-own-http1) reopens this
+       step: Corten reads and answers every connection, including bodies, protocol switches and
+       registered CONNECT tunnels. Where the two share behavior, the differential gate still
+       compares against hyper, a dev-dependency, not a server alternative.
 
        While a connection is idle, a request's head must arrive within `App::header_timeout` (30
        seconds), which also closes an idle keep-alive connection, and be at most
@@ -1686,7 +1774,7 @@ rules something out.
        answer is any `IntoResponse`, a raw `Response` included.
     7. Typed routes, `#[corten::routes]`, areas, APIs and `App`, which say what each route gets.
 
-    Today 2 and 3 are hyper's and the `http` crate's, and the rest is Corten's own code (the
+    Today the HTTP types in 3 come from `http`, and the rest is Corten's own code (the
     accept loop and connection limits, the stages, `corten::Router` on matchit, `Params`, the
     readers `Form`, `Json` and `Upload`, `Upgrade`, since step 3 the `Handler` impls and
     `FromRequestParts`, and since step 4 the body, `IntoResponse`, the server-sent events writer
@@ -1703,13 +1791,18 @@ rules something out.
     a request's route does not have; it stays only at the edges: `App::layer` takes a tower
     layer ([Limit 12](#limit-fixed-stages)), `corten::Router` is a `Service` (its `poll_ready`
     always ready) so an app's own loop or tower's tools can serve it, and the connection loop
-    calls it so. No stage, route or handler is one. At that edge the router gives a `HEAD` the
+    calls it so. `Server` opens the other side of that seam: it serves an infallible tower
+    `Service` over Corten's HTTP/1 connection, without a router or policy. `App` still passes
+    its always-ready, policy-aware router to the same listener and connection code, without
+    the standalone service's transport-only check. These are not competing HTTP implementations
+    or ways to write handlers. The connection contract is [Choice 78](#choice-own-http1).
+    No stage, route or handler is a `Service`. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
-    `304`, nor for an answer that says `Transfer-Encoding`: hyper gives their `GET` none), and
-    drops the body, and leaves every other answer's
-    `Content-Length` to the server: hyper's HTTP/1 encoder writes it from the body's exact size
-    into the head it sends, `content-length: 0` for an empty body where the status may have one,
-    so a header the router set as well was made in two allocations and inserted only for the
+    `304`, nor for an answer that says `Transfer-Encoding`), and drops the body. It leaves
+    every other answer's `Content-Length` to the server. Corten's HTTP/1 encoder writes it from
+    the body's exact size where the status allows a length and the answer is framed by none
+    other, including `content-length: 0` for an empty body. Hyper's encoder did so too: a
+    header the router set as well was made in two allocations and inserted only for the
     encoder to find again: 803 instructions and two allocations of the lean catalog page's
     44,134 and 22 a request (Stands on has the runs, and that the cycles a request under load
     did not tell the two builds apart). Three answers differ on the wire from when the router
@@ -1720,10 +1813,9 @@ rules something out.
     body of known size, which hyper refused to send with the router's length beside it (the
     client got no answer), is sent chunked, and its `HEAD` says no length (RFC 9112 6.2). Each
     was seen on the wire at `0aef5330c`, with the test Stands on names run against it. A `101`
-    a handler answers itself differs the same way as a `204`, by hyper's source and not seen on
-    the wire, since hyper hands the connection on after one. On a connection the server is
-    closing, hyper's source has the length's line follow `connection: close`, where it came
-    before it. An
+    a handler answered itself was inferred to differ the same way as a `204`, from hyper's
+    source, not from that wire test. Hyper's source also placed the synthesized length after
+    `connection: close`, where the router's length came before it. An
     answer Corten's server did not send (`App::test()`'s, or one taken from `corten::Router` by
     a test or by an app's own loop that serves the router) says its length in its body, not in
     a header, unless it answers a `HEAD` or its handler set one; an `App::layer` never saw the
@@ -1754,14 +1846,22 @@ rules something out.
        fault for as it is for a `405`, so the page waits for the layout's reads; the router marks
        its `501` (a response extension), so a `501` a handler or a middleware answers for a part
        not built yet stays `Failure::Failed`, a failure of the app's; the mark counts only while
-       the answer is still the router's empty `501` (a body whose size is known to be zero), so a
+       the answer is still the router's empty `501` (the body has ended and its size is known to be zero), so a
        middleware that turned it into another status, or gave it a body of its own that is not
-       plain text, keeps what it wrote on the error page's path, as it does on an API's; a
-       plain-text body is `Failure::Rejected { status: 501 }` for a browser and JSON for an API's
-       client, as a handler's plain-text `501` is; and an empty body whose size is not known (a
-       middleware that wraps or streams it) is sent as a bare `501` with no error page, as the
-       router's `404` and `405` are then. `CONNECT` is a `501` only in origin form (`CONNECT /items/7`); the
-       authority form a client sends (`CONNECT host:443`) names no path, so it is a `404`.
+       unencoded plain text held in memory, keeps what it wrote on the error page's path, as it
+       does on an API's; unencoded plain text held in memory is `Failure::Rejected { status: 501 }`
+       for a browser and JSON for an API's client, as a handler's same `501` is. The full type
+       and subtype match ignoring ASCII case ([RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3.1));
+       parameters affect only the detail: Corten uses valid UTF-8 or explicitly declared US-ASCII
+       within its 16 KiB limit, and omits the detail if it cannot decode it or the response has
+       more than one `Content-Type` field (a singleton, [RFC 9110 §8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.3)).
+       A replacement discards the old `Content-Length`; a `HEAD` has no body and advertises the
+       replacement `GET` length. An empty stream
+       not yet known to have ended is sent as a bare `501` with no error page, as the router's
+       `404` and `405` are then. An origin-form `CONNECT` that reaches this router
+       rule is from a request constructed in process or rewritten by the app. On the wire it
+       is a `400` at admission. The authority form (`CONNECT host:443`) names no path; its
+       opt-in endpoint is described in [Choice 78](#choice-own-http1).
        The methods some route has are gathered when the router is built, with `GET`, `HEAD` and
        `OPTIONS` always among them (`OPTIONS` because its caller asks what a resource allows,
        which the `405`'s `Allow` tells it, where a `501` would tell it nothing), and every method
@@ -1925,7 +2025,8 @@ rules something out.
     found a `HEAD` fault. The suite in step 1 is that risk's answer: those cases are now Corten's
     tests, read on the wire, before anything replaces axum. Nor stages an app orders itself, as
     the prototype has them, where nothing checks that the host check comes before an app's
-    middleware; nor replacing hyper, whose reasons are in 2 above; nor a transport of Corten's
+    middleware; nor, at the time, replacing hyper (step 2 was later reopened by
+    [Choice 78](#choice-own-http1)); nor a transport of Corten's
     for UDP or QUIC before HTTP/3 is ([Limit 14](#limit-http1)); nor the server-sent events
     encoder first, which saves nothing measured and is the smallest of the parts.
 
@@ -2019,13 +2120,15 @@ rules something out.
     not recognize or implement, and every server implements `GET` and `HEAD`; 15.5.6: `405` is
     for a method the server knows that the target resource does not support, and MUST carry
     `Allow`; 15.6.2: `501`, which requires no `Allow`; and 9.1 again, a method's name is
-    case-sensitive; migration step 1); platform (hyper 1.12.0's HTTP/1 encoder writes
-    `Content-Length` from the body's exact size for an answer without the header, to an
-    HTTP/1.0 client too, and leaves it off a `1xx` and a `204`, as RFC 9110 8.6 requires, off a
-    `304`, which 8.6 allows only its `200`'s, and, for an HTTP/1.1 client, off an answer with
-    `Transfer-Encoding` (an HTTP/1.0 client, which reads no chunks, is sent the length and no
-    `Transfer-Encoding`): read in its `proto/h1/role.rs`, and held on the wire by the dispatch
-    suite's `HEAD` case and `tests::the_server_writes_an_answer_s_length_from_its_body`);
+    case-sensitive; migration step 1); reasoned (Corten's HTTP/1 encoder, `h1::head::write`,
+    writes `Content-Length` from the body's exact size where the status allows a length and the
+    answer is framed by none other, held on the wire by the dispatch suite's `HEAD` case and
+    `tests::the_server_writes_an_answer_s_length_from_its_body`); platform (hyper 1.12.0's
+    encoder, the test-only reference, read in its `proto/h1/role.rs`, wrote it from the body's
+    exact size for an answer without the header, to an HTTP/1.0 client too, and left it off a
+    `1xx` and a `204`, as RFC 9110 8.6 requires, off a `304`, which 8.6 allows only its
+    `200`'s, and, for an HTTP/1.1 client, off an answer with `Transfer-Encoding` (an HTTP/1.0
+    client, which reads no chunks, was sent the length and no `Transfer-Encoding`));
     measured (callgrind, release, glibc's allocator, in a Linux container on Docker Desktop,
     the lean catalog page of `bench/catalog` over one kept-alive connection, a run of 1,300
     requests less one of 300, three runs of each build with the builds taking turns: 44,134
@@ -2039,7 +2142,9 @@ rules something out.
     rounds of 10, so the cycles do not tell the builds apart and the count does; no script in
     the repository drives either run); bet (no app serves `corten::Router` by a server that
     leaves the length of a body of known size unsaid; nothing here has counted what serves
-    Corten apps, and hyper's HTTP/1 server is the one Corten's own loop uses); platform, an accepted cost (migration step 1, the docs as
+    Corten apps; at the time Corten's loop used hyper's HTTP/1 server); reasoned (Corten's
+    encoder now supplies the exact length, [Choice 78](#choice-own-http1)); platform, an accepted
+    cost (migration step 1, the docs as
     read on 2026-11-13: a CloudWatch alarm on CloudFront's `5xxErrorRate` counts every `501`,
     since the metric has no dimension but `DistributionId` and `Region`
     ([Types of metrics for CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html)),
@@ -2177,27 +2282,27 @@ rules something out.
     reasoned (the examples and starter do not install a tower layer, but the Chase Sets pilot
     starts a tracing span in one, names it in matched-route middleware and records the final
     status in the layer; separately, [card-market's tests](../examples/card-market/src/app.rs)
-    drive the router as a service);
-    value (fast and proven fast, Value 1; small surface, deliberate dependencies, Value 6; correctness before speed,
+    drive the router as a service; a standalone server needs no new request or service trait,
+    and App's router need not repeat the transport-only target check);
+    value (fast and proven fast, Value 1; one way to serve HTTP and match typed routes, Value 5;
+    small surface, deliberate dependencies, Value 6; correctness before speed,
     which is why the dispatch suite comes first and an opt-in protocol must not silently
     weaken a security bound even though the no-proxy live app already fails).
 
     Revisit when: ordinary middleware can cover the whole-request uses above or a breaking
-    change in tower's traits would reach apps (revisit the tower edge); a router of Corten's
+    change in tower's traits would reach apps (revisit the tower edge); a single connection
+    entry point is needed independently of listener ownership, or the standalone target check
+    can replace App's check with identical refusals and no extra work; a router of Corten's
     cannot pass the dispatch suite without changing a case
     (other than the deliberate `501` and empty-segment changes migration step 1 records), or
     counts more than axum's on any request measured in step 2 (that step then waits, and this
-    Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's own
-    server sends an answer by anything but hyper's HTTP/1 encoder (hyper's HTTP/2 server sets
-    `Content-Length` only for a body with bytes to send), or that encoder stops writing the
-    length from the body's size, which `tests::the_server_writes_an_answer_s_length_from_its_body`
-    fails on: the router then sets it again, or that sender is shown not to need it (a `Router`
-    an app serves by another library's server is that server's to write a length for,
-    [the app guide](guide/app.md); Corten's own HTTP/1.1 connection,
-    [Choice 78](#choice-own-http1), is such a sender and is shown not to need it: it writes the
-    length from the body's size as hyper's encoder does, and that test passes on it in the
-    suite's second run); for HTTP/2, an upstream
-    active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
+    Choice says why); a `Response<Body>` grows past 128 bytes (step 4); Corten's server uses an
+    encoder other than its HTTP/1 encoder ([Choice 78](#choice-own-http1)), or that encoder stops
+    writing a length an answer needs from the body's size (the wire test
+    `tests::the_server_writes_an_answer_s_length_from_its_body` checks it): the router then sets
+    the length again unless the sender is shown not to need it. When an app serves a `Router`
+    with another library, that server writes the length ([the app guide](guide/app.md)). For
+    HTTP/2, an upstream active-stream count exposed through Hyper reopens the idle design, and a per-stream send-wait
     signal covering queued data after the body ends reopens the send design. The
     [isolated controls](../bench/http2/README.md#follow-up-acceptance) qualify each detector
     with the other disabled. The probe's combined mode held both bounds with the socket watch
@@ -2225,7 +2330,19 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
+    Last checked: 2026-12-12, at `adf98acb65`, an unsized stream that declared a `Content-Digest`
+    trailer kept its data and its trailer frame without a coding; 2026-12-11, at `960704ec3`, API and page error-media tests cover repeated `Content-Type`
+    fields and the replacement `HEAD` length; 2026-12-11, at `ba3491d8a`, tests cover case, charset, lookalike subtypes and
+    pending trailers. The native HTTP/1 loopback with gzip negotiation preserves an app's
+    transfer coding in [#2556 Match failure media types by their full type](https://github.com/corten-run/corten/pull/2556);
+    2026-12-10, standalone loopback tests (including `BoxCloneService`), and
+    App's release parser, concrete router call and shared shutdown wait, at `08409a5f7`;
+    2026-12-10, the code and tests at `1660a54193` in the final head of
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
+    a scoped middleware runs on the native router and sees real headers, and the stored,
+    fallible and dev-mode answers do not take the plan;
+    2026-12-08, step 2 and the native service edge in `crates/corten/src/app.rs` at `211d98fd0`;
+    2026-11-05, the split by crate on `b79a6b23`, recorded at `0154ac63`; 2026-11-06,
     the `original-uri` runs on `fa597483`; 2026-11-06, rustc 1.99.1's error for an argument no
     request fills, held by `crates/corten/tests/handler_message.rs` at `84d33d0b`; 2026-11-08,
     the prototype's runs (`prototypes/pipeline/results/round4.tsv` and `round4-socket.tsv`),
@@ -2359,7 +2476,7 @@ rules something out.
     ([#763 Corten's form, route and JSON readers still require serde's Deserialize beside their own derives, and FromJson allocates every string it reads from an upstream body](https://github.com/corten-run/corten/issues/763),
     [#1042 Let FromJson generate its required Deserialize implementation](https://github.com/corten-run/corten/issues/1042)).
 
-    Stands on: platform (serde_derive 1.0.229's impl and bound inference, which
+    Stands on: platform (serde_derive 1.0.230's impl and bound inference, which
     `crates/corten/tests/derived_deserialize.rs` holds this one to by reading each of its types
     twice, with this derive and with serde's, and comparing values, errors and the names passed to
     the deserializer; and rustc reporting a cycle error (E0391) naming `SHAPE` when a `Fields`
@@ -2401,7 +2518,9 @@ rules something out.
     doctests with `--show-output`, 61 passed, one ignored); 2026-11-17, serde_derive 1.0.229's
     `check_transparent` and `check_from_and_try_from` against the `FromJson` compile errors in
     `crates/corten/src/json.rs`; 2026-11-18, serde_derive 1.0.229's conversion argument diagnostics
-    against the compile errors in `crates/corten/tests/handler_message.rs`.
+    against the compile errors in `crates/corten/tests/handler_message.rs`; 2026-12-12, serde_derive
+    1.0.230 (1.0.229 was yanked), the twin tests in `crates/corten/tests/derived_deserialize.rs` and
+    the compile errors in `crates/corten/tests/handler_message.rs`, at `9de3c70c`.
 
 27. <a id="choice-caller-types"></a>**Who may use a route is in its handler's type, and every route reaches the app through
     the checks that read it.** A handler takes `Caller<T>`, whose `Identify` finds the caller or
@@ -2542,9 +2661,175 @@ rules something out.
 
 28. <a id="choice-fixed-stages"></a>**A request goes through fixed stages in one order, and the app's own steps are one
     `Middleware` tuple at one place in it; a route may say it goes through none.** The stages are
-    `corten::middleware`'s; the app's steps are resolved at compile time. The page tag stage
+    `corten::middleware`'s; the app's steps are resolved at compile time. Standalone `Server`
+    does not select or order stages for `App` routes ([Choice 25](#choice-axum-router)). The page tag stage
     can skip the hash for a `GET`, but not for an otherwise taggable `HEAD`: without its
     validator, a cache could freshen an older page of the same length ([Limit 21](#limit-etag)).
+    The matched GET or HEAD method can bind its buffered `Json<T>`, `String` or `&'static str`
+    handler and stages into one future at startup. It needs a single API scope with no middleware or
+    CORS, and readers that are all Corten's `Params` (or none). On HTTP/1.1 the request must pass
+    the ordinary host check with `Host` present. Each additional field is on a closed list:
+    `User-Agent`, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`,
+    `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`, `Sec-CH-UA`,
+    `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Cookie`,
+    `Authorization`, `Accept` of `*/*` or `application/json` (for a text read too, since the
+    staged API path does not read `Accept`),
+    `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding`: any
+    offer with `compress`, `identity` alone without it. Every occurrence must pass. The API does
+    not choose a page mode, language, or kept answer, it has no allowed origins, the same-origin
+    check is for writes, and nothing reads the request's cache directives or client hints here.
+    Only `ClientIp` reads `X-Forwarded-For`, and the handler cannot take it. The native parser has
+    already decided persistence and framing, and the planned writer honors its decision to close.
+    Credentials do not make a planned read's answer personal, for the reasons given for a write
+    below: `Params` cannot read them, and no stage answers a buffered answer with no `Cache` mark
+    differently for them, so the plan's fixed fields hold no decision about who asks and are the
+    stages' for every caller and for none. Each request still runs the handler: nothing one caller
+    is given is kept for another, and an answer that does depend on who asks comes from a handler
+    that reads a `Caller`, which takes the stages. A proxy's credentials, `Origin`, validators,
+    ranges, framing fields, upgrades and unknown fields (an `X-Api-Key` among them, which only an
+    app's own caller reads) go through the ordinary stages, as do encoding offers other than
+    `identity` without `compress`.
+
+    The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
+    followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
+    app with no kept answers (only the stages count a write against them). Admission adds
+    `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list, which
+    has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
+    `identity`: a write that offers a coding the stages can apply goes to them before its fields
+    are read, so the plan never compresses; the parser has already checked the framing. Credentials
+    do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
+    can read them, and no stage answers this shape differently for them. With no CORS origins the
+    same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
+    that carries one, and the plan never runs where an API has any). The caller, a redirect's
+    notice and the visitor's zone are read only through readers this shape cannot take
+    (`Caller`, `Req`, `ClientZone`), and the zone the stages put on the request's signal reaches
+    only a page's render and a streamed answer's fragments. `Cache-Control` and `Vary: cookie`
+    depend on a request's credentials only for an answer with a `Cache` mark, which `Json<T>`
+    does not carry, so it goes out `private` either way, with no `Set-Cookie`. A cross-site write
+    that carries the visitor's credentials is the case the same-origin check exists for, and it
+    is refused before any of the app's code like any other. It then runs
+    the ordinary host check and the stages' same-origin check, the same `Origin::permits` with the
+    app's allowed origins and HTTPS-only setting, in the stages' order and before any of the app's
+    code. A refused host, like any field off the list, takes the stages, which answer it there. A
+    refused origin is answered by the plan with what the stages send an API with no CORS origins
+    for it: the same 403 (`security::cross_site_refusal`), shaped by the same JSON failure
+    conversion, with the policy's headers and settled private, its unread body dropped. The
+    handler never sees a refused write on either path. The same-origin check is not moved or
+    weakened: it runs after the host check and before the handler on both paths, and the wire
+    tests compare the refusal's bytes with the stages'. The body reader is given the scope's
+    limit instead of reading it from a request signal, which no reader on the plan can observe;
+    the scope's deadline polls the read and the handler, so the 408 and 413 marks, panics and the
+    JSON failures are the stages'. A body the handler never reads is left to the connection as
+    after the stages. An admitted write is written with the plan's compiled fields, as a planned
+    read is, and those carry the scope's same policy lines, so it is never deferred; a write the
+    plan declines takes the ordinary stages, which may still defer the scope's fixed API policy
+    lines under the separate gate below, from the same router dispatch
+    (`planned_json_write_or_its_stages_write_the_scope_s_policy`).
+
+    Counted by Request Cost's `json-write` rows (callgrind medians a request, hosted, against a
+    base that already carries the deferred API policy below and the planned reads that take a
+    coding offer): an admitted write went from 15,853 to 12,600 instructions with no `Origin`,
+    from 18,010 to 14,819 with a same-origin one, and from 16,417 to 13,198 with a session
+    cookie, which is now admitted, each with 10 allocations instead of 15; a refused cross-site
+    write went from 21,018 to 20,440. A write the plan declines pays for the admission check and
+    the planned stages' entry; compression recognizing an exact `application/json` response type
+    without rescanning it, as it already did for plain text, pays that back. Curl's fields
+    followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
+    browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
+    25,692 (-89). The reads the plan declines on a trailing credential, which take the same
+    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163; the read plan has admitted
+    credentials since). Before that shortcut the late
+    decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
+    write through the ordinary stages instance instead, which asks the plan without negotiating a
+    coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
+    count on an earlier head (from 18,066 and 25,619 on its base), so it was not kept. It claims
+    no cycle, time or throughput change on any path. A handler neither plan can bind compiles
+    neither planned future: each binding hangs on a constant of the handler's own
+    (`Handler::BINDS_READ`, `Handler::BINDS_WRITE`). Without that, every handler compiled a
+    planned write, and the release build of the crate's tests no longer fit the hosted runner's
+    memory.
+
+    The [deploy guide's nginx recipe](guide/deploy.md#nginx) can forward a curl read within
+    the list: HTTP/1.1, the original `Host`, `X-Forwarded-For` and the curl fields, with no
+    `Connection` or `Upgrade` for an ordinary GET. An HTTP/1.0 upstream or an upgrade stays
+    staged because the plan is for ordinary HTTP/1.1 reads. A proxy that passes the browser's
+    or Node `fetch`'s default coding offer keeps the read planned with `compress`; one that adds
+    `X-Forwarded-Proto`, `X-Forwarded-Host` or `Forwarded` leaves it staged because those names
+    are not on the closed list. `Host`, not a forwarding field, still determines whether Corten
+    serves the request.
+
+    With compression enabled, a multi-field candidate reads the ordinary encoding offer once,
+    before checking the other admission rules, and that one negotiation serves both paths. A
+    declined read hands it to the ordinary stages, not through a second lookup; only the planned
+    stages hold it, so the ordinary stages' future keeps its size. An admitted read takes the
+    winning coding from it, and admission does not read the `Accept-Encoding` values again. The
+    winner is one byte, as a coding is: one coding, or, for a client that ranks gzip and brotli
+    the same and zstd lower, gzip up to 16 KiB and brotli past it, which the body's length
+    settles once the handler has answered, as on the ordinary path
+    ([Choice 82](#choice-request-gzip-first)). A
+    request with `Host` alone negotiates nothing. Corten's HTTP/1.1 connection already matches
+    each name as it reads the head, by the bytes of the spellings it takes itself and by the tag
+    `http` gives the rest, and it classes the name there as the plan's one list does
+    (`PlannedRead::names`): a name outside the list declines, and `Accept`, `Connection` and,
+    without `compress`, `Accept-Encoding` have values to read. The head's read gives the classes,
+    with a mark that it read the head, beside the request it made, and the connection notes them
+    in a thread-local only through the guard it holds for its call of the service with that
+    request, which clears the note once the call returns or unwinds; a refused head makes no
+    request and notes nothing. The planned stages read
+    the note first: a name outside the list declines the read before the plan reads a field,
+    whatever coding it offers and wherever the name comes, and an admitted head goes straight to
+    its values. A request no connection of Corten's read finds no note, and the plan reads its
+    names itself, as below. The trade is a cost on every request the connection reads, which
+    grows with the names `http` reads for it rather than the connection by their bytes: at
+    `fb6b6c2579` the hosted count put it at 13 to 21 instructions on the rows whose heads have a
+    few lines (`get` and `unstaged` 15, `pipeline` 14), 29 to 31 with a browser's lines, 36 on
+    `post-absolute`, 43 on `reset-own` and `body-reset-own`, 63 on the four conditional range rows
+    and 100 on `switch`, for a decline that
+    does not grow with the head and an admission that does not read the names twice
+    (`json-read-wide`, sixteen admitted lines, 196 fewer). `unstaged-fields` counts that growth on
+    an ordinary route whose head has two names `http` reads, `X-Request-Id` and `Traceparent`.
+    Noting only the ten names every plan
+    declines left a trailing name outside the list, such as `X-Api-Key`, to the plan, which read
+    every admitted name first (`json-read-node-apikey` +153 over its base, budget 95); classing
+    every name in the plan's list alone, as a match on the name after it was read, compared each
+    custom name's bytes a second time (the declined browser read +264, budget 108); returning the
+    class beside the name copied the name once more a line (that read +107); a pass comparing
+    each name's tag with `Cookie` left a bearer token to the plan's scan (`json-read-node-auth`
+    +202); and hashed lookups of `Cookie` and `Authorization` cost an admitted Node `fetch` read
+    about 250 instructions.
+    For a request the connection did not read, the field names are read next, once each in order,
+    before the method and version, and the read stops at the first name outside the list.
+    Only after every name passes are the values of `Accept` and `Connection` (and, without
+    `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
+    before any value lookup.
+    In the scan, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are refused, and
+    `Cookie` and `Authorization` admitted, on the standard name's tag without reading its
+    spelling; `If-Match`,
+    `If-Unmodified-Since`, `If-Range` and other standard names off the list are refused as names
+    outside it. The body carries the scope's compiled type,
+    security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
+    the request's emptied header storage instead of allocating a response map or cloning the
+    compiled fields into one, while that storage has no more room than a staged answer's map
+    starts with (`APP_HEADERS`, twelve slots). The connection decodes its next request in it, so
+    a larger decoded map goes with the request, as after a staged answer, instead of staying with
+    an idle connection. After the handler succeeds, the buffered size threshold and one-shot
+    encoder are the ordinary stage's. The selected coding goes in that storage (a new map once a
+    wide request took its own), and the body still holds exactly one pointer to its compiled
+    fields. The writer adds the selected
+    coding after the compiled fields and frames the encoded length. A HEAD runs the same
+    selection before the router removes the body, and uses that storage for its length. An
+    explicit HEAD handler is classified separately. No second path match or author option.
+    On a planned read the method borrows `MatchedPath` once and passes it directly to each
+    `Params` reader. The reader itself is the private proof that the argument needs only the
+    URL. No middleware or earlier argument can rewrite it, so the matched query is still the
+    request's. The ordinary path keeps the matched ranges but reads the current query: an
+    app's extractor can inspect `MatchedPath` and change the URI before `Params` runs. Forms
+    of the answer that can bring their own headers, status or stream stay staged, as do routes
+    outside an API, where HEAD can get a page tag and failures can use an error page. The public
+    service, an outer layer, an access log, requests with a field outside the list, and error
+    responses never use the planned writer. A request that declines the plan takes the ordinary
+    stages and may still defer its fixed API policy lines under the separate gate below.
+
     The stage future holds the request once. Each stage moves its handle to the next, and
     dispatch consumes it to give the request to the first middleware or, when there is none,
     the route. The compiler rejects a stage that reads it after hand-off. An answer that is no handler's
@@ -2561,8 +2846,9 @@ rules something out.
     value would be a field in every variant, a breaking change, while the type alone only ever takes
     a CDN's lifetime off an answer, never gives one to it, round 16), an MCP endpoint's own JSON-RPC
     errors and the results it makes in a tool's place,
-    the empty answer sent in place of a body that failed as it was read to tag or compress it
-    (`cache::unread`, which also settles it `no-store`, round 15, and marks it a `NoStore` answer,
+    the empty answer sent in place of a body that failed as it was read to make its tag
+    (`cache::unread`, which also drops the answer's transfer coding and settles it `no-store`,
+    round 15, and marks it a `NoStore` answer,
     so an app that relays it inline and rewrites its header still sends it `private, no-store`,
     round 16), and what an error page's own extractor answers in its place) carries a private mark in its
     extensions (`cache::Unshared`), put there by the code that made it, and the cache rule decides
@@ -2575,19 +2861,24 @@ rules something out.
     with `Tools::authorization` too any answer that check let through) carries a second mark
     (`cache::Personal`), so another app that relays it inline, as it is or changed in place (its
     cookie taken off included), settles it as personal too, and a middleware there cannot give it a
-    CDN's lifetime, though that app's own request read no caller; an answer that middleware makes
-    in its place is its own, and one nothing made personal is not marked. Round 8 left that relay
+    CDN's lifetime, though that app's own request read no caller. The full stages keep a caller
+    read even on an answer already marked `Unshared`. An early HTML refusal checks its error
+    page's own signal for the mark before leaving the stages. This keeps the marks consistent
+    without changing how an unshared answer is cached. An answer that middleware makes in place
+    of a relayed answer is its own, and one nothing made personal is not marked. Round 8 left that relay
     outside the issue; round 15's review found it, and the mark closes it in process (round 16;
     round 17 for the cookie and the endpoint-wide check). Over HTTP an answer carries only its
     headers, and no mark crosses that boundary. The error page drawn in place of an answer copies
     its marks onto the page (`cache::Marks`), `NoStore` included; a failure Corten sends in place of
     an answer it could not send as it was (a debug build's error, a page whose layout reads could
-    not be filled or that could not be read to be kept) is marked whatever that answer was and keeps
-    its `NoStore` (`cache::unshared_in_place_of`), as does the `500` for a tuple whose header part
-    is not one, whatever order its parts are in (round 15). Every failure Corten makes is made through
-    `Error::corten`, `cache::unshared` or `cache::unshared_in_place_of`, and `tests::cache` holds the
-    crate's source to them and checks each exit, since rounds 10 to 12 of the review each found
-    another exit made without the mark (round 13). The source check reads each failure the source
+    not be filled) is marked whatever that answer was and keeps its `NoStore`
+    (`cache::unshared_in_place_of`), as does the `500` for a tuple whose header part is not one,
+    whatever order its parts are in (round 15). A page that could not be read to be kept is always
+    a public answer with a positive lifetime, so it has no `NoStore` to keep: its `500` is made by
+    `Error::corten`, which marks it `Unshared`. Every failure Corten makes is made through
+    `Error::corten`, `cache::unshared`, `cache::unshared_in_place_of` or `upgrade::refuse_switch`.
+    `tests::cache` holds the crate's source to them and checks each exit, since rounds 10 to 12 of
+    the review each found another exit made without the mark (round 13). The source check reads each failure the source
     makes on its own, by the statement that makes it, not the function it is in, since round 13's
     check let a failure through beside another one marked; it reads tokens, not Rust, and its
     limits are written next to it (round 14). A value bound to a name is accepted only if every use
@@ -2622,8 +2913,16 @@ rules something out.
     change them ([Choice 21](#choice-own-extractors)). Keeping those two views separate is what
     lets a handler see an edit without letting it change the outer cache or same-origin decision.
     `MatchedPath` and `Signal` remain independently available in the request's extensions;
-    the nonce slot is independent of either. The debug-only form redirect check is held by the
-    stages, not put in the request's extensions.
+    the nonce slot is independent of either. A reader whose stage context is absent answers `500`
+    and logs what is missing: the deadline stage's `Signal` with scope settings (including for a
+    body reader), the page context for `Req`, the nonce slot for `Nonce`, the trusted proxies for
+    `ClientIp`, the time zone settings for `ClientZone`, or the allowed origins and HTTPS setting
+    for a requested `Upgrade`. The 2 MiB body limit is the scope's default, not a substitute for
+    a missing signal or one with no scope settings. A request with no client address and one
+    that does not request a switch are still valid absences for the optional extractors.
+    `ClientIp::of` distinguishes a missing address from missing trusted proxy settings so a
+    middleware can refuse the latter rather than skipping a rate limit.
+    The debug-only form redirect check is held by the stages, not put in the request's extensions.
     An area's or an API's own steps (`Area::middleware`, `Api::middleware`) run right after the
     app's, for the requests at its prefix; they are boxed, since which run depends on the route, and
     an app with none pays nothing for them. What an area or API sets (its deadline, body limit, policy and middleware,
@@ -2670,7 +2969,10 @@ rules something out.
     says, a page of the app's cannot load it as a script (`script-src 'self'` trusts every URL of
     the app's), and a file it sends (an uploaded picture) runs no script on the app's origin; a
     client that reads it as data sees nothing else change, and a PDF the browser opens still shows
-    in Chrome's, Edge's and Firefox's viewers; an answer that sets a cookie is
+    in Chrome's, Edge's and Firefox's viewers; in an app whose `Policy` says `hsts`, it and every
+    answer the router makes at its path (the host check's refusal, the router's `404`, `405` and
+    `501`, a panic's `500`) carry `Strict-Transport-Security`, as a staged answer does, since a browser
+    that meets the app first at such a path must learn it is HTTPS only there too; an answer that sets a cookie is
     `private, no-cache` (`private, no-store` when it says `no-store`) with no CDN caching header, so no shared cache hands one
     visitor's cookie to another, and a `NoStore` answer is `private, no-store` with none either,
     whatever the handler wrote after it; a panic is logged and answered `500` by the lane. It
@@ -2691,7 +2993,11 @@ rules something out.
     place an app's step could run and a reader of the app would have to check; what must see the
     raw request first is a tower layer around the whole app ([Limit 12](#limit-fixed-stages)).
     Nor presets or flags that keep some stages and drop others, each another path to
-    read and test. The lean catalog page met the old Revisit-when in letter: it needed the host
+    read and test. How a route might name the stages it goes without, as a subset of this
+    one order, is designed ahead of its code in
+    [Router layers](router-layers.md). Missing stage context now fails and fixed text reads
+    can use a startup plan, as described above; naming a subset of the stages is not built.
+    The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
     decided from the request
@@ -2712,14 +3018,70 @@ rules something out.
     (`Applied::ready`), where the stages look each up and insert it. That is a second path to
     the same lines, taken for what it saves a short answer (Stands on), and it is not a second
     list of them: a scope's lines are what the stages themselves give an empty answer, made
-    once when the router is built, and the pass leaves to the stages every answer they would
-    treat differently (one with a header that is not its type, a request that took its nonce,
+    once when the router is built. The scope keeps them in an ordered slice, since the pass
+    copies every line, including repeats, without looking up a name. The answer's own header
+    map does not change. The private native server can instead write a buffered API answer's
+    fixed policy lines directly from bytes compiled from that same slice; `Cache-Control` stays
+    in the map for compression. Public routers, outer layers, access logging and `corten dev`
+    keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
+    is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
+    (the native server, without layers, access logging or `corten dev`), `staged`,
+    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
+    `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
+    `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
+    through `Body::defer_policy`, the body). Among what it excludes: a CORS scope, a method other than
+    `GET` or `POST`, a request that accepts a coding (with compression built in, one it
+    negotiates; without it, any coding but identity the request names at a positive weight, a
+    wildcard included), a status other than `200`, a request marked personal or that drew a
+    submit key, an answer with a cache mark, a header map that before the policy is added holds
+    anything but nothing or one `Content-Type` value, and any body but a plain whole buffered one.
+    A new wrapper around the native router must build it with deferral off so the wrapper gets a
+    complete header map; the check for a lost deferred policy runs only in debug and test builds.
+    `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
+    compiled lines and compares the native wire bytes with deferral on and off, masking only
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. A page
+    scope's own document takes the same deferral on the same native server
+    ([#3094 Bind page routes without bypassing validators, layout or CSP](https://github.com/corten-run/corten/issues/3094)):
+    the answer `Req::page` makes, its `Content-Type` exactly the page type first and then only
+    `Vary`, `Content-Language` and the shell key, with no mark of any kind on it (a style block,
+    a cache mark, a relayed page), to a `GET` for a document (not the runtime's navigation or
+    action, not data) that names no tag and accepts no coding, from a route whose scope is fixed,
+    outside `corten dev`, under the same status, nonce, personal and submit-key checks
+    (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
+    `Applied::document` give that answer, compiled once from a representative of it by
+    `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
+    stages put theirs, or before a `Connection` it adds itself, so the order holds. A request that names a tag is left to the stages, so
+    a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
+    answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
+    a caller or the runtime's request says of it is read as before. A public or kept page is not
+    deferred: a kept copy holds its map, and what deferral would save there against cache hits
+    and invalidation is not measured.
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
+    bytes with deferral on and off under each policy, masking only `Date` and a taken nonce, for
+    each answer it takes and each it leaves (a `HEAD`, a `304` and a stale tag, a coding offered,
+    each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
+    a relayed page), `a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred` a
+    page whose layout reads a value, and `only_a_page_s_own_document_defers_its_lines` holds the
+    compiled lines to the two stages' and each refusal to an untouched answer.
+    Under `Policy::hsts` an unstaged route's lane (`route::Lane`) writes its three lines
+    (`nosniff`, `sandbox`, `Strict-Transport-Security`) the same way, from one block the router
+    compiles once for every lane: for a `GET` on that native server, and an answer that is a `200`,
+    holds nothing or one `Content-Type` before the lines, is not `NoStore` and has a plain whole
+    buffered body (`route::wired`). Every other answer, and every lane without `hsts`, has them
+    inserted as before. The block's values (`route::HSTS_LINES`) repeat the three that
+    `unstaged_headers` inserts: a second list, kept equal by a test rather than derived.
+    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compares the lane's native
+    bytes with deferral on and off in the same way, so the two lists cannot differ unnoticed. The
+    pass leaves to the stages every answer they would treat differently (one with a header that
+    is not its type, a request that took its nonce,
     a page with a style block, a document or a worker's script where the policy has a line for
     those). Two tests hold it equal to the stages:
     `an_answer_s_lines_given_in_one_pass_are_the_ones_the_stages_insert` gives each kind of
     answer it lists, under each policy it lists and in each scope (an API, pages, an area, an
     API inside the area), to the pass and to the stages, compares the lines and their order,
-    and asserts which kinds the pass takes;
+    and asserts which kinds the pass takes. For a bare `Unshared` answer it checks the marks
+    an in-process relay receives, with and without a caller read;
     `an_answer_given_its_scope_s_lines_in_one_pass_is_sent_as_one_each_line_is_inserted_into`
     compares every answer of an app with pages, an area and APIs outside and inside the area,
     through the router, with the same app's answer when a middleware's one more line sends it
@@ -2750,6 +3112,14 @@ rules something out.
     `Cache-Control` that says `no-store` or `immutable`) and asserts that its answers are
     then the ones the search gives, and not what leaving the search out would give. The
     second of the pass's own two tests compares the tags through the router too.
+    Buffered compression uses the same one-pass proof when the answer did not go through page
+    tagging, which may replace it. Each scope checks its default lines for `no-transform`,
+    `Content-Encoding` and `Content-Range` at startup (`compress::BesideCoding`). If the answer
+    brought no line but its type, these fields can only have come from those defaults. CORS adds
+    neither a coding blocker nor a type. Compression still checks the final type and status,
+    leaves relays and streams on their own paths, and writes `Vary` on the same responses and in
+    the same place, including eligible responses too small to encode. A response with other
+    headers or one passed to page tagging still gets the ordinary final header checks.
     `unstaged` is no stage at all, which
     listings-feed's sequence route uses; its lane chooses nothing, only the checks no route goes
     without, the same for every unstaged route ([Choice 25](#choice-axum-router), step 2).
@@ -3025,7 +3395,73 @@ rules something out.
     to the request path, also measure cycles under load as
     [CONTRIBUTING](../CONTRIBUTING.md#pull-requests) describes.
 
-    Stands on: measured (callgrind, release, five runs each, on a bench binary that is not in the
+    Stands on: reasoned (a reader cannot supply a setting its stage did not install.
+    `extractors_reject_a_router_missing_its_stages` drives a bare router with no signal and
+    with a signal without scope settings. It checks that readers that need missing context log
+    the reason and return an unshared 500, and that an optional upgrade still accepts a request
+    that offers no switch); reasoned (the native read plan uses the handler's concrete reader and
+    return types, the existing route-to-scope resolution and an uninterrupted path to the native
+    writer); measured (against `ba8aeb9643`, `29c84c5a16` took 11,763 instead of 17,119
+    instructions per request at depth 1 and 8,998 instead of 14,385 at depth 16 for a 202-byte
+    JSON answer to an HTTP/1.1 GET carrying only `Host: localhost`. Both depths took 9 allocations
+    instead of 14. Callgrind, one kept connection,
+    two fresh processes per cell, 96 warm and 480 counted requests per process, with complete
+    replies equal except for `Date`. These are gains for the planned handler, not a claim about other routes);
+    measured (fixed text at `8b83b996a` against `083efaac0`, [hosted Request Cost](https://github.com/corten-run/corten/actions/runs/48928971502/job/150547401533),
+    Callgrind 3.26.0 and rustc 1.100.1. The run passed as counted: `text-planned` went from 15,133
+    to 10,087 instructions per request (-5,046, -33.344%) and from 12 to 7 allocations and frees.
+    The Cookie fallback went from 15,688 to 15,723 (+35, +0.223%) with 12 allocations and frees
+    in both builds. `get`, `post` and `get-browser` each added one instruction, `get-10` added two,
+    `page` was unchanged and `page-browser` saved one. All other allocation counts were unchanged,
+    and the remaining instruction changes were between -0.127% and +0.055%. Both builds gave the
+    same wire answers in all 91 slots (69 distinct configurations), with `Date` and non-static
+    `ETag` masked. Allocator-live growth over 5,000 idle connections was unchanged in all six
+    readings: 22,621,024 bytes before any byte, 35,338,400 after one request, and 35,978,400 after
+    three browser requests, in both probe modes. The archived probe grew from 6,373,312 to
+    6,455,752 bytes (+82,440, +1.29%). The build steps took 84 and 74 seconds, single timings,
+    not a build speed claim. The request counts do not measure cycles or throughput);
+    measured (the release `staged_page_future_sizes`: 2,464 bytes for the stage, 760 for the
+    handler and 240 for the request on both revisions in the paired local check. The
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48928971534/job/150536023288)
+    confirmed those sizes on the test merge);
+    measured ([Request Cost](../bench/request-cost/README.md#the-cases), Callgrind 3.24.0, rustc
+    1.100.1, release, `b48f5aaab3` against `0c7febe72e` after the planned text read merged, three
+    windows of 1,000 requests per build and case, one kept native HTTP/1.1 connection at depth
+    one, medians below. The probe serves `/read/7`, `Params` in and `Json<u32>` out. All 14
+    captured replies were byte-identical between the builds after masking `Date` and `ETag`.
+    Curl 8.23.0 with `Host`, `User-Agent` and `Accept: */*` took 11,299 instead of 15,223
+    instructions (-25.8%), a head constructed from the deploy guide's nginx recipe 12,375 instead
+    of 16,245, and the Firefox `read()` head with its encoding offer replaced by `identity` 18,003
+    instead of 21,335: 7, 8 and 7 allocations instead of 12, 13 and 12. Those allocation counts
+    hold while the decoded head fits a staged answer's twelve header slots, so up to twelve lines
+    with `Host`. The `json-read-wide` head, fifteen admitted names after `Host` on the kept
+    connection, was counted at `1c81645ad2` against the same base, the same way: 21,867 instead
+    of 25,415 instructions (-14.0%) and 13 allocations instead of 18. Each of its planned answers
+    leaves the larger map with its request, so the next request is decoded into a new map, as
+    after a staged answer: both paths take six allocations more than for curl's head. That count
+    reproduced the other rows here within one instruction at the candidate and three at the base.
+    The `Host`-only control, planned in both builds, took 9,625 instead of 9,602, and
+    `text-planned` 9,999 instead of 9,976 (+23 each, +0.24%), for the inlined field scan's wider
+    planned method and the check of the decoded map's room; the scan is inlined into each planned
+    handler's method, so every planned route carries its own copy. Node 24.22.1 `fetch`, Firefox
+    159 `fetch` and Corten's `read()` in that browser sent coding offers and stayed staged, taking
+    15 instructions more each (+0.08%, +0.07%, +0.07%). The planned text route's Cookie fallback
+    took 15,052 instead of 15,003 (+49, +0.33%), and curl's fields followed by `X-Api-Key`, which
+    the scan declines on its last name, 16,189 instead of 16,111 (+78, +0.48%), with 13
+    allocations in both. At the previous head `d1aa0da232`, counted the same way, the scan looked
+    up `Accept`'s value before reaching the declining name: that head took 16,379 (+1.66%) and
+    the Cookie fallback 15,070 (+0.45%).
+    Reading every name before any value took the late decline to 16,232, and inlining the scan
+    into the planned method, which saved a call's registers, to the figure above. An earlier head
+    took the Cookie fallback to 15,164 (+1.15%) in another build directory. `get`, `unstaged`,
+    `pipeline` and `page-browser` moved by at most one instruction, and no other allocation count
+    changed. The release `staged_page_future_sizes` reads 2,168 bytes for the stage on both
+    revisions, and 2,832 in a debug build: the planned stages' coding offer is a zero-sized type
+    for the ordinary stages (the previous head recorded 2,176, for an optional offer every stage
+    future held). The handler's future is 760 bytes and the request 240 on both. The probe grew
+    from 6,475,864 to 6,491,560 bytes (+0.24%).
+    These are instruction counts on those heads, not a latency or throughput claim);
+    measured (callgrind, release, five runs each, on a bench binary that is not in the
     repository, against main `9200aae4`: a request in an area with a pass-through middleware,
     one boxed future, 21,374 to 21,511 instructions against 20,497 to 20,646 with none; a request
     outside that area 19,909 to 19,913 against 19,706, which was then a scan of the areas'
@@ -3238,7 +3674,7 @@ rules something out.
     text and a 12 KB page cost 1,791, 1,752 and 2,009 fewer instructions at `66fa66c49` than at
     its base with the first of the three lines, and 993, 954 and 1,212 fewer with curl's
     `deflate, gzip, br, zstd`, which is not one of them, callgrind over a socket, three runs a
-    case); platform (the three lines are the ones Playwright 1.65.1's Chromium 159, Firefox 159
+    case); platform (the three lines are the ones Playwright 1.66.0's Chromium 160, Firefox 162
     and WebKit 27.2 sent on Linux, over HTTP and HTTPS: `gzip, deflate, br, zstd`,
     `gzip, deflate, br` and `gzip, deflate`; Playwright's WebKit on Windows sends
     `deflate, gzip, br` ([Choice 32](#choice-stream-coding)), which is not in the list and is
@@ -3246,11 +3682,11 @@ rules something out.
     it; behind a proxy that rewrites `Accept-Encoding` the list matches nothing and a request
     pays its three comparisons before the parse, which was not checked behind one); bet (most
     requests reach the app with `Host` their first header line, where RFC 9110 7.2 says a user
-    agent should write it: Playwright 1.65.1's Chromium 159 and Firefox 159 on Linux write it
+    agent should write it: Playwright 1.66.0's Chromium 160 and Firefox 162 on Linux write it
     first, a navigation and a `fetch` alike, and so does curl 8.5.0; its WebKit 27.2 there
-    writes it seventh of ten lines and tenth of thirteen, so its requests, and any behind a
+    writes it later (sixth or seventh), so its requests, and any behind a
     proxy that writes its own lines first, pay the search they paid before and a look at each name
-    before `Host`, the 17 to 54 counted; Safari and a proxy that writes its own lines were not
+    before `Host`, the 17 to 54 counted when 1.65.1's WebKit wrote it seventh and tenth; Safari and a proxy that writes its own lines were not
     tried, and nginx as the deploy guide sets it up writes `Host` first);
     measured
     (the one pass at the last stage, callgrind, release, jemalloc, `fad2caf29` against main
@@ -3284,12 +3720,56 @@ rules something out.
     word). How the search is compiled decides more than the change does on a tagged
     page: at `dd17a6e8c`, which handed the stage the byte itself where `10bfc8a21` hands it by
     reference, `page-browser` counted 211,891, 55 more, the lookup of `Cache-Control` a call
-    there); value
+    there); measured (with compiled lines kept in an ordered slice, a scope is 256 bytes with
+    `types` and 248 without it. The tag byte still follows `own`, at offsets 249 and 241
+    respectively. One `a_scope_s_layout` test run per feature set, x86-64 Linux, rustc 1.100.1,
+    test profile);
+    measured (deferring the native API policy at `1ab95860a0` against `438f3c461b`:
+    [Request Cost](https://github.com/corten-run/corten/actions/runs/49060307598/job/150920122300),
+    median of three counts, fell from 14,835 to 13,935 instructions a request on `get-own`
+    and from 16,911 to 16,010 on `post-own`. Replacing the body box to hold a shared policy
+    reference raised allocations from 12 to 13 and 14 to 15 respectively);
+    measured (filling a slot in the original box at `aaea555e44` against `9c1f109edc`:
+    [Request Cost, kept connections](https://github.com/corten-run/corten/actions/runs/49096529424/job/151026215555),
+    median of three counts. `get-own` fell from 13,941 to 13,838 instructions a request and
+    from 13 to 12 allocations; `post-own` from 16,017 to 15,914 and from 15 to 14. The plain
+    outgoing whole body reserves an optional index even when it never defers: a 40-byte box
+    instead of 32 on x86-64 Linux in release builds. `text` rose 26 instructions (+0.17%),
+    `page` 8, `json` 28 and `text-browser` 26, with no change in allocations on those four.
+    Deferral fills the slot once. The native writer borrows the compiled lines from the same
+    router dispatch that assigned the index at startup, never from a lookup by request path
+    or a table shared between apps);
+    measured (buffered compression reusing scope defaults, `bench/request-cost`,
+    `65cfed591f` against `d000391f0d`, callgrind, median of three counts. Staged `get` went from
+    15,942 to 15,609 instructions a request, 333 fewer; `post`, `post-absolute` and `json` also
+    saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
+    `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
+    all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510));
+    measured (deferring a page document's lines, `bench/request-cost`, `8953ae2692` against
+    `282ab54baa`, Callgrind 3.24.0, rustc 1.100.1, median of three counts: `page` went from
+    31,096 to 28,611 instructions a request, 2,485 fewer, and `prefill-f32` and `prefill-f64`,
+    whose pages are deferred too, saved 2,483 and 2,484. Answers that decline cost a little
+    more: `page-public` 40, `screen-json` 36, `text` 28, `json` 26, `post` 25, `get` 20,
+    `page-browser` and `get-browser` 12 and 13, `unstaged`, `pipeline` and the planned JSON
+    rows 1 to 4, none over 0.2%. Allocations were the same on all 18 rows, and the 36 answers
+    were byte for byte the same with `Date` masked. Hosted Request Cost on `f88028ae9b` against
+    `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
+    +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
+    `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
+    no allocation rising and all 114 slots the same); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
 
-    Revisit when: an app needs a step at a stage the tuple's place cannot reach and a tower
+    Revisit when: a planned handler can fail on its own (every non-200 is now treated as
+    Corten's own failure), a write stage other than the host and same-origin checks comes to run
+    before an API handler (a planned write would skip it), a stage comes to read `Cookie` or
+    `Authorization` for an API answer with no `Cache` mark (a session the stages keep, a cache
+    rule or a `Vary` on credentials), another reader enters the fixed response path, its scope's
+    lines change, an admitted field other than `Accept-Encoding` (whose one negotiation the
+    planned writer already applies) starts to affect a stage, or a different answer class wins a
+    byte-identical comparison; an app needs a step at a stage the tuple's place cannot reach and a tower
     layer around the app cannot serve it; or a route needs some stages and not others, and a flag
     for a group it can do without saves cycles a request under load beyond the spread of
     alternated rounds, after taking out the work the request or the route's declaration already
@@ -3334,6 +3814,18 @@ rules something out.
     it too, with no change to the stages, and so does a change that shrinks a future by that
     much, which only lowers the measurement. Measure both profiles again before moving a
     measurement.
+    Move the class of each name out of the head when planned reads come to be served by a
+    connection that does not write it, or behind app layers, whose router can run after the
+    connection has cleared the note; when plans come to admit different names, or a name's class
+    to depend on more than the name; when anything between the head's read and the planned stages
+    can change the request's fields, which the note stands on: it is of the fields as the
+    connection read them, and a layered router that runs synchronously inside the service's call
+    runs inside the note's window, so a layer that changed the fields first would be planned on
+    names the request no longer has (a debug build asserts the note against the fields in
+    `PlannedRead::accepts`); or when the note costs `get` more than about 30 instructions
+    (14 at `495e81b986`). Give `Expect` back to `http` when the head stops classing names: it is
+    taken by its bytes in `field_name` only so that its class costs no more than its bytes' match,
+    where [Choice 78](#choice-own-http1) keys that list to the names a browser sends.
     Read the three `Accept-Encoding` lines the compression stage compares whole again when a
     browser Playwright runs sends another line (the list then takes it, and drops one no
     browser sends), or when requests are found to reach apps with the line rewritten more often
@@ -3344,17 +3836,246 @@ rules something out.
     Take the one pass at the last stage out, so that every answer is given each line by the
     stages again, when it saves the short answers that take it fewer than about 150
     instructions (`router_cost.rs` with jemalloc: 450 on its text and 312 under an API at
-    `fad2caf29`); or when an answer is found that the pass and the stages send differently; or
+    `fad2caf29`); or when the pass and the stages differ in what they send or in the marks an
+    in-process relay receives; or
     when a stage comes to read something of an answer or its request that the pass's two tests
-    cannot vary, so that nothing would hold the two paths equal. Search the lines of every
-    answer for its tag again when a tag comes to be made from something of an answer's lines
-    that `cache::tag`'s two tests of them do not read, which `cache::BesideATag` would then not
-    know of; or when leaving the search out saves `text-browser` fewer than about 150
+    cannot vary, so that nothing would hold the two paths equal. Search every answer's lines
+    again if a tag depends on a header that `cache::BesideATag` does not check at startup:
+    it now carries the compression opt-out as well as checking which lines accompany the tag.
+    Revisit also when leaving the search out saves `text-browser` fewer than about 150
     instructions (565 at `10bfc8a21`); or when a scope comes to be larger than it was before
     it kept what its lines say, or to keep that where a request reads nothing else, which
-    `a_scope_s_layout` fails on.
+    `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
+    router and native writer disagree on their order or bytes, a later stage needs to read a
+    deferred field, or the saved work no longer justifies the larger box on plain buffered
+    answers that never defer. Revisit deferring a page's document lines if the native writer and
+    the stages disagree on a page's lines or their order, a stage after `Layer::secure` comes to
+    read a document line, a public or kept page is to defer (measure cache hits and invalidation
+    first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
+    `8953ae2692`, Stands on).
+    Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
+    `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
+    comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
+    for it.
+    Reopen the buffered compression shortcut if any step between `Applied::ready` and
+    `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a navigation and a `fetch` over HTTP and HTTPS gave the same three `Accept-Encoding`
+    lines as before. `Host` was first in Chromium and Firefox and sixth or seventh in WebKit
+    (seventh of ten and tenth of thirteen in the earlier Playwright 1.65.1 check);
+    2026-12-13, planned reads with credentials:
+    `planned_json_read_with_credentials_matches_the_layered_service_for_each_caller` (anonymous
+    traffic and two callers by cookie and by bearer token, with zones and HTTPS only or not, a
+    grant changed between requests, the URL's parse, a panic and the deadline, and a `Caller`,
+    `NoStore` and `Public` route on the stages, comparing `Cache-Control` and bodies), and the
+    Request Cost rows counted locally at `af5680556f` against `1e2b955ad9` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, three windows of 1,000, two rounds): `json-read-node-auth`
+    19,121 to 15,413, `json-read-browser-cookie` 21,610 to 18,011 and `text-planned-cookie`
+    14,031 to 10,859, each from 12 allocations to 7, and 24 other rows (`get`, `unstaged`,
+    `pipeline`, `json`, every other `json-read` and `json-write` row, `cookie-path`) within 2 of
+    base with their allocations unchanged, all 27 captured answers the same;
+    2026-12-13, a page document's lines deferred at `8953ae2692` against
+    `282ab54baa`, the request-cost counts Stands on gives, and
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head;
+    2026-12-13, an unstaged lane's lines written as one block under `hsts`, at
+    `cd876c8e05` against `7e4dd13a63` (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1,
+    native HTTP/1.1, three windows of 1,000, two rounds in both orders, each window within 1 of
+    its round's median at depth one): `unstaged-hsts` 10,652 to 9,744 instructions a request and
+    `pipeline-hsts` 9,326 to 8,417, and 8,228 to 7,321 and 6,902 to 5,993 sixteen at a time.
+    `unstaged` and `pipeline` (without `hsts`) 10,316 to 10,317 and 8,995 to 8,996, `get`,
+    `text` and `unstaged-fields` within 2. Allocations a request the same in every case and
+    every captured answer the same byte for byte with `Date` masked. A first head that passed
+    the block to `laned` as a value (`8743ad34e8`) cost `unstaged`, `pipeline` and
+    `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
+    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
+    bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
+    three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
+    per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
+    stayed at 15,119 and 12,670 respectively. The two rows kept seven and fourteen allocations
+    per request respectively at depth 1. These are instruction counts, not timings.
+    2026-12-13, the planned JSON write composed with the planned reads that take a
+    coding offer: the six `json-write` rows and the `json-read` rows in hosted Request Cost at
+    `b1cb78ffee` against `c8e6b338cc`, all 112 slots answering the same, and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write composed with the deferred policy in the
+    original body box and the exact JSON compression shortcut: the six `json-write` rows in hosted
+    Request Cost at `2c3b7d3b3e` against `50a0d96e37` and
+    `planned_json_write_or_its_stages_write_the_scope_s_policy` on that head;
+    2026-12-13, the planned JSON write with credentials, after main's deferred API
+    policy: `planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler`,
+    `planned_json_write_with_credentials_matches_the_layered_service_with_zones_and_proxies`,
+    `planned_json_write_or_its_stages_write_the_scope_s_policy`, and the six `json-write` Request
+    Cost rows counted locally at `b14e8e5869` against `9c1f109edc`, both builds counted the same
+    way, and the ordinary-stages variant counted the same way on that head, not kept;
+    2026-12-13, the head's names given to the guard that notes them, and `Expect`
+    taken by its bytes: the hosted count at `fb6b6c2579` had put `abandoned-upload-cap-own` 315
+    instructions a request over base's 37,083 (budget 185), with base's three windows 442 apart.
+    Counted locally the same way (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1, native
+    HTTP/1.1, three windows of 1,000, two sessions in both orders) that head cost 48 more and
+    then 174 less than its base. Its profile put 40 of it in the classing of `Expect`
+    (`h1::head::build` 31, `StandardHeader::as_str` 6, the parse 2), and the rest in the
+    runtime's timer and poll turns, which grow with how long a window of that case runs. Taking
+    `Expect` by its bytes took that row 85 and 86 below its base in two sessions. The whole local
+    plan at `d74daefb14` against `a09ef9220b` (the hosted job's `job.sh` and `compare.mjs`)
+    passed as counted: `abandoned-upload-cap-own` 36,444 to 36,407, `get`, `unstaged` and
+    `pipeline` +16, `page-browser` +32, `switch-own` +107 (budget 196), the four conditional
+    range rows +64 or +65 and `static-range` +33, `json-read-host` +29 (budget 48),
+    `json-read-wide` -194, Node `fetch` 18,248 to 14,485, with
+    every allocation count and idle reading equal to or below base's and all 104 answers matching
+    byte for byte with `Date` masked. Giving the names in `Head` rather than setting the note in
+    `build` cost `get` 2 instructions, and passing `build` the guard instead cost it 3. The byte
+    sits in room `Head` had: it and the `Result` that `build` returns stay 232 bytes on x86-64
+    Linux, as a struct without the byte measures there;
+    2026-12-12, the planned JSON write: `planned_json_write_never_runs_its_handler_for_a_refused_write`
+    (no handler run and no plan for any refused write, under both HTTPS settings and both target
+    forms), `planned_json_write_wire_matches_the_layered_service`, its pipeline, deadline and
+    client-leaves tests (only `Date` masked), and the four `json-write` Request Cost rows
+    counted locally at `6cbb482add` (the code of `17c4f7bb61`) against `438f3c461b`, both
+    builds counted the same way;
+    2026-12-12, every name classed for the plan as the connection reads the head,
+    counted by the new `json-read-node-apikey` row (Node `fetch`'s head with a trailing
+    `X-Api-Key`): at `495e81b986` against `a09ef9220b`, `bench/request-cost` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same
+    way) took it from 19,130 to 19,180 instructions a request (+50, +0.26%, budget 95), where
+    noting only the ten names every plan declines took it to 19,284 (+153, at `8c2226fa1b`). The
+    bearer-token read went from 19,165 to 19,214 (+49) and the declined browser read from 21,654
+    to 21,699 (+45), each with its base's allocations. Every request the connection reads paid 14
+    more (`get`, `unstaged`, `pipeline`) and `page-browser` 30. The planned rows without an offer
+    moved by -6 to +27 (curl's head -6, `Host` alone +27), `json-read-wide` fell by 196 and the
+    `X-Api-Key` read without an offer by 24. Node `fetch` took 18,248 to 14,484, Firefox `fetch`
+    21,156 to 17,402 and `read()` 21,171 to 17,466 (12 allocations to 7), the identity head
+    17,984 to 17,583, and `json-compressed-own` 179,011 to 174,448 (19 to 14). All 19 captured
+    answers matched byte for byte with `Date` masked. The planned read layout test read 1,736
+    bytes for the stage future, 128 for the handler's, 56 for the plan and 40 for the body box
+    payload in release, and `staged_page_future_sizes` 2,168 for the stage and 760 for the
+    handler's;
+    2026-12-12, the names every plan declines noted as the connection reads the
+    head, counted by the new `json-read-node-auth` row (Node `fetch`'s head with a trailing
+    `Authorization`): at `7c6c923374` against `a09ef9220b`, `bench/request-cost` (Callgrind
+    3.24.0, rustc 1.100.1, native HTTP/1.1, depth 1, three windows of 1,000, both builds counted
+    the same way) took it from 19,165 to 19,177 instructions a request (+12, +0.06%), where the
+    `Cookie` pass took it to 19,367 (+202, +1.05%, at `9b601c59d3`), and the declined browser
+    read 21,654 to 21,672 (+18), both with 12 allocations. Every request the connection reads
+    paid 7 to 10 more (`get` 14,766 to 14,773, `unstaged` and `pipeline` +8, `page-browser`
+    +10), the planned rows without an offer rose by 27 to 70 (at most +0.43%, curl's head), the
+    Cookie fallback fell by 25 and the `X-Api-Key` decline rose by 8. Node `fetch` took 18,248 to
+    14,611, Firefox `fetch` 21,156 to 17,659 and `read()` 21,171 to 17,724 (12 allocations to
+    7), the identity head 17,984 to 17,840, and `json-compressed-own` 179,011 to 174,476 (19 to
+    14). All 18 captured answers matched byte for byte with `Date` masked. The planned read
+    layout test read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
+    40 for the body box payload in release, and `staged_page_future_sizes` 2,168 for the stage
+    and 760 for the handler's;
+    2026-12-12, the browser read declined after its coding offer, counted by the
+    new `json-read-browser-cookie` row (the Firefox head with a trailing `Cookie`): at
+    `18839765a9` against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
+    native HTTP/1.1, depth 1, three windows of 1,000, both builds counted the same way) took it
+    from 21,653 to 21,735 instructions a request (+82, +0.38%) with 12 allocations on both. Before
+    the `Cookie` pass it took 21,921 (+268, +1.24%), reading every admitted name first, where
+    the base declines a coded offer unread. With hashed lookups of `Cookie` and `Authorization`
+    it took 21,764, and with a tag pass for both, 21,767. The other rows moved as before: Node
+    `fetch` 18,248 to 14,660, Firefox `fetch` 21,156 to 17,723 and `read()` 21,172 to 17,788 (12
+    allocations to 7), `json-compressed-own` 179,011 to 174,496 (19 to 14), the identity head
+    17,983 to 17,829, the planned rows without an offer up by 21 to 45 (at most +0.40%, curl's
+    head), the Cookie and `X-Api-Key` fallbacks by one, and `get`, `unstaged`, `pipeline` and
+    `page-browser` by at most one. All 17 captured answers matched byte for byte with `Date`
+    masked. The planned read layout test read 1,736 bytes for the stage future and 128 for the
+    handler's, and now holds them, as `staged_page_future_sizes` does, within a request of that;
+    2026-12-12, compressed planned reads merged with the admitted client fields, the
+    planned stages' one negotiation also giving an admitted read its coding: at `6f1eb2c8b5`
+    against `8ccb5e0ff6`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1, native HTTP/1.1,
+    depth 1, three windows of 1,000, both builds counted the same way) took Node `fetch`'s head
+    18,267 to 14,606 instructions a request, Firefox `fetch`'s 21,192 to 17,663 and `read()`'s
+    21,188 to 17,709, each from 12 allocations to 7, now that their offers plan, and
+    `json-compressed-own` 179,031 to 174,480 and 19 allocations to 14. The declined rows did not
+    rise: the Cookie fallback 15,035 to 15,031 and the late `X-Api-Key` decline 16,197 to 16,193.
+    The other planned rows rose by 10 to 27 (at most +0.23%), and `get`, `unstaged`, `pipeline`
+    and `page-browser` moved by at most one. Every captured answer matched byte for byte with
+    `Date` masked. The planned read layout test read 1,736 bytes for the stage future and 128 for
+    the handler's, and `staged_page_future_sizes` 2,168 (release) and 2,832 (debug) for the stage
+    and 760 for the handler's, on both commits;
+    2026-12-12, compressed planned reads merged onto the shared text and JSON plan:
+    at `f658e525b7` against `507faeb654`, `bench/request-cost` (Callgrind 3.24.0, rustc 1.100.1,
+    jemalloc, native HTTP/1.1, depth 1) took 178,997 to 174,544 instructions a request on
+    `json-compressed-own` (three windows of 1,000, ranges 178,997 to 179,000 and 174,544 to
+    174,547) and 19 to 14 allocations a request (one window per side), with the same 184-byte
+    Brotli answer on both, `Date` masked. The planned read layout test (x86-64 Linux, all
+    features) read 1,736 bytes for the stage future, 128 for the handler's, 56 for the plan and
+    40 for the body box payload, including 8 for its compiled-fields pointer, on both commits
+    in debug and release. `planned_text_and_json_compression_matches_the_layered_service` now
+    also compares a text route;
+    2026-12-12, the lane's `Strict-Transport-Security` under `hsts`:
+    `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so` and the API
+    case in `an_unstaged_route_in_an_api_answers_its_failures_as_the_api_does`, with the kit's
+    `unstaged` and `get` cases (which set no `hsts`) counted within 1 instruction of `9a14402477` in
+    [#3219 Send Strict-Transport-Security on unstaged answers and the floor's refusals](https://github.com/corten-run/corten/pull/3219);
+    2026-12-12, the `json-read-wide` Request Cost row and the other planned rows at
+    `1c81645ad2` against `0c7febe72e`, both builds counted the same way, and the header-room test
+    at the twelve-slot boundary;
+    2026-12-12, the client-head Request Cost rows, the late-decline row and the
+    planned text controls at `b48f5aaab3` against `0c7febe72e`, both builds counted the same way,
+    the release and debug `staged_page_future_sizes` on both, and the native wire tests for a head
+    wider than a staged answer's header map (only `Date` masked);
+    2026-12-12, the client-head Request Cost rows and the planned text controls at
+    `fbf3b7d0c3` against `0c7febe72e`, after the planned text read merged, and the native wire
+    tests for admitted heads on both planned answer kinds (only `Date` masked);
+    2026-12-12, fixed text at `8b83b996a`: the hosted counts above and
+    `planned_text_matches_staged_wire_answers` (all features and no default features), which
+    compares the responses with the ordinary stages and masks only `Date`;
+    2026-12-11, at `7d8a4830db` against `7205a01c34`, the planned JSON layout
+    test (x86-64 Linux, rustc 1.100.1, debug, all features) read 1,720 bytes for the stage future,
+    128 for the no-argument handler's, and 40 for the body box payload, including 8 for its
+    compiled-fields pointer, on both. The wider wire test also compared fallback writing with
+    coding, a mixed-offer pipeline, compressed deadline and panic failures, and HSTS. The same
+    pair, `bench/request-cost` with Callgrind 3.26.0 and rustc 1.100.1, took 180,034 to 174,761
+    instructions a request on `json-compressed-own` (three matched windows of 1,000, ranges
+    180,034 to 180,034 and 174,760 to 174,761) and 19 to 14 allocations a request (one window
+    per side). Replies matched byte for byte with `Date` masked. This was a single-case reading;
+    2026-12-11, compressed buffered JSON phase diagnostic based on `f38e5db20b`
+    (Callgrind 3.26.0, rustc 1.100.1, release, all features; three identical windows of 1,000
+    calls per phase). For the 50-row fixture's 2,791 identity bytes and 184 Brotli bytes, reading
+    the `gzip, br` offer took 680 instructions per call (coding selection outside that wrapper),
+    copying the 305-byte compiled scope block to a reused buffer 100, and whole-body Brotli 1
+    encoding 147,632. These are separate in-process counts, not socket or savings figures;
+    2026-12-11, reopened against `9775f49abe` for
+    [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092).
+    The planned JSON wire test compares the native and staged answers for GET and HEAD,
+    including competing codings, ignored offers, the size boundary and a compressible error.
+    The counted fixture is [`json-compressed-own`](../bench/request-cost/README.md#the-cases);
+    2026-12-11, `extractors_reject_a_router_missing_its_stages` at `ba07544736`
+    covered the missing-context rule, including both forms of a missing deadline context;
+    2026-12-11, reopened because a generated tag now distinguishes an answer
+    with `no-transform` from one without it. Keep the startup check:
+    `a_tag_cannot_validate_across_a_change_to_the_compression_policy` compares the known
+    scope and final-header paths for the same policy and for both changes of policy.
+    Also reopened after finding at `142d894628` that the one pass kept
+    `Personal` on a bare `Unshared` answer after a caller read and the full stages did not.
+    Both already sent it private. Keep the pass for its measured saving on short answers:
+    the full stages now keep the same mark and the parity test compares it, not just the
+    headers. The separate early refusal test checks the error page's caller read, including
+    controls without a read and without an HTML page;
+    2026-12-11, the six client-head Request Cost rows at `9564eb69cf` against `9775f49abe`,
+    the native wire tests for admission and failures with the new fields (only `Date` masked),
+    and, at `2ed9208659`, the staged compressed response's headers and body bytes with
+    repeated offers in both orders;
+    2026-12-10, historical Request Cost counts at `a4c3ff385c` against
+    `257184eca7` (no instruction row over budget). At `1660a54193`, the parameter rejection,
+    timeout and panic replies matched the ordinary stages on the wire, including field order,
+    except for `Date`. The final code at `6913d53a88` in the head of
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits)
+    also requires the declared answer to equal the concrete handler's output before it can select
+    these stages. At that head every encoding field declined admission. A planned read's failure
+    takes compression's final header checks, not a proof about the successful body;
+    2026-12-13, deferred policy at `1ab95860a0` against `438f3c461b` (hosted Request Cost,
+    attempt 1), and the in-place slot at `aaea555e44` against `9c1f109edc` (hosted Request
+    Cost, kept connections, attempt 1, and the alternating-scope wire check);
+    2026-12-09, buffered compression using scope defaults: the Request Cost counts at
+    `65cfed591f` against `d000391f0d`, and the test that compares the scope's proof with the
+    final header checks, including both orders of repeated `Cache-Control` lines;
+    2026-12-09, the scope layout with ordered lines at `a756eddc09`, all features
+    and no default features; 2026-11-26, the tag of an answer that took the pass at `10bfc8a21` against
     `e87ad02da`, instructions and allocations a request and idle memory by
     `bench/request-cost` (valgrind 3.24.0, rustc 1.100.0; no cycles), a scope's size and
     its fields' offsets on both, and the crate's tests against eleven ways of breaking it. Ten
@@ -3585,7 +4306,7 @@ rules something out.
     bytes in a service worker, which sees the same stream.
 
     Stands on: platform (`fetch` has no upload progress, and a streamed request body is not sent
-    by every engine; read in the Fetch standard and MDN, not probed for this choice); reasoned
+    by every engine; the HTTP/1.1 probe below does not test support over HTTP/2); reasoned
     (one module only the pages that need it load keeps the cost off every other page; the
     `Response` it hands back keeps one reading of an answer).
 
@@ -3593,7 +4314,11 @@ rules something out.
     (the Fetch standard's `FetchObserver` or a successor); the module then goes, the submit is a
     `fetch` again, and its redirects follow [Choice 15](#choice-corten-answer-headers).
 
-    Last checked: 2026-11-07, upload progress by `XMLHttpRequest`, probed in Chromium 156, Firefox
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `XMLHttpRequest.upload` reported all 65,536 bytes. No `FetchObserver` was exposed,
+    `fetch` read neither `observe` nor `onuploadprogress`, and a `ReadableStream` body with
+    `duplex: "half"` failed over HTTP/1.1;
+    2026-11-07, upload progress by `XMLHttpRequest`, probed in Chromium 156, Firefox
     157 and WebKit 27.2 by the watchlist smoke test (`fetch` and streamed bodies read in the Fetch
     standard and MDN, not probed).
 
@@ -3612,10 +4337,9 @@ rules something out.
     still being sent at the deadline says the deadline is too short for it. The mark is one
     thread-local value: the body `corten::serve` hands the router sets it when a read waits, a
     read past a limit sets it to that limit, and the deadline clears it before each poll of the
-    handler, so nothing is allocated. A body hyper says has ended when its request comes, which
-    is that of every request sent without one, has no read that can wait: it is handed on as a
-    body that holds nothing and says what hyper's says (at its end, no bytes long, nothing to
-    read), without the stream or the mark, so the box a body is kept in is not allocated for it
+    handler, so nothing is allocated. The connection gives a bodiless request `Body::empty()`: no
+    stream, no allocation and no read that can wait. The reference connection's historical
+    representation used a zero-sized value behind the body box
     ([#2172 A request without a body still has its finished incoming body wrapped and boxed, one allocation and about 100 instructions a request](https://github.com/corten-run/corten/issues/2172)).
     A request served another way is not marked as waiting for
     the body, so its deadline is the 503 there (a read past a limit is still marked). Not chosen:
@@ -3635,13 +4359,14 @@ rules something out.
     told the same thing with either body: an answer of no bytes is refused as empty before
     whether it is held whole is read.
 
-    Stands on: platform (hyper, serving HTTP/1.1: a request with no length or a length of zero,
+    Stands on: reasoned (Corten supplies `Body::empty()` for a body with no length or length zero);
+    platform (hyper's historical reference behavior serving HTTP/1.1: a request with no length or a length of zero,
     with `Expect: 100-continue` or asking to switch protocols as without, is handed on with a
     body that has ended, is no bytes long and has no channel to the connection behind it, and
     any other with one that has not ended, a chunked one whatever it holds); platform (RFC 9110,
     section 15.5.9: 408 Request Timeout); reasoned (the wait is
     known where the deadline is, in the same poll, so the mark reads that poll's wait and needs no
-    allocation); reasoned (a box of a value with no size allocates nothing, and the body handed
+    allocation); reasoned (the historical zero-sized value behind the body box allocated nothing; the body handed
     on for one that has ended has none, which the socket test reads as a size of zero where a
     chunked or sized body's is not); measured (`bench/request-cost` in a Linux container, taken
     once, three counts a case and one profile of 1,000 requests for a case's allocations,
@@ -3665,11 +4390,12 @@ rules something out.
     when the deadline's timer fires, such as a `FuturesUnordered` of reads, which is the 503
     today), or Corten serves HTTP/2, where a body's reads would need the same mark and a test
     that a stalled stream is the 408 while the connection's other streams go on, and where what
-    hyper holds for a stream that ended with its headers is to be read before that body is
-    handed on without it; or hyper comes to hand on a body it says has ended that still has
+    the HTTP/2 transport holds for a stream that ended with its headers is to be read before that body
+    is handed on without it; or the connection hands on a body it says has ended that still has
     something to read or to release.
 
-    Last checked: 2026-11-07, the count on `e4d8281c` (`5dba8477` with this change), and the
+    Last checked: 2026-12-08, the native body tests at `d4b01695d`, including bodies that keep HTTP/1.0 alive;
+    2026-11-07, the count on `e4d8281c` (`5dba8477` with this change), and the
     socket tests at the default deadline; 2026-11-26, hyper 1.12.0 (`Cargo.lock`), its source
     read for which request bodies have ended as they are handed on, with a socket test of each;
     2026-11-27, the kit's count on `15838d5d8` against `e733f3d88` (valgrind 3.24.0, rustc
@@ -3714,7 +4440,10 @@ rules something out.
 32. <a id="choice-stream-coding"></a>**A compressed stream is zstd, else gzip, never brotli.** A
     live stream, a feed and a streamed `Media` are compressed as one stream per connection,
     flushed after each event or chunk with the context kept, so the client decodes each at once
-    and a redraw costs about what changed. Playwright's WebKit (27.2, on Windows) dispatches a
+    and a redraw costs about what changed. An app response with a `Content-Digest` or
+    `Repr-Digest` header, or one that names either in `Trailer`, is not recoded, for the same
+    reason as a held response
+    ([Limit 21](#limit-etag)). Playwright's WebKit (27.2, on Windows) dispatches a
     flushed brotli event that decodes to more than 16 KiB only once more of the body arrives, so the
     last change before a quiet spell showed one event late: an event of 16,385 bytes showed only
     when the next chunk came, with Corten's encoder and with Node's at quality 4 and 11, and with
@@ -3733,6 +4462,8 @@ rules something out.
     it has is acceptable, as a stream past the budget already does, rather than answer 406). A
     streamed `Media` follows the same rule though a download ends, so its tail is never held for
     long: one rule for every stream, at the cost of gzip's bytes for a client without zstd.
+    A build with `compress-rust` alone has no zstd, so it streams gzip 3 to every client that
+    accepts gzip, zstd's included ([Choice 83](#choice-compress-rust)).
     Gzip sends more than brotli 4 did, most for a large region (`what_a_redraw_sends`, ten redraws
     of a list with one row changed): of 40 rows (2.7 KB) 60 to 69 bytes against 20 to 40, of 250 (17
     KB) 477 to 524 against 23 to 91, and of 640 (45 KB, past deflate's 32 KiB window, so most of the
@@ -3750,9 +4481,12 @@ rules something out.
     Stands on: platform (Playwright's WebKit on Windows holds back a flushed brotli event of more
     than 16 KiB and sends `deflate, gzip, br`, no zstd; its Linux build, which CI's smoke runs
     over plain HTTP, sends `gzip, deflate` there, so the smoke cannot see the holdback, and
-    sends `gzip, deflate, br` over HTTPS, where a flushed brotli event was not tried; the rule is held by
+    sends `gzip, deflate, br` over HTTPS. There a flushed brotli event over 16 KiB did arrive
+    at once, reopening this Choice, but another the size of the smoke's event did not arrive
+    within 5 s. Keep gzip for clients without zstd: the last event must arrive even when the
+    stream goes quiet. The rule is held by
     `compress.rs`'s tests and [`tests/bodies.rs`](../crates/corten/src/tests/bodies.rs); the 16 KiB edge matches libcurl's write size, the
-    Windows build's network stack, which suggests the holdback is that stack's, not measured;
+    Windows build's network stack, but that does not explain the Linux result;
     Chromium and Firefox send zstd, which arrives at once there; no WebKit that accepts zstd was
     tried, and Safari, whose network stack is not Playwright's and which caniuse lists as sending
     zstd over HTTPS from 26.3, was not tried at all); measured (bytes a redraw by `what_a_redraw_sends`, one run, the counts fixed
@@ -3763,13 +4497,23 @@ rules something out.
     sent so far decodable, so a decoder has the whole event); value (an event on time at the
     user's end before the bytes brotli saves, Values 1).
 
-    Revisit when: a WebKit that Playwright runs dispatches a flushed brotli event of more than
-    16 KiB at once, or sends zstd (then check a flushed zstd event there); Safari is tried and
-    shows a large event on time under brotli (then the holdback is the Windows build's own, and
-    brotli can come back for a client without zstd), or late under zstd or gzip; or apps send redraws
+    Revisit when: Playwright's WebKit dispatches flushed brotli events consistently on a quiet
+    stream, including the 16,385- and 52,395-byte cases below, or sends zstd (then check a
+    flushed zstd event there); Safari is tried and shows a large event late under zstd or
+    gzip, or on time under brotli (then compare it with both WebKit builds); or apps send redraws
     over 32 KB to clients without zstd often enough that gzip's bytes show in a round.
 
-    Last checked: 2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the offers over HTTP and HTTPS again. A loopback HTTPS server wrote one `data:` event
+    with Node 26.15.0's brotli encoder, flushed it and left the stream open. In three consecutive
+    trials at the default quality with random bytes as base64, WebKit dispatched 43,700 decoded
+    bytes including framing in 90 ms, missed 5 s at 52,395 bytes and dispatched 43,700 bytes in
+    99 ms. With repeated text at quality 4, 16,385 and 52,395 bytes each missed 5 s in WebKit
+    and arrived within 44 ms in Chromium and Firefox (one pair per engine). WebKit dispatched
+    the 52,395 bytes with gzip in 10 ms (one trial). Times from opening `EventSource`;
+    2026-12-11, at `960704ec3`, a held body of type `text/event-stream` kept the original bytes and digest header,
+    while the same response without a digest was gzipped and decoded to those bytes;
+    2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
     against `c65c10ec`'s streams and Node's encoder, by replaying a stream's captured chunks one a
     second from a Node server (the issue's Isolation), and each engine's `Accept-Encoding`;
     2026-11-08, the callgrind counts on `c65c10ec` (brotli 4, zstd) and `541fc59b` (gzip 3, zstd);
@@ -3849,52 +4593,71 @@ rules something out.
     bounded `Clone` or taking the state by value, and no crate under `crates/` depending on axum,
     at `25acd6a7`.
 
-34. <a id="choice-listen-backlog"></a>**A listener asks the system to hold 511 finished
-    connections, not 128.** `corten::listeners`, and so `serve`, binds each socket with a
-    backlog of 511, the connections whose handshake is done and that the server has not yet
-    accepted, where `TcpListener::bind` asks for 128 (mio's and the standard library's number).
+34. <a id="choice-listen-backlog"></a>**A listener asks the system to queue 1,024 completed
+    TCP connections.** `corten::listeners`, and so `serve`, asks for that depth per socket for
+    connections whose handshake is done and that the server has not yet accepted.
+    `TcpListener::bind` asks for 128 (mio's and the standard library's number).
     Investigating round r17's page timeouts and dropped load iterations
     ([#1128 Benchmark r17: investigate widespread page timeouts and dropped load iterations](https://github.com/corten-run/corten/issues/1128))
-    found a burst-connect delay that reproduces, though it is not shown to be what made r17's
-    failures: Linux takes one more than the backlog and drops the next SYN, so that client waits
-    for its resend, about a second. With 1,024 k6 clients
-    starting at once against a page on one CPU, the kernel counted 142 and 485 listen-queue
-    overflows (two runs) and the slowest connect took 1.27 and 2.08 s at 128; at 511 there were
-    none and it took 0.28 and 0.24 s, and 4096 overflowed none either. 511 is Node's default and
-    nginx's on Linux. A deeper queue is not free: past `App::max_connections` connections wait in it
-    for as long as the cap holds, each with what it has sent so far in kernel memory, so the queue
-    is kept no deeper than a burst needs, and 511 is the smallest of the sizes tried that held
-    this one, not a measured minimum. The system caps the number: Linux at `net.core.somaxconn`
-    (4096 since 5.4, 128 before), macOS at `kern.ipc.somaxconn` (128 by default, so there the change
-    takes a raised setting), and Windows 11 held 200 in one run and refused a connection past them.
-    A listener of the app's own (`serve_on`) sets its own backlog.
-    Not chosen: keeping 128 (the overflows and second-long connects above); the system's maximum,
-    `SOMAXCONN` or 4096 (as deep a queue behind `max_connections` as the system allows, for no
-    burst that 511 did not hold); a setting on `App` (a new concept for a number an app that needs
-    another can set on a listener of its own).
+    found a burst-connect delay, not proven to be the cause of r17's failures. With 1,024 k6 clients
+    starting against a page on one CPU, depth 128 overflowed 142 and 485 times in two runs and the
+    slowest connects took 1.27 and 2.08 s. Depth 511 had no overflows in two runs and its slowest
+    connects took 0.28 and 0.24 s; one run at 4,096 had no overflows either. That was the reason to
+    use 511, also the default in Node and in nginx on Linux, rather than 128.
 
-    Stands on: measured (k6, 1,024 clients at once against a page on one CPU in Docker Desktop's
-    Linux 6.18 VM, two runs at 128 and at 511, one at 4096, the kernel's `ListenOverflows` and
-    k6's slowest connect; the crate's test
-    `a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit`, 200 connections on each
-    listener with none waiting 900 ms, which a backlog of 128 fails at the 130th); platform (Linux
-    admits backlog + 1 and drops the next SYN, retransmitted after about a second; the caps above;
-    Windows 11's 200 is one run on loopback, and Windows Server and macOS were not tried); reasoned
-    (connections held past `max_connections` cost kernel memory, not measured); value (a burst of
-    users connects at once rather than a second late, Values 1, as a default with no setting to
-    find, Values 7).
+    In the newer synchronized burst, 1,024 newcomers dialed while 192 established HTTPS clients
+    requested JSON. At depth 511, 12 of 12 trials overflowed and 2,286 newcomers retransmitted
+    their SYN and took at least 900 ms to connect. The slowest connect in each trial took about a
+    second. At depth 1,024 there were no overflows, drops or newcomer SYN retries in 12 trials,
+    with the slowest connect in any trial under 40 ms. Depths 2,048 and 4,096 avoided no further
+    overflows or retries. A separate one-CPU page run overflowed in two of three trials at 511,
+    with one second-long connect, and in none of the nine trials at higher depths
+    ([#3153 A 1,024-connection burst overflows the 511 listen backlog, so the last clients wait a second for a SYN retry](https://github.com/corten-run/corten/issues/3153#issuecomment-7637521333)).
 
-    Revisit when: a round or an app sees listen-queue overflows at 511 under a burst a server
-    should take; a platform cap not listed above is found, a listed one changes (a macOS default
-    raised, a Windows that holds more or fewer than 200), or one of them is shown to need a
-    different default; or a measurement of the kernel memory held past `max_connections` shows
-    511 costs more than the bursts it absorbs.
+    The tradeoff is that established clients can wait longer during a burst: median established
+    HTTPS request p99 during TLS arrivals rose from 6.60 to 13.79 ms on the default runtime and
+    from 52.26 to 59.25 ms on `per_core`. Newcomers now arrive together instead of some waiting
+    a second for a retry. A full queue also holds more kernel memory while `App::max_connections`
+    keeps it from draining. With each queued client sending 1 KiB, receive memory charged for
+    queued sockets rose from 2.00 to 4.00 MiB and active TCP slab growth from 1.20 to 2.37 MiB.
+    These measurements are for cooperative clients filling the queue, not a bound or allocations
+    made by an idle listener. By how Linux queues connections (reasoned), each client chooses
+    how much to send before accept, up to the queued socket's receive buffer.
 
-    Last checked: 2026-11-08, the k6 bursts and overflow counts on Docker Desktop's Linux 6.18 VM,
-    against `c65c10ec` (128), `3249bbed` (511) and `1a84048d` (4096); 2026-11-08, Windows 11's 200
-    on loopback, recorded in `c62a8706`; 2026-11-10, the crate's test on `70730b56` (Linux, passed
-    without skipping) and a socket probe on Linux in which a backlog of 128 timed out at the 130th
-    connection and 511 admitted 200 on each loopback address.
+    The OS caps the requested depth: Linux at `net.core.somaxconn` (defaults to 4,096 since 5.4,
+    128 before), macOS at `kern.ipc.somaxconn` (128 by default, so a larger queue needs a raised
+    setting). Windows 11 held 200 and refused the next connection in one loopback run asking for
+    511; Windows with a requested depth of 1,024 was not tested. A listener of the app's own
+    (`serve_on`) sets its own backlog.
+    Not chosen: 128 or 511 (the overflows and second-long connects above); 2,048 or 4,096 (neither
+    held a measured burst that 1,024 did not, but full-queue memory was about twice and four times
+    as high, respectively); the system's maximum (which may queue even more without a demonstrated
+    benefit); a setting on `App` (an app that needs another depth can already set it on a listener
+    of its own). 1,024 is the smallest tested depth that held the newer burst, not a measured
+    minimum for every burst.
+
+    Stands on: measured (Linux 7.0.0, three interleaved trials per depth for each arrival type,
+    TCP and TLS, and runtime, default and `per_core`; three k6 one-CPU page trials and three
+    full-queue memory trials at each depth, the memory trials held by `App::max_connections(1)`;
+    the earlier k6 and Windows loopback runs above); platform (Linux admits backlog plus one in
+    these tests; the caps above); value (avoid a second-long connect under a burst, Values 1,
+    as a default with no setting to find, Values 7).
+
+    Revisit when: a round or app sees listen overflows at 1,024 in a burst the server should
+    take; the tested full-queue memory cost or delay to established clients is shown to outweigh
+    the benefit in a deploy; or a platform's cap changes or is shown to need a different default.
+
+    Last checked: 2026-11-08, earlier k6 bursts on Linux 6.18 at `c65c10ec` (128), `3249bbed`
+    (511) and `1a84048d` (4,096), and the Windows 11 loopback run recorded in `c62a8706`;
+    2026-12-11, the synchronized TCP and TLS bursts, the one-CPU page runs and the full-queue
+    memory measurements on Linux release builds without PGO, using Corten
+    `6a5eb77a27e3ff858b90e7d2c894deec14c74c2c`. For each depth the build set `BACKLOG` in
+    `crates/corten/src/app.rs` to that depth before building both the arena entry and the marketplace
+    Corten app. The HttpArena entry SHA (`http-arena/HttpArena@8bf890c9ba08e971cf8e2df3d424d2e7a7c608a3`)
+    identifies an unpublished local snapshot. The entry used that Corten checkout as a path dependency
+    and `corten::listeners` for both ports instead of a hard-coded TLS backlog. The run selected
+    the default or `per_core` runtime without rebuilding. The synchronized burst used a Python
+    `asyncio` generator (`burst.py`) that is not in the Corten repository.
 
 35. <a id="choice-runtime-terser"></a>**The runtime and its modules are minified by esbuild and then by
     terser.** Every page of every app loads the runtime, so its bytes are paid on each first
@@ -3989,24 +4752,46 @@ rules something out.
     ranges to seek, so a file sent only whole makes a player download what it skips, and Safari on
     iOS plays media only from a server that answers ranges. A `GET` of a versioned URL, this
     version's or an old one's, for a file sent unencoded answers one range as a `206` with its
-    `Content-Range`, a range the file cannot hold as a bare `416`, and `If-Range` keeps the range only for
-    the tag of the bytes sent, compared byte for byte (RFC 9110). An old version's URL is answered
+    `Content-Range`, a range the file cannot hold as a bare `416` (without the discarded body's
+    transfer coding), and `If-Range` keeps the range only for the tag of the bytes sent, compared
+    byte for byte. First `If-Match` must hold (RFC 9110): an exact
+    strong tag of the selected encoding in the list or `*` for an existing file. Otherwise a bare
+    `412` carries the selected tag and `private, no-store`, drops the discarded body's transfer
+    coding, and skips the error page. The fixed favicon and a whole file compressed as it is sent
+    have weak tags, so only `*` can satisfy their `If-Match`. Adding a range cannot make a failed
+    precondition pass; an unencoded range keeps the unencoded file's strong tag. A stored Brotli
+    or gzip tag hashes the encoded bytes, since an encoder update can change them without
+    changing the URL. Automatic compression keeps the same weak validator on a
+    static `304` as on the whole `200`. A versioned file eligible for automatic compression keeps
+    its strong identity tag and its weak form in one buffer. A revalidation can reuse the weak
+    tag once Corten knows the response would be encoded; it still checks the selected response
+    rather than applying the original file's conditional to a middleware replacement. Middleware
+    that changes a validator based on the status owns keeping its whole and revalidation answers
+    consistent.
+    When the handler already knows the coding, it can settle a conditional before response
+    middleware. Middleware that changes the validator on that answer owns preserving the settlement.
+    An old version's URL is answered
     from this version's file, `no-cache`, under that file's strong tag, so a page still holding an
     old version's URLs after a deploy (a tab left open, a page a cache kept) still plays and seeks
     its clip: every deploy renames every file, so refusing those ranges would stop the clip for
     every Safari visitor until the page is reloaded, even when its bytes did not change. Sent whole
     instead: several ranges or another unit (RFC 9110 lets a server ignore `Range`); a compressed
-    body, whose offsets are not the file's; and the favicon, whose URL outlives every deploy under
-    a weak tag. The cost, which this Choice brings: a server cannot tell an older version's URL
-    from a newer one's, so while a fleet runs two versions, or when a deploy lands between two
-    ranges of one playback, a file whose bytes changed can be answered from either version at
-    either URL. A client that sends `If-Range` then gets the whole file; one that does not may
-    join ranges of two versions and play neither. Sending other versions' URLs whole prevented
+    body, whose offsets are not the file's; a body middleware has transfer-coded (any coding but a
+    bare `chunked`, which only frames it) before Corten settles a deferred range, since the range
+    names representation bytes, not wire bytes; and the
+    favicon, whose URL outlives every deploy under a weak tag. The cost, which this Choice brings:
+    a server cannot tell an older version's URL from a newer one's, so while a fleet runs two
+    versions, or when a deploy lands between two ranges of one playback, a file whose bytes changed
+    can be answered from either version at either URL. A client that sends the old tag in `If-Range`
+    then gets the whole file; in `If-Match`, it gets a `412`. Without a version check a client may
+    join ranges of two versions and play neither.
+    Sending other versions' URLs whole prevented
     that, and was traded for Safari playing them; a file whose bytes did not change has the same
     tag and bytes in both. No answer advertises ranges: the header is optional and browsers send
     `Range` without it. The PWA's worker leaves a range to the network, since its cache holds whole
-    files and cannot hold a `206`, and the video or audio a player loads too (a request whose
-    destination is `video` or `audio`): one without a range (Playwright's Linux WebKit sends one
+    files and cannot hold a `206`, and an `If-Match` request so the origin can check it. It also
+    leaves the video or audio a player loads (a request whose destination is `video` or `audio`):
+    one without a range (Playwright's Linux WebKit sends one
     first) would otherwise be stored whole, downloading the whole video, which a player does not
     read back from the cache; its captions and poster are cached like any versioned file. Not
     chosen: `Accept-Ranges: bytes` on every file (optional, above); an old version's URL sent whole
@@ -4031,19 +4816,45 @@ rules something out.
     and 12,024.05 (12,024.05 to 12,025.49) on `92d38464`, with ranges at this version's URL only,
     +197 (+1.7%); then 12,024.02 (12,023.98 to 12,024.06) on `84719c0f` and 12,026.06 (12,026.01
     to 12,026.08) on a build whose request path is `a7b1c808`'s, with old URLs ranged too, +2);
-    reasoned (one range per answer and a tag naming the bytes sent keep a client that sends
-    `If-Range` from joining bytes of two files).
+    reasoned (one range per answer and a tag naming the bytes sent keep a client that uses a strong
+    validator in `If-Range` or `If-Match` from joining bytes of two files).
 
     Revisit when: Safari or iOS on real hardware, not tested here, will not play or seek a clip
     served this way, or a client that matters will not seek without `Accept-Ranges`; a clip is
     reported playing garbled after a deploy (ranges of two versions joined); a player asks for
     several ranges; or an app needs a `Media` answer, not a static file, to seek.
 
-    Last checked: 2026-11-10, Apple's guide read and the crate's asset tests on `112422cb`;
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), card-market's `condition.webm` played and sought to three seconds without
+    `Accept-Ranges`. Chromium and Firefox asked for `bytes=0-` and got 206. WebKit fetched the whole
+    clip. This seek needed no second request;
+    2026-11-10, Apple's guide read and the crate's asset tests on `112422cb`;
     2026-11-10, card-market's smoke in Playwright 1.64.1 against a build of `4ec25ef4`, on Linux
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
-    count on `84719c0f` and `a7b1c808`.
+    count on `84719c0f` and `a7b1c808`; 2026-12-11, on `d82effdf87`, the HTTP/1 wire test for
+    deferred ranges and refusals with an app-supplied transfer coding; 2026-12-11, static
+    revalidation on the runtime of `27d9f5e9e2`: identity and dynamic coding with and without
+    middleware, including whole GET and range controls; 2026-12-11, Request Cost's counted cases
+    on `18471ec1` against `7205a01c`, over a kept socket: a matching range 26,565 to 25,102
+    instructions and 19 to 16 allocations a request (26,760 to 25,298 and 19 to 16 with
+    middleware), an ordinary GET within two instructions at 14 allocations (seeking and latency
+    were not measured again); 2026-12-11, in-process Callgrind and DHAT on `1fa97057f9`
+    against its main parent `d3053ab76b`: a matching If-Match range 21,651 to 19,913
+    instructions and 24 to 21 allocations a request (21,848 to 20,110 and 24 to 21 with
+    middleware), and a plain range 20,208 to 18,732 instructions and 21 to 19 allocations;
+    2026-12-12, in-process Callgrind and DHAT on `a52ba51158` against its main parent
+    `633a2f4933`: a matching If-Match with an unsatisfiable range, answered `416`, 20,653 to
+    20,281 instructions and 21 to 20 allocations a request (20,850 to 20,478 and 21 to 20 with
+    middleware), with the matching range, whole GET, stale `412` and `304` controls within 0.03%;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `473774a721` against
+    `fa2850c08f`: reading the decimal range bounds directly from the header bytes took the same
+    matching `416` from 20,325 to 20,080 instructions (20,514 to 20,269 with middleware),
+    at 20 allocations in both. The matching `206` took 300 fewer instructions in both;
+    2026-12-12, two alternating in-process Callgrind and DHAT pairs on `859fcbd88c` against
+    `0eabea992c`: reusing the cache-control entry when settling the empty `416` removed
+    another 92 instructions in both configurations with allocations unchanged at 20.
+    These counts do not measure seeking or latency.
 
 38. <a id="choice-json-derives"></a>**A type's JSON role is the derive that names its direction,
     `ToJson` to write and `FromJson` to read, not a data-role attribute.** Each derive is already
@@ -4135,7 +4946,7 @@ rules something out.
     ([#1043 Evaluate whether a data-role attribute improves on the existing ToJson derive](https://github.com/corten-run/corten/issues/1043)).
 
     Stands on: platform (the std types' `ToJson` and `FromJson` write and read what serde and
-    serde_json do for them, some by Corten's own code: serde 1.0.229 and serde_json 1.0.154);
+    serde_json do for them, some by Corten's own code: serde 1.0.230 and serde_json 1.0.157);
     measured (an agent's `items.get` call in card-market's `tool_cost` runs about 21% fewer
     instructions, a median of 266,844 before (265,376 to 267,830) and 211,152 after (211,123 to
     211,865): callgrind, release, 1,200 calls less 200 over 1,000, three alternating runs each,
@@ -4172,7 +4983,9 @@ rules something out.
     name), at `d4aca597`; 2026-11-18, Rust's static and function address rules, Rust 1.89's
     [`TypeId::of`](https://doc.rust-lang.org/1.89.0/std/any/struct.TypeId.html#method.of), and the
     [`typeid` 1.0.3 source](https://github.com/dtolnay/typeid/blob/1.0.3/src/lib.rs), with the
-    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`.
+    `same_printed_types_and_generic_instances_get_separate_definitions` regression at `6d7d2cd92`;
+    2026-12-12, the std types' `ToJson` and `FromJson` against serde 1.0.230's and serde_json
+    1.0.157's bytes and values (the `json` tests), at `9de3c70c`.
 
 39. <a id="choice-script-checks"></a>**Scripts are type-checked with `strict`, `noUncheckedIndexedAccess`,
     `noFallthroughCasesInSwitch`, `allowUnreachableCode: false` and
@@ -4403,7 +5216,7 @@ rules something out.
 
     Stands on: measured (`bench/nodelay`, two runs of each build alternated, 20 rounds of five
     streams per app and gap each, on Docker Desktop's Linux 6.18 VM on a workstation running other
-    builds, `results/before-*.json` and `results/after-*.json`, and one packet capture of 87
+    builds, [`results/before-*.json` and `results/after-*.json`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/results), and one packet capture of 87
     bursts, observed once and not committed; callgrind on `what_a_request_over_tcp_costs` in the
     crate's tests, at 200 and 1,200 requests, two runs of each build alternated); platform (Nagle's
     algorithm holds a small write until the last is acknowledged, RFC 896; Linux, the app's and
@@ -4414,8 +5227,8 @@ rules something out.
     does); value (a live page's events reach the user as they are made, Values 1, with no setting
     to find, Values 7).
 
-    Revisit when: hyper or tokio sets `TCP_NODELAY` on accepted connections itself, when the line
-    goes as redundant; or a measurement of a workload of many tiny writes shows the extra packets
+    Revisit when: Tokio sets `TCP_NODELAY` on accepted connections itself, when the line goes as
+    redundant; or a measurement of a workload of many tiny writes shows the extra packets
     cost more than the waits they avoid. A peer that does not delay its acknowledgements is not a
     reason: the writes made while one is unacknowledged still wait a round trip.
 
@@ -4813,7 +5626,10 @@ rules something out.
     report of it), when the part's waiting state would be the runtime's to draw again; or Firefox and WebKit, as Chromium does, place a part
     streamed later with HTML alone inside the page's own markup ([Choice 7](#choice-whole-pages)).
 
-    Last checked: 2026-11-16, the picks read once on load and again after a navigation back, busy
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `scripts/dsd-probe.mjs` with scripting off placed the late part inside the cell with
+    `<template for>` only in Chromium;
+    2026-11-16, the picks read once on load and again after a navigation back, busy
     while their read is on its way, a patch that leaves them as they were, a failed read, an error
     page and a redirect marked with the link shown and the page left where it was, the link's page with the
     picks read in, the part module fetched once by the page with the picks and never by one
@@ -4958,7 +5774,10 @@ rules something out.
     argument either way. This Choice reopens when something outside Corten has to read `data-on`,
     which [Rule 10](#rule-standard-formats) keeps internal.
 
-    Last checked: 2026-11-12, `json_argument_cost` and the three engines' parse and value back on
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), an attribute's literal double quote and `&quot;` decoded alike. A JSON data block stayed
+    readable under `script-src 'self'`;
+    2026-11-12, `json_argument_cost` and the three engines' parse and value back on
     `7564cdc4` (Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2, Playwright 1.64.1), and the
     block's reader on `e8a3a6bd` (tag `evidence/e8a3a6bd`), which adds it to `ab020512`;
     2026-11-12, callgrind (valgrind 3.19.0) and `render_cost` on
@@ -5172,7 +5991,10 @@ rules something out.
     each is read, since a search alone misses markup split over lines. The earlier check for the
     sort and ComboBox migration is satisfied: they are now uses beyond those five.
 
-    Last checked: 2026-11-18 for the sort-header encoding (one URL per anchor suffices, with no
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `getAttribute` decoded `&amp;` and normalized CRLF to LF. A document query missed refs
+    inside a template and a scripted page's `noscript`;
+    2026-11-18 for the sort-header encoding (one URL per anchor suffices, with no
     value reader change; [#1665 Use typed refs for sort header routes](https://github.com/corten-run/corten/pull/1665)
     gives the gallery measurements). On 2026-11-15, the release cost of the key check and of all it adds to the code
     `html!` and `#[component]` write (`scoped_into` around a scoped component's and a scoped
@@ -5335,7 +6157,7 @@ rules something out.
     it fails, `style-src 'self'` allows it under the policy the document loaded with, and its
     subresources are under that policy too; the load, the failure and a second patch waiting for
     a load are checked in Chromium, Firefox and WebKit by `scripts/smoke.mjs`, and a navigation
-    waiting for a patch's load in Chromium and Firefox, WebKit having no Navigation API; a
+    waiting for a patch's load in Chromium and Firefox (the older WebKit run had no Navigation API); a
     `<template>` whose first element is a `<col>` keeps only `<col>`s and `<template>`s, the HTML
     standard's "in column group" insertion mode, checked in the three by `scripts/smoke.mjs`
     against `crates/corten/src/patch-parsing.json`); reasoned (a
@@ -5363,7 +6185,11 @@ rules something out.
     closes unmerged, when a linked component patch, whose string starts empty, keeps the 510 of
     growth and the weighing above loses its offset.
 
-    Last checked: 2026-11-13, the callgrind runs on `d1cb28f9` against `43e7e8a1`, with valgrind
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a stylesheet linked under `style-src 'self'` had applied at `load`, a 404 fired `error`,
+    and a template starting with `<col>` dropped a following `<div>`. All three exposed the
+    Navigation API on Linux;
+    2026-11-13, the callgrind runs on `d1cb28f9` against `43e7e8a1`, with valgrind
     3.19.0; 2026-11-13, the runtime's size at `bccc912f` against main `0ff569c6`; 2026-11-13, the patch's link and `sections/smoke.css` from the watchlist at `43e7e8a1`;
     2026-11-13, the patch's link loaded, failed, kept and waited for in Chromium 156.0.8078.4,
     Firefox 157.0 and WebKit 27.2 (Playwright 1.64.1) by `scripts/smoke.mjs`, and a navigation
@@ -5863,7 +6689,7 @@ rules something out.
     `<dialog>` or `<details>` the user closed, draws it `open`, and the control that sent it is
     outside that element, it opens, as drawn: a dialog markup draws `open` is not modal, so one
     the user had modal opens modal only when the app makes it so, as
-    `on:connect={corten_ui::dialog::modal(target)}` does when it joins the page (the issue's
+    `on:connect={corten_ui::dialog::modal(target, signal)}` does when it joins the page (the issue's
     sheet does). The control that sent it is the submitter; when there is none (Enter in a form
     without a button, a script's `requestSubmit()`), the focused control if it is one of the
     form's, else the form, so Enter in a field of a dialog that a form with no submit button wraps
@@ -5971,7 +6797,10 @@ rules something out.
     an attached handler during replacement, so the widget's forwarding and the core lookup
     can go.
 
-    Last checked: 2026-11-14, the smoke's dialog and `<details>` reopen checks failing with main's
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), closing a dialog removed `open`, opening details set it and `showPopover()` showed the
+    popover without adding an attribute;
+    2026-11-14, the smoke's dialog and `<details>` reopen checks failing with main's
     runtime (`e59c32c28`, the checks as at `c264af2ac`) and passing on `bf1b2eaa2`, and its
     in-flight and live checks passing on both, in Chromium 156.0.8078.4, Firefox 157.0 and WebKit
     27.2 (Playwright 1.64.1); 2026-11-14, the runtime's size on `bf1b2eaa2` against `e59c32c28`;
@@ -6090,7 +6919,10 @@ rules something out.
     page's named posts sent from another page's form, which a path of its own still serves; or an
     app needs a query parameter named `do` on a page with posts.
 
-    Last checked: 2026-11-15, instructions per request on `e69833f2c` against `dea1788d2`, three
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a multipart post used the submitter's `formaction` query and a urlencoded post kept the
+    form's `action` query. Neither encoding sent a clicked button's value in a header;
+    2026-11-15, instructions per request on `e69833f2c` against `dea1788d2`, three
     runs of each case alternating between the two; 2026-11-15, three runs of each case on
     `bd92c7435`, which decodes `do`, against those of `dea1788d2`, every run within 2 of the
     others; 2026-11-15, the watchlist and ui-gallery smokes on `bd92c7435` in Chromium 156,
@@ -6445,7 +7277,10 @@ rules something out.
     patch's top level but the two of a single start tag; or Rust can check the marked shape before
     code generation without new public bounds, when `cargo check` should report it too.
 
-    Last checked: 2026-11-19, for the whole-patch send boundary: on Rust 1.89.0 and stable 1.99.1,
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the 825 top-level cases in `patch-parsing.json` parsed in a template as expected for each
+    engine, and all 87 `scripts/markup-scan.mjs` cases passed;
+    2026-11-19, for the whole-patch send boundary: on Rust 1.89.0 and stable 1.99.1,
     a cross-crate probe with a lazy constant passed `cargo check` and reported the lost `<tr>`
     at its macro invocation under `cargo build`. A generic `Patch` caller and reference, optional,
     vector and `dyn Patch` inputs still built. `patch-parsing.json` records loss for a paragraph
@@ -6706,7 +7541,11 @@ rules something out.
     `req.screen` page's instructions a request move by more than 1%; or stable Rust gives a trait's
     associated type a default, when a `Route` written by hand need not name its `Data`.
 
-    Last checked: 2026-11-15, the runtime's size, the instruction counts and the import-map entry
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), two default-mode fetches of a tagged `private, no-cache` answer over loopback HTTP.
+    Chromium and Firefox sent `If-None-Match` on the second and got 304. WebKit sent no tag on the
+    second fetch or on a page reload;
+    2026-11-15, the runtime's size, the instruction counts and the import-map entry
     on `dea1788d2` and `4eb3d62d1`; 2026-11-15, the module's size and the smoke's read checks on
     `c74c4fa83`; 2026-11-15, the module's size and the smoke's read checks again on
     `7664551c8`, the read checks in Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2
@@ -6761,8 +7600,9 @@ rules something out.
     again; a navigation's redirect mode is `manual`, so `respondWith` takes an opaque redirect for
     it; and the engines: Chromium, Firefox and WebKit each run the generated worker with
     navigation preload on, and of them only Chromium has `InstallEvent.addRoutes`; Chromium and
-    WebKit send a navigation's preload before the worker decides, and Firefox sends none for a
-    navigation the worker declines); measured
+    WebKit send a navigation's preload before the worker decides, and Firefox sent one request
+    for a declined navigation to a new address, though a repeated one reached the server twice,
+    whether as a preload was not recorded); measured
     (card-market's browser smoke, which counts on the server the requests one navigation sends
     under the worker, run once with each worker, and a count of ten navigations of each kind in
     each engine with each worker, the requests counted by the app (`src/smoke.rs`): with the
@@ -6773,8 +7613,8 @@ rules something out.
     and a probe of each engine with each worker, logging on the server each request's
     `Service-Worker-Navigation-Preload` header: with the worker that declined, Chromium and WebKit
     sent a network-only navigation twice, the first with the header, and Firefox once, without it,
-    while the same worker's answered page had it in all three, so Firefox sends no preload for a
-    navigation the worker declines rather than reusing one; with this worker each sent it once,
+    while the same worker's answered page had it in all three, so in that probe Firefox sent no
+    preload for a declined navigation rather than reusing one; with this worker each sent it once,
     with the header. In the same probe a link to another site that redirects (302) into the
     network-only prefix, as an OAuth provider sends the user back, reached the callback once in
     all three with this worker (twice in Chromium and WebKit with the one that declined), with the
@@ -6793,14 +7633,25 @@ rules something out.
     performance: a network-only page is rendered once, from the request already in flight).
 
     Revisit when: Firefox and WebKit ship `InstallEvent.addRoutes`, so the prefixes can be routed
-    past the worker in every tested engine; Chromium and WebKit reuse a declined navigation's
-    preload, or stop sending one for it as Firefox does, so declining would send it once; Corten,
+    past the worker in every tested engine; every engine reuses a declined navigation's
+    preload or sends none for it, so declining would send it once; Corten,
     or an app's own middleware (a Fetch-Metadata policy), reads `Sec-Fetch-Site` on a `GET`
     navigation, which Firefox's preload of a cross-site one calls `same-origin`; an engine sends a
     `SameSite=Strict` cookie on the preload of a navigation whose own request would not carry it;
     or an app needs a network-only navigation the worker does not see at all.
 
-    Last checked: 2026-11-16, the Service Workers Editor's Draft of 29 October 2026, built from
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), only Chromium's install event had `addRoutes`. With navigation preload enabled, a probe
+    worker alternately declined a navigation and answered one with `preloadResponse` or
+    `fetch(request)`. For four distinct URLs each way, declining sent two requests per URL in
+    Chromium and WebKit (first with the preload header), one without the header in Firefox. Reusing
+    sent one with the header in all three. Repeating the same pair of URLs also produced duplicate
+    requests for declined navigations in Firefox. A link through a second site's 302 back to
+    the first reached the server once with the preload header. The Strict cookie went only
+    from a link on the first site in Chromium and from neither site in Firefox or WebKit, so
+    WebKit no longer sent it from both, as the measured premise above records, and the
+    Strict-cookie condition was not exercised in Firefox or WebKit;
+    2026-11-16, the Service Workers Editor's Draft of 29 October 2026, built from
     `w3c/ServiceWorker@57dfd24` (Handle Fetch, Create Fetch Event and Dispatch), read that day;
     2026-11-16, card-market's smoke and the count
     in Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2 (Playwright 1.64.1) on Windows,
@@ -6929,7 +7780,9 @@ rules something out.
     form, which is a ref's; a handler is measured spending time in the lookup; or most pages come to
     load the field module, when its bytes belong in the runtime.
 
-    Last checked: 2026-11-15, a field's bytes against a ref's and the item page's `render_cost`
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `form.elements` listed an earlier `form=` input before the form's own inputs;
+    2026-11-15, a field's bytes against a ref's and the item page's `render_cost`
     (native release builds) on `a69607283` against `c9ed56785`; 2026-11-15, the runtime's and the field module's sizes on `0a5e18c29`
     against `1c72b0379`, and the smoke's field checks on it, the field module's loading among
     them, in Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2 (Playwright 1.64.1), and
@@ -7107,7 +7960,10 @@ rules something out.
     a service worker passes on can be told from a frame's (a browser keeping its destination, or
     an app needing the case checked), when the known gap above closes.
 
-    Last checked: 2026-11-16, the router test
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), over loopback HTTP the server saw `navigate` and `document` for both form encodings and a
+    reload, `navigate` and `iframe` for a frame, `cors` and `empty` for `fetch`;
+    2026-11-16, the router test
     `a_patch_answering_a_browsers_plain_request_is_an_error_in_debug_builds` and its release
     counterpart (the release build's run with `--release`), on `855797ab6`; 2026-11-16, the callgrind runs on
     `4060b8b27` and, of the tests alone, on `019058f59`'s `tests.rs`; 2026-11-16, the reading of
@@ -7316,7 +8172,10 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-11-15, the HTML standard's local dates and times microsyntax, its
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a `datetime-local` input normalized a space to `T` and dropped zero seconds. One second
+    past the minute missed the default step, then matched with that value as `min`;
+    2026-11-15, the HTML standard's local dates and times microsyntax, its
     `datetime-local` state and its step base (Living Standard, last updated 14 November 2026),
     Temporal's `ZonedDateTime` documentation for `disambiguation` and its spec's
     `DisambiguatePossibleEpochNanoseconds`, and RFC 5545 section 3.3.5, read that day, against
@@ -7354,6 +8213,19 @@ rules something out.
     point wraps that service to clone and insert an extension. All three use the same listener
     loop, connection permit, watch and drain; the step still runs after accept, inside the
     header timeout and connection limit.
+    The connection's task makes the step in a scope of its own and lends the connection served
+    on the IO it gives to one future, `until_done`, awaited once, so the task has room for the
+    larger of the two, not for both: what a task keeps across several awaits has room of its own
+    beside every await's, and what it keeps across one shares its room with the others'. A step
+    holds its stream while it runs (a TLS handshake holds a whole TLS connection). A task that
+    captured the step, or awaited the connection at several points, kept room for the step's
+    state beside the connection's for as long as the connection lived, and `serve_wrapped`'s
+    and `serve_wrapped_with`'s adapters, `async` blocks that awaited the step they captured, kept
+    room for it twice; they map the step's output with a combinator now. `until_done` is an
+    `async` block rather than an `async fn`, which kept second copies of its arguments in room of
+    their own, and keeps the drain's deadline in a scope that ends before a cut connection is
+    counted, so a plain connection's task is smaller than it was. What a held TLS 1.3 connection
+    over tokio-rustls takes is measured below.
     No TLS library or new dependency belongs to Corten.
 
     Changing `serve_wrapped`'s return shape would break existing apps for a feature they do not
@@ -7394,7 +8266,9 @@ rules something out.
     certificates across repeated requests and `Identify`, a forged header cannot replace one,
     reads make answers private, a plain connection has none, the metadata step obeys
     connection and header limits and shutdown, and a documented API's handler takes the value,
-    required or optional, with its operation in the document unchanged); value (correctness
+    required or optional, with its operation in the document unchanged); measured (a held
+    connection's memory with the step in a scope of its own, two runs a build, in Last
+    checked under 2026-12-12); value (correctness
     before speed, one way to do each thing and a small default surface, README Values).
 
     Revisit when: a change to the connection task, whichever way it is declared, raises a plain
@@ -7418,8 +8292,8 @@ rules something out.
     that each stay under the budget add up to this line does not see, and nothing reopens this
     Choice for it: [design Choice 76](#choice-counted-or-measured) leans for that on
     the trend, [`bench/placement/trend`](../bench/placement/trend/README.md), which reads
-    `main`'s cycles, not its instructions, against the last release and gates nothing, and on
-    the kit's counts a release takes of its candidate against the last release
+    `main`'s cycles, not its instructions, against the last release and informs release readiness,
+    and on the kit's counts for a patch prepared from a release tag
     ([RELEASING.md](../RELEASING.md#readiness-checkpoints)); the kit counts with jemalloc
     preloaded, which is what a rise read with glibc's allocator was to be counted again with
     before it was believed, since in `tests::server::what_a_request_over_tcp_costs` a count on
@@ -7470,6 +8344,40 @@ rules something out.
     from totals at exit, as this harness reads one, when the clock's thread ends before the
     process). Revisit when was
     restated that day as each change's own budget, by the maintainer's decision.
+    2026-12-12, the connection task with the step in a scope of its own and the connection
+    awaited once, `ecd6e95b83` against the merge base `8ccb5e0ff6`, rustc 1.100.1 on x86-64
+    Linux, every reading in
+    [`evidence/held-connection-memory`](https://github.com/corten-run/corten/tree/evidence/held-connection-memory/held-connection-memory):
+    the plain connection task the kit's probe spawns (`-Zprint-type-sizes`, the release profile's
+    optimization) took 1,248 bytes before and 1,168 after. With `until_done` an `async fn`
+    (`8216da7071`) it took 1,288: `until_done` was 416 bytes, as it kept second copies of four of
+    its arguments (32 bytes) and the drain's deadline (`closing`, `until`, `by`, 88 bytes) in room
+    of their own, where the `async` block takes 296, and a connection opened for one request paid
+    about 124 instructions more in the `close` case, 84 in copying the task, 39 in polling the
+    extra layer and 11 in dropping it, less 9 in `serve_listener` and under 1 across the rest
+    (by function, two windows a build).
+    The test `a_wrapped_connection_task_has_room_for_its_stream_once` (debug), through
+    `Server::serve_wrapped` and `Server::serve_wrapped_with`, read a task over a stream 1,184
+    bytes wider than TCP 1,184 larger through each (2,728 against 1,544 and 2,736 against
+    1,552), where those adapters as `async` blocks read 1,448 and 1,536 larger. The same test
+    serves through the free `serve_wrapped` and `serve_wrapped_with` too, by way of `run_wrapped`
+    and `run_wrapped_with`, called with a stop of the test's. Those readings came after the
+    evidence tag and are in
+    [#3223 Hold less memory for each idle connection](https://github.com/corten-run/corten/pull/3223)'s
+    description, not here. An app serving HttpArena's routes over plain HTTP and over TLS 1.3
+    through `serve_wrapped` (tokio-rustls 0.26.6, rustls 0.23 with ring, jemalloc 5.3.0
+    preloaded), held by keep-alive connections that each send one `GET` every four seconds, read
+    its cgroup's `memory.current` at 1,024 and 100,000 connections, two runs a build alternating:
+    TLS 23,298 and 23,285 bytes a connection before, 17,530 and 17,509 after, and plain 9,895 and
+    9,901 before, 9,638 and 9,630 after. The kit (Callgrind 3.24.0, two sessions of three windows
+    a build, each session's medians) read the rows this Choice names 11 to 13 instructions a
+    request higher one request at a time in both sessions (`get` 14,791 to 14,803 and 14,791 to
+    14,802, `unstaged` 10,293 to 10,305, `pipeline` 8,951 to 8,963, `text` 14,807 to 14,820,
+    between 0.07% and 0.14%) and 1 or 2 higher at 16, inside the budget, a connection opened for
+    one request 9 to 44 higher (`close`, `switch` and `reset-own`, 0.174% at most), and a wrapped
+    one about 370 lower (`stalled-offer-own`). No allocation more in any of those rows, and
+    allocator live bytes over 5,000 idle connections the same values on both builds in all four
+    idle readings.
 
 61. <a id="choice-access-logs"></a>**Access logging is an opt-in `App` switch, off in every app the template's included,
     and an event through the existing tracing subscriber after the response is finished.**
@@ -7598,8 +8506,9 @@ rules something out.
     PR number and an entry suffix keep two pull requests for one issue from taking the same
     path; before there is a PR number, a unique branch slug takes its place. Release preparation
     collects the notes into the dated version section, with bullets starting with the Breaking
-    marker first and filename order within each group. It moves the previous release unchanged
-    to a file beside the main changelog, so existing relative links in that section still work.
+    marker first and filename order within each group. It moves the previous release text, not
+    the blank section separator, to a file beside the main changelog, so existing relative links
+    in that section still work. See the archive rule in [release preparation](../RELEASING.md#prepare-the-candidate).
     Fragments use prose with single-line inline HTTPS links so a link works before and after its
     note moves, without rewriting it or depending on a reference definition.
 
@@ -7832,14 +8741,75 @@ rules something out.
     drawn grid must read as the same stored float. Synthesize only fixed
     decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
     and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
-    hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
-    they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
-    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    hints and can disagree on spellings equivalent as `f64`: with `min=1e-19`, `step=1e-18`,
+    they block `0.009007199254740991` but accept `90071992547409911e-19`, which reads as the
+    same `f64`. Firefox refuses both for this grid. That favors no exponent spelling: fixed
+    decimals stay the rule because of the exponent miscomparison at a negative maximum below.
+    The limit bounds what Corten synthesizes,
     not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
     Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
     accept both. When the drawn bounds or a point need more precision, keep the ordinary step
     formatting, which may round the display or leave it off the grid. Standalone `Entry`
     attributes keep their formatting.
+
+    The inclusive maximum of a stepped `f32` may need the same repair as its prefill.
+    Keep the drawn cap if the grid point at or immediately below it already reads as
+    that float. Otherwise, write the first grid point above the cap only if it fits
+    native decimal precision, reads as the exact same bits, and the typed grid admits
+    the cap. Use that spelling for both the native maximum and a prefilled cap. The
+    logical bound and submitted text stay unchanged.
+
+    A negative maximum finer than the step can round *up* toward zero in
+    native validation. With `min=-0.01`, `max=-0.0010000000000000002` and
+    `step=0.001`, the last legal point is `-0.002`. Without script, Chromium,
+    Firefox and WebKit let Arrow Up reach `-0.001` and submit it. The handler
+    checks the original bound and returns 422.
+
+    Keep the native maximum. `-0.0019999999999999999` and
+    `-0.0000000000000000019999999999999999e15` spell the same decimal.
+    Both read as `-0.002` in the typed handler, but Chromium and WebKit
+    compare the exponent spelling as `-0.001` for range validation. Any
+    `max` that rules out the forbidden step also blocks that valid submission.
+
+    **A stepped NumberField uses one decimal grid with script.** Keep the ordinary
+    `min`, `max`, `step` and prefill, including the native limitations above. Without
+    script a number input still has its own arrows and validation. With script, do
+    not delegate even a single step to the browser. Binary64 arithmetic can lose
+    the fractional part of an integer draft, and native decimal precision varies
+    too. For example, Chromium and WebKit can read a fixed `2.9e-18` as `2e-18`.
+    Shortening a step to `0.1` can yield the right first reading but the wrong
+    endpoint. Checking a few points cannot establish that the others work, and
+    checking a whole grid makes rendering depend on the number of steps.
+
+    Use the minimum and step strings already on the input. An integer's native
+    maximum is its last step. For a float, add the last decimal point separately:
+    align the displayed digits, floor the cap at the grid scale, then subtract
+    the remainder of the distance from the minimum modulo the step. Keep the
+    next point if it rounds back to the cap. For a subnormal cap, test that
+    reading directly: spacing no longer shrinks with magnitude. Limit the distance and result by
+    the handler's checked `i128` reconstruction, not by the size of the cap.
+    At that limit, if rounding makes the distance overflow on readback, use
+    the preceding float to bound the last step. A distant cap must not disable
+    the first ten steps. An unrepresentable origin or stride gives no selection.
+
+    The renderer counts leading fractional zeroes for the scale but can skip
+    them when reading the coefficient. At scale one it can round an integer
+    directly to the field's float type. For an ordinary stored prefill, after
+    any grid repair, multiply the binary significand by the power of five and
+    shift by the remaining power of two. Round once, ties to even. Multiplying
+    in floating point first can turn a near tie into a tie. Keep the standard
+    formatter when the short integer calculation does not fit.
+
+    The script scales decimal strings to integers. A snap counts as the first
+    step. For floats, skip neighbors that read as the current typed value, then
+    count the remaining nine steps for a page. If converting a draft to binary64
+    lands on a binary32 midpoint, use the original digits to choose the side:
+    rounding twice can skip an `f32` step or invent a change. Compare integer
+    drafts without rounding. At a limit keep the draft and send no event. Native validation can
+    still block a selected point or an equivalent endpoint spelling. Relax only
+    the conflicting hints for that selection. Undo only overrides the app has
+    not changed, on edit or a reset that was not cancelled.
+    Never rewrite a submission. The handler still checks the original bounds.
 
     Concrete `f32` and `f64` constructors reject non-finite or reversed ranges, or ranges with
     no representable member, using stable const comparisons and adjacent-float operations.
@@ -7854,9 +8824,31 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-01, Chromium, Firefox and WebKit (Playwright 1.65.1) submitted
-    the corrected stepped prefill without JavaScript and blocked the old spelling. The handler
-    reads the corrected text as the same stored float; 2026-11-18, gallery POSTs without
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), native `checkValidity()` on the precise minimum and both longer grids above. Only Firefox
+    accepted `0.0010000000000000005`. Only Chromium and WebKit accepted `2` and `2.0000000000000002`
+    on the last grid. For `min=1e-19`, `step=1e-18` the fixed spelling failed in all three and
+    the exponent spelling passed in Chromium and WebKit, also on Playwright 1.65.1's Chromium
+    159, Firefox 159 and WebKit 27.2. This corrects the example, not a change in those builds;
+    2026-12-13, release Callgrind 3.26.0 on `9c1f109edc` and
+    `7cc0760f53`, one pair in each order. Rendering a field stored at zero
+    with maximum `1e-9` and step `2.9e-18` went from 9,350 to 8,671 instructions
+    in both pairs, with the same 928 HTML bytes. This counts the whole field,
+    not just the endpoint, and does not measure latency.
+    On the same candidate, UI Gallery's real-key and typed POST controls passed
+    in Chromium, Firefox and WebKit (Playwright 1.65.1). They cover fractional drafts, crossing zero,
+    both spellings of a negative endpoint, native submissions above a negative
+    cap, rounded caps, the last step on a fine grid, adjacent points
+    that read as one float, integers near the safe-integer limit, and the
+    browser's own number input without script;
+    2026-12-11, on `b97a2017`, UI Gallery's number-prefill smoke without
+    JavaScript in Chromium, Firefox and WebKit: each submitted the signed maximum for raw and
+    widget fields and refused the next grid point; 2026-12-03, Chromium, Firefox and WebKit
+    (Playwright 1.65.1) submitted
+    the untouched positive and negative `f32` maxima without JavaScript, in raw inputs and
+    `NumberField`. The handler read the same stored float and all three browsers refused the
+    next grid point on a separate load. On 2026-12-01, all three engines submitted the corrected
+    stepped prefill without JavaScript and blocked the old spelling; 2026-11-18, gallery POSTs without
     JavaScript returned 422 at ordinary endpoints and 200 for inward values in all three engines
     (Playwright 1.64.1). A separate probe confirmed the precise-end counterexample in Chromium
     and WebKit.
@@ -8717,8 +9709,15 @@ rules something out.
     handler's last argument, the one place Corten reads it; and an `Option` of one, which
     Corten never fills, is not keyed
     ([#1803 A hand-written impl of a doc-hidden route trait can read a header under `Params`](https://github.com/corten-run/corten/issues/1803)).
-    `State` is not yet bound that way, since the rule does not see the router's state type
+    For `State<T>`, the type alone cannot decide: `Anonymous::KEYED` does not see the router's state.
+    So a handler is also asked which implementation fills each of its arguments
+    (`Handler::FILLED_BY_CORTEN`, from each extractor's `handler::Filled`, which an app cannot name),
+    a constant of the route the router's state type chooses when the route is built. Corten's own
+    implementation through `FromRef` can let the store keep the page; an app's own for the same
+    `State<T>` cannot, even one that returns a constant
     ([#2031 An app can fill `State<T>` with an extractor of its own and read a header under a kept page](https://github.com/corten-run/corten/issues/2031)).
+    This decides only whether the store may answer in the handler's place; what reaches a shared
+    cache is decided as for any route (below).
     A page whose handler takes another is made for every request. What those inputs read of the whole document's `GET` is the key:
     the `Host`, the path and the query, and the `Accept-Language` when the page's `Vary` names
     it (`App::messages`, or a locale negotiated from it, named in `Vary` once the handler's answer is finished and before it is kept, however late the read). The header is compared as it was
@@ -8731,6 +9730,23 @@ rules something out.
     request, varies on nothing else, has at most 1,024 header names, and carries exactly the
     marks a page is known to carry: one added later that this code does not know is not
     replayed by mistake, the page is simply not kept.
+
+    An eligible `HEAD` dispatched to the route's `GET` handler can read that same entry
+    ([#1797 A `HEAD` for a kept page runs the handler](https://github.com/corten-run/corten/issues/1797)).
+    The matched route records the selection before middleware; an explicit `HEAD` or a method
+    rewritten to or from `HEAD` after the route was picked does not use the entry. The router
+    drops the content after coding, so the length is that of the negotiated `GET` representation
+    (RFC 9110 section 9.3.2). An otherwise taggable `HEAD` sends a validator even for identity.
+    An older untagged `GET` cannot match it on length alone (RFC 9111 section 4.3.5);
+    tagging an unconditional identity `GET` to achieve that would pay for a validator the
+    client did not ask for. So neither filling nor reading the store changes the request's
+    tag rule, including for a data client. Only when the ordinary stages need a tag does
+    the entry hash the body. It reuses the finished validator for those same bytes and the
+    same ordered `Content-Type` and `corten-*` fields, separately by the no-transform bit.
+    Changes to those fields use the body hash but not the finished validator; another body
+    hashes its own bytes. On a miss, the handler sees `HEAD`; its answer may differ from a `GET` (the handler can
+    read the method and the layout does not start its reads). The miss never inserts an entry,
+    trains the full store's URL marks, or advances a body route's run of misses.
 
     While the store has room every such answer is kept, the first time it is made. Once it is
     full (the bytes kept within an eighth of the bound, which is the largest answer that is
@@ -8803,8 +9819,8 @@ rules something out.
     request than one made each time, a CSV in a build without `compress` 8.1% fewer and a
     PNG of 1 MiB 47.7% fewer; one of 1,024 bytes, the least kept, took the same (below).
     Once kept, a body is given to a request that accepts
-    no coding too, which gets no tag and so saves nothing by it where its handler makes
-    nothing: that request pays for asking the store. In a build with `compress` that was 1.3%
+    no coding too. In the measurements below that request got no tag, so it saved nothing
+    by the tag where its handler made nothing and paid for asking the store. In a build with `compress` that was 1.3%
     more cycles for a PNG of 8,000 bytes (1.2% fewer to 4.0% more) and 3.0% more for one of
     1,024 (0.3% fewer to 7.8% more), the means and ranges of five builds of the same code each
     run on two CPUs, the second at the 3% set for it and over it by 0.02 of a point (below). A body's size is known only once it is made, so a route whose bodies are
@@ -8948,7 +9964,8 @@ rules something out.
     reads', and one made with `req.rendered`, wherever that one is placed) also marks the
     request's signal (a bit beside the notice's, in
     the byte that held it); a key drawn any other way (a field's `to_html`) is seen only by a
-    watch around its handler, and one a live stream's fragment draws by neither (below). The
+    watch around its handler or, on a staged route, at the end of the stages' chain (below), and
+    one a live stream's fragment draws by neither (below). The
     stages read the signal
     before they settle the answer, so a middleware of the
     app's that makes a new response of the one it was given, with its body and headers and none
@@ -8961,13 +9978,11 @@ rules something out.
     (`middleware::Keyed`) and, when it has the mark, whoever put it on, marks the stages' own
     signal before any middleware sees the answer. A render made with `req.rendered` and placed
     in an answer no watch is around (text, `Json<T>`) marks only the signal of the `Req` it is
-    called on, so for a request that does not carry the stages' signal `handle` takes the one it
-    carries, or makes one for a request with none, which each of its `Req`s shares
-    (`signal::Detached`, beside the request's extensions, so what reads a `Signal` still finds
-    none). It skips that work only with no layout reads, no extensions on the rebuilt request,
-    and a selected handler known to discard it without extraction. The handler watch and
-    `Keyed` still mark what comes back. Otherwise `handle` marks the answer from the signal
-    as it comes back, in a box of its own (the box a layout read's
+    called on, so for a rebuilt request with a different signal `handle` checks that signal. A
+    request with no signal does not get substitute context: `Req` needs the context carried by its
+    stage ([Choice 28](#choice-fixed-stages)). It can still carry privacy marks separately (below),
+    and the handler watch and `Keyed` still mark what comes back. `handle` carries marks back
+    in a box of its own (the box a layout read's
     fill takes holds no signal): every staged request pays a look for its signal in its
     extensions, compared by pointer, and looks for a layout read's fill only in an app with layout
     reads, the one place the stages start it, and the route's future is the size it was (costs
@@ -8986,7 +10001,198 @@ rules something out.
     `next`. That holds for an answer that comes back through the `next` of the request the
     stages gave: a middleware that asks another router for an answer on its own and makes a new
     response of that one without its extensions takes the mark away, and the guide says to keep
-    them. An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
+    them.
+
+    A route's own extractors and handler can do the same to the request they are given. An
+    extractor of the app's own receives its parts or the whole of it
+    ([Choice 21](#choice-own-extractors)) and can put another signal in its extensions or take the
+    stages' out, and a handler that takes the whole request can make a `Req` of it with another
+    that carries the page context; a render through such a `Req` into text or `Json<T>` then marks
+    a signal the stages do not read directly, as do a caller read and a locale negotiated through it
+    ([#2205 An extractor that replaces the request's submit-key signal after dispatch reads it lets a keyed text or Json answer stay shareable](https://github.com/corten-run/corten/issues/2205)).
+    No place in the request's extensions is out of an extractor's reach, so the stages' signal is
+    not only carried there: the end of the chain (`middleware::Keyed`), which holds it by
+    reference, keeps custody of each poll of the route's work (`signal::Custody`). Every mark that
+    decides how an answer is cached also notes a mark of the thread's: a form's new submit key
+    drawn (`SubmitField`'s render, with any request's signal or none, so a field's `to_html` in
+    text too, and a `Rendered` that holds one as it is placed, wherever it was rendered), a caller
+    read (`Signal::mark_personal`, `Signal::mark_caller`, and a read of `Caller` or
+    `ConnectionInfo` that finds no signal to mark at all) and a locale negotiated
+    from `Accept-Language` (`Signal::ask_language`). `Keyed` clears that mark before it
+    polls the route and gives the stages' signal what it finds after. A poll runs on one thread
+    from start to end, so it does not matter which signal a mark went to, nor which thread a
+    middleware polled `next` on: the mark is read on the thread the route's work ran on and given
+    to the signal there, unlike the earlier head below, which read a flag of the thread the stages
+    ran on. The route's extractors and its handler run inside these polls.
+
+    Work the handler moves elsewhere (a task it spawns and awaits, `spawn_blocking`, a thread of
+    its own) marks off the poll, where the thread's mark is not read. A `Req` that keeps the
+    request's signal marks it wherever it is used. One made in a poll with another signal (by an
+    extractor of the app's own that replaced the request's with one carrying page context, or by
+    a handler of the whole request) is tied to the stages' signal: `Req`'s extractor compares its signal with the stages'
+    address, which `Custody` leaves on the thread for the poll (an address, never read through),
+    and one that differs is kept on the thread until the poll ends, when it is kept on the stages'
+    signal (in its `found` list, with a bit of `drawn` saying so, so the signal is no larger). The
+    app reads the tied signals' marks onto the stages' (`Signal::gather`) once the route has
+    answered, before it reads the stages' marks, so a mark the moved work made before the handler
+    returned reaches the answer, as one through the request's own signal does. A signal made in
+    a poll (`Signal::default()`: an extractor of the app's own that puts it in the request, a
+    handler that gives it to the whole request or its parts) is tied the same way when it is
+    made (`Signal::default` takes it as `Req`'s extractor takes its signal), so a caller read
+    from those parts in a task still marks the answer
+    ([#3106 Marks made in a task from a request or parts the handler moved there with another signal stay out of the answer's caching](https://github.com/corten-run/corten/issues/3106)).
+    A default signal is not stage context for `Req` or `Signal` ([Choice 28](#choice-fixed-stages)).
+    Corten's own signals (a write's `finish`, an upgraded connection's work, a rebuilt request's
+    privacy carrier, a task's) are made untied (`Signal::untied`), and the usual request makes
+    none in its polls, so it pays nothing for this. A signal made in a poll for work that answers
+    no request is tied as well, and its marks, if that work makes any before the answer is
+    settled, make the answer private: never the other way round. When middleware replaces the
+    request's signal, the end of the chain carries its key, caller and locale marks back to the
+    stages in the poll in custody (`Signal::carry`; a middleware that gives every request one
+    signal it keeps would carry one request's marks into later answers, which only makes them
+    private). When middleware rebuilds a request without a signal, a caller or connection value
+    read can instead mark `signal::Detached`, which carries privacy marks but supplies no stage
+    context. As before, no carrier is made for an empty set of extensions, in an app with no
+    layout reads, when the selected handler discards the request without extraction. These marks
+    reach the answer even if a handler moves the request it was given to a task. What stays
+    unseen has no link to the route: a bare render (`to_html()`) in a moved task, whose text is
+    placed, as the handler's watch does not see it either (above), since the text is a `String`,
+    which carries no mark, and the task's thread is not the route's poll (a `Rendered` made there
+    and placed, or `req.rendered` through a moved `Req`, carries it); and a caller or connection
+    read in a moved task from parts with neither a signal nor the separate carrier, or a read
+    through a replacement signal not tied to the request or carried by middleware.
+    Seeing those would take a link
+    Corten does not have: a second copy of the stages' signal in the request's extensions, under a
+    type of Corten's own an app cannot name (one allocation more on every staged request, and
+    still gone where the app rebuilds the extensions), or a count of such marks shared across
+    requests (which would make other requests' answers private, an app's tests' among them).
+    Neither can it be refused: a draw or a read in a task cannot tell whether what it makes will be
+    placed in a route's answer, and both are fine in work that answers no request. Each needs a
+    handler that moves the request itself and gives it no signal, or one made in the task; the guide
+    says to make the `Req` and read the caller in the handler and move those, and to render with
+    a moved `Req` (`req.rendered`) and place what it gives. Marks made after the answer was settled (a task not
+    awaited, a body sent later) are not seen by any watch, here or on main. The thread's mark is left set where it
+    was before or the poll made it, also when the poll unwinds, so a route polled inside another
+    (a handler that answers a request of another app in process) marks the outer one too: an answer
+    made private that could have been shared, never the other way round. Only `Keyed` and the
+    error page's custody (below) read the mark, and clear it first, so one that an app's
+    middleware or another request left on the thread counts for no route. An unstaged route has
+    no stages and keeps its watch alone (above).
+
+    The app's error page (`ErrorPageFn`) runs after the route, outside `Keyed`, and its extractors
+    see the request again (`page::Asked`, with the request's signal), so one of the app's own
+    could replace or take that signal there, and a caller read then went unseen (a key drawn
+    there was already seen by the error page's own watch, which reads the thread's draw whatever
+    the signal). An error page in place of a handler's own failure goes out with the
+    `Cache-Control`, tag and date it writes, so such a page did reach a shared cache
+    (`tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer` fails at
+    `49712a33d` for a caller read through a replaced or removed signal, which went out
+    `public, max-age=60` with the CDN headers, and shows a page that reads nothing kept shared
+    there and here; its rows for a key passed at both before `Req` required stage context. An
+    error page that removes the context before taking `Req` now uses the unshared fallback.
+    The test also fails there for a locale negotiated in a task through a signal made in the
+    error page's poll, behind a route and behind a write
+    refused as cross-site, whose refusal reads the marks itself). Its work is polled in
+    custody of the request's signal too, by a future that wraps it in its box
+    (`signal::InCustody`, made in `page::error_page_fn` with the request's signal from its
+    extensions), which gathers the signals tied to it as it ends, before the app reads the marks
+    it settles the error page by. Holding the custody in `page::error_page`'s own poll instead
+    (around the submit-key watch it already makes) put the signal in that future, which a staged
+    request's future holds whether it fails or not, and cost every ordinary request 44 to 56
+    instructions (0.41% to 0.52%, counted as below); in the box only error pages pay, measured
+    below.
+
+    The first fix for that issue (`9049646e4`, not merged) instead made private, with no tag, every
+    answer of a staged route whose handler took an extractor of the app's own, drew or not, since
+    nothing could prove which request a nested extraction used. That left a handler's own `Req`
+    of the whole request uncovered, and cost every such route shared caching and `304`s, with one
+    allocation and 172 bytes more a request: a `Public` text through an app's own `State` that
+    returned a constant went 200/200/304 to 200/200/200 over a GET, a repeat and a revalidation,
+    and ran its handler three times where it ran once. The custody covers both paths and leaves
+    a route that draws nothing as it was. It does not make the kept store safe for an extractor of
+    the app's own (the #2031 case above): what one reads is not in a kept page's key, so that
+    stays decided by which implementation fills each argument (above).
+
+    Measured on 2026-12-11 under callgrind and DHAT (Valgrind 3.26.0, Rust 1.100.1, an Ubuntu
+    26.04 container), as the difference between 1,200 and 200 requests through the router in
+    process, one at a time, behind a middleware that marks every answer `public, max-age=60` with
+    a tag (a scratch loop, not committed), at main (`f0cbf9be6`), the first fix (`9049646e4`) and
+    this change (`29513b88f`), instructions a request: a handler taking a `Req` that answers text
+    15,120, 15,120 and 15,129 (+0.06%); one whose text holds a new submit key (`req.rendered`)
+    18,775, 18,775 and 18,814 (+0.21%); a handler that also takes an extractor of the app's own
+    and draws nothing 15,244, 16,550 (+8.6%, made private with no tag) and 15,254 (+0.07%, still
+    shared with its tag); and that one drawing a key 18,896, 19,133 (+1.25%) and 18,935 (+0.21%).
+    Each count is the same within 1.1 in a second round in the opposite order. Allocations a
+    request are the same at all three, but for the first fix's route that draws nothing, 19
+    blocks and 5,886 bytes where main and this change take 17 and 5,706. The 9 instructions more
+    on every staged request are the thread's mark cleared and read around each poll of the route;
+    the 39 on a keyed answer add the mark where the key is drawn and giving it to the stages'
+    signal, an answer that goes out private either way. No future is larger: the custody is a
+    local of `Keyed`'s poll. These are instruction counts, not cycles.
+
+    Tying a `Req`'s signal to the stages' and noting a read that finds no signal (above) came
+    after those counts, and were counted the same way with another scratch loop (so compare
+    within each set), on 2026-12-11 at main (`14397b31e`), the custody alone (`98713f30c`) and with
+    them (`116063087`), instructions a request: a handler taking a `Req` that answers text
+    12,703, 12,712 and 12,738 (+0.28% on main); its text holding a new submit key 16,007, 16,047
+    and 16,102 (+0.6%); a handler that also takes an extractor of the app's own and draws nothing
+    12,684, 12,693 and 12,719 (+0.28%), and drawing a key 16,091, 16,131 and 16,187 (+0.6%); and
+    one whose extractor of the app's own puts another signal in the request and draws nothing
+    13,327, 13,336 and 14,149 (+6.2%). Each is the same within 1.1 in a second round in the
+    opposite order. Allocations a request are the same at all three (16 blocks for the text),
+    but for the route whose extractor puts another signal in, which takes 23 blocks and 5,651
+    bytes where main takes 19 and 5,427: its `Req`'s signal is kept on the stages' signal (an
+    entry in its list and the list itself) for as long as that signal lives, until the response body
+    ends or longer while the app holds a clone of it. The 26 instructions more
+    on every staged request than the custody alone are the stages' address left on the thread
+    for each poll and compared by each `Req`, and the look for tied signals before the answer is
+    settled. A request rebuilt without the page context now fails to extract `Req`, rather than
+    tying a synthetic signal. That missing-context path was not counted.
+
+    Tying a signal made in a poll and keeping the error page in custody (above, #3106) were
+    counted on 2026-12-11 with `crates/corten/tests/router_cost.rs`
+    (release, Rust 1.100.1) under callgrind and memcheck (Valgrind 3.26.0, an Ubuntu 26.04
+    container), as the difference between 1,200 and 200 requests divided by 1,000, in two rounds
+    in opposite orders, at main (`49712a33d`) and this change (`445befaa8`), instructions a
+    request: a staged `GET` whose handler answers text 10,815.1 and 10,815.0; a text answer under
+    an API 8,510.0 and 8,510.0;
+    a write to an app that keeps pages 11,265.9 and 11,265.9; a 404 drawn by the default error
+    page 17,063.7 and 17,238.8 (+175, +1.03%); and a 405 drawn by a rendered error page
+    (`rendered_method_refusal_cost`) 18,059.0 and 18,236.0 (+177, +0.98%). Each is the same
+    within 1.1 in the second round. Allocations a request are the same at both (17, 13, 19, 25
+    and 28 blocks); an error page takes 8 bytes more (8,358 against 8,350 for the 404, 9,114
+    against 9,106 for the 405), the request's signal held in its box. The error page's 175 are
+    the wrapper's: the signal found in the request's extensions and cloned, the larger box
+    filled, and the custody started and ended around each poll, with the tied signals gathered
+    as it ends. The staged future is the same size at both (2,472 bytes,
+    `router::tests::staged_page_future_sizes`). An earlier head that held the custody in
+    `page::error_page`'s own poll (`b58c0a4db`) counted 10,858.9 for the `GET` (+0.41%), 8,554.0
+    under an API (+0.52%), 11,321.9 for the write (+0.50%), 17,183.6 for the 404 and 18,167.1
+    for the 405, its staged future 2,744 bytes against 2,472, over that test's bound. None of
+    these requests passes a middleware, so carrying a rebuilt request's marks (`Signal::carry`,
+    a call and three atomic loads on a request a middleware rebuilt, whose answer is already
+    boxed) was not counted. These are instruction counts, not cycles.
+
+    The error page still pays for custody, but preparing the head its extractors read offsets
+    part of that cost. `Asked::parts` reserves for the headers present and moves each straight
+    into the head, without building and walking an array of header names and values. An app
+    without layout reads kept no layout starter, even on a forwarded request, so the error
+    page need not look one up. The counts are for the two changes together.
+    Counted as above on 2026-12-11 (two opposite-order rounds, base `49712a33d`, custody
+    `582f7bf1f`, which differs from `445befaa8` only in this document, then `64215f507`):
+    the 404 took 17,064, 17,239 and 17,137 instructions a
+    request, the 405 took 18,059, 18,236 and 18,135 (rounded; both rounds). That leaves 73
+    (+0.43%) and 76 (+0.42%) over base. The ordinary text, API and write controls stayed within
+    one instruction of base. The error pages still take 25 and 28 allocations and the same
+    extra eight bytes as the custody wrapper. Neither these counts nor the controls establish a
+    cycle or latency change; none of the five cases starts layout reads.
+
+    A keyed answer also loses a date it was given (`Last-Modified`), as it loses a tag: Corten
+    answers no `If-Modified-Since` itself, but a `304` the app or a middleware gave to one would
+    keep a body whose key the browser may already have sent
+    (`tests::cache::marks_made_through_a_replaced_signal_reach_the_stages` fails on main for it).
+
+    An earlier head (`cf2ea1a01`) set a flag of the thread's there instead, which each
     poll of the stages' chain read and reset: a middleware that polled `next` on a scoped thread
     and rebuilt both sides sent a keyed `Public` answer as `public, max-age=60`
     (`tests::cache::an_answer_a_middleware_rebuilt_on_a_thread_of_its_own_keeps_its_submit_key_from_shared_caches`
@@ -9224,6 +10430,19 @@ rules something out.
     while it is made again, one render for requests that miss together, and one copy for each
     locale rather than for each `Accept-Language` sent.
 
+    Counted for [#3200 Answer an implicit HEAD from the kept GET response](https://github.com/corten-run/corten/pull/3200)
+    with the same `router_cost` probe at base `f97c73753` and `e4e33be97`, release, all features,
+    x86-64 Linux, Rust 1.100.1, Callgrind and DHAT 3.24.0. Medians of three alternating pairs,
+    subtracting 200 requests from 1,200: an identity GET hit went from 17,779 to 17,798 instructions
+    and stayed at 22 allocations; identity HEAD went from 24,732 to 20,676 and from 29 allocations
+    to 23. With a gzip offer (page below the coding threshold) GET went from 21,333 to 20,237
+    and HEAD from 24,722 to 20,664. A plain staged GET went from 12,066 to 12,079, still 17
+    allocations. A fresh identity fill went from 29,950 to 30,024, still 37.006 allocations per
+    request, 64 fewer bytes. A data client's kept identity GET went from 18,219 to 18,237, still
+    25 allocations. Neither asks for a tag. The small increases are outside the base windows:
+    dispatch records the HEAD selection and the store checks it; the smaller fresh entry also
+    changed allocator work. These are not cycle or contention readings: HEAD now takes the store's read lock.
+
     Stands on: measured (giving back the catalog page rather than running its handler saved
     14.5% of cycles without compression and 46.3% with compression, the medians within 12
     alternating pairs for each. Both were lower in every pair; the one-sided 95% bounds were
@@ -9330,8 +10549,8 @@ rules something out.
     rule should be the route's to widen; an app's kept pictures or downloads turn its pages
     out of its store, or hold more memory than its handler's own copy of them is worth, so
     files should have a bound or a rule of their own; most requests for an app's kept files
-    name no coding (a CDN or a client that asks for none), which pay for asking the store
-    and gain no tag by it, so the rule should read how a route's files are asked for; most
+    name no coding (a CDN or a client that asks for none), and a kept hit still costs more
+    than the handler's own answer, so the rule should read how a route's files are asked for; most
     of an app's visitors carry a cookie, so its kept files are given to few of them and the
     second copy is held for little; an app's page route answers pictures or small files
     in its page's place (`PageOr`) often enough that keeping them, which the page's rule does
@@ -9378,7 +10597,28 @@ rules something out.
     run declared after a single-build miss does not
     clear it.
 
-    Last checked: 2026-12-02 for the rebuilt-request signal skip, main `8c9f4e93e7` against
+    Last checked: 2026-12-12 for `HEAD` reuse: the HTTP/1.1 parity regression
+    `a_kept_page_head_has_its_get_headers_and_no_content` fails at `dca15c95d` and passes at
+    `e4e33be97` with the ordinary identity tag rule, with cache tests for dispatch, invalidation,
+    refusal and miss bookkeeping. At that head, `a_kept_validator_follows_the_response_out_of_middleware`
+    compares the kept answer to a fresh render after the same middleware edits;
+    2026-12-11 for the route custody: the counts above, and
+    `tests::cache::marks_made_through_a_replaced_signal_reach_the_stages`, which fails at main
+    `142d89462` for every keyed path (`/rendered`, whose key marks the request's own signal, only
+    by the `Last-Modified` it keeps) and for the locale's `Vary`, keeping every quiet path shared,
+    and passes at `29513b88f`; 2026-12-11 for the tie and the reads with no signal: the second set
+    of counts above, and the same test's rows for a key in a placed fragment, a `Req` moved to a
+    spawned or blocking task, reads of a caller, `ClientIp`, `ClientZone` and `ConnectionInfo`
+    with the signal taken away, and a locale negotiated in a spawned task, which fail at
+    `98713f30c` and pass at `116063087`, before `ClientIp` and `ClientZone` required the scope's
+    context; 2026-12-11 for a request moved to a task and the error page: the third set of counts
+    above, the same test's rows for a request or parts moved to a spawned or blocking task with
+    a signal made in the poll, and for a rebuilt request's caller and locale read in a task, and
+    `tests::cache::marks_an_error_page_made_through_a_replaced_signal_reach_the_answer`, which
+    fail at `49712a33d` and pass at `445befaa8`. In the current tests, the moved-task rows that
+    tie a replacement signal by hand exercise the tie machinery only, not automatic tying;
+    2026-12-11 for preparing the error page's head, the two-round comparison above at
+    `64215f507`; 2026-12-02 for the earlier rebuilt-request signal skip, main `8c9f4e93e7` against
     `4d8dae4860` with Rust 1.99.1 and Valgrind 3.24.0. Five normalized socket replies matched
     before counting, then two opposite-order rounds of 1,000 requests per case and build. A
     rebuilt request to a handler with no arguments saved five allocations and about 958
@@ -9519,8 +10759,14 @@ rules something out.
     and nothing a page's `GET` runs. `tests/kept_memory.rs` at this change, with all features and
     with none.
 
-71. <a id="choice-layout-floor"></a>**The cycle gate allows a measured layout floor on a negative
-    control named before the run whose instructions are flat.** A request-path pull request holds a
+71. <a id="choice-layout-floor"></a>**The legacy single-build cycle gate allows a measured
+    layout floor on a negative control named before the run whose instructions are flat.**
+    This floor still applies where an already declared plan used it. It never applies to the
+    new fixed-class placement comparison. The proposed counted reach-map exception in
+    [Choice 76](#choice-counted-or-measured) is about executed machine code, not a layout floor
+    on measured cycles; it is unavailable until the kit provides the proof.
+
+    Under the historical rule, a request-path pull request holds a
     workload it should leave as fast as it was to a margin of +1% in paired cycles, declared before
     the run ([Pull requests](../CONTRIBUTING.md#pull-requests), item 2). Placement alone moves
     cycles by more than that: on a DigitalOcean c-8 whose CPU is a Xeon Platinum 8358, main built
@@ -9716,7 +10962,9 @@ rules something out.
     Verified, not assumed: the floor is measured with A/A builds rather than argued, and is held to
     the workload and setup it was measured on, README Values).
 
-    Revisit when: the gate runs on a CPU model it has no floor for (another droplet size, or a c-8
+    Revisit when: a new fixed-class PR plan relies on the historical single-build floor to clear
+    a miss, or a purported counted control reaches different machine code; for readings that
+    still use the legacy floor, the gate runs on a CPU model it has no floor for (another droplet size, or a c-8
     with another CPU: the c-8s used for the gate have also had a Xeon Platinum 8168 and 8280), whose
     own layout control then gives a floor to record here; the gate's load protocol changes (its
     starts, pinning, turn length, `wrk` threads or connections, pairs or statistic); the gate's
@@ -9732,19 +10980,91 @@ rules something out.
     here; an A/A's user instruction count moves by more than 0.02%, or a run cannot resolve that
     band; or a control that missed inside the floor is later measured as a real cost.
 
-    Last checked: 2026-11-22, the runs above at `14471284c` on a DigitalOcean c-8 in sfo3 (Xeon
+    Last checked: 2026-12-11, checked the new fixed-class rule against the legacy floor on
+    `ac299f4fc8` without recalibrating that floor; 2026-11-22, the runs above at `14471284c` on a DigitalOcean c-8 in sfo3 (Xeon
     Platinum 8358, one thread a core, Linux 6.12.117), rustc 1.100.0, LLD 23.1.5, perf 6.12.117,
     `wrk` 4.1.0 and Debian's libjemalloc2 5.3.0. The host's own record gives the CPU model, topology
     and versions, but not the droplet size and region, which come from the account that made it and
     which a later calibration records with the rest.
 
-72. <a id="choice-placement-runs"></a>**A measured pull request may read a touched workload
-    across declared placements, and must do so when the single-build bound's distance from
-    its threshold lands inside the applicable placement spread or the default band.** See
-    [Pull requests, item 2](../CONTRIBUTING.md#pull-requests) for the placement-run gate and
-    procedure. [Choice 76](#choice-counted-or-measured) decides which changes owe a measured
-    reading. The separate [Choice 78](#choice-own-http1) reading before `App::own_http1` becomes
-    the default is decided across placements alone.
+72. <a id="choice-placement-runs"></a>**New measured pull requests read affected workloads
+    across a fixed number of placements, with their own A/A.** See
+    [Pull requests, item 2](../CONTRIBUTING.md#fixed-placement-gates) for the decision rule and
+    [Choice 76](#choice-counted-or-measured) for which changes owe it. The legacy single-build
+    and pilot rules below still govern already declared readings, including their binding
+    misses. The standing trend uses its own pilot and +1% A/A. The former
+    [Choice 78](#choice-own-http1) waiver stays with that historical reading.
+
+    **Fixed PR classes.** Classify the work the measured request actually does. `ordinary`
+    covers short nonwaiting requests served without pipelining or Brotli generation, including
+    plain pages, GET and POST API work. `pipeline` covers multiple requests sent before reading
+    their replies. `delay` covers a workload that intentionally waits or yields on the request
+    path. `brotli` covers responses compressed on the measured path with Brotli, not a hit that
+    sends already compressed bytes. Use the largest K among applicable classes; review checks
+    that the closest class is credible. If none covers the workload, record no reading and
+    return to the maintainer. The table is fixed for these class names; a future change must
+    select new names so old plans keep their K.
+
+    | Plan's `K` | Fixed placements per comparison | Eligible R = 4 pilots in cohort | Largest simulated A/A failure count of 200,000 at K | Estimated paired turn time |
+    | --- | ---: | ---: | ---: | ---: |
+    | `ordinary` | 23 | 22 of 31 archived, one archived at R = 8 | 6,641 | 30–31 min |
+    | `pipeline` | 33 | 6 of 6 | 9,023 | 43–44 min |
+    | `delay` | 51 | 2 of 3 | 9,614 | 67 min |
+    | `brotli` | 80 | 5 of 6 | 9,411 | 106–107 min |
+
+    To size each cohort, replay eligible R = 4 pilots with the same seeded normal (when kept)
+    and smoothed models below, using +2% instead of +1% in both A/A directions. Take the largest
+    of the pilots' first passing K values and check that exact K on every pilot in the cohort;
+    every retained model must have at most 10,000 failing draws in 200,000 (seed 1983). This
+    is an in-sample sizing estimate, not a held-out failure rate. Ineligible pilots contribute
+    no size. The turns estimate uses twice the observed mean seconds per pilot placement for
+    the change and its same-run A/A, excluding builds and verification. The new gate retains
+    the matched change and A/A, the checks on their turns and answers, and the same one-sided
+    nominal 95% rank. Both A/A bounds must be strictly below +2% at the chosen K; an A/A that
+    does not resolve stays not passed. At most one retry is allowed. Declare the retry before
+    the first plan's first turn. Run it only when the first run is complete and its A/A reads
+    `not resolved`; an incomplete run goes to the maintainer. No new pilot or downgrade to
+    counted clears it. A CPU win still needs the separately declared reduction bound as well as
+    the two A/A lower bounds. A short run's
+    confidence interval cannot reliably distinguish each individual +1% regression.
+
+    What is given up is sizing on the current setup and the pilot's binding independence and
+    zero-centering screen. Ten of the 46 archived pilots were ineligible, nine on their lag-1
+    or run-order tests. The fixed-class report runs the same eligibility diagnostics on the
+    same-run A/A, but they neither size K nor veto a comparison by themselves. Dependence can
+    make the nominal rank less reliable; record the diagnostics for review.
+
+    **Runtime and resolution.** In a retrospective replay of 24 complete archived gates,
+    take prefixes in execution order, after both comparisons at each index. Estimate elapsed
+    time by apportioning the recorded total turn time evenly across the index pairs. For each
+    prefix, recalculate the nominal 95% rank and take the larger of the two A/A upper bounds,
+    using the saved pair-reversed median, not the reciprocal of a forward median. The measured
+    observations are those archived medians; the prefix runtimes are estimates, not an early
+    stop rule or a simulated prospective pass rate.
+
+    | Estimated turn budget | Gates with both A/A bounds under +1% | Under +2% | Median larger A/A bound | Largest half-width around the change median |
+    | --- | ---: | ---: | ---: | ---: |
+    | 20 min | 6/24 | 19/24 | +1.34% | 6.47 points |
+    | 30 min | 13/24 | 24/24 | +0.93% | 6.19 points |
+    | 45 min | 19/24 | 24/24 | +0.77% | 5.15 points |
+    | 60 min | 21/24 | 24/24 | +0.61% | 5.15 points |
+    | 90 min | 23/24 | 24/24 | +0.65% | 4.55 points |
+    | Full recorded gates | 23/24 | 24/24 | +0.55% | 3.79 points |
+
+    The half-width is the larger distance from the change's median to the upper or lower rank.
+    The 24 gates are a selected set of completed comparisons, not all workloads that needed
+    a reading. On all 46 pilot controls (including those that could not size a gate), using the
+    same prefix calculation with twice the pilot's recorded mean placement time, 42/46 were
+    below +2% at 30 minutes and 45/46 at 45 minutes; the medians were +0.97% and +0.81%, but the
+    worst bounds were +4.55% and +4.01%. The cohorts include the archived runs for
+    [#2859 Let an app serve connections on one event loop per core](https://github.com/corten-run/corten/pull/2859),
+    [#2870 Let an app finish and flush each answer before Corten's own connection begins the next pipelined request](https://github.com/corten-run/corten/pull/2870),
+    [#3005 Reuse bounded scratch for small Brotli responses](https://github.com/corten-run/corten/pull/3005),
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049), and
+    [#3055 Finish small Brotli bodies in a single encoder call](https://github.com/corten-run/corten/pull/3055).
+    +2% is an initial policy on total cycles, not a guarantee about runtime or user cycles.
+    With a 64% to 85% base kernel share it is about +5.6% to +13.3% of base user cycles if
+    the kernel cost is unchanged. Report the equivalent for the actual run beside the margin.
 
     Relink the same objects with never-called pads rather than shuffle function order or compile
     each placement afresh: the draw we want to vary is where the linker puts the code, not its
@@ -9762,19 +11082,60 @@ rules something out.
     represents: a relink can vary data's place in a line without varying every function's place
     there. The bounds describe the declared placements, not every layout a linker can produce.
 
+    The trend's second run reopened [design Choice 76](#choice-counted-or-measured) and this
+    Choice. Its ordinary `plain` pilot read all 100 placements but failed the lag-1 test with
+    p = 0.045. Each of the two permutation tests for pilot eligibility rejects at p < 0.05.
+    Even with independent placements, either test can reject by chance, leaving that
+    workload unread in that week's row. With calibrated tests and no dependence, the cutoff
+    gives an estimated false rejection rate of about 5% for each test, not a measured rate
+    for the kit or a rate for the two tests together. The `plain` pilot might be such a
+    rejection. One run cannot tell chance from real dependence. The rule stands: the pilot
+    sized nothing and the eligible `unstaged` pilot could still size its own gated part.
+
     For catalog `page` and `json`, no tool reads the image across placements. A matched probe
     can read the changed request path, but the native counts still matter: that probe may miss
     costs specific to the image, and a count that cannot distinguish a change from its own
     noise does not decide. See the
     [catalog substitution decision](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9869-L9941) and
     [catalog A/A observations](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9943-L9991).
+    Since [#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150), the count reads each invocation from the least of three loads in one
+    container, in user plus kernel cycles a request, keeps every load's row, and reports each
+    side's loads more than 10% above their own invocation's least and its invocations read from
+    a least more than 10% above the side's median least. On one host its spread was a
+    one-sided tail of single slow loads, and one such load in one invocation could decide a
+    pair ([Why the least of three loads](../bench/fullstack/README.md#why-the-least-of-three-loads)).
+    The least reads the core's level, so a change that only makes slow loads more frequent is
+    not seen in the bound: where the change's slow loads, `head` less `base`, are more than
+    1.75 sqrt(pairs) loads, rounded up (10 at 30 pairs), the count reports it with the verdict
+    and goes to the maintainer, and a reading that would pass is not decided and does not pass
+    on its own; the A/A takes no part, as subtracting its difference only adds its spread
+    (estimated: 1.9% to 3.0% of 30-pair runs with no change, at every slow share from 20% to 80%;
+    a rise of 10 or 20 points from each target's own share, 20% `page` and 27.5% `json`, is
+    sent in 26% to 30% and 65% to 74% of runs, and at 30 pairs from 60% up in no more than 5%). The least also hides what neither the bound nor that count shows: a cost under 10%
+    of a load that only some loads carry, which it reads nearly whole only where the cost hits
+    about three loads in four, and a wider spread of the core, which reads as faster, since the
+    least of three sits about 0.85 standard deviations below their middle. The report gives
+    each comparison's change read from each invocation's median load beside the bound for
+    those. Its pairs, ranks, A/A and band are as before.
 
     **Release exclusions.** The unpadded release binary has a placement of its own. Its cost
     is not measured by this gate: the unpadded comparisons were diagnostics only. This Choice
-    adds no release-against-release gate. That comparison includes every change since the
-    previous release and cannot attribute cost to one pull request. The
-    [release policy](../RELEASING.md#readiness-checkpoints) is separate; a trend row is not a
-    pull-request placement verdict.
+    adds no release-against-release rule of its own. That comparison includes every change
+    since the previous release and cannot attribute cost to one pull request. The
+    [release policy](../RELEASING.md#readiness-checkpoints) requires its own candidate trend row,
+    with a preparation-only allowance and maintainer decisions for exceptional patches. That row
+    is not a pull-request placement verdict.
+
+    **Workloads on separate hosts.** The placements are sampled within a workload, not across a
+    pull request's list of workloads. A work directory holds one workload's part. A new PR plan's
+    K comes from its fixed class. A previously declared plan can instead use a pilot or an earlier
+    eligible A/A on the same setup. Each change is read against its own same-run A/A. So [Pull requests, item 2](../CONTRIBUTING.md#workloads-on-separate-hosts) allows a
+    new plan to assign workloads to separate hosts of one CPU model before its first turn,
+    each comparison still paired within one system. A reading then says what the change does
+    to a workload on its named host. It does not attribute a difference between workloads to
+    their hosts, and the hosts together are not one representative machine. Not chosen:
+    dividing one workload's placements or pairs among hosts, which would read its change
+    across systems whose difference its A/A does not measure, or pooling bounds or spreads.
 
     **Recorded spreads.** The default band is -2.98% to +3.33% (both ends from `kept`).
     The first run's historical A/A was on main, not the change's base; its spreads remain
@@ -9811,7 +11172,8 @@ rules something out.
     The [full historical entry](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9628-L11071)
     includes the original premises and evidence limits.
 
-    Stands on: measured (source pads on two hosts varied same-commit cycles from -4.5% to
+    Stands on: measured (the archived pilot and gate medians and elapsed turn times above;
+    source pads on two hosts varied same-commit cycles from -4.5% to
     +4.0%, one start per placement, which does not separate start from placement; the first
     relink run took 99 minutes of turns plus two minutes of checks, excluding setup and
     builds, and supplied the two 8358 spreads. Its weaker answer normalization is accepted
@@ -9838,9 +11200,13 @@ rules something out.
     three-second turns and eight pairs per placement. This A/A did not size or decide a gated
     run. The records are under `evidence/placement-noise-c9f3d7c90`); platform (rustc and LLD's
     section and alignment behavior, validated on the recorded versions; the map checks
-    layout rather than assuming every shift equals the pad); reasoned (more pairs on one binary
-    narrow the reading around that binary's own offset; phase-balanced relinks and same-run A/A
-    address different sources of variation);
+    layout rather than assuming every shift equals the pad); measured (one trend run under
+    `evidence/trend-2026-12-03`: `plain` read 100 of 100 pilot placements but its placement
+    medians gave lag-1 r1 -0.21, p = 0.045, and Spearman rho 0.085, p = 0.402, with a standard
+    deviation of 1.50%. It sized no K. The eligible `unstaged` pilot sized K = 26 and that
+    gated A/A resolved. This does not establish how often either result recurs); reasoned
+    (more pairs on one binary narrow the reading around that binary's own offset;
+    phase-balanced relinks and same-run A/A address different sources of variation);
     bet (the pads represent relevant real builds even though they keep neighbours; pad costs
     cancel between sides, including when their second pad sizes differ; line phase is enough
     to vary the relevant data placement; one- and two-pad spreads and sizing transfer; the
@@ -9848,10 +11214,73 @@ rules something out.
     a recorded spread still applies after a kernel or toolchain change on an otherwise
     matching setup, an assumption not verified by those runs; the default band and sizing
     models are useful across applicable runs; matched probes
-    and resolved catalog A/As stand in for what the image's change can resolve); value
+    and resolved catalog A/As stand in for what the image's change can resolve; on independently
+    qualified hosts of one setup, the host does not interact with the change enough to alter a
+    workload's verdict); measured (one run for
+    [#2002 Compare the header lines most requests carry before searching or parsing them](https://github.com/corten-run/corten/pull/2002),
+    [archived under `evidence/stage-header-checks-2002`](https://github.com/corten-run/corten/tree/evidence/stage-header-checks-2002/stage-header-checks-2002):
+    three workloads each ran on its own Xeon Platinum 8280, and all three A/As resolved at
+    K = 60. The run did not repeat any workload on a second host or compare the elapsed time
+    with a one-host run, and used no pilot-sized gates); measured (on one host for
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049),
+    base `ba8aeb9643`, the [six pilot and five gate progress logs](https://github.com/corten-run/corten/tree/evidence/split-workloads-3049-timing-2/split-workloads-3049-timing)
+    give 6.67 hours of pilot turns and 6.23 hours of gate turns, 12.90 hours in all. The
+    `planned` pilot was ineligible. The original archives are retained privately; the
+    evidence README records their SHA-256s. The [log SHA-256 manifest](https://github.com/corten-run/corten/blob/evidence/split-workloads-3049-timing-2/split-workloads-3049-timing/SHA256SUMS)
+    has SHA-256 `ceffd735d10c51fab0f7fcfd7795d70474d22d372b0aeda001e1fd2821a9bb2a`.
+    A replay estimate from those measurements, with two workloads to each of three hosts, is
+    4.87 hours on the busiest host if `pipeline` shares with `planned`, the best pairing in
+    hindsight. Pairing `pipeline` with any other workload gives an estimated 5.65 to 5.85 hours.
+    Total turns are unchanged; no builds, host preparation or provisioning are in those figures,
+    and no split of that plan was run); reasoned (each workload's measurements
+    stay paired within one host, so splitting the schedule changes when a comparison is
+    read, not what it compares); measured (the catalog count of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013), 248 invocations of
+    one load each on one c-16 host, a Xeon Platinum 8168, the kit at `8acda93d09`, read again
+    load by load: of each target's 120 recorded loads, 24 (`page`) and 33 (`json`) were more
+    than 10% above their image's median and none more than 5% below; user instructions stayed
+    within 0.2% (`page`); the load after a slow one in its container did not follow it; and ten of
+    the 11 `page` changes past +4.33% that made its miss were a slow `head` load against a normal
+    `base` one. One run on one host; what makes a load slow is not proven. A resampling estimate
+    from those loads, drawn independently, 20,000 runs a cell at 30 pairs, by `resample.mjs`
+    with seed 2150 under
+    [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
+    which keeps that count's `report.json`: read from one load the A/A does not resolve in 12.8%
+    (`page`) and 40.9% (`json`) of runs, from the least of three in 0.0% of each; a +5% `page`
+    change reads a miss in 86% of runs from one load and 99.9% from the least of three; with
+    half the loads slow the least of three leaves 0.6% and 1.2% unresolved and the least of
+    five none, and where 70% are, 41% and 49%; at a 50% share the report's slow loads, read
+    against each invocation's own least, read 42%, and at any share at most about 49%, never
+    half, while invocations read from a least more than 10% above their side's median least are
+    12.9% of a run's (1% to 3% at a 20% to 30% share); and, by `margin.mjs` with seed 2150
+    under
+    [`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2),
+    resampled at 16, 30 and 100 pairs only, with no change the change's slow loads, `head` less
+    `base`, are more than 1.75 sqrt(pairs), rounded up, in 1.9% to 3.0% of 30-pair runs at
+    every share from 20% to 80% and at each target's own (at most 3.6% at 16 and 100 pairs), and
+    a rise of the slow share by 10 or 20 points does so at 30 pairs in 30% and 74% of them from
+    `page`'s own share (20%), 26% and 65% from `json`'s (27.5%), 29% and 75% from a set 20%,
+    and from 50% in about 10% and 14% to 19%; and +5% in half of the head's loads moves the bound +1.8% from the
+    least, +3.4% from one load. Estimated from one host's loads, not measured on another
+    host or share); measured (one A/A of the new reading,
+    kit and image at `25cc2268ca`, on one c-16 host, a Xeon Platinum 8280: the image against
+    itself under a second ID, so both of the run's comparisons were A/As, 16 pairs a target.
+    From the least of three all four resolved, the largest bound +2.62% (`page`) and +1.48%
+    (`json`); from each invocation's first load alone the same invocations resolved none, the
+    largest +17.71% and +17.34%. Slow loads were 121 of 384 there, 5 of 128 invocations were
+    read from a least more than 10% above their side's median least, neither target's change
+    had more slow loads on its head than the margin of 7 (`head` less `base`, worked out from
+    the slow counts `aa.mjs` prints: the change `page` -5 and `json` -2, the A/A `page` +5 and
+    `json` -9; -9 is past 7 in the direction never referred, and with no change a difference
+    beyond 7 either way is estimated in about 4% to 7% of 16-pair comparisons), and an
+    invocation took 40.1 s. Its `report.json`,
+    ledger and `aa.mjs` are under that tag. Not the 30 pairs the estimates are for, and not an
+    8168); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
-    Revisit when: a balanced-phase pilot shows dependence, drift or no eligible size, a gated
+    Revisit when: more than two of any twenty consecutive complete, first-attempt A/As in the
+    same fixed class do not resolve. The fixed sizes traded away current-setup sizing; use those
+    run outcomes to check that trade. Also revisit when a balanced-phase pilot shows
+    dependence, drift or no eligible size, a gated
     A/A at a sized K fails to resolve, or a same-phase cost at or above +1% recurs in independent
     declared runs whose block verdict passes, reopening whether the equal-weight average
     represents the costs that ship; a run's A/A on a workload does not resolve +1% at a K sized
@@ -9917,20 +11346,51 @@ rules something out.
     counted under the turn protocol;
     [#2120 Nothing reads the catalog's page or JSON across placements, so a cost only the catalog image shows inside the default band is seen by no reading](https://github.com/corten-run/corten/issues/2120)
     asks for it), so the catalog's `page` and `json` can be read as a probe
-    workload is and need no case of their own; the cause of the count's spread is found
+    workload is and need no case of their own; the cause of the count's slow loads is found
     ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)),
-    so the count's arrangement can change and what its A/A costs a run is asked again, or a
+    so the count's arrangement can change again and what its A/A costs a run is asked again;
+    the count's A/A, read from the least of three loads, does not resolve on a target in more
+    than one of any ten complete runs, or more than one in eight of a complete run's recorded
+    invocations, its targets and sides together, are read from a least more than 10% above
+    their side's median least (estimated, from the 8168 host's loads, for a 30-pair run of both
+    targets: in 0.1% of runs where 40%
+    of loads are slow, 52% where half are, at which the least of three was estimated to leave
+    0.6% to 1.2% of A/As unresolved, and every run at 60%), so the count needs more loads or
+    another reading; or a
     change whose count's own A/A resolved is read by another reading of the same commits past
     the band from what its count read, so an A/A in the same run does not stand for its
     change's pairs; a count taken under that case reads above the
     default band while every probe workload of its plan meets its margin across placements, or
     a later reading finds on either target a cost a change brought in under it, so a probe does
     not stand in for the image; the kinds of change Pull requests has measured change, or
-    [design Choice 76](#choice-counted-or-measured) is reopened, so what this gate reads does;
-    or the release binary's own
-    placement is asked to be checked.
+    [design Choice 76](#choice-counted-or-measured) is reopened in a way that changes what this
+    gate reads (the trend's first unread workload changed no pull request's reading); another
+    ordinary pilot on the same workload and otherwise matching setup fails a run-order test,
+    so look for dependence that recurs before changing how a pilot sizes K; a separately declared
+    diagnostic repeats the same change, workload and placement schedule on matched hosts and
+    finds conflicting verdicts with both A/As resolved, or an audit finds that a reading was
+    accepted with a machine or boot ID that does not match its posted assignment; or the
+    release binary's own placement is asked to be checked.
 
-    Last checked: 2026-11-22 for the source pads of each side of
+    Last checked: 2026-12-12, reopened by reading the catalog count from the least of three
+    loads ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)): the 248 invocations of [#3013 Write compiled security fields directly for private buffered API answers](https://github.com/corten-run/corten/pull/3013)'s catalog count read again load by load
+    and resampled, as Stands on gives, and the A/A of the new reading at `25cc2268ca` on a c-16,
+    and after its review the same day the slow invocations, the slow-load rule and what the
+    least hides, each estimate worked out again by `resample.mjs` (seed 2150) and the A/A read
+    by `aa.mjs`, both with their inputs and output under
+    [`evidence/catalog-least-of-three`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three/catalog-least-of-three),
+    commit `b6fd81792c`, and the rule's margin by `margin.mjs` (seed 2150) with its output under
+    [`evidence/catalog-least-of-three-margin`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin/catalog-least-of-three-margin),
+    commit `577882cf39`, and after its re-review the same day the rule read from the change
+    alone, its margin by `margin.mjs` (seed 2150) with its output under
+    [`evidence/catalog-least-of-three-margin-2`](https://github.com/corten-run/corten/tree/evidence/catalog-least-of-three-margin-2/catalog-least-of-three-margin-2),
+    commit `ffa4b5e877`. The fixed classes, sizing and
+    every other rule here are unchanged;
+    2026-12-11, replayed 46 archived pilots and 24 complete archived gates
+    without a new campaign. The inventory and replay script are under
+    [`evidence/fixed-pr-placement-classes-3119`](https://github.com/corten-run/corten/tree/evidence/fixed-pr-placement-classes-3119/fixed-pr-placement-classes-3119),
+    commit `4ea70f5e5fe1dc037676a18eff4f79e68f26617c`, using the kit at `013ca5c9a`;
+    2026-11-22 for the source pads of each side of
     [#1955 Give a kept answer again with three fewer allocations](https://github.com/corten-run/corten/pull/1955)
     and main against main (`abbd6113f`, `9f628467d` and `ba72c5f23`, tag
     `evidence/cheaper-ask-1925`, as [design Choice 70](#choice-kept-pages) records them);
@@ -10039,7 +11499,15 @@ rules something out.
     before that switch becomes the default is decided by its placement run alone. No run was
     made for that reopening, and the measurements above keep their dates;
     2026-12-01, the four turn-shape noise blocks on main `c9f3d7c90`, with plans, saved
-    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`).
+    readings and analysis at `115e9e7ca` (tag `evidence/placement-noise-c9f3d7c90`);
+    2026-12-03, the trend's second run at `d970c2478` (`evidence/trend-2026-12-03`), the
+    `plain` pilot's report and refusal to size K, the two run-order tests in `pilot.mjs` at
+    `380ead3e1`, and the `unstaged` gated report's K and A/A bounds. The rules for sizing and
+    reading are unchanged;
+    2026-12-10, the three-host run's declared plan, start logs and gated reports under
+    `evidence/stage-header-checks-2002` (`2fb31fbaa`), and the six pilot and five gate progress
+    logs at `49f9e0748` (tag `evidence/split-workloads-3049-timing-2`, base `ba8aeb9643`). The
+    three-host timing for the latter is a replay, not a new run.
 
 73. <a id="choice-no-native-components"></a>**An `html!` component is drawn by a browser engine,
     not compiled to a native toolkit.** A component is HTML from `html!`, a stylesheet scoped at
@@ -10099,7 +11567,10 @@ rules something out.
     screen (a camera scanner, a canvas of thousands of items) can justify the app writing a native
     desktop screen for it from its screen JSON; it does not reopen this Choice.
 
-    Last checked: 2026-11-24, Microsoft's WebView2 distribution guide, Apple's `WKWebView`
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the builds named in [Limit 10](#limit-tested-browsers), read from `playwright-core`'s
+    `browsers.json` and launched, not system web views;
+    2026-11-24, Microsoft's WebView2 distribution guide, Apple's `WKWebView`
     reference and webkitgtk.org's releases (WebKitGTK 2.54.3, released 2026-11-18), read at
     `966bf4a65`; 2026-11-24, Playwright 1.65.1's Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2, as `package.json` and [Limit 10](#limit-tested-browsers) give them at `966bf4a65`;
@@ -10145,8 +11616,8 @@ rules something out.
     press, and that has sent no submit itself. A count of turns tells the address: a navigation
     takes one when it draws a page for another address than the last one drawn, read from the
     address it drew (its URL, or the redirect target its address took), not from `location`. A
-    browser that changes the address as a navigation starts (WebKit; every browser for back and
-    forward) shows the new address while `<main>` still shows the page being left. A page a
+    browser that changes the address as a navigation starts (WebKit did on a push before
+    Playwright 1.66's Linux build; every browser for back and forward) shows the new address while `<main>` still shows the page being left. A page a
     submit's answer draws (a `GET` `data-patch` form's `<main>`, a write's own page) is the page
     on screen: it takes no turn and leaves that address as it is, and the form it draws is a
     successor by the same rules. So is the page at an address a script put in (`replaceState`, as
@@ -10188,8 +11659,9 @@ rules something out.
     time from the runtime of `a919f7e71`, one run in each of the three, only that rule's cases
     failed: the count let go on abort the eleventh, the same `action` and a successor that has sent
     nothing each its own case, and the wait while a navigation is on its way both cases where the
-    write fails before the draw); platform (WebKit 27.2 changes the address as a navigation
-    starts; Chromium 159 and Firefox 159 wait for the answer, `precommitHandler`: the twelfth case,
+    write fails before the draw); platform (all three Linux builds now wait for a push's
+    `precommitHandler`, but a traversal can still change the address before the draw.
+    In the earlier run WebKit changed it as a navigation started: the twelfth case,
     a write sent from a write's own page drawn while a navigation to another address with a form
     of the same `id` is on its way, heard the failure on that address's form in WebKit and on the
     document in the other two with the runtime of `a919f7e71`, one run in each); measured (with
@@ -10237,7 +11709,10 @@ rules something out.
     and `method` with one on the page it replaces; or a standard
     gives an event on a removed element a way to reach the document.
 
-    Last checked: 2026-11-25, Playwright 1.65.1's Chromium 159.0.8154.6, Firefox 159.0 and WebKit
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a push intercepted with a held `precommitHandler` kept the old `location.pathname` until
+    release in all three. A bubbling event on a removed element did not reach the document;
+    2026-11-25, Playwright 1.65.1's Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2, the seventeen smoke cases in `scripts/smoke/write-failures.mjs`, the first five failing
     with the runtime of `babd52d28`, the eleventh with that of `4752cff6d`, the twelfth (in
     WebKit) and the fourteenth with that of `a919f7e71`, the seventeenth with that of
@@ -10316,9 +11791,9 @@ rules something out.
     for `fetch` in 86 and wholly in 87), electron/electron issues 6859 and 7931 and MDN's
     `web_accessible_resources` page, read at `49b6e79eb`.
 
-76. <a id="choice-counted-or-measured"></a>**A change around the handler is decided by a count
-    where a count can judge it and by cycles where it cannot, and `main` is read against the last
-    release for what adds up.** Pull requests (item 2) asked every change around the handler for
+76. <a id="choice-counted-or-measured"></a>**Counted decides by default, measured decides
+    what a count cannot, and the standing trend checks what adds up on `main`.** Historically,
+    Pull requests (item 2) asked every change around the handler for
     cycles a request, held to +1%. One build's cycles say where its code landed as much as what
     the change costs: the default band is -2.98% to +3.33%
     ([design Choice 72](#choice-placement-runs)), so for the margin one build decides only a
@@ -10326,8 +11801,9 @@ rules something out.
     across placements, which that Choice estimates at about 4.1 to 8.4 hours of turns for one
     workload on a setup with no eligible A/A. A count is the other way about.
     [`bench/request-cost`](../bench/request-cost/README.md) counts the serving thread's
-    instructions for a kept connection and all probe threads' instructions for a turnover case.
-    On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
+    instructions for a kept connection and all probe threads' instructions for a turnover case,
+    except for `abandoned-upload-cap-own`, which counts only its connection task's polls on the
+    serving thread (below). On the 16-CPU host it was read on, where `get` counts 18,987, 30 counts of one binary spanned
     at most 1 instruction in each of its 13 rows, and 30 of four cases with two busy loops on the
     probe's CPU spanned at most 1 and read at most 1 more; on a slower, loaded machine one binary's
     counts were up to 4 apart. Those kept-connection counts repeated to a few instructions,
@@ -10336,21 +11812,83 @@ rules something out.
 
     So [Pull requests](../CONTRIBUTING.md#pull-requests) (item 2) names three ways a change is
     decided and which one a change takes, counted, measured and the trend. They are not said
-    again here; these are the reasons. The counted way decides what a count can judge. The
-    measured way is the reading in cycles that
-    [design Choice 71](#choice-layout-floor) and
-    [design Choice 72](#choice-placement-runs) give, unchanged in how it is made, and its list
-    names the kinds of change that can cost cycles on the same instructions, with a count over
-    the budget and any win claimed in cycles, time or requests a second. Code that runs only
-    with `App::own_http1` on has a temporary rule, below. The trend, `main` across
-    placements against the last release, is the run
-    [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113)
-    asks for: [`bench/placement`](../bench/placement/README.md#the-trend) has its plan, its
-    command and the page a run adds a row to, whose first row is the first run, of 2026-11-26
-    (The trend's first run, below). It gates no pull
-    request, for the reason
-    [design Choice 72](#choice-placement-runs) gives against gating a release: it reads every
-    change since that release together and cannot attribute a cost to one.
+    again here; these are the reasons. See also
+    [Workloads on separate hosts](../CONTRIBUTING.md#workloads-on-separate-hosts).
+    The measured kinds remain, including uncovered paths and claimed CPU wins. A counted miss
+    sends the affected change to measurement, but a cycle pass does not replace the count or
+    clear a counted miss. The only prospective exception is an instruction movement within
+    base's own window span on a case with no executed function whose machine bytes differ
+    between builds. Source reachability is not enough: inlining, thin LTO and layout can change
+    the executable comparison. The reach map must use the counted windows of both binaries,
+    show all changed or unmatched functions and what cases hit them, and survive independent
+    review. Until the kit can print it, the exception is unavailable.
+    [#3122 Print what each Request Cost case reaches in the built binaries before waiving a noisy instruction count](https://github.com/corten-run/corten/issues/3122)
+    also adds request variants to check work outside the repeated fixtures. The +0.5% instruction,
+    allocation and idle rules stay.
+    [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123)
+    added native syscall totals, requested and usable allocator bytes, and a two-worker
+    placement workload for changes to locks or shared atomics. The syscall totals decide
+    whether a count can stand, because the instruction count sees none of the kernel's work:
+    a case whose head total is at least 10 calls in 1,000 requests above base's is a reason to
+    measure, which the measured way decides, its total cycles including `cycles:k`. The report
+    counts returns on every probe thread, timing calls among them, so a rise does not show what
+    changed, and it is not a counted miss. Ten in 1,000 is a proposal, as
+    the instruction budget is, not a measured threshold. It leaves room for calls whose number
+    follows timing rather than the request, such as the clock thread's `clock_nanosleep`, and
+    catches a net observed rise of ten, which a call added to every hundredth request makes
+    unless timing calls happen to cancel part of it; one call more on every request is a third
+    more than `get`'s three. The rule finds a change its author did not list as touching system
+    calls; one that does is measured already. The byte figures decide nothing: retained memory has the idle
+    rule, the allocator's own instructions are already in the count, and no reading here shows
+    a usable-byte rise costing cycles that instructions and allocations miss.
+    New measured plans use [Choice 72](#choice-placement-runs)'s fixed classes and +2% of total
+    cycles; [Choice 71](#choice-layout-floor) applies only where the legacy rule did. A reading
+    already declared finishes under its original rules.
+    [#3125 Score a report-only simulated cost estimate without changing Request Cost's counted instructions](https://github.com/corten-run/corten/issues/3125)
+    tracks a future estimate that cannot fail a pull request. It runs in its own process and job
+    on kept connections only, without changing the authoritative counted readings. Pin its
+    geometry, measure placement sensitivity and score independent archived pairs against measured
+    user cycles and instructions alone before reconsidering it as a decision metric.
+
+    The [standing trend](../bench/placement/README.md#the-trend), owned by maintainers, compares
+    `main` with the last release on its standing workloads across placements. No pull request
+    waits for it. [Releases from main](../RELEASING.md#readiness-checkpoints) take a row against
+    the last release, flagging any workload whose lower bound is at or above +2%. Normally the
+    row must resolve and remain unflagged; the release rule covers preparation-only changes,
+    urgent patches and accepted correctness costs. A row shows only the trees and workloads it names; earlier
+    savings can hide a new cost. The 2026-12-10 row's measured medians were -7.43% and -8.38%;
+    it could not reveal an isolated +2% step concealed by those savings. A release tag need
+    not be an ancestor of `main`, as the 2026-12-03 row shows.
+
+    [#3124 Read the weekly placement trend against its previous head so release-relative savings cannot hide a new cost](https://github.com/corten-run/corten/issues/3124)
+    tracks the matched comparison against the prior row's head, not a subtraction of rows.
+    The runner now compares the standing workloads in the same run, with a separate pilot and
+    A/A. A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
+    The runner skips the comparison when the head is unchanged; the
+    [release checkpoint](../RELEASING.md#readiness-checkpoints) reads every row in the release
+    interval, so a later row cannot clear an earlier flag or unread result.
+    Extra workloads come back only on the condition under Revisit when. For the original coverage gap, see
+    [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113).
+    Maintainers bisect a step with a lower bound of at least +1% across first-parent merges
+    with the same workload and resolved A/As, then
+    check attribution with a direct narrow comparison. Unresolved readings must not become
+    bisect verdicts. A weaker or diffuse drift has no single culprit established by a bisect;
+    the counted tables that in-scope merged pull requests record against their merge bases
+    trace the counted part and do not measure cycles. A pull request Request Cost leaves out
+    of scope has no table, which is missing evidence, not a zero. On 2026-12-14 four planned additions were dropped
+    because their cost was not matched by what they would show:
+
+    1. JSON, POST, pipelined and compressed workloads in the standing run. Request Cost counts
+       those requests on every pull request in its scope (`json`, `post`, `pipeline`,
+       `json-compressed-own` and their neighbours), and each workload would add hours of
+       turns to a weekly run that the trend's page already estimates at about 15 hours.
+    2. A weekly placement audit of one randomly chosen counted pull request. The row-over-row
+       comparison already reads every merge of the week together at +0.5%.
+    3. A separate per-merge Request Cost series, beside the tables pull requests already record.
+    4. A release-relative line in each pull request's Request Cost comment. It was context that
+       decided nothing, at the cost of a third build on every in-scope pull request.
+
+    Bisect stays the manual procedure above until a step needs one.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
@@ -10369,7 +11907,32 @@ rules something out.
     under Stands on are observations, not bounds. What is given up
     is a single turnover window resolving the budget, which
     [#2430 Single windows of the request-cost kit's turnover cases repeat to about 0.13%, wider than a quarter of the budget](https://github.com/corten-run/corten/issues/2430)
-    is for. The budget is not well over
+    is for. For [#3045 Request Cost's body-reset-own case varies between windows of one build by more than its budget](https://github.com/corten-run/corten/issues/3045),
+    two hosted base builds spanned 564 and 654 instructions a request, against a budget of about
+    207. The saved counters put the variation in serving instructions. Locally, the same probe
+    showed that Tokio's reactor and timer work varied with little change in which read calls
+    completed; waiting for the previous server-side socket close removed overlap but did not
+    tighten the spread in four paired observations. This does not establish the hosted cause or
+    a tolerance for all turnover cases. When either side of this row spans more than the same
+    budget, report both sets of windows and leave the comparison inconclusive, not a pass or
+    a cost attributed to the change. The local v4 check below shows repeatable counted work
+    through the reset on one build. Keep the within-build refusal: that check does not bound
+    spread on hosted runners or on either build in a future comparison. The budget and the
+    measured way are unchanged.
+
+    For [#3251 Make Request Cost's abandoned-upload-cap-own windows count the same work, so timer noise stops failing unrelated changes](https://github.com/corten-run/corten/issues/3251),
+    the Intel gap's measured standard deviation was 178 instructions against a budget of
+    about 186. A real timer still has to expire to exercise this case. Count the inclusive
+    [connection task polls](../bench/request-cost/README.md#how-a-number-is-read) instead of
+    charging the request for a variable number of reactor turns. Hold the head through the
+    first would-block read so the task starts the same way. This gives up seeing work
+    outside that task in this instruction row, not the wire, cleanup or all-thread allocation
+    checks. Moving work across the boundary is not evidence of a saving: the count refuses a
+    profile whose timer arm or last write is not made inside those polls, and a window where
+    a socket splits or retries either reply's send. Both builds use
+    the new scope and the same +0.5% rule, not a larger allowance for a noisy case.
+
+    The budget is not well over
     what two builds can differ by. The kit's page
     records builds of one commit 32 to 37 instructions apart on seven cases, from the name of
     the build directory (`get` 19,019 against 18,987, 0.17%), which building both sides in one
@@ -10377,10 +11940,10 @@ rules something out.
     instructions "may be where the code was placed and not the change". The budget is 64 on
     `unstaged`, under twice that, so that a rise or a saving of that size is the change's is a
     bet (below), which can send a change that costs nothing to the measured way or pass one
-    that costs a few tens. It is half the +1% the measured way holds a request's cycles to. And
-    0.5% of user instructions is the line the fourth placement run's plan drew, for another
-    purpose, under which a nearby commit compiles a path nearly as its base. Nothing in the
-    repository measures what a rise in a request's instructions costs it in cycles, so that a
+    that costs a few tens. It was half the former +1% cycle margin, not a conversion from
+    instructions to cycles. And 0.5% of user instructions is the line the fourth placement run's plan drew, for another
+    purpose, under which a nearby commit compiles a path nearly as its base. The calibration
+    below does not establish the cost in cycles of a rise at that budget, so that a
     rise inside the budget costs under +1% is a bet too. Idle memory has a statistic of its
     own, since the kit prints one figure a run and its page records one binary at 2,641 to
     2,645 bytes a connection between runs: three runs a build, and a rise only when the median
@@ -10431,26 +11994,14 @@ rules something out.
     [#2116 Name three ways a change around the handler is decided: counted, measured and the trend](https://github.com/corten-run/corten/pull/2116)
     records the decision.
 
-    What is given up: the counted way requires no cycles reading of the pull request. The gate
-    keeps +1% on a workload the change touches however flat its instructions, "since a change
-    to the data a request reads, its allocation, the kernel's work or its waiting can cost cycles
-    on the same instructions" ([design Choice 71](#choice-layout-floor), which turned down an
-    exception for flat instructions for that reason), and still holds every workload it reads
-    so. A counted change is not read by it: a cost in cycles that leaves its count inside the
-    budget is seen by no required reading of its pull request, the catalog's `page` and `json`
-    included, which only the measured way counts. Two things guard that. The list sends changes
-    to the measured way, and the author says why the counted way applies, which the review
-    accepts, as a negative control's declaration is accepted. The trend reads
-    what is left as it adds up (twenty costs at the budget are about 10% more instructions),
-    one row a run, the first of 2026-11-26. A release takes the kit's counts of its candidate
-    against
-    the last release's tag, which anyone can take in minutes and which read instructions, not
-    cycles, unless a row of the trend reads the commit of `main` that candidate is made from
-    against that tag with every workload read
-    ([RELEASING.md](../RELEASING.md#readiness-checkpoints)): a row of an earlier commit, of
-    another release or with a workload not read stands in for no count, and none does for a
-    release-preparation pull request that changes code a request runs. One kind on the
-    list cannot be told from a diff, a future's size. The test `staged_page_future_sizes`
+    What is given up: no required PR cycle reading sees a cost that leaves a counted change
+    within budget. The catalog's `page` and `json` are not measured for an ordinary counted
+    change. Changes to data access, allocation, kernel work or waiting can cost cycles on the
+    same instructions; the measured kinds guard known blind spots, not all regressions. Review
+    checks which kinds apply. The weekly standing comparison can detect aggregate costs on its
+    own paths, not guarantee that a 1% or 2% regression will be found within a week. The current
+    paths are `plain` and `unstaged` on one serving worker, not coverage of every path or scaling.
+    A future's size cannot be told from a diff. The test `staged_page_future_sizes`
     prints the stage's and the handler's, the only futures any test in the repository sizes,
     so a change that edits an `async` body gives those two for base and head, and that a
     future it does not print kept its size is a bet. A saving is claimed in instructions and
@@ -10467,11 +12018,13 @@ rules something out.
     cases did not run its code or it was of another listed kind, such as a change to when the
     connection writes to its socket.
 
-    The maintainer replaced that ruling for code only a server with the switch on runs, in the
+    History, until the switch became the default. The maintainer replaced that ruling for code
+    only a server with the switch on ran, in the
     [2026-11-30 decision on #2361 Retire hyper: serve HTTP/1.1 on Corten's own connection alone, in stages](https://github.com/corten-run/corten/issues/2361#issuecomment-7279023603).
-    While the switch is off unless set, the `-own` cases count those changes under
-    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests). No app runs that code unless it
-    opts in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
+    While the switch was off unless set, the `-own` cases counted those changes under
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests), even a change of another listed
+    kind, such as one to when the connection made a system call. Its premise was that no app ran
+    that code unless it opted in. The request-body run's three workloads took 13 hours 33 minutes of a dedicated
     host. In its three base-against-base pilots (K = 100, R = 8, under
     `evidence/own-http1-bodies-2277`), the standard deviation of placement medians was 1.27%,
     1.23% and 1.73% (`GET`, `POST`, sixteen pipelined requests), and a pair's change about its
@@ -10488,12 +12041,19 @@ rules something out.
     stated here and nothing rests on one. So, as
     estimated, for the first two most of the spread is noise from turn to turn, which
     [a correction to the decision record](https://github.com/corten-run/corten/issues/2361#issuecomment-7279563639)
-    states in place of its first reading. The trade-off is that a
-    regression the counts do not show can go unnoticed until the tree that makes the connection
-    the default is read across placements against the switch off ([Choice 78](#choice-own-http1)).
-    The counts from each pull request help narrow down where the regression came from. The
-    rule ends when the switch becomes the default. A count does not show a win in cycles, so
-    a saving from a count is claimed in instructions.
+    states in place of its first reading. The trade-off was that a
+    regression the counts do not show could go unnoticed until a same-tree placement reading.
+    The maintainer waived that reading for the default on 2026-12-05
+    ([Choice 78](#choice-own-http1)). If a regression is found later, the counts from each pull
+    request can help trace it, but do not bound its cycle cost. The rule ended when the switch
+    became the default, which took its premise away: every app that
+    leaves the switch alone now runs that code. Since then
+    [Pull requests, item 2.1](../CONTRIBUTING.md#pull-requests) holds a change to either
+    connection to its whole list, as it holds any other change: one of a listed kind, a change
+    to when a task is woken, a timer is set or a system call is made among them, is measured on
+    whichever connection it is on, and code no case of the kit runs for its connection is of the
+    fifth kind. A count does not show a win in cycles, so a saving from a count is claimed in
+    instructions.
 
     Earlier placement runs in [Choice 78](#choice-own-http1) read a browser's request in cycles
     both with the switch on against off and across the header-name change with the switch on in
@@ -10504,7 +12064,11 @@ rules something out.
     and it makes no general exception: a counted change still has no required cycles reading,
     and a pull request that declares a plan to be decided by it is measured. The change that
     added the switch is measured, by the second kind among others, and these readings do not
-    move it.
+    move it. The default flip reopens which rows represent an app that leaves the switch alone:
+    it now runs on the connection counted by the `-own` rows. The probe still selects each
+    connection explicitly, so the existing rows and their comparisons do not change modes.
+    The waiver does not turn the kit's like-named rows across two commits into a switch-off
+    against switch-on comparison, or change which later work is counted or measured.
 
     The trend's first run. Its first run with every workload read was a condition under Revisit
     when (below), and that run has been made. It read `main` at `056aba61c` against `v0.2.0`
@@ -10521,8 +12085,7 @@ rules something out.
     (UTC). The run bears out three of the statements it stands on: the plan, its command and
     the placement kit make a run with every workload read, at the K the sizing rule gives; the
     kit's example probe builds at the release's tag and at `main` on both workloads (the
-    placement kit's probe, not `bench/request-cost`'s, whose build at a release's tag for a
-    release's count is still not tried); and the
+    placement kit's probe, not `bench/request-cost`'s); and the
     release and `main` answer `plain` differently, by a difference the run recorded and nobody
     reviewed (the `corten-shell` header, the script hash in the policy and the body, 6,124 bytes
     on each side), so part of what `plain` read can be the answer and not the path to it. It
@@ -10550,12 +12113,34 @@ rules something out.
     instructions in a case there and the lower bound of cycles here. What it does not show:
     one run's bounds are not a limit on what a run of the plan can show, and no run shows what
     rise a release can carry, so the figure is a ruling and not a measured threshold, and it
-    stays among the bets below. Nothing gates on the trend, so the ruling decides what a row's
-    reading says and when the command drafts an issue, not what merges or ships. The figure is
+    stays among the bets below. At the time nothing gated on the trend, so the ruling then
+    decided what a row said and when the command drafted an issue, not what shipped. The figure is
     the plan's as it was (`threshold`, 0.02), so the row already published reads as it did.
     The Choice decides as it did, the count gating and the trend reporting, and under Revisit
     when the condition the ruling met gives way to the next: four weekly rows in the trend's
     table, when the threshold is read again against what those runs resolved and read.
+
+    The trend's second run. It read `main` at `380ead3e1` against the release tag `v0.3.1`,
+    started 2026-12-03T18:33:28Z and ended 2026-12-04T00:17:25Z with exit 3 (tag
+    `evidence/trend-2026-12-03`, commit `d970c2478`). The dry run exited 0 and read nothing.
+    Whoever made the run records that the host was fresh, `setup.sh` prepared it and it was
+    left alone while the command ran. The tag does not keep the setup output.
+
+    This run first met the condition that a trend row leaves a workload unread. The `plain`
+    pilot was ineligible and sized no K, so there was no gated part
+    ([design Choice 72](#choice-placement-runs) gives the pilot's figures). The answer check
+    before the turns recorded a difference in the two commits' shell key (`corten-shell`),
+    the script hash in the content security policy and the body: both bodies were 6,124 bytes.
+    The difference was recorded, not reviewed, and it was the pilot's ineligibility, not
+    the difference, that left `plain` unread. The `unstaged` answers were alike. For `unstaged`,
+    cycles a request, user and kernel, were -1.67% by the lower bound and -0.78% by the bound,
+    with a median of -1.26% at K = 26. Its A/A resolved with a lower bound of -0.29% and a bound
+    of +0.47% as recorded, and -0.46% and +0.29% with the labels swapped.
+
+    The Choice stands. The row reports the `unstaged` reading and says nothing about the cost
+    of `plain`. It is not a pass and cannot replace release counts. The unread workload leaves
+    a gap in what accumulated costs the trend can show, not a reason to read past the kit's
+    rule or change the threshold. The next condition is under Revisit when, below.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -10637,12 +12222,11 @@ rules something out.
     fifty with four pages and one in ten with one page (The idle floor, above). These are
     modelled misses, not failures of the required check: the first ruling below makes one
     binary pass uncompared. Being required makes the check no more an attestation than it was.
-    A change goes from counted to measured when a count sends it there. A pull request that
-    declares a plan does not go from measured to counted, by item 2's rule that a declaration is never added or
-    changed after a run to clear its result. A reading published under the rule as it stood
-    stays published, since a reading taken back is a result chosen after it was read. One that
-    was not decided, inside the spread or the band or with an A/A not resolved, said nothing of
-    the change, and no longer keeps its pull request from being counted. A decided miss keeps
+    A change goes from counted to measured when a count sends it there; a measured reading
+    cannot retroactively make the counted miss pass. A pull request that declares a plan does
+    not go from measured to counted under the current rule. A reading published under the rule
+    as it stood stays published. Under the older transition, one that was not decided, inside
+    the spread or the band or with an A/A not resolved, did not by itself keep its PR measured. A decided miss keeps
     its pull request measured: item 2 says a placement run declared after such a miss does not
     clear it, and a count must not clear what that cannot. The maintainer may decide otherwise
     on one pull request, in the maintainer's own words, as for any reading. One kind of
@@ -10682,14 +12266,23 @@ rules something out.
     gives each question as it was put, with its choices. How a pull request goes on that the
     job counts, that changes only documents and that fails on the runner between two builds of
     one binary: "Pass when one binary (Recommended)", so where base's and head's probes have
-    one checksum the job compares nothing and passes, and two binaries are compared as before.
+    one checksum the job compares nothing. At the time, the identical-binary job passed with
+    the earlier two-set report; two binaries were compared as before.
     When a job that ends with no verdict may be run again: "When nothing was compared
     (Recommended)". Which run decides when each push counts again: "The head's run
     (Recommended)". How the maintainer deciding otherwise on one pull request shows on a red
     required check: "Ruleset bypass (Recommended)". The kit's page says what each does in the
     job ([The hosted job](../bench/request-cost/README.md#the-hosted-job)). The first takes
     away nothing a count could see: one binary run twice by one kit has no difference that is
-    the change's. Its two sets of readings are kept as evidence for the idle floor.
+    the change's. Those two-set readings remain evidence for the idle floor.
+
+    For [#2710 Request Cost times a byte-identical probe twice and runs out of time before every allocation row](https://github.com/corten-run/corten/issues/2710),
+    the hosted job still compares nothing on identical probes, but it keeps one complete set
+    of readings instead of an incidental A/A. Incomplete evidence or a missing collection
+    receipt fails the check as a collection failure, not a performance comparison. Use
+    `job.sh read` without `--reuse-identical` to look for new runner spread. A single set cannot
+    establish such spread or an allocation or idle delta. The two-binary comparison, release
+    trend and placement A/A are unchanged. See [The hosted job](../bench/request-cost/README.md#the-hosted-job).
 
     Not chosen: cycles asked of every change, the rule as it stood, at a pilot and a gated run
     across placements for an effect one build cannot show; a count for every change, which passes
@@ -10713,13 +12306,15 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: reasoned (verified behavior, representative affected and unaffected controls
+    Stands on: measured (the standing trend rows and the archived cycle evidence replayed in
+    [Choice 72](#choice-placement-runs)); bet (the estimated fixed-class resolution generalizes
+    beyond the saved models and pilots); reasoned (verified behavior, representative affected and unaffected controls
     and independent review inform a decision about the measured cost of a necessary fix,
     including when the cost falls on ordinary paths. Accepting that cost follows the ordering
     of values and requires an explicit decision. The controls do not prove that an unmeasured
     path is unaffected or that a cycle margin was met);
     bet (a change of none of the listed kinds whose count stays inside the budget
-    costs a request under +1% of its cycles, which nothing has measured, the figure being a
+    costs a request under +1% of its cycles, which is not established, the figure being a
     proposal; a difference between two commits inside the budget is the change's and not the
     build's, which the kit's page says is not known; the list names the ways a change costs
     cycles on the same instructions, and an author can say from the diff why a change is of
@@ -10728,14 +12323,19 @@ rules something out.
     which nothing sizes; a cost inside the budget on the kit's probe, whose handlers do nearly
     nothing, is inside it in an app, though the kit's page says a count is of one program's
     binary and never to be compared with another's; the kit's probe builds against the last
-    release's tag often enough for a release's count to be taken, which was not tried; the
+    release's tag often enough for a release's count to be taken, which two releases have
+    tried: a candidate of 0.3.0 was counted against `v0.2.0`
+    ([#2132 An idle connection holds 742 bytes (9.6%) more after one request on 0.3.0's candidate than on 0.2.0](https://github.com/corten-run/corten/issues/2132)),
+    and the 0.3.1 release counted the kit's 13 socket cases against `v0.3.0`
+    ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
+    two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry, its plan, command and page being in the placement kit and one such run
-    made, of 2026-11-26, with every workload read; its threshold, `main` at least +2% over the
+    release can carry. Three runs are kept, the first and third reading both workloads and the
+    second only `unstaged`, which does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    that run's A/A bounds, +0.31% to +0.62%, are what one run resolved
-    and not what rise a release can carry, the 2% above being of instruction counts between
+    the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
+    release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
     handler add up to, though two requests to one probe do not take every path a counted change
@@ -10744,9 +12344,34 @@ rules something out.
     the path to it; the former resident-memory rule allowed four pages because a small RSS
     rise might reflect allocator placement, though no run established the cause. The
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
-    allocation is only placement); bet (the counts of individual changes to code that runs
-    only with `App::own_http1` on help find the cause of a regression that first shows up in
-    cycles before the default changes; the counts do not bound that cost); measured (the
+    allocation is only placement); bet, historical (the counts of individual changes to code
+    that ran only with `App::own_http1` on, under the exception that ended with the default,
+    may help find the cause of a later regression; the counts do not bound its cycle cost);
+    measured (the historical out-of-fit evaluation compared changes in retired user instructions
+    with changes in user plus kernel cycles per request, by the published median of placement
+    medians. It was not blind: some trend outcomes were already known. It scored only resolved
+    rows: 16 workload pairs from five historical comparisons
+    under `evidence/trend-2026-12-03`, `evidence/own-http1-cycles` and
+    `evidence/own-http1-on-off-2361`. The mean absolute error was 5.59 percentage points with
+    equal weight per resolved workload pair and 3.87 with equal weight per change. Five of 16
+    were within 0.3 points, and 1 of 9 whose cycles moved by more than 1% in either direction
+    had the wrong sign. The deep pipeline in `evidence/own-http1-cycles` missed by 61.04
+    points, 68% of the summed absolute error; the long header read +8.08% instructions against
+    -4.98% cycles; and the ordinary pipeline missed by 3.01 points. Two rows happened to agree
+    within 0.01 points on total cycles, not on user cycles. In the trend's `run/unstaged-gated`
+    (`380ead3e1` against `907da923b`), user instructions changed -1.255%, user cycles -3.313%
+    and kernel cycles -0.313%. For `on-post-page/page-gated`, which switched the HTTP/1.1
+    connection (`0bcb3138c` against `2f8984ddc`), the changes were -3.170%, -5.826% and -1.577%,
+    respectively. The user and kernel contributions put the total near the instruction change
+    in each case, though instructions missed user cycles by 2.06 and 2.66 points. The
+    switch-on `own-http1-on-browser/pagebrowser-gated` (`9373ed7e7` against `347015282`)
+    missed total cycles by 3.48 points. These archives have no handler-only case:
+    the agreements do not support the bet about counted changes, and the comparisons give no
+    evidence about the other measured kinds. In the four same-code A/A pilots under
+    `evidence/placement-noise-c9f3d7c90`, the standard deviation across placement medians was
+    0.0013% to 0.0039% for user instructions, against 1.38% to 2.15% for cycles and 2.83% to
+    3.43% for user L1 instruction-cache misses);
+    measured (the
     request-body placement run took 13 hours 33 minutes of a dedicated host; in its
     base-against-base pilots, under `evidence/own-http1-bodies-2277`, placement medians had a
     standard deviation of 1.23% to 1.73%, and the fit above, a model of those pilots whose
@@ -10768,8 +12393,12 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and the trend's first run, one run under the
-    tag `evidence/trend-2026-11-26`, every workload read and both A/As resolved); measured
+    [design Choice 72](#choice-placement-runs)'s; and three trend runs. The first two are kept
+    under `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their
+    A/As resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
+    at K = 26 with its A/A resolved. This does not show what the second run would have read on
+    `plain`. The 2026-12-10 row reads `940e4df7f` against `v0.3.2`: `plain` -7.78% to -6.97%
+    at K = 62 and `unstaged` -8.74% to -8.12% at K = 37, both with their A/As resolved); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -10813,23 +12442,49 @@ rules something out.
     twice the four pages, so the floor still sees a field a connection keeps, which is
     arithmetic no run has read, resident memory moving by the allocator's size classes and
     not by a field's bytes; and a count attributes a cost to one pull request where a reading of `main` against
-    a release cannot, so the count gates and the trend reports); reasoned (a server never runs
-    the code behind `App::own_http1` unless the app opts in while the switch is off by default);
-    bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
+    a release cannot, so the count informs the PR decision and the trend informs the release); reasoned, historical (a server
+    never ran the code behind `App::own_http1` unless the app opted in, while the switch was off
+    by default: the premise of the exception for that code, which no longer holds and no longer
+    decides a change now that the switch is the default); bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
-    medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
+    medians are unchanged, would not miss the margin of a placement run); measured (one native trace a case of
+    one release probe gave exactly 1,000 `epoll_wait`, 1,000 `recvfrom` and 1,000 `sendto`
+    in 1,000 requests for `get`, `post` and `get-10-own`, recorded in
+    [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211));
+    measured (on one 32-CPU Linux host, `syscalls.mjs` on the hosted probes of
+    [#3310 Recover document and navigation instructions without dropping output-aware scope](https://github.com/corten-run/corten/pull/3310),
+    base `fa21a248b` and head `1a5d029ee`: three base-and-head runs and three of head alone,
+    every case 3,000 calls; 31 runs of head with two busy loops on the probe's CPU read 3,000 or
+    3,001, the extra call the clock thread's `clock_nanosleep`); bet (a hosted runner's
+    timing calls stay well under 10 in 1,000 requests, which no repeated hosted trace has read); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: a fix accepted with a performance cost is later shown to regress paths not
-    identified in its review or to cost materially more than the decision allowed for;
-    the kit's counts of a release's candidate against the last release's tag,
-    which [RELEASING.md](../RELEASING.md#readiness-checkpoints) has a release take, are over 2%
-    more in a case (four budgets, a proposal as the budget is) at a release after the first to
-    record them, whose count is the baseline, the changes before it not having been counted,
-    or cannot be taken because the
-    probe does not build against that tag, so nothing bounds what counted costs add up to;
+    Revisit when: two native traces of one binary differ by 10 or more calls in 1,000
+    requests in a case, or a measured comparison shows a change with flat instructions,
+    allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
+    prospective simulator gets the sign wrong where measured user cycles
+    move by more than 1%, or does not improve over instructions alone on held-out readings;
+    leave it report-only. If the previous-head comparison is not running by the fourth weekly
+    row or 35 days after this policy merges, whichever comes first, new measured plans use
+    `K: "pilot"` and the pilot-sized +1% gate until it is running; keep declarations already
+    made. Revisit the margin when the row-over-row lower bound is
+    above +0.5% two weeks running, a bisect cannot isolate a flagged step, or a flagged step is
+    traced to a counted pull request whose count stayed inside the budget (then add the weekly
+    audit of a counted pull request back). Add a JSON, POST, pipelined or compressed workload
+    to the standing run when a cost on that path reaches a release after its counts passed.
+    Keep a per-merge series when a diffuse drift cannot be traced from the recorded
+    pull-request tables, and a release-relative line when a decision is shown to have needed it.
+    If more than about 10% of counted pull requests need the future reach-map exception, fix
+    the noisy case instead of relying on it. The reach-map signal requires its named follow-up
+    before it can be observed. Also revisit when a fix accepted with a performance
+    cost is later shown to regress paths not identified in its review or to cost materially more
+    than the decision allowed for;
+    the kit's counts for a patch from a release tag, taken under
+    [RELEASING.md](../RELEASING.md#readiness-checkpoints), are more than 2% over the last release
+    in a case (four instruction budgets, a proposal as the budget is), or the probe does not
+    build against that tag and the counts cannot be taken;
     further hosted same-binary readings across runner and allocator versions establish a
     tighter floor for live bytes; do not use the historical resident-span model to set it;
     a change shown to hold memory a connection keeps passes the idle rule under the four
@@ -10842,25 +12497,22 @@ rules something out.
     or the budget is too wide; the trend moves past its threshold with every change since the
     last release counted inside the budget; the trend's table holds four weekly rows, when its
     threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
-    again against what those runs resolved and read, since one run's A/A bounds are all of it
-    that was measured (this entry first named the trend's first run with every workload read,
-    which the run of 2026-11-26 met, showing what a run of the plan resolves and not what rise
-    a release can carry, and then the maintainer settling the threshold, which the ruling of
-    2026-11-27 met: The trend's first run and The threshold settled, above); a run of the trend leaves a workload not
-    read, whatever its row gives as the reason (the probe does not build at the release's tag,
-    the kit refuses
-    a side, a pilot sizes no K, a part does not complete, a comparison has no bound, an A/A
-    does not resolve, a placement answers with another body), so nothing read what this Choice
-    leans on the trend to read; a release is
-    made with no trend reading against the
-    one before it and no such count, so the guard this Choice leans on is not there; a future
+    again against what those runs resolved and read, including which workloads they left
+    unread (this entry first named the trend's first run with every workload read, which the
+    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
+    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
+    met: The trend's first run and The threshold settled, above); another row leaves the same
+    workload unread, or one row leaves all workloads unread, so check what accumulated costs
+    the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
+    a release from `main` ships without a candidate trend record that meets the release policy,
+    so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
     by more than a quarter of the budget in a kept-connection case, or the medians of three
     windows do in a turnover case (single turnover windows already do, under Stands on), so a
     count no longer resolves it; a placement
     run read on the kit's probe shows what a few tens of instructions between two commits are
     worth (the three read on it under [Choice 78](#choice-own-http1) declared no recorded
-    spread, and none was planned to answer that); the hosted job counts one binary more than
+    spread, and none was planned to answer that); an explicit two-set reading counts one binary more than
     a quarter of the budget apart in a case, comparing medians of three windows for a turnover
     case, which fails no job and means its count no longer resolves the budget there (two binaries
     of the same crates that differ so are where the
@@ -10868,9 +12520,9 @@ rules something out.
     refuses a turnover allocation reading because an allocator function's calls on the serving
     thread or across all threads are not a whole multiple of the requests counted on a change
     that did not touch allocation; two accepted readings of one turnover case on one binary differ in an
-    allocation total; the hosted job reads a rise in idle allocator live growth between two builds of the same crates, which since the first of
-    the required check's rulings fails no job where they are one binary, the verdict saying what
-    the rule would have read, and so shows the runner reading more than the floor allows, which
+    allocation total; an explicit two-set reading finds a rise in idle allocator live growth
+    between identical probes. The report does not apply a comparison verdict to one binary;
+    it shows what the rule would have read. That shows the runner reading more than the floor allows, which
     a change of two binaries is held to (under the earlier resident-memory rule, the first run of
     [#2245 Say the request-cost check is required on main, pass one binary uncompared, and report ambiguous build exits](https://github.com/corten-run/corten/pull/2245),
     of one binary, read before any byte 16,384 resident bytes over base's with 16,384 allowed, at
@@ -10885,17 +12537,92 @@ rules something out.
     not chosen against); a job comes to tell the kinds a count cannot judge
     from a diff, so the line says nothing the job does not know and can be dropped; or a reading
     across placements comes to cost what a count does, so cycles can be asked of every change;
-    or `App::own_http1` becomes the default, ending the rule that counts changes to code only a
-    server with the switch on runs; the placement reading before the default misses a
-    threshold its plan declares on a workload, the +1% margin or a CPU-cost win, or leaves one
-    unresolved, so the rule is
-    reopened before the default changes and the counts of the pull requests counted under it
-    are where the cause is looked for; the kit's cases with the switch on are taken out, so a
-    change to that connection is of the fifth kind again; or a pull request counted
+    a stand-in for a cycle reading, declared before its run, meets bars for signed accuracy
+    and repeatability set before the run and accepted by the review that reopens this Choice.
+    Fix the candidate and its scoring method before reading any evaluation pair, and keep
+    those pairs separate from any used to select or tune the candidate. On independent pairs that
+    include connection and transport changes and are read across placements, its error must
+    be no larger than the placement reading's own error, estimated independently. Until then
+    the measured kinds still require their cycle reading, across placements where the measured
+    way calls for them;
+    or a later reading finds a regression attributable to code counted under the former
+    switch-on exception, when those counts can help trace the cause; or the request-cost kit
+    stops exercising the native connection in the cases that cover it, so changes on that path
+    become the fifth kind again; or a pull request counted
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-11-29, the allocation receipts, tables and verdicts of hosted runs
+    Last checked: 2026-12-14, the trend's run-time estimate and Request Cost's case list at
+    `902069fc4b`, and the native syscall traces under Stands on, of probes `fa21a248b`
+    and `1a5d029ee` with strace 6.19; 2026-12-12, the release-probe trace recorded in
+    [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211), at
+    `1a8092cb17`; 2026-12-13,
+    `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
+    timer arm or last write outside the task's polls and a split or retried reply, read the
+    [PR's identical base and head probe](https://github.com/corten-run/corten/actions/runs/49141403824)
+    (`sha256:3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe`) as three
+    successive pairs of three-window medians on each of four hosted runners. Second minus
+    first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675604)
+    -1, -1, +1 (sample standard deviation 1.15),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675665)
+    0, +1, 0 (0.58),
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675240)
+    0, +1, 0 (0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49149747474/job/151193675689)
+    -1, 0, -1 (0.58), against 131 allowed. Observations on one runner each, not bounds;
+    2026-12-13, `parked-upload-task/v1` at `9f7090ebd`, the
+    [same head probe](https://github.com/corten-run/corten/actions/runs/49134952284)
+    (`sha256:f8185b07489edc1eb51833d22bb1b4949a6559205e21b9ddf653afc26ca9dad9`),
+    three successive pairs of three-window medians on each hosted runner.
+    Second minus first, instructions per connection:
+    [Intel Xeon Platinum 8370C](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982289)
+    +1, 0, +1 (sample standard deviation 0.58) and
+    [AMD EPYC 7763](https://github.com/corten-run/corten/actions/runs/49140476622/job/151163982556)
+    -1, +1, 0 (1.00), against 132 allowed. These are observations on one runner each,
+    not bounds or a comparison of server versions;
+    2026-12-12, fixture-checked `533e95a21` for matched previous-head plans, unread
+    cases, the strict +0.5% boundary and same-head rows that leave earlier readings intact, without
+    a PMU run;
+    2026-12-11, checked the standing row's scope on `ac299f4fc8` against release
+    readiness and the archived margin replay in [Choice 72](#choice-placement-runs);
+    2026-12-11, the local Linux `parked-upload-reset/v5` check, one probe binary read by two kits:
+    the v4 kit at `8acda93d09`, with jemalloc's timed purging on, refused one window in four at a
+    serving-thread `futex` the clock thread's `madvise` purge woke, and the v5 kit at
+    `16be1e676e`, which turns that purging off for this case on both sides, refused none of 12
+    consecutive windows. Six allocation windows measured 37,000 allocations
+    and 35,000 frees per 1,000 counted connections and six instruction windows spanned 0.019%. It
+    isolates the reset sequence from allocator reclamation production can pay, so it is a
+    same-build check, not a server-cost comparison with v4, which stays as recorded below;
+    2026-12-11, the local Linux `parked-upload-reset/v4` check at `65d78f74`.
+    Three instruction windows measured 44,648.692 / 44,665.910 / 44,649.012 instructions per
+    counted connection. One allocation window measured 37,000 allocations and 35,000 frees
+    per 1,000 counted connections. All four windows verified all 240 warm and 1,000 counted
+    connections. The [hosted check at `5c18f043e`](https://github.com/corten-run/corten/actions/runs/48806237123/job/150092267278)
+    refused both readings: Valgrind printed 133143986186 for `setsockopt` descriptor `10`.
+    Its low 32 bits are `10`. The kernel does not use the upper bits for an `int` argument.
+    The witness now compares the 32-bit slots at their ABI width, without truncating pointers
+    or `size_t` lengths. The local figures are a same-build check, not a
+    paired cost comparison. It does not replace the within-build inconclusive rule above or
+    change the +0.5% budget;
+    2026-12-10, the earlier upload-reset check using probe `4986f1b30` and Valgrind
+    3.26.0. Three local windows on one build spanned 568 total instructions a request. In a
+    separate four-pair comparison, the ordinary windows spanned about 20 and those waiting
+    for server-side close about 74. That does not resolve what varied on the hosted runner;
+    2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
+    against its two gated reports. No workload was unread or past the threshold, and the table
+    has three weekly rows, so the trend conditions above did not reopen the decision;
+    2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
+    and uses a native wire oracle on both probes. 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
+    one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
+    reused identical binaries and reported 10 to 22 instructions of spread in the four refusal
+    rows. All twelve instruction and four allocation windows recorded 1,240 serial sockets, and
+    every allocation window recorded 9,000 serving allocations and 9,000 serving frees per
+    1,000 counted sockets. The completed-poll fixture on Linux with Valgrind 3.24.0
+    and the probe from `2f4ea4e1b` recorded 8 to 34 instructions of spread in the same
+    four rows, the same socket totals, and 9,000 allocations and frees in each allocation
+    window. These check single-binary repeatability, not independent builds or cycles;
+    2026-11-29, the allocation receipts, tables and verdicts of hosted runs
     [46338915163](https://github.com/corten-run/corten/actions/runs/46338915163) on `c21cbd8d4`
     and [46344582159](https://github.com/corten-run/corten/actions/runs/46344582159) on `1d1feff61`,
     the final local run of the hosted subset and the paced and unpaced turnover allocation
@@ -10994,7 +12721,20 @@ rules something out.
     three pilots of its base, `ace12e5c2`, against itself (`own-http1-bodies-2277/own-http1-bodies/run/get-pilot`,
     `post-pilot` and `pipeline-pilot` under `evidence/own-http1-bodies-2277`) read again for the
     spread and the fit above, and its runner's `log/status` there for the duration, from
-    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run).
+    2026-11-29T15:51:27Z to 2026-11-30T05:24:05Z (no new run); 2026-12-02, reopened by the
+    change that makes `App::own_http1` the default, which takes away the premise of the
+    exception for code only the switch ran: that exception and its premise marked historical,
+    and Pull requests, item 2.1, read at `461484726` and as this change leaves it, for holding a
+    change to either connection to its whole list (no new run);
+    2026-12-03, the second trend row and its evidence at `d970c2478` (`evidence/trend-2026-12-03`):
+    the run and dry run exits, times, resolved plan, `plain` pilot and sizing refusal,
+    the answer difference and the `unstaged` gated report's recorded change and both directions
+    of its A/A. The run was not repeated;
+    2026-12-05, the former switch-on exception and the default reading at `3064be1fda` read
+    against the maintainer's waiver in [Choice 78](#choice-own-http1). The exception stays
+    historical and the counted and measured rules still apply to both connections. No new run;
+    2026-12-07, the instruction-versus-cycle calibration above, using the archived medians at
+    `d970c2478`, `98c1618aa` and `4ef809bf6` and the A/A pilots at `115e9e7ca`.
 
 77. <a id="choice-deadline-timer"></a>**A connection keeps one timer for its requests' deadlines.**
     A request's deadline needs a timer once its handler waits
@@ -11239,7 +12979,7 @@ rules something out.
        (read in tokio 1.54.1), so a deadline on the kept timer does that pair once where it did
        it twice, and the check would make it twice again: no better than before on that count,
        for a case no app is known to have. And `Handle::id` is behind `tokio_unstable` at the
-       crate's minimum tokio, 1.44.
+       crate's minimum tokio, 1.47 (1.44 when this was written).
     7. A test on tokio's paused clock that leaves a served connection open sees the clock move to
        the kept timer's time when nothing else is due, once three requests of the connection
        have waited: after three requests of 40 ms under a 300 ms deadline the clock stood at
@@ -11398,7 +13138,7 @@ rules something out.
     requests a second in the same passes, and 20,599 instructions for the staged request that
     does not wait where the kept timer's first form took 20,655 and the base 20,607; but a timer
     must go back to a thread of the runtime it was made on, which needs `Handle::id`, unstable
-    before tokio 1.49 with the crate at 1.44, and up to 4,096 timers a thread outlive their
+    before tokio 1.49 with the crate at 1.47, and up to 4,096 timers a thread outlive their
     connections). A clock the watch thread sweeps instead of tokio's timer (19.6% and 20.7% more,
     the most of any, since no deadline touches the wheel at all; but a deadline then fires up to
     two of the clock's ticks late, a second each at the default header timeout, tokio's paused
@@ -11484,10 +13224,12 @@ rules something out.
     driver moving the entry when it reaches the old time; while the wheel holds any timer the
     driver reads the clock at each park and parks with a timeout, and with none it does
     neither, and no public call takes a set timer out of the wheel short of dropping it; at
-    tokio 1.44.0, the least the crate
-    allows, `reset` is the same but the wheel is in shards, each with its own lock under a shared
-    read lock, so threads queue there less and the gain measured here is 1.54.1's, not measured
-    at 1.44); bet (connections that serve handlers that wait mostly serve more than two such
+    tokio 1.47.0, the least the crate allows since its own connection's close read took
+    `socket2` 0.6 ([Choice 78](#choice-own-http1),
+    [A client that closes its side](#own-http1-half-close)), the wheel has the same one lock and `reset` the same
+    compare-and-swap, so the gain measured here is 1.54.1's and not measured at 1.47; at 1.44.0,
+    the least before that, `reset` is the same but the wheel is in shards, each with its own
+    lock under a shared read lock, where threads queue less); bet (connections that serve handlers that wait mostly serve more than two such
     requests, so the timer a connection makes is used; a runtime that serves requests that
     wait, on any of its connections, mostly either has a timer waiting already (a handler's own
     sleep or timeout, an interval of the app's), so that cost 1's parks are not new to it, or
@@ -11563,7 +13305,7 @@ rules something out.
     is found whose handlers serve requests on a runtime of their own under a server it shuts
     down first, which asks for the check cost 6 leaves out; a second build or host does not
     show the gain measured on this form, or shows the larger one the earlier forms read; or a
-    run at tokio 1.44, or built without `tokio_unstable`, shows no gain where apps run.
+    run at tokio 1.47, or built without `tokio_unstable`, shows no gain where apps run.
 
     Last checked: 2026-11-24, requests a second, p99 and lateness on `be1192a7b`, `69663386e` and
     `4c6cdf4ad`, the thread pool's instructions on `be1192a7b` and on `69663386e` with the
@@ -11597,2443 +13339,1523 @@ rules something out.
     and `Cargo.toml`, `Cargo.lock` and the crate's own manifest read as the same git objects
     in `cbca34579` and `49e9a3a1f`, with `app.rs` differing in one line, of the request's
     layer; 2026-11-27, for cost 6, `Keeps::poll` and the inner-request shutdown test read on
-    `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error.
-
-78. <a id="choice-own-http1"></a>**An app may ask for an HTTP/1.1 connection of Corten's own
-    (`App::own_http1`, off unless set). It reads requests and their bodies, including on a
-    kept HTTP/1.0 connection, and commits HTTP/1.1 protocol switches without opening `CONNECT`
-    tunnels. No request hands off to hyper. Hyper serves every connection of an app that
-    does not ask.**
-    [Choice 25](#choice-axum-router), step 2, kept hyper's protocol because framing is
-    where a server's worst bugs live and nothing measured pointed at it. This reopened that step
-    first for the one kind of request that frames nothing, because something measured did, and
-    then, in a change of its own, for the requests that have a body (A request's body, below),
-    because handing those to hyper cost a connection memory and left an app whose clients send
-    bodies mostly on hyper's connection whatever it had asked for. Counted
-    over a socket with [`bench/request-cost`](../bench/request-cost/README.md), the shortest
-    request the kit sends (its `pipeline` case: a route that says `unstaged` and answers two
-    bytes) costs the serving thread 10,587 instructions and 11 allocations on hyper's connection
-    and 9,335 and 8 on Corten's own, 11.8% fewer instructions; sixteen written at a time cost
-    8,368 and 6,928 each, 17.2% fewer. A staged API route's `GET` goes from 18,354 to 17,096
-    (6.9%) and a 12 KB page from 33,220 to 32,186 (3.1%), each with three allocations fewer.
-    In that original comparison at `568aa8d1a`, with a browser's header lines nothing of that
-    was left in instructions, though the three allocations were: the same `GET` went from
-    23,894 to 23,811 (0.3% fewer), a text answer from 25,841 to 25,877 (0.1% more) and the page,
-    compressed, from 211,835 to 211,950 (0.05% more). Corten's own connection now takes the
-    names a browser usually sends by their bytes (see The names of a head's lines, below).
-    In the original comparison hyper answered a request with a body on both connections, so it
-    cost the same to a tenth of a percent (22,838 and 22,815, 19 allocations). With bodies read
-    here (A request's body, below), the early count at `a5496b2f8` against `2f8984ddc` put the
-    kit's `post`, a body of two bytes, at 20,821 against hyper's 22,839, 8.8% fewer, and 17
-    allocations against 19; with an absolute target 23,563 against 25,451; sixteen at a time
-    18,452 and 21,189 against 19,827 and 22,404. The same body sent as one chunk, a case added
-    to a copy of the kit's requests and not committed, cost 22,973 against 26,427, 13.1% fewer,
-    and 20,385 against 23,181 sixteen at a time, with 17 allocations against 19 (sixteen at a
-    time both bodies read 17.00 against 17.13); and a body of 2,000 chunks of a byte each
-    2,897,164 against 5,361,141, 46% fewer, 27 allocations on both. A connection waiting after
-    a request with a body held the same as after any other: 7,423 bytes against hyper's 8,471,
-    where the connection handed to hyper for it held 10,084.
-
-    In that early count, requests without a body cost 81 to 89 instructions more with the
-    switch on than before bodies were read (the shortest 9,424 against 9,335, the staged `GET`
-    17,184 against 17,095, the page 32,272 against 32,187; sixteen at a time 7,010 against
-    6,929). With a browser's lines the `GET` cost 74 fewer (23,737 against 23,811), for a reason
-    not profiled. A line-table profile of the shortest request at `a5496b2f8` against `2f8984ddc`
-    attributed 63 of the added 89 instructions to the function that serves a connection, 29 to
-    an extra copy of the head, and two fewer to making the head. Four earlier attempts to take
-    away the copy were not kept: one cost 58 instructions instead of 29, one added 314 bytes
-    to each waiting connection, and two made the serving future 1,040 bytes, over the 1,024 that
-    `the_future_a_connection_is_served_in_is_small` holds it to. At `c5739bc45`, the body reader
-    began in a cold helper called where the head is built, so the head is returned directly.
-    That met the Revisit-when condition for taking away the copy within the future's existing
-    bound. With the earlier kit, this change reduced the extra count from 92 to 56 instructions
-    on the shortest request and from 86 to 50 at depth sixteen (comparison before and after at
-    `28ccb688c` and `c5739bc45`).
-
-    With the header-name change merged, the committed kit at `9fadbc1c8` against `86c6203cd`
-    counted `pipeline-own` at 9,565 against 9,507 and `unstaged-own` at 11,041 against 10,983
-    (58 more each), `pipeline-own` sixteen at a time at 7,152 against 7,098 (54 more),
-    `get-own` at 16,766 against 16,709 (57 more), and `unstaged-any-long-own`
-    at 24,054 against 23,997 (57 more). `get-browser-own` and `page-browser-own` took 86 and
-    87 fewer instructions (22,086 against 22,172 and 209,649 against 209,736). `post-own`,
-    which now reads the body here, took 20,428 against 22,507, and `get-handed-own`, the GETs
-    behind that POST, 16,765 against 17,842. These compare both builds with the switch on.
-    `post-own` went from 19 to 17 allocations a request and `get-handed-own` from 15 to 13;
-    all other allocation counts matched. With the switch off each instruction median moved at
-    most one. No idle live-byte median rose: with the switch on both builds held 36,619,424
-    bytes after one request and 37,259,424 after three browser requests over 5,000 connections;
-    before any byte, 23,903,072 became 23,901,024. These counts do not measure cycles. Three
-    rows exceeded the counted +0.5% instruction budget (`unstaged-own` and `pipeline-own` at
-    one request at a time and `pipeline-own` at sixteen), which decides nothing here. With the
-    look for a client gone behind a body read ahead added to an answer with nothing behind its
-    head, the kit at `d2b44049d` against `86c6203cd` read each switch-on median within two of
-    those (`pipeline-own` 9,564, `unstaged-own` 11,040, `pipeline-own` sixteen at a time 7,151,
-    `get-own` 16,766, `post-own` 20,428), the same allocations, each switch-off median within one
-    of base's and every idle live-byte median equal to base's.
-
-    The kit's `unstaged-any-long` sends a `Host` of 4,096 bytes, longer than this connection's
-    first read of 2,560 bytes and shorter than hyper's 8,192. In the earlier reading without
-    bodies here it cost 24,313 instructions with the switch on against 22,503 off (8.0% more),
-    and `unstaged-any-encoded` read the same 1,810 more. With bodies here the early count at
-    `a5496b2f8` read 24,400 against 22,503 and 24,545 against 22,647 respectively. These counts
-    do not establish why. On a different revision, `314630a42`, the warmed whole-head profile in
-    [#2333 Corten's own HTTP/1.1 connection searches a head that arrives in pieces one byte at a time](https://github.com/corten-run/corten/issues/2333)
-    showed no incomplete-head search; checking the long header value's bytes cost 2,462
-    instructions in that run. Increasing the first read to 8,192 was not built or counted:
-    it would give a waiting connection a larger read buffer without a demonstrated saving.
-    Without bodies read here, a connection waiting for a request held 7,424 bytes against
-    8,471 after one short request, 7,558 against 12,562 after three with a browser's header
-    lines, and 2,279 against 2,698 before its client sent a byte (three readings each, medians).
-    With bodies read here at `a5496b2f8`, one reading each gave 7,423 against 8,471, 7,559
-    against 12,562 and 2,281 against 2,698. When this Choice was first written, against an
-    earlier `main`, the
-    switch saved more: 15.0% on the shortest request (8,984 against 10,564), 8.6% on the `GET`,
-    3.3% on the page, 1.6% on the `GET` with a browser's lines. A request sent alone has since
-    gained 285 to 287 instructions for a look at the socket for its client's end, which hyper
-    makes too and Corten's connection did not (below), up to 40 for what two reviews had
-    fixed, 14 or 15 more for what two further reviews found, 70 on the page, 3 for what a
-    third pair found, 10 on the page, and 16 to 18 for the wrapper that keeps a connection's
-    timer for its deadlines, which hyper's connection pays too
-    ([Choice 77](#choice-deadline-timer)); a request with a browser's lines lost 13 or 14 in
-    the second of those rounds. The page's own count fell by about 10,000 on both connections
-    in between, when `main` made a page's integers cheaper to write, which is why the same
-    saving reads as a larger share of it. These are
-    instructions, allocations and bytes, which measure work and memory and not speed. The change
-    is one [Choice 76](#choice-counted-or-measured) has measured and not counted: with the switch
-    on a connection writes to its socket at other times than hyper's does, no case of the kit
-    asked for the switch when these were counted (the counts with it on above are of the kit's
-    probe with that one call added; the kit now has cases that ask for it, Stands on, below), a
-    connection handed to hyper held more idle memory than hyper's own before the handoff was
-    removed (below), and the reason for the choice is a win in cycles. The placement runs
-    ([Choice 72](#choice-placement-runs)) at `2f8984ddc`
-    and `0bcb3138c` are recorded under `evidence/own-http1-cycles`; they do not include the
-    revised handoff or requests with a browser's header lines. The plan was
-    [declared on the pull request](https://github.com/corten-run/corten/pull/2133#issuecomment-7224166803)
-    on 2026-11-27. Its GETs send a `Host` line; its POST also sets `Content-Type` and sends a
-    body. By the
-    [maintainer's ruling of 2026-11-28](https://github.com/corten-run/corten/pull/2133#issuecomment-7242776630),
-    the revised handoff stands on its isolated instruction and allocation count, not a cycles
-    comparison. The `post` and `deep` rows keep their figures and are not taken again. The kit
-    compared one `GET` of the path, not the answers to the actual `POST` or 16-at-a-time pipeline.
-    The only answer check for those workloads was `wrk`'s failed-request count, zero in every
-    turn ([#2328 The placement kit compares a workload's answers with one GET, so a POST or pipelined workload's own answers are held only to wrk's failure count](https://github.com/corten-run/corten/issues/2328)).
-    That the two connections answer those requests alike rests on the crate's tests and the
-    differential gate, not those placement runs. The runs predate the header-name change,
-    which takes `Host` by its bytes and whose cost those runs do not read. They did not read
-    bodies here (A request's body, below), switch protocols here, or exercise native HTTP/1.0
-    persistence.
-
-    Two placement plans read the change with the switch on in both builds. On a Xeon Platinum
-    8168, [`own-http1-bodies-chunked`](https://github.com/corten-run/corten/pull/2277#issuecomment-7264412878)
-    compared `1160f8d10`, which hands the request to hyper, with `00d419ec5`, which reads it
-    here. A staged `POST` with a body sent in 18 one-byte chunks read -29.84% at the median
-    in cycles a request, bound -29.53%, at K = 28. It meets +1% and establishes the declared
-    10% reduction. It reads per-chunk handling, not bulk transfer, chunk extensions, trailers
-    or `Expect: 100-continue` on a chunked request.
-
-    On a Xeon Platinum 8280, [`own-http1-bodies`](https://github.com/corten-run/corten/pull/2277#issuecomment-7269787866)
-    compared `ace12e5c2` with `659be93f1`. With a two-byte fixed-length body, `post` read
-    -12.73% at the median, bound -12.20%, at K = 44, establishing the declared 3% reduction.
-    The bodyless `get` read +0.47%, bound +0.70%, at K = 37, and `pipeline` read -0.23%,
-    bound +0.18%, at K = 67. All three meet +1%; the `get` median is above zero, and its user
-    cycles rose, even though the total meets the margin. Neither bodyless workload declared
-    a reduction. No non-test file under `crates/` differs between `659be93f1` and `00d419ec5`,
-    checked with `git diff --stat`. The records are under `evidence/own-http1-bodies-2277`.
-    The readings do not cover large bodies, browser headers, memory, latency, throughput, TLS,
-    other CPU models or the switch on against off. No workload of either plan asks to switch
-    protocols or uses kept HTTP/1.0, and cycles for those paths are still owed.
-
-    On a Xeon Platinum 8168, the change that moved protocol switches here was compared with
-    `c9f3d7c90` in two placement runs, the switch on in both builds unless said
-    ([declared](https://github.com/corten-run/corten/pull/2394#issuecomment-7277896049),
-    [with the switch off](https://github.com/corten-run/corten/pull/2394#issuecomment-7277896899),
-    [the rerun declared](https://github.com/corten-run/corten/pull/2394#issuecomment-7302643486)).
-    At `66beb9449` the bodyless `get` read +0.38%, bound +0.71%, at K = 51; `post` +0.40%, bound
-    +0.81%, at K = 49; and `get` with the switch off -0.36%, bound +0.14%, at K = 44: all three
-    meet +1%. Sixteen pipelined `GET`s (`pipeline`) read +1.55%, bound +1.98%, at K = 42, a miss,
-    with user instructions 0.39% fewer and user cycles 2.40% more: forcing `head::build` inline
-    had grown the serving loop's poll from 14,451 to 24,282 bytes and its stack from 1,288 to
-    2,104 bytes (the release probe). Without the attribute, at `f370cc06f`, `pipeline` read
-    +1.20%, bound +1.69%, still a miss, now with user instructions 0.63% more and user L1
-    instruction-cache misses 10.06% more; `get` read +0.31%, bound +0.76%, and `post` -0.07%,
-    bound +0.25%, at the same K. Every A/A resolved. The maintainer
-    [accepted the `pipeline` miss on the pull request](https://github.com/corten-run/corten/pull/2394#issuecomment-7311858452)
-    on 2026-12-01, and
-    [#2557 Sixteen pipelined GETs cost about 1.2% more cycles on Corten's own connection since protocol switches moved there: win it back](https://github.com/corten-run/corten/issues/2557)
-    follows it. These workloads ask for no switch either: a switch itself is counted
-    (`switch-own`), not read in cycles. The records are under `evidence/own-http1-switches-2394`.
-
-    **What the connection is** (`crates/corten/src/h1.rs`). One loop for a connection: it reads a
-    request's head, calls the connection's service with it, writes the answer into one buffer and
-    goes on to the next request. A head is read by `httparse`, the parser hyper reads requests
-    with, given the settings hyper's server gives it and made into the same `http` values, so
-    what it refuses is what hyper refuses at the same byte. Three things are taken without the
-    general entry point, each as the value it makes: the field names a browser usually sends and
-    those that frame and type a body (below); the methods `GET` and `POST`, written exactly so, as `http`'s
-    constants; and a target in origin form longer than `/`, by `http::uri::PathAndQuery`, the
-    parser `http::Uri` itself gives such a target to (`build` in `crates/corten/src/h1/head.rs`;
-    a test compares each form of target with `Uri::from_maybe_shared`). For an unfinished head, the connection searches for line feeds in the new bytes
-    and the last three it already had, so a line ending split across reads is seen. It parses
-    the head again when its end may have come, as hyper does, and once more without its end
-    where the bytes came with no wait between them, as far as hyper's first read
-    of 8,192 bytes would have reached: a line that is wrong in a head that came at once is
-    refused at once by both, though Corten's first read is of 2,560 bytes (found by a review: it
-    was refused by hyper and waited for here). A header name of 64 KiB or more, which only an
-    app that raised `max_request_head` past 64 KiB is ever sent whole, is refused with 431, as
-    hyper refuses it where it notes the places of a head's lines. Two reviews reasoned from
-    hyper's source that hyper answered nothing there, and asked for that difference to be
-    written down; the test that sends such a name to both
-    (`a_header_name_longer_than_http_takes_is_refused_as_hyper_refuses_it`) read hyper's 431
-    against this connection's 400, and the 400 was the difference. An answer's head is written as
-    hyper's encoder writes it: the same lines in the same order, `content-length` from the body's
-    size, `connection` chosen the same way, and `date` written by `httpdate`, the crate hyper
-    writes its own with. Both crates were in the tree through hyper and are now dependencies by
-    name; the connection has no parser and no calendar of its own. Before waiting for the rest of
-    a head, a handler or the next piece of a body, it tries to send and flush what it has written.
-    It sends when the buffer holds 16 KiB of unsent bytes, and adds no more to it while that much
-    is unsent. It waits for delivery to complete before yielding after 16 ready requests, and
-    before starting another request after 16 answers since the last full drain and flush.
-    Small, ready answers to a pipeline can share a write. Nothing looks at the input to decide whether
-    to flush: hyper's experimental `pipeline_flush` reports a flush complete without writing
-    whenever unread input is buffered, even if all it holds is an incomplete head.
-
-    An answer marked with a version HTTP/1.1 cannot say (`Version::HTTP_09`, `Version::HTTP_3`)
-    is marked HTTP/1.1 in one place both connections take every answer through, the future it
-    comes back by (`watch::Answer`), with a `debug!` as hyper's for HTTP/2: an answer's version
-    is a marker, and hyper's encoder writes one marked HTTP/2 as HTTP/1.1 and panics at any
-    version but HTTP/1.0 and HTTP/1.1. This only normalizes the marker before the answer is
-    encoded; the encoding that follows is the one an answer marked HTTP/1.1 gets on either
-    connection. An ordinary answer to an HTTP/1.0 request is written as HTTP/1.0. Both writers
-    replace a final informational status other than `101` with an empty `500`: hyper writes that
-    replacement as HTTP/1.1, and Corten's own connection uses the request's version. A `101`
-    or a `2xx` to `CONNECT` so marked is then held to what one marked HTTP/1.1 is: a switch that
-    passes the checks under Protocol switches below starts, and Corten's own connection still
-    answers a tunnel with its `501`.
-    Until then, to a request other than HTTP/1.0,
-    it panicked the task of a connection hyper served (the switch off, or a connection handed
-    to it); to an HTTP/1.0 request it did not, since hyper rewrites the version to HTTP/1.0
-    before the check that panics, but the answer lacked the `connection: keep-alive` hyper adds
-    for one marked HTTP/1.1 to a client that keeps its connection, which it now has. This
-    connection's head writer refused it to any request, closing the connection, only to do as
-    hyper did. Refusing it was tried and dropped: an error from the service makes hyper leave
-    its loop before that pass's flush and without shutting the transport down (no TLS
-    `close_notify`), where the answer marked HTTP/1.1 ends in a flush and an orderly shutdown
-    (the answers before it are already flushed in the bodyless pipeline the test sends); and an
-    empty `500` in its place leaves hyper's pending upgrade in place, so after a `101` or a
-    `2xx` to `CONNECT` the route can still be handed the socket when the connection ends, and
-    the `500` need not end a kept connection at once
-    ([#2391 A handler's answer marked with a version HTTP/1.1 cannot carry (HTTP/3, HTTP/0.9) panics hyper's connection task on the default connection, where Corten's own connection refuses it](https://github.com/corten-run/corten/issues/2391)).
-    `a_response_version_http1_cannot_say_is_written_as_http11` compares each case with the same
-    answer marked HTTP/1.1 on that connection. Ordinary replies and a `101` from Corten's
-    `Upgrade` helper run on both connections; a raw `101` runs only on hyper. A successful
-    `CONNECT` opens a tunnel on hyper and is replaced by a closing `501` on the own connection.
-    Coercion costs every answer one comparison of its version, which on this connection replaces
-    the same comparison in the head's writer.
-
-    **How far handlers run ahead.** For requests without a body, hyper flushes each answer
-    before it parses the next head, so it runs one handler beyond what its transport takes.
-    Corten counts the answers finished since the last successful drain and flush, including
-    answers to requests with bodies and kept HTTP/1.0 requests. At 16 it waits for the whole batch
-    to flush before parsing another head or calling the service. The EOF check can still prefetch a read without parsing
-    it. A partial write, a pending flush, a waiting handler or body read, and the fairness yield
-    do not reset the count on their own. The 16 KiB
-    threshold can require a flush sooner and the separate fairness yield still runs after
-    16 ready requests. A direct I/O test holds the count across waits and partial writes and
-    checks that a ready transport takes a batch of 16 small answers in one write. A request
-    that offers a protocol switch is parsed only when the count has room, as any other is. A
-    101 that commits its switch is not counted, since HTTP ends there and no head is parsed
-    behind it, and its work still starts only once the answers before it and the 101 have
-    been flushed (Protocol switches, below). The 400, 500 or 501 that replaces a 101 or a
-    tunnel takes the ordinary path, which counts it as any answer, and the connection closes
-    behind it, so nothing behind it is parsed or run and the count has no effect that can be
-    seen.
-
-    Before the count, the byte threshold alone let a waiting handler run 219 times for an
-    answer of 75 bytes, 213 for one of 77, and 25 for one of 677, measured at `93247e58b` on
-    in-memory I/O that took nothing. Over a pipe that holds 64 bytes, the app's 720-byte
-    answer in an all-features build ran 23 handlers on Corten against hyper's one (24 on
-    Corten with default features, where the answer was 697 bytes). The regression holds the
-    new count to 16 against hyper's one over that pipe, for ready and waiting handlers and
-    for requests arriving together or spaced apart. A successful flush says what the transport
-    took, not what the peer read. That distinction is why the count meets the handler bound
-    but does not lower the flood's peak: on the sockets traced the kernel kept taking full
-    batches from a connection whose peer read nothing (below).
-
-    The count was also read in cycles, on a Xeon Platinum 8168, at `dfc2ea497` against
-    `91d438cab`, with the switch on in both builds. In the
-    [first plan's reading](https://github.com/corten-run/corten/pull/2387#issuecomment-7263976871),
-    `deep`, sixteen requests written together, read -0.80% at the median, bound -0.47%, at
-    K = 69; `shallow`, four together, +0.25%, bound +0.58%, at K = 28; and `get`, one at a time,
-    +0.12%, bound +0.44%, at K = 30. The `page` pilot at K = 100 was not eligible. The
-    [second plan's reading](https://github.com/corten-run/corten/pull/2387#issuecomment-7268879331)
-    took `page` alone with pilot K = 150 and read -0.06%, bound +0.62%, at K = 28. All four
-    meet +1%; neither plan declared a reduction. The records are under
-    `evidence/own-http1-ahead-2387`. These are bodyless workloads, not a reading of bodies,
-    browser headers, memory, latency, throughput or another CPU model.
-
-    A
-    handler can run for a request whose answer is never sent, where hyper would not have begun
-    it: the client left or stopped reading while the answers before it waited, a write failed,
-    or an answer before it could not be finished and closed the connection. What reached the
-    client was the same in every sequence run
-    (`the_answers_before_one_given_up_wait_for_their_client_on_both_connections`, where this
-    connection takes back an answer hyper's never began); what the app did is not, and a
-    handler that changes something has changed it. HTTP promises a client that pipelines
-    nothing about a request whose answer it did not get, so the app is not wrong either way,
-    but an app that counted on hyper's order here would be, and so would one whose handlers
-    are costly, for requests with a body or without: it leaves the switch off, or bounds that
-    work itself, for each client or by how much runs at once. Matching hyper's one-answer bound
-    would require a write and flush before each next handler rather than sharing a write.
-    Tracking each answer's last byte instead would let partial writes grant credit; keeping
-    the whole batch charged avoids that bookkeeping and does not admit more work on a stalled
-    batch. The count requires no new write on the ready path where the fairness yield already
-    flushes.
-    Everything around the loop is what hyper's connection
-    has: the service, the watched socket and so both timeouts and the connection's place under the
-    cap, the request's deadline and shutdown. The timer a connection keeps for its requests'
-    deadlines ([Choice 77](#choice-deadline-timer)) is kept here as there: the connection's task
-    is polled through the same wrapper. A read of a body that waits for its client is marked on
-    it here as on hyper's (A request's body, below). That Choice stands on a connection polling one request's future at a
-    time inside its own poll, which this one does too: a pipeline's handlers run one after
-    another, each to its answer before the next is asked. Corten's connection can flush an answer
-    and start another request in the same poll where hyper yields. So the poll by which the
-    wrapper has made its timer can differ. If a handler serves an inner request on its own
-    runtime and the connection's runtime shuts down, the inner request can be answered 500 when
-    polling a borrowed timer reaches the shut-down driver, or be answered as any whose deadline
-    fires if it made its own timer. That is the corner in [Choice 77](#choice-deadline-timer),
-    cost 6; neither connection fixes the outcome. When `main` gained that Choice, this
-    branch's connection had no wrapper, every deadline on it made its own timer as all did
-    before, and seven tests said so with the suite on Corten's connection, six of `main`'s and
-    one written here for the handoff
-    (`a_connection_keeps_its_deadlines_timer_and_takes_it_to_hyper`, on both connections). The
-    wrapper costs this connection what that Choice counted for hyper's, 17 instructions a
-    poll: 16 to 18 on each request the kit sends alone, 2 or 3 a request where sixteen came
-    together, and 36 on a request with a body, whose connection was handed over then (counted at
-    `ffb331816` against that head without the wrapper, a build made for the count; the
-    shortest request 9,327 and 9,344). It brings no rule for `Host`: the host check that
-    answers every request ([the app guide](guide/app.md#host-names)) answers these, and the service marks an
-    HTTP/1.1 request with no `Host` line for it by the function it uses for hyper's.
-
-    **What it holds, and what it does when an answer cannot be finished.** The buffer of answers
-    holds less than 16 KiB that has not gone to the client when more is written into it, and so
-    at most that, one answer's head and one piece of a body. In front of that it keeps less than
-    16 KiB that has gone: what has gone is dropped when all of it has, and when 16 KiB of it has.
-    That second rule came from a review. Without it a client that read one answer and sent one
-    request, over and over, kept in the buffer every byte it had been sent since the buffer was
-    last empty: the reviewer measured 144 MB held with under 6 KiB unsent, and neither timeout
-    ends such a connection, since its writes go through. A test now holds a buffer partly unsent
-    for 3,000 rounds against the bound
-    (`the_buffer_of_answers_holds_what_is_unsent_and_no_more`). A body is asked for one piece
-    ahead of what is sent, and that piece is held where it is and not copied. So an answer whose
-    body fails before any of the answer had to go is not begun: the answers before it are sent
-    and the connection is closed, as hyper closes it. hyper draws that line further on, since it
-    holds up to 16 pieces or about 400 KB before it must write, so an answer hyper would not
-    have begun is cut short here when its body gives more than this connection holds and then
-    fails without a wait. To match hyper there the connection would hold as much before its
-    first write, which is the memory it is here to not hold, and either way the client has a
-    closed connection and no answer it can take for whole. A body's panic is caught where the
-    body is asked for its next piece and ends its answer as a failure does, so the answers
-    before it are sent; a handler's panic is the router's to answer, as on hyper's connection. A
-    body that panics where it is asked how long it is or whether it has ended (`size_hint` and
-    `is_end_stream`), or as it is dropped, is caught by neither connection and ends its
-    connection's task; here the answers before it that had not been sent go with it, where
-    hyper had written each as it was made. A second review asked for those calls to be guarded
-    or the limit said, and it is said (here, in the module and in the guide's list): only a
-    body type of the app's own answers them with the app's code, hyper guards none of them, and
-    a guard would put a guarded call or two more on every answer for what is a defect in that
-    one type. Shutdown is checked when an answer's head is written and again when the answer is
-    whole, so no request behind a streaming answer begins once the drain has
-    (`shutdown_begun_while_an_answer_streams_ends_the_connection_at_that_answer`). The handoff
-    previously had its own shutdown check and test; that path is gone. The time an
-    answer's `Date` says is brought up to date whenever the connection's task has waited, a
-    write that waited for its client included.
-
-    What the client sent is read into a buffer that holds one read: 8,192 bytes or fewer, a
-    head as long as the app's limit, or, while the app takes a body in pieces that large, up to
-    256 KiB (A request's body, below). While a request is answered its head's bytes are the
-    request's, and a look for the client's end behind a head that filled the buffer is given
-    another buffer, of one read's room at the most: so while a request without a body is
-    answered a connection holds no more of what its client sent than the app's limit and 8,192
-    bytes. A third review found the code had not
-    kept the bound this paragraph gave. A head exactly as long as the limit, read in reads that
-    each filled what they were offered, left the buffer with no room, and the look was then
-    given room by the rule for a head that goes on, as much again as the head: the reviewer
-    read a buffer of 65,536 bytes at the default limit of 32,768 and of 262,144 at a limit of
-    131,072, beside the head itself, for as long as the handler waited. The look needs one
-    byte to tell, and is now offered a read's room where it must make room.
-    `the_look_behind_a_head_as_long_as_the_limit_is_given_a_reads_room` sends a head of exactly
-    the limit and one a byte shorter, at the default limit, at 512 KiB and at 700 bytes,
-    through an IO that fills every read, and holds the buffer for the head to the limit and
-    the look's to a read; before the fix it read 65,536 at the default limit. At a limit below
-    a read the look's buffer is larger than the limit, 4,096 bytes at 700, which is within the
-    bound above and not within what the test's own comment said until a fourth review read it
-    ("never larger than the limit"); the comment says the limit and a read now, and the test
-    holds the 4,096. The room was first made in the look
-    itself, and though no request of the kit makes it, every request then counted 23 to 25
-    instructions more (the shortest 9,335 without the fix and 9,358 with it, at `db425e336`):
-    the look is on every request's path, and the code that makes room had been compiled into
-    it. It is a function of its own now, never inlined, and the count is what it was without
-    the fix, to 3 or 4 fewer (9,331). Its room for a head longer than a read
-    is made in steps that grow with what it holds, half a read's worth and half as much again
-    as is unread. A second review found the steps had not grown: past 1,280 bytes, a head that
-    came in small reads was copied whole into a new allocation at every read, so what a head
-    cost grew with the square of its length. Under a limit raised to 256 KiB, a head of 250,045
-    bytes sent a byte a read was moved 248,765 times; it is now moved 14 times by the rule's
-    arithmetic, and about three times its length is copied in all, its first bytes at every
-    move and its last at none (the first version of this said each byte was copied three times
-    at the most, which the rule does not give).
-    `a_head_that_comes_a_byte_a_read_is_copied_a_bounded_number_of_times` holds it to 32 moves
-    and four times the head in bytes copied. Beside its two buffers a connection keeps the
-    places of its last head's lines, 32 bytes a line, and the same review found that room was
-    never given back, 4,096 bytes for the connection's life after one request with 65 to 100
-    lines. Room for more than 64 lines is now freed where the buffers are, when the connection
-    waits for a request, and the test of what a waiting connection holds counts it
-    (`a_connection_that_waits_for_a_request_holds_buffers_of_a_bounded_room`).
-
-    **A client that closes its side.** hyper answers nothing more to a client that has closed
-    its side of the connection: it looks at the socket each time it has read a head with nothing
-    behind it, and while a request is being answered, and a request whose client has left is
-    dropped unanswered (its `half_close` setting, which Corten leaves off, would have it
-    answer). Corten's connection does the same, in four places. It looks before it asks a
-    handler, whenever nothing the client sent waits to be read; while a handler or a body waits;
-    before a body is asked for more, each time the connection's task is polled for one after it
-    has waited; and where a write waits for the client to read, since an answer is unfinished
-    until all of it has gone, and hyper looks there too, shutdown begun or not. The answers
-    before that request are sent first, for as long as the send timeout lets a write wait, and
-    of that one nothing more is written. What no look makes the same is how much of an answer
-    each connection has written by the time it can learn of the end, where nothing waits
-    (below). It first looked only while a handler waited, and the
-    gate found the rest as soon as one of its handlers did wait: a request read behind one
-    whose handler waited was answered after its client had left (24 streams of the long run),
-    and a look made only where the connection's task had waited since its last read still
-    answered a request that came with its client's end behind it (8 streams). The look that is
-    left is one for every request sent alone, a second pass through the socket's readiness. It
-    costs 285 to 287 instructions a request, counted on either side of it (`7076a0c95` and
-    `8dbd3db5f`, which differ in nothing else that is compiled: the shortest request 9,024 and
-    9,310, the staged `GET` 16,797 and 17,084, the same with a browser's lines 23,540 and
-    23,826), and 23 a request where sixteen came together. hyper makes the same look, so it is
-    not work hyper's connection is spared, and it takes a fifth of what this connection saved
-    on the shortest request (15.0% fewer became 11.9%) and all of it on a text answer with a
-    browser's lines. Leaving it out was weighed and not chosen: Corten's connection would answer
-    a request hyper does not, which is the one direction the gate allows no difference in, and
-    the gate's list would have to grow by a class that says so. What it would buy is in the
-    counts here for whoever reopens it. The third place, a write that waits, came from a second
-    review, which found that this Choice said the two connections did the same where they did
-    not: an answer that was ready went on to its end for a client that had closed its side,
-    where hyper cut it. With the reviewer's sequence (a pipe that holds 4,096 bytes, an answer
-    of 1 MiB, a client that reads 2,000 bytes, closes its side and reads to the end), the
-    reviewer read 6,096 bytes from hyper and all 1,049,276 from this connection, which made the
-    guide's "the differences known are the ones listed here" false too. It now looks there as
-    hyper does, and only
-    once a send has waited, so an answer whose write does not wait pays for it a flag set and
-    read and no pass through the socket's readiness. Counted with the other fixes of its round
-    and not apart from them, the requests the kit sends alone moved by 14 or 15 instructions
-    with the switch on (`2764ce975` to `553b27040`: the shortest 9,318 to 9,332, the staged
-    `GET` 17,079 to 17,093), the 12 KB page, whose one piece goes through that send, by 70
-    (42,130 to 42,200), and the requests with a browser's lines by 13 or 14 the other way
-    (23,822 to 23,808), for a reason that was not looked for.
-    `an_answer_that_waits_for_its_client_is_cut_when_the_client_closes_its_side` sends that
-    sequence to both connections, for an answer of a known length and for streams, with the
-    client's end at once and a millisecond later, and holds the two to the same count of bytes.
-
-    The fourth place, before a body is asked for more, came from a third review, which found
-    the same sentence untrue once more: a piece of a body that was ready when the connection's
-    task was next polled was written with no look, so an answer whose last piece came with its
-    client's end was finished, where hyper, which reads before it writes each time its task is
-    woken, cut it. With the reviewer's sequence (a body of `first` and a 20 KiB piece 50 ms
-    later, over a pipe that takes all of it, a client that closes its side at 50 ms and reads
-    to the end) hyper sent 673 bytes and this connection 21,166, read again here before the
-    fix. The gate could not meet it: its app had a handler that waits and no body that does.
-    The connection now looks before it asks a body for more whenever its task has waited since
-    the answer's head was written, which the flag that brings `Date` up to date already says,
-    so a body asked in the turn its handler answered pays a read of that flag and no pass
-    through the socket's readiness. Counted at `ffb331816` against that head with the look
-    taken out (a build made for the count and not committed), that is 3 instructions on each
-    request the kit sends alone, 10 on the 12 KB page and 3 or 4 a request where sixteen came
-    together: the shortest request 9,341 and 9,344, the staged `GET` 17,094 and 17,097, the
-    page 32,179 and 32,189. As the fix was first written, with whether the poll had looked
-    passed down to the body's wait, it counted 7 and 12 (`c9b910952`); the wait reads the
-    connection's own flag now. No case of the kit has a body that waits, so these figures
-    hold none of what the look costs where it is made, one more pass through the socket's
-    readiness each time the task of a body that has waited is polled.
-    `a_bodys_piece_that_is_ready_with_its_clients_end_is_not_sent` sends both connections a
-    body of two pieces and one of three, 50 ms apart, with the client's end a millisecond
-    before a piece, with it and a millisecond after, and holds the two to the same count of
-    bytes and to the pieces hyper sends. The gate's app now has a route whose body waits
-    (`/drip`: `first`, then 20 KiB a millisecond later); with it the long run failed on 45
-    streams before the fix, each a request to that route with its client's end behind it, and
-    on none after.
-
-    The same review reasoned that shutdown undid a look, and a test written before any change
-    showed it. Where shutdown began while an answer of 3,000 bytes waited in a pipe that holds
-    1,024, and the client then closed its side, hyper sent the 1,024 the pipe held and this
-    connection all 3,697 bytes of the answer: a connection told of shutdown where it waited
-    for a request sent what was unsent with no look. (That is the first sequence of the test
-    in which the client leaves, and the test stops at its first difference; the others were
-    not read before the fix.) The review's remedy was to ask about shutdown behind the read
-    that makes the look. By the code that covers a client's end that came before shutdown and
-    not one that comes after it, while the unsent bytes still wait, which is the sequence that
-    failed; this was reasoned and that remedy was not built. The look is made where the unsent
-    bytes go out instead, as it is for an answer that waits at any other time, and no request
-    pays for it, since it is on the path of a connection that is ending: with it taken out
-    the kit's ten cases of that time counted the same, to the 1 their repeats differ by
-    (`db425e336`).
-    `an_answer_that_waits_when_shutdown_begins_is_cut_when_its_client_closes_its_side` holds
-    the two to the same count of bytes for a client that stays, one that leaves after shutdown
-    began, one that left before, and one that leaves in the same turn of the server in either
-    order, for an answer short enough that its connection has gone on to wait for a request
-    and one that has not.
-
-    Two things about a client that has left are the same on both connections or are not, and
-    are said here as a run shows them. The answers before the one given up wait for their
-    client for as long as the send timeout lets a write wait, which is forever where an app
-    has set that timeout to `None`. A third security review reasoned that hyper drops the
-    connection there, where this one waits. No run showed that:
-    `the_answers_before_one_given_up_wait_for_their_client_on_both_connections` has a client
-    pipeline requests whose first answer is longer than the pipe holds, close its side and
-    read nothing for a second, in four orders of three routes, and both connections wait and
-    then send the same bytes, every answer but the last. (That test passed when it was
-    written, before any fix of its round, as a fourth review confirmed at `506c25c8c`: it pins
-    the bytes a client gets from both connections, and is evidence for no fix.) hyper's flush
-    waits with the requests
-    behind it unread, and it looks for no client's end past them; Corten's connection has made
-    every answer by then, finds the end where its write waits and takes the last one back. So
-    this is the wait any client that stops reading is given, by either. What does differ is
-    where an answer is cut when nothing waits: a body that gives every piece at once, to a
-    client that takes every write and closes its side partway. Each connection goes on writing
-    until its task next yields, the two yield after different amounts, and no look changes
-    that. Over a pipe of 64 MiB, with a client that read 2,000 bytes, closed its side and read
-    to the end, the review read all 40,976,668 bytes of 2,000 pieces of 20 KiB from hyper and
-    2,602,639 from this connection, and of 40,000 pieces of 512 bytes 1,055,271 from hyper and
-    2,109,360 from this one; a throwaway test here read the same four figures, and the whole
-    answer from both for a client that stayed. Neither finishes such an answer for certain and
-    either may send more of it, so it is listed in the guide as a difference and not fixed: to
-    cut where hyper cuts, the connection would have to write in hyper's sizes and yield where
-    hyper yields, which is hyper's write path and not a look. The gate has met no such stream:
-    its app's answers are 20 KiB and a little, short beside the megabyte and more either
-    connection wrote there before it stopped.
-
-    A TCP read can take the requests before it sees their client's end, even on an established
-    connection. Then both connections may answer the last request as well.
-    `answers_made_are_sent_before_the_connection_closes` holds both TCP cases to a closed
-    connection and a whole, ordered prefix of four or five answers. It holds both connections
-    to exactly four when a pipe gives them all five requests and the end together. Tests:
-    `a_request_whose_client_has_closed_its_side_by_its_turn_is_not_answered`,
-    `a_request_that_comes_with_its_clients_end_is_answered_by_neither`.
-
-    **A request's body** (`crates/corten/src/h1/body.rs`; its framing in
-    `crates/corten/src/h1/head.rs`). As this Choice was first made, a request whose head had a
-    `Content-Length`, a `Transfer-Encoding` or an `Expect` line was hyper's with the rest of
-    its connection, told by the line's name alone, and reading bodies here was left for a
-    change of its own. This is that change. A body is now read here by the rules hyper 1.12.0
-    reads one by, each read from hyper's source (`proto/h1/role.rs`, `decode.rs`, `conn.rs`
-    and `dispatch.rs`) and not from memory of it, and each held to hyper by a test that sends
-    the same bytes to both connections and says first what hyper must answer, so it fails if
-    hyper does not answer that, and then holds Corten's connection to hyper's bytes
-    (`crates/corten/src/tests/h1_body.rs`).
-
-    How a body is framed is read from the head, in the order hyper's `Server::parse` reads it
-    (`head::build`). A `Transfer-Encoding` frames the body in chunks when its last line's last
-    coding is `chunked`, in any case, and is a 400 when it is not (`gzip`, `identity`,
-    `chunked, gzip`, `chunked;q=1`, `x-chunked`, a list that ends in a comma, an empty value),
-    and on an HTTP/1.0 request. A coding before `chunked` is not undone: the app is given the
-    bytes the chunks carry. A `Content-Length` is one number in decimal digits and nothing
-    else: a sign, a space inside it, a list (`5, 5`), hexadecimal, a fraction, an empty value
-    and a number past 64 bits are each a 400, and the two largest numbers of 64 bits, which
-    hyper keeps for meanings of its own, a 431. Several `Content-Length` lines that say the
-    same number are one, and the app is given the first; two that differ are a 400. A head with
-    both a `Transfer-Encoding` and a `Content-Length` is a 400 here and is not on hyper's
-    connection (below). The head frames a body and its
-    method does not: one is read on `GET`, `DELETE`, `OPTIONS` and `HEAD` as on `POST`. An
-    HTTP/1.0 request with a `Content-Length` is read whether the connection is kept or not. Each of
-    these is a case of `a_bodys_framing_is_read_from_its_head_as_hyper_reads_it` or
-    `an_http_1_0_request_with_a_body_is_read_and_ends_its_connection`, and in each the two
-    connections sent the same bytes.
-
-    Where a chunked body ends is found by hyper's states (`body::Decoder::step`, hyper's
-    `ChunkedState`). As many of a size's digits as the bytes held have are read together, and
-    a CRLF that is whole directly behind them, or behind a chunk, is taken in the same step; a
-    line end that came in two reads, spaces, tabs and an extension go byte by byte through the
-    same states, so a body is read the same wherever a read ends
-    (`a_body_is_read_the_same_a_byte_at_a_time`). A chunk's size is hexadecimal digits and
-    begins with one: a sign, a space before it, `0x`, a letter that is no digit and an empty
-    line are refused, and so is a size that does not fit 64 bits. To hyper, behind the size
-    come spaces and tabs, then the line's end or `;` and an extension of any bytes but CR and
-    LF; here the line is held to RFC 9112 7.1.1's grammar (the third rule below). Either way a
-    second number behind a space is refused, extensions are counted and not kept, and a body
-    whose extensions come to 16 KiB together is refused (hyper's `CHUNKED_EXTENSIONS_LIMIT`). A line
-    ends in CR and then LF and in nothing else: an LF alone and a CR alone are each refused
-    behind a size, in an extension and behind a chunk's bytes, an LF alone behind the last
-    chunk's size, and a CR alone in a trailer and where the body's last line should be; a
-    chunk longer than its size is refused where its CR should be. Behind the chunk of
-    size zero come the trailers, kept until the empty line that ends the body: fewer bytes of
-    them than the app lets a head be (`App::max_request_head`, which Corten gives hyper for
-    both) and 100 lines at the most, and a trailer `httparse` does not take for a header line
-    (a space before its colon, a folded one, one with no colon) is refused. A body that is
-    refused fails the app's read with hyper's own words (`error reading a body from
-    connection`), the app answers what it answers to that (a 400 from `Json`, `Form`, `String`
-    and `Bytes`), and the connection is closed behind the answer, since where the next request
-    would begin is not known. `a_chunked_body_is_read_and_refused_as_hyper_does` sends each of
-    these to both, with each limit a byte under and at it, and the two sent the same bytes in
-    all of them.
-
-    Two things both take that the grammar has are taken here because hyper takes them: zeros
-    before a size, and a trailer of any name. Trailers are given to the app as a frame of their own
-    behind the body's bytes and are never made headers of the request, so a trailer named
-    `Content-Length`, `Transfer-Encoding` or `Host` frames nothing and routes nothing (a case
-    of that test). A size line has no limit of its own on hyper's connection beyond its
-    extensions' and 64 bits: hyper counts neither the zeros before a size nor the spaces behind
-    it, so a client can send framing that brings no byte of the body without end, and only the
-    app's deadline, where it has one, cuts it. Here the zeros before a size's first other digit
-    and the spaces and tabs before its `;` are counted with the extensions' bytes, against the
-    same 16 KiB a body (`padding_on_a_size_line_is_counted_with_the_extensions`), so a size line
-    of 4 MiB is refused at its first 16 KiB (a case of the test of the bounds, below); neither
-    is kept. A body of many chunks pays nothing for this: a size's own first digit is not
-    counted, and neither is the last chunk's `0`. A `Transfer-Encoding` whose last coding is `chunked` behind others
-    (`gzip, chunked`) is read by its chunks, as hyper reads it, with no 501 for the codings
-    before it and nothing decoded: the app is given the bytes as they were sent.
-
-    Two more answers are hyper's, and the RFC's only in part. A `Content-Length` above
-    `u64::MAX - 2` (hyper keeps the two values above it for a chunked body and for one that ends
-    with its connection) is a 431, where RFC 9112 6.3 answers an invalid length with a 400 and
-    names no status for one too large to read. And a body the app drops after its answer's head was written, with more of it
-    to come than is read past, ends the connection behind the answer without that head saying
-    `Connection: close`: it was written before the connection knew, as hyper's was.
-
-    Five rules are stricter here than hyper's, on purpose. The first: **an LF with no CR before
-    it among a body's trailers fails the body.** hyper reads a trailer to the next CR, so an LF inside
-    one is a byte of it, and hands what it gathered to `httparse`, which takes a bare LF for a
-    line's end. So `0\r\na: b\n\r\n` is not a whole body to hyper: it reads on through
-    whatever is sent next, to the next empty line that ends in CR and LF, and gives the app
-    the first trailer alone. A proxy in front that takes a bare LF for a line's end, as many
-    parsers do, has the body end at that `\n\r\n` and sends the next client's request behind
-    it. hyper reads that request as trailers of this one and answers the request after it in
-    its place, so from there on each client behind the proxy is sent the answer to another's
-    request. This is the case the rule for this change was written for (be as strict as the
-    RFC wherever a proxy in front could disagree about where a request ends), and RFC 9112
-    7.1.2 has a trailer's line end in CR and LF. Here the body fails at the LF, the app's read
-    fails, and the connection ends with its answer, with nothing behind the body read.
-    `a_bare_lf_among_the_trailers_fails_the_body_where_hyper_reads_on` sends four such bodies
-    with a `GET` behind each and holds both sides of it: this connection's refusal, and that
-    hyper answers one of the two requests at the most and gives the app `a=b` as the body's
-    one trailer. `a_bare_lf_fails_the_trailer_without_waiting_for_more` holds the decoder to
-    refusing as soon as it reads the LF. It is the gate's second listed class (below). What hyper does there it does
-    on every connection of an app that has not asked for the switch; it is recorded here and
-    has not been reported to hyper.
-
-    The second: **a head with both a `Content-Length` and a `Transfer-Encoding` line is a
-    400**, in either order and whatever either says, and the connection is closed with nothing
-    behind the head read (`head::build`). hyper reads such a body by its chunks, takes the
-    length out of the headers the app is given and closes the connection behind the answer.
-    RFC 9112 6.3 allows both: a server may refuse such a request, or frame it by the chunks
-    and close behind it, and it says such a message ought to be handled as an error. Closing
-    keeps a proxy in front that took the length for the frame from having anything behind
-    the chunks read as a request, which is the case of a length longer than the chunks. It
-    does not keep the case of a length shorter than the chunks: such a proxy ends the request
-    at its length and sends the next client's request behind it on the same connection, and
-    hyper reads that request's bytes into this one's body, for this request's handler, and
-    the next client is never answered. This was hyper's rule on this branch until a read of it
-    against the RFC for this change found that case, under the rule this change was given (be
-    as strict as the RFC wherever a proxy in front could disagree about where a request ends),
-    and it was changed in a commit of its own. RFC 9112 6.2 has no sender send both, so no
-    client that follows HTTP is refused for it.
-    `a_head_with_a_length_and_chunks_is_refused_where_hyper_reads_the_chunks` holds both sides:
-    hyper's connection answers four such heads with the app's answer to the chunks and closes,
-    and gives a route the 52 bytes of a request sent behind a length of 4 and a chunk of
-    `0x34`, and this connection refuses each with 400 (written first and run against the code
-    before the change, where it failed at this connection's answer). A head whose
-    `Content-Length` before the `Transfer-Encoding` is no number is a 400 from both, for the
-    length. It is the gate's third listed class (below). These framing checks apply to the
-    entire own connection, also after an unused `Upgrade` or a kept HTTP/1.0 request. HTTP/1.0
-    refuses transfer coding regardless of whether a length is present.
-
-    The third: **a chunk's size line is RFC 9112 7.1.1's grammar and nothing else**: the size,
-    then `*( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )`, then CRLF, a name a
-    token and a value a token or a quoted string (RFC 9110 5.6.2 and 5.6.4). BWS is where the
-    grammar has it and nowhere else: spaces and tabs are taken before a `;`, after it and around
-    a `=`, and refused before the line's CR with no extension behind them (`5 `), behind a name
-    with no `=` or `;` behind them (`5;a `) and behind a value with no `;` (`5;a=b `). A `;` with
-    no name behind it (`5;`, `5;;a`, `5;a=b;`), a byte no token holds in a name or a value
-    (`5;bad[=x`, a byte past ASCII outside quotes), a control byte or DEL anywhere (`5;` NUL
-    `ext`), a quoted string that does not end on its line and a value with nothing in it
-    (`5;a=`) are each refused. hyper takes every one: it reads spaces and tabs behind a size to
-    the line's end, and any byte but CR and LF behind a `;` as an extension's. RFC 9112 7.1 has a
-    recipient parse the chunked coding by that grammar, and a proxy in front that parses the line
-    otherwise (as the end of the size at the first byte that is no digit, or as an error) can take
-    the body to end elsewhere, which is the rule this change was given. The body fails at the
-    first byte the grammar has no place for, the app's read fails with hyper's words, and the
-    connection is closed behind its answer (`body::extension`, run only behind a `;`, and read
-    through a table made from it when the crate compiles, `body::AFTER`, by one call a line,
-    `body::extensions_in`, kept out of line and cold so the plain chunked path keeps its
-    registers; the size and its CRLF are read as before, and the padding below is counted only on
-    a line that begins with a `0`). Measured with `bench/request-cost` against `main` at
-    `da3d92c44` (callgrind, three runs each, the medians, at `6c87270e4`): its chunked POST of 18
-    one-byte chunks on this connection 45,642 to 45,797 instructions a request (+155, 0.34%,
-    where a `GET` on it is +3), with no allocation more. The grammar's reading costs a little
-    more where a size line has an extension: the same POST with each line `001;a=b`, which no kit
-    case sends, counted 49,499 to 49,764 (+265, 0.54%, about 15 a line; with the kit's requests
-    and this one added outside the repository), where hyper's connection, unchanged, counted
-    85,340 and 85,350. Each extension byte read by a call to `body::extension` had cost 4,152
-    (8.4%) at `842a1297c`; the table took that away, and the plain POST's +137 at `c56d77206`
-    became +155 with the reader's call in the decoder's loop. Http11Probe's four chunk-line probes
-    (`SMUG-CHUNK-BARE-SEMICOLON`, `SMUG-CHUNK-EXT-INVALID-TOKEN`, `SMUG-CHUNK-EXT-CTRL`,
-    `SMUG-CHUNK-SIZE-TRAILING-OWS`) send four of these. Every extension the gate's grammar writes
-    (`;e`, `;e=1`, `;e="a;b"`, ` ;e`, `;a;b=c`) is in the grammar; the wild body `5 ` then CRLF
-    is not. `a_size_line_the_grammar_does_not_have_fails_the_body_where_hyper_reads_it` sends
-    seventeen such lines with a `GET` behind each, holding this connection to the refusal and
-    hyper's to the answer, and `a_size_line_the_grammar_does_not_have_is_refused` holds the
-    reader to each. It is the gate's sixth listed class (below). hyper's connection is not
-    changed: an app that has not asked for the switch takes these lines as before.
-
-    The fourth: **more than 32 bytes of empty lines before a request line are a 400**, and the
-    connection is closed (`Conn::drop_empty_lines`). RFC 9112 2.2 has a server ignore at least
-    one empty line there; hyper ignores as many as its limit on a head holds, and parses them
-    again with each read until the head's end comes, so a client that sends them a byte at a time
-    costs time in the square of their number (30,000 bytes so sent took 9.4 s on this connection
-    before this change and 14 s on hyper's, in a build without optimizations). Here
-    they are dropped from what was read as they come, a lone CR waiting for its LF, and so read
-    once; up to sixteen CRLFs are taken, and they count against the limit on a head as they do in
-    hyper's, which parses them with the head behind them (the limit is lowered by them while they
-    are held and given back when a head behind them is found, so a head with none before it costs
-    a look at its first byte). Beyond the cap the head is refused. Lines that reach the limit
-    themselves are a head too large (431) at the read that brings them there, as in hyper, which
-    refuses what it holds when it reaches the limit, and that comes before the cap (a limit of 32
-    and sixteen CRLFs: 431 on both, where an earlier form of this rule waited for a head). The
-    walk over them stops at the first line past either, so a client that sends many at once does
-    not have all of them read before the refusal. Both refusals are decided from the lines
-    alone and have reasons of their own (`Refusal::EmptyLines`, `Refusal::LinesTooLarge`,
-    `Refusal::of_lines`), answered without the look for an HTTP/2 preface that every other
-    refusal makes first (`head::speaks_h2`), so the lines left unread are not walked by it
-    either, and a preface behind them does not change the answer, whether the read brought it
-    with the lines or not: behind more lines than are taken it is the 400 (hyper reads them on
-    and closes without an answer), and behind lines that reach the limit the 431 (with a limit of
-    34, seventeen CRLFs and a preface behind an answered request: hyper's 431 when its read
-    stops at the lines, and no answer when the read brings the preface too; an earlier form of
-    this rule followed it there). Behind as many as are taken and under the limit, the preface
-    is looked for as before, and neither connection answers it
-    (`an_http2_preface_behind_more_empty_lines_than_are_taken_gets_the_cap_s_400`,
-    `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read`).
-    Dropped, they are still what hyper holds unread: a client that closes its side behind them
-    while an answer waits is answered as with hyper (`Conn::nothing_unread`), and hyper's look for
-    the end of an unfinished head, which begins three bytes before where it stopped and so takes
-    them in (an LF with another line behind it is an end to it), is made over them as well
-    (`head::lines_end`, from their last three bytes), so a wrong line behind them is refused at
-    the read where hyper refuses it. The gate's first long run with this rule found seven streams
-    that differed for want of one or the other (`empty_lines_dropped_before_a_head_are_looked_through_as_hyper_holds_them`).
-    `a_long_method_and_many_empty_lines_are_refused_by_corten_where_hyper_reads_on` sends both
-    to both connections. The gate writes two empty lines at the most, so it lists none; it is its
-    seventh class all the same, judged as the second (a 400 of the connection's own, then the close).
-
-    The fifth: **a method that alone reaches the limit on a head is a 501** (`head::too_large`),
-    where hyper answers 431 as for any head too large. RFC 9112 3 has a server that receives a
-    method longer than any it implements answer 501; a head that reaches the limit with no byte
-    but a token's in it from its first byte is that, and is told from any other head too large by
-    looking at its bytes once it is refused. A method that ends before the limit leaves the 431 as
-    it was. Behind empty lines, which count against the limit, the method is measured against
-    what they leave of it: they are at most 32 bytes and are dropped as they come, so the bytes
-    behind them and the rest of the limit are the same whether the stream came whole or a byte at
-    a time, and so is the answer (an earlier form of this rule answered such a method 431, as
-    hyper does, which RFC 9112 3 does not ask). The 501 needs that rest to be longer than 17 bytes,
-    the length of the longest method in IANA's registry (`UPDATEREDIRECTREF`). That is RFC 9112
-    3's own condition and not hyper's: a method that fills 17 bytes or fewer may still be, or
-    begin, one a server implements (`GET` fills a limit of 3, and the 2 bytes 30 bytes of lines
-    leave of a limit of 32), so filling it shows the head too large, which is the 431 (RFC 6585
-    5), and not the method longer than any. Http11Probe's `MAL-LONG-METHOD` (100,000 bytes of
-    method) asks for a 400 or a 501. The same test sends it to both connections, and sends methods
-    behind empty lines that leave 30, 18 and 17 bytes of a limit of 32 whole and a byte at a time
-    (501, 501 and 431). The method decides before anything the parser finds behind it
-    (`head::refused`): those bytes are past the limit, and a read that stops at the limit does not
-    bring them, so a method that fills the rest of the limit with too many headers behind it, or
-    a byte no request line has, is the 501 whether it came with them or not, where it was their
-    431 or 400 when they came together (hyper still follows the read there;
-    `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read` sends each behind a GET,
-    whose head is read no further than the limit, and behind a POST, whose body's read brings
-    them with it). Two answers decided from the limit still follow the read, here as in hyper,
-    and are the gate's first class below: a byte no header has past the limit, which a body's
-    read can bring with the head (400) and a read that stops at the limit does not (431), and a
-    malformed head whose reads came apart before it reached the limit unfinished, which is parsed
-    again only where its end may have come, as hyper parses it (400 sent whole, 431 in two reads
-    with a wait between). The gate writes such heads where a stream's bytes are a run of letters and
-    digits as long as the limit, so it is the gate's eighth class: a 501 of the connection's own
-    where hyper sends its own 431, or its own 400 where the head it refused is shown malformed
-    apart from that answer (in the bytes hyper's connection had accepted, the common parser
-    finds an error other than too many header fields, or the head is whole and hyper with a
-    larger limit refuses it alone with a 400; `long_method_grammar`, the evidence the first class
-    takes for its 400), the bytes before both alike, the refused request's method as long as what
-    the empty lines before it leave of the limit, read from the stream's bytes, and the
-    connection's own count of these refusals (`LONG_METHOD`). Without that evidence hyper's 400
-    is not listed (`the_judge_names_each_kind_of_difference`,
-    `hyper_s_400_to_a_long_method_needs_a_malformed_head`).
-
-    The method is walked only once a head is refused, at about 16 instructions a byte of it.
-    Counted (instructions a request, callgrind, the median of three, with a copy of
-    `bench/request-cost` committed nowhere: a probe app with a 300-byte limit, one connection a
-    request, a `POST` whose 400-byte body's read brings the refused head whole behind it): a
-    298-byte method behind one CRLF, with a byte no request line has (`bad`) or 101 header
-    fields (`many`) behind it, costs some 4,800 more on this connection, where its 501 is now
-    found behind the parser's error, and a 20-byte method (`bad`) or `GET` (`many`), whose walk
-    stops at its end, about what it did; hyper's connection is unchanged. The answers, own and
-    hyper's, are those `a_refusal_at_the_limit_is_the_same_however_the_bytes_are_read` measured
-    for the same bytes behind a `POST` at each commit.
-
-    | Case | Switch | `da3d92c44` | `5fb7f7c1ed` | `ca9aad1059` | Own answer at each | hyper's |
-    | --- | --- | ---: | ---: | ---: | --- | --- |
-    | 298-byte method, `bad` | off | 39,028 | 39,047 | 39,040 | | 400 |
-    | 20-byte method, `bad` | off | 36,229 | 36,247 | 36,255 | | 400 |
-    | 298-byte method, `many` | off | 57,055 | 56,980 | 57,002 | | 431 |
-    | `GET`, `many` | off | 54,181 | 54,008 | 54,007 | | 431 |
-    | 298-byte method, `bad` | on | 39,623 | 39,693 | 44,533 | 400, 400, 501 | |
-    | 20-byte method, `bad` | on | 36,859 | 36,910 | 37,361 | 400 | |
-    | 298-byte method, `many` | on | 57,517 | 57,634 | 62,458 | 431, 431, 501 | |
-    | `GET`, `many` | on | 54,511 | 54,660 | 54,733 | 431 | |
-
-    The app is given what hyper gives it, inside the `Body` a handler has today. A
-    fixed-length body that arrived whole with its head is handed over as one ready frame
-    (`Body::received`), with no feed behind it (`Conn::request`); every other body is given
-    through the feed (`body::Coming`): one whose client sent `Expect: 100-continue`, one of a
-    request with an `Upgrade` line or a `CONNECT`, a chunked body, and one not wholly read with
-    its head. Test: `a_body_that_came_whole_with_its_head_needs_no_feed`. Either way, the same
-    pieces, a piece being what one read brought of the body up to its end or
-    its chunk's; the same answers to `size_hint` and `is_end_stream` before each piece, which
-    are what `App::body_limit` and every extractor's limit read, so a length over a limit is a
-    413 before a byte is read, a chunked body a 413 where it passes the limit and a body its
-    client ends early a 400; the same trailers; and the same error. A read that waits for the
-    client is marked for the request's deadline by the wrapper that marks hyper's
-    (`extract::Arriving`), so a deadline that passes while the body is awaited is the
-    client's 408 and one that passes while the handler waits for anything else the server's
-    503 ([Choice 30](#choice-deadline-body)), on the connection's one timer
-    ([Choice 77](#choice-deadline-timer)). Tests:
-    `a_body_says_of_its_length_and_its_end_what_hypers_says`,
-    `a_limit_on_a_body_holds_as_it_does_with_hyper`,
-    `a_deadline_while_the_body_is_awaited_is_the_clients_408`.
-
-    Nothing is read ahead of the app. The connection reads the socket for a body only when
-    the app has asked the body for a piece and there is none (`Conn::poll_feed`), whoever
-    asks: the handler, the answer's own body where it is the request's (an echo, read as it
-    is written), or a task that outlived both, for which the connection goes on reading
-    behind the answer and takes the next request when the body has ended. What came with the
-    head is given at once. hyper keeps one piece ready beyond what the app has taken, unless
-    the client waits to be told to send. So a handler that holds a body and does not read it
-    leaves the rest in the socket here, and its client is held back by the socket. Tests:
-    `a_body_is_read_behind_its_answer_by_a_task_that_holds_it`,
-    `a_body_is_read_while_its_answer_is_written`,
-    `a_body_its_handler_does_not_read_stays_in_the_socket`.
-
-    A client that sent `Expect: 100-continue` is told to go on (`HTTP/1.1 100 Continue`) when
-    the app first asks for the body, whether or not the body came with the head, and only
-    then: never once any of the answer has been written, and not for an HTTP/1.0 request, a
-    body of no length or an expectation of anything else. An app that answers without reading
-    tells the client nothing but its answer, and the connection is closed unless the body had
-    come anyway and ends within what is read past (next). All of it as hyper's server does:
-    `a_client_that_expects_to_be_told_is_told_when_the_app_asks_for_the_body`.
-
-    A body the app dropped before its end is treated by hyper's rule
-    (`poll_drain_or_close_read`): the connection goes on to the next request only if the body
-    ends in what has arrived, read without a wait, and is otherwise closed behind the answer
-    with the rest unread. hyper makes one more read behind the piece it had ready. Here, where
-    nothing was read ahead, the connection reads past two pieces and 24,576 bytes at the most
-    (`Conn::pass`; hyper's first two reads together, 8,192 and 16,384), which comes to hyper's
-    answer in every case of
-    `a_body_left_unread_keeps_its_connection_only_where_its_next_piece_ends_it`: a length and
-    chunks, all there, partly there and not there, taken in part, held a moment, dropped a
-    moment before the answer, sent to no route. It comes to hyper's bytes too: an answer made
-    in the turn its handler dropped the body does not say `connection: close`, and one made
-    later does. It cannot come to hyper's answer for every long body. hyper's reads are
-    counted from the connection's first byte and double as they fill, and this connection's
-    from where it had read, so behind a body longer than hyper's next read a connection may
-    be kept on one and closed on the other, either way round, and where such a body turns
-    out to be wrong, or its client leaves, in the part one had read and the other had not,
-    one says `connection: close` and the other closes without saying it. Nothing is answered
-    twice or out of order by that, and the bytes before the cut are the same.
-    `a_long_unread_body_is_cut_where_hypers_reads_end` fixes both sides of it. So does a client
-    that closes its side behind a dropped body: where the requests before it take so much of
-    hyper's first read that the read ends inside the body, hyper had not read the body's end
-    ahead and answers the request, and this connection, which measures the request alone
-    against that read, answers nothing
-    (`a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it`). This is the
-    difference the handoff had, drawn from the other end: hyper's reads were then counted
-    from the request with the body, by a read made behind the bytes handed over.
-
-    What ends a body early ends it as hyper ends it. A client that closes its side with a body
-    unfinished fails the app's read; the app's answer is sent, the client still being able to
-    read it, and the connection is closed; and a handler that did not read answers as it would
-    have (`a_client_that_leaves_with_a_body_unfinished_is_answered_as_hyper_answers_it`, with
-    the client's end at every byte of a body of each framing, for a handler that reads, one
-    that does not and one that takes a piece). A client that has closed its side by the time
-    its body has been read to its end has left, as one behind a request with no body has, and
-    is written nothing more: hyper looks for the client's end when it has read a body's last
-    piece and before it writes, and so does this connection, before the handler is asked
-    again, before an answer's body that waited for the request's is asked again, and, where
-    the app held a body past an end that hyper had already read (it reads a piece ahead, and
-    here nothing is), where the body is found to have ended as its handler drops it. The
-    first of those was written with the reader. The other two were not: the gate's long run
-    met the second in one stream of 254,698 at `cf85a0cd5` (an answer that gives its
-    request's body back whole, to a client that sent an `Expect` and closed its side behind
-    the body: hyper wrote the answer's head alone and this connection all of the answer), and
-    the test written for it met the third, which no stream of the gate could then have met.
-    A client that waited to be told to send its body, had sent it anyway and has left is not
-    told: the `100 Continue` written in the turn that found it gone is taken back, as hyper
-    drops what it has not flushed (the gate's next long run, at `5bdc15425`, with a handler
-    that holds its body, met that in two streams of 255,448).
-    `a_client_gone_by_its_bodys_end_is_written_no_more` sends six bodies, of each framing,
-    with `Expect` and without, to ten handlers (two that read it whole, one that reads none,
-    one that takes a piece, one that takes a piece and holds the body, one that drops it and
-    waits, two that give it back, a task that outlives its handler, and one that reads none
-    and whose answer comes in two pieces) for a client that has left and for one that stays,
-    and holds the two connections to the same bytes; the gate has a handler that holds its
-    body now, and three more fixed streams. The last of the ten is the other side of the
-    rule. An answer that began before its request's body was read to its end has its
-    beginning sent by hyper: where a handler never asks for the body and its answer's body
-    gives a piece and then waits, hyper has written and flushed the answer's head and that
-    piece before it reads the request's body to its end and finds the client gone. This
-    connection read past the dropped body before it wrote, found the client's end where the
-    answer's body waited, and took all of the answer back; the long run at `4887f7e42` met
-    that in one stream of 255,448. Where the request's body is found to have ended in the
-    turn that writes the answer's beginning, what that turn wrote now goes out before the
-    client's end is looked for (`Conn::poll_waiting`). The end hyper read ahead is that also
-    where a read of this connection's cut the body's first piece. Its reads are shorter than
-    hyper's first, of 8,192 bytes: its first is of at most 2,560 and can be shorter when
-    the app has set a lower head limit. So a body that came whole in one write within
-    hyper's first read can be
-    cut here and its rest read only as the body is dropped, and that end was taken for one
-    found as the handler dropped it: the answer was written to a client that had closed its
-    side behind the body, which hyper answers nothing. The gate of the branch that switches
-    protocols met that at `65961e2e9`, in its stream 40809 of seed 20261124 (a limit of 700 and
-    a `405` to a `POST` with a body of 559 bytes). What follows such a cut, to the piece's end, is
-    now of the piece hyper read ahead where the request, head and body, is no longer than that
-    read (`Conn::pass`), and
-    `a_body_dropped_whole_in_hypers_first_read_ended_ahead_wherever_corten_read_it` holds it
-    at both limits, across each read's end, and past hyper's first read. That end was looked
-    for only where the answer's body is asked for, so an answer with nothing to write behind
-    its head (to a `HEAD`, a 304, an empty body) was sent to a client that had closed its side
-    behind a body ended in the piece hyper read ahead, which hyper answers nothing. The gate's
-    long run at `c39d881dd` met that in three streams of 255,174 (59355, 180563 and 230152 of
-    seed 20261124), and they fail as well with this connection's code at `0a90cf296`. Such an
-    answer is now given up as any other is (`Conn::ended_ahead_and_left`), and
-    `an_answer_without_a_body_is_not_sent_to_a_client_gone_behind_a_body_hyper_read_to_its_end`
-    sends each, reduced, to a client that closes only its sending side and to one that stays.
-    It holds both connections to the expected final statuses and to the `100 Continue` bytes
-    in the `Expect` case.
-
-    [RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.6) notes that
-    a client's write half-close does not mean it no longer wants a reply. That argues against
-    the existing rule as a whole (A client that closes its side, above), not just its use for
-    an answer without a body. The [maintainer decided on 2026-11-29](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
-    that a complete request will get its answer after a write half-close, and the connection
-    will then close. The rule will change in its own pull request, with the decision to make
-    this connection the default
-    ([#2406 Corten's own HTTP/1.1 connection drops a finished request unanswered when its client has only closed its sending side, as hyper does: decide whether to answer it once hyper is no longer the reference](https://github.com/corten-run/corten/issues/2406)).
-    Until then the same rule applies throughout the connection, including to this bodyless answer.
-
-    Three things here are not hyper's, and cannot be made so by a look. Each comes from what
-    hyper has read by a time and this connection has not: hyper reads a piece of a body ahead
-    of the app and writes each answer to its client before it reads the next request, and
-    this connection reads a body when the app asks and can send the answers to requests that
-    came together in one write, up to 16 of them between flushes. The same long run met all three, in five streams, and
-    `a_body_held_or_given_back_is_cut_where_each_connection_has_read` holds each from both
-    sides. First, a handler holds its body while the rest of it arrives in more than one
-    write, and then drops it: hyper read the first of those ahead, finds one more piece when
-    the body is dropped, which is not the end, and closes; this connection reads when the
-    body is dropped, finds all of it, reads past it and keeps the connection. That is the
-    cut of a body left unread (above), reached without a long body: the gate calls it laxer,
-    since this connection answers a request hyper does not, and it is laxer about nothing a
-    request is framed by, the body having been read to the end its framing gives it. Second,
-    the same for a client that leaves before the handler answers: hyper has not read the
-    body's end, so it has not looked for its client's behind it, and answers; this connection
-    finds both as the body is dropped and writes nothing. It cannot tell the two cases apart
-    (the rest of the body in one arrival, which hyper read to its end, or in two) without
-    reading ahead, and of the two ways to be wrong it takes the one that answers nobody who
-    has left. Third, over a socket that takes little, an answer made from its request's body
-    behind another answer, for a client that has left: hyper has sent the answer before and
-    part of this one's head when it finds the client gone, and here that head still waits
-    behind the answer before it and is taken back. So the gate sends a handler that holds its
-    body a request in one write no longer than hyper's first read, and over a pipe that holds
-    little it sends a body only to a handler that reads all of it before it answers.
-
-    A fourth is a cut hyper makes after an unused `Upgrade` line or a `CONNECT` it did not
-    tunnel: either leaves it a pending upgrade (`Server::parse` in `role.rs`), so it can give
-    up its connection when it ends without flushing what it has written
-    (`Dispatcher::poll_inner`). The own connection does not transfer the socket for an unused
-    offer and flushes the later refusal in full, subject to the usual send timeout.
-    `a_refusal_after_an_unused_upgrade_is_whole_on_the_own_connection` holds both sides over
-    pipes of different sizes. The long run at `4887f7e42` met the old handoff's version of the
-    cut in one stream.
-
-    A handler that panics with its body half read
-    is answered for by the app, a 500, and the body is then one left unread
-    (`a_handler_that_panics_with_its_body_half_read_is_answered_as_hyper_answers_it`).
-    Shutdown that begins while a body is arriving lets the request finish and says
-    `connection: close` in its answer, and a body that has not ended when the grace runs out
-    is cut, with whoever holds it told
-    (`shutdown_lets_a_body_that_is_arriving_finish_and_cuts_one_that_does_not`). The bytes
-    behind a body are the next request, read by the reader of heads that reads every other,
-    under the same limit, with requests of both framings and of none sent in one write and a
-    byte at a time (`the_bytes_behind_a_body_are_the_next_request`). In
-    `a_split_head_behind_a_body_is_read_at_the_limit`, a split `Expect` head receives its
-    `100 Continue`, then the last piece of the body brings the first bytes of the next head.
-    It is answered only after its last LF arrives, at the limit, with either framing and either
-    test default. Taking out the search position's reset on a complete head makes the next
-    head's first parse use a position from the previous head, and the test fails.
-    The handlers that run ahead of a client that reads nothing (above) now include those of
-    requests with a body: the same test counts as many for a `POST` with a body of five bytes
-    as for a `GET`.
-
-    **What a body makes a connection hold.** Of a request's body the connection holds one read
-    and nothing more of its own: a piece is the read's own bytes, shared and not copied, and
-    is the app's from when it is given, one piece at the most given and not taken; what the
-    app has taken and keeps is bounded by the app's limit on a body, as with hyper. A read is
-    offered 8,192 bytes, twice as much when the last filled what it was offered and the app
-    took what it brought whole, and never more than 256 KiB. So a body that arrives slowly
-    holds one read of 8,192 bytes or fewer; one sent as fast as the socket takes it, 8 MiB
-    here, a read buffer of 256 KiB at the most; and one of 100,000 chunks of a byte each, one
-    of 8,192, since a read grows only while the reads before it filled. A chunk's size line
-    and extensions are counted and dropped as they are read, so extensions at their limit
-    hold a read as any other bytes do, and a body is refused when it has 16 KiB of them. Trailers are the one thing
-    kept across reads, in a buffer of their own that grows by as much as it holds and never
-    past the app's limit on a head, 32 KiB unless the app says otherwise, and 100 lines; a
-    body with more fails before more is kept.
-    `what_a_body_makes_the_connection_hold_is_bounded` sends each of these, and a size line of
-    4 MiB, and reads the most room the read buffer and the trailers' buffer had. A body its
-    handler holds and does not read costs what the connection's first read brought, 2,560
-    bytes at the most, however much the client sends and however long it waits, with
-    `Expect` or without; a handler that took one piece and stopped, one read more, of 4,096
-    bytes at the most; and a body the handler dropped, what is read past it and the last read
-    of those, 24 KiB and 16 KiB at the most
-    (`a_body_its_handler_does_not_read_stays_in_the_socket`, which counts what each connection
-    takes from a client that sends 4 MB to such handlers, and holds hyper's to more than
-    Corten's where the body is held). What the kernel holds for a connection whose body is
-    not read is its receive buffer, with either.
-
-    **HTTP/1.0 on Corten's connection.** The request defaults to close and opts in with an
-    exact `keep-alive` token, compared without case in the comma-separated lists of all
-    `Connection` fields, with `close` taking precedence wherever it occurs (RFC 9112 9.3).
-    The answer uses HTTP/1.0. For an app-authored HTTP/1.1 answer the connection adds a
-    keep-alive token if it still wants to persist. For an answer authored with another
-    version, the connection stays open only if the answer supplies the token. An answer's
-    `close` is honored. A fixed-length answer, `HEAD` or a status without content can delimit
-    itself. A response body with no length ends at EOF
-    even if its header said keep-alive. No chunked coding or trailers are sent. `Host` may be
-    absent and the common host check still checks it when supplied. A fixed-length request body
-    is read, a transfer coding is refused, and `Expect` and `Upgrade` have no protocol effect
-    on HTTP/1.0. A request that parses updates the connection's version; a native parser
-    refusal uses that version, defaulting to HTTP/1.1, with no `Connection` line for HTTP/1.0.
-
-    The ordinary cases are compared with hyper 1.12.0 in `tests/h1.rs` and the split-at-each-byte
-    cases in `tests/h1_fuzz.rs`. A final informational status returns an HTTP/1.0 500, including
-    an unrequested `101` (hyper sends the `101` and closes, or writes an HTTP/1.1 500 for another
-    informational status); `http_1_0_does_not_send_a_switch_or_an_interim_answer` holds both.
-    The substituted 500 discards the original headers without validating `Content-Length`.
-    For a `101` the 500 is a refused switch, so, as for one refused on HTTP/1.1, the request's
-    body is given up with it: closing does not wait for the rest of an upload a task still
-    holds, and that task's read fails. For another informational status the connection reads
-    the rest of such an upload for the task before it closes, as hyper's does (its dispatcher
-    ends a connection whose encoder failed only once its reading is done);
-    `a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a_switch` holds
-    the first on this connection and the second on both. A marker kept from another request
-    does not change the HTTP/1.0 refusal or stop its access event: no switch check runs for that
-    101, so the event is written with the encoder's 500. An app-authored HTTP/2 reply without a
-    keep-alive token goes out as HTTP/1.0 and closes here; hyper rewrites its version but can reuse the socket without the
-    token. `http_1_0_normalizes_an_application_response` holds that difference (RFC 9112 9.3).
-    A supplied `Content-Length` on an answer that is not replaced has to be decimal regardless
-    of the response status (RFC 9110 8.6). `HEAD` and `304` lengths describe the representation,
-    not the bytes sent. A `204` cannot carry a length, and an explicit length on a sized body
-    that is sent must match the bytes the encoder will write. Where a length is written (the
-    answer has content, or answers `HEAD`), the encoder also refuses lengths that disagree or a
-    length beside a `Transfer-Encoding`, deciding before it writes any of the head so the order
-    of the fields does not matter. Where none is written, hyper and Corten both drop every length
-    and the coding and send the answer. hyper 1.12.0's `encode_headers` refuses disagreeing
-    lengths on a body of unknown size in either order; on an exactly sized body it asserts that
-    each length matches only in debug builds and writes the first in release, so its outcome is
-    not defined there. It refuses a coding that follows a written length, but on HTTP/1.0 skips a
-    coding that comes first and writes the length after it. Corten refuses the combination in
-    both orders, as both connections do on HTTP/1.1 (RFC 9112 6.2). `h1_outcomes.rs` holds the
-    wire outcomes on both connections in both orders.
-
-    **An answer's own framing, on either version.** Two rules differ from hyper's encoder. Where
-    an answer's body is sent and its size is exact, every `Content-Length` it carries has to be
-    that size, or the answer is refused with none of its head sent and the connection closes:
-    a stale length left by a layer that changed the body would otherwise have the bytes behind
-    it read as the next answer, or the next answer's head read as body, by the client or a
-    proxy that pools connections (RFC 9112 6.3). hyper 1.12.0 writes the header as given and
-    frames the body by its size in a release build, and asserts that they agree in a debug
-    build, so the two are not compared there;
-    `a_length_that_is_not_the_size_of_the_body_is_refused` holds this connection to it. A
-    `HEAD` or `304` length is not held to the body, which is not sent. And a `204` is sent
-    without a `Content-Length`, which RFC 9110 8.6 forbids it, where hyper writes a handler's;
-    `a_204_is_sent_without_its_length` holds both connections to what they do. Neither rule is
-    reached by the gate's streams, whose handlers answer neither way.
-
-    **Protocol switches.** The own connection offers a switch only on HTTP/1.1 and only when
-    the request meets the `Upgrade` extractor's predicate. hyper keeps an upgrade for any
-    HTTP/1.1 `Upgrade` line, but hyper's connection captures the helper's offer only when the
-    `Connection` the request came with names `upgrade` too, by the own connection's function,
-    so an option a layer adds makes no offer on either. On both connections the extractor
-    still checks the origin,
-    and refuses an empty offer or malformed protocol token or version with 400 (RFC 9110 7.8).
-    It ignores empty items and reads all `Upgrade` lines in order (RFC 9110 5.6.1.2). Instead of
-    giving apps the first line verbatim, `protocol()` returns the first protocol in that order:
-    the client's first preference and the default selection for `switch`. `websocket()` selects
-    the unversioned `websocket` item wherever it occurs, matched without regard to case (RFC 6455
-    4.2.1). Its 101 sends only `Upgrade: websocket`, since RFC 9110 7.8 names the actual selection
-    in a 101, not the offered list. A relay can supply its upstream's selection instead.
-    Both connections start helper work only for a final 101, after middleware, that carries
-    this request's `Switch` marker and still selects what the helper selected: `websocket` alone
-    for `websocket()`, and for `switch()` the `Upgrade` the `Switch` holds when it is converted
-    to a response, in layer order (RFC 9110 7.8), each protocol offered. It also needs
-    `Connection: upgrade` (RFC 9110 7.8) and no response `close` option (RFC 9112 9.6). A
-    WebSocket 101 selects unversioned `websocket` alone and needs a single matching
-    `Sec-WebSocket-Accept` (RFC 6455 4.1, 4.2.2 and 11.3.3), and no `Sec-WebSocket-Protocol`
-    or one line holding exactly one value the request offered over the wire, compared byte for
-    byte: RFC 6455 4.2.2 has the server select one of the client's values or none, and 4.1 the
-    client fail any other. A value with space around it is not the offered token, and empty
-    members of the request's list are no values. The 101's line must also be the one the
-    `Switch` had when it was converted to a response, which its marker keeps (none, or the one
-    value, for `websocket()` and a relayed WebSocket alike; a `Switch` that had two lines
-    commits nothing): a layer that replaces the route's subprotocol with another the client
-    offered, removes it, or adds one where the route chose none gets the 500, so the work never
-    runs for a subprotocol its route did not choose. The offer is kept with the wire key, with
-    nothing allocated when there is none; a switch that selects none looks for the field once
-    more, when it is converted, beside the looks at capture and at the 101, and allocates
-    nothing for it. `Sec-WebSocket-Extensions` is not
-    checked: holding an answer to the offered extensions needs both lists parsed with their
-    parameters, quoted strings included. Both the helper and the
-    final-response check require a single version 13 and a single key that is the canonical
-    base64 of 16 bytes (RFC 6455 4.2.1, 11.3.1 and 11.3.5). A helper's 101 that fails this, or
-    carries another request's marker of either connection's kind, whether or not its own
-    request offered a switch, gives an empty 500 and closes, on either connection. A marker names
-    only the request whose helper registered the work: a layer that builds a fresh 101 with the
-    same lines and moves the extension map onto it keeps the switch, since every line the rule
-    names is compared on the final answer against the request as it came over the wire. On
-    the own connection, a requested 101 without a marker also gives a 500; an unrequested 101
-    with no marker at all sends just its head and closes on HTTP/1.1. On HTTP/1.0 there is no
-    offer and the encoder substitutes the empty 500 described above. Hyper's connection sends
-    a 101 with no marker as it is: raw hyper upgrades using `OnUpgrade` are not checked.
-
-    Building or converting a `Switch` starts nothing; it registers the work with the request's
-    offer, and conversion adds the marker with the selection, so either may happen on any
-    thread. Middleware runs after both, so neither can know the final response. The work starts
-    where that response is handed to the connection: the own connection's final-response
-    check, and on hyper's connection the future whose output hyper is given, `watch::Answer`.
-    Only the switch-off connection waits on hyper's `OnUpgrade`, which hyper can fulfill on
-    an ordinary close of a connection whose upgrade
-    went unused. hyper 1.12 also fulfills it, dropping a 101 still in its write buffer, once a
-    body the handler dropped has closed its read side: hyper makes one attempt to drain a
-    dropped body and closes its read side whenever that attempt does not reach the body's end,
-    whatever the framing (a chunked body, read by the fixed test before this round, and one of
-    a length whose bytes had not all come when the handler answered, read by the same test
-    since). So the work there can start before the 101 is sent or without it, as on `main`,
-    which waits on the same handle ([Limit 13](#limit-protocol-switch)). That future holds the request's offer and drops it, with any work and handle
-    left in it, when hyper drops the future after its answer, so a dropped or replaced
-    `Switch`, an ordinary response, an error or a panic starts no work, even where middleware
-    kept the marker. The own connection does not expose `OnUpgrade`.
-    That future costs a request on hyper's connection that switches nothing 27 to 29
-    instructions in every switch-off case of the request-cost kit (`a6cb35394` against
-    `19b83fdcd`, which counts as `main` did on 2026-11-29; `get` 17,867 against 17,839): about
-    13 for the look for hyper's upgrade, the offer's place in the future and its drop, and about
-    16 for the check for a 101, since a response a call that is not inlined borrows is copied on
-    every request (builds made for the count, committed nowhere: one without the check, and four
-    that moved it out of line, after the answer is made, or folded the `CONNECT` flag into the
-    offer, each as costly or more). A look before the request is mapped copied the request
-    too, about 30 more. On the own connection the final-response check changed how its task
-    is compiled, by 2 instructions a request (`pipeline-own` 9,487 against 9,485, found by
-    building the round's commits one by one). The checks of the wire `Connection` option and
-    the selected subprotocol cost a switch on hyper's connection 817 instructions a request
-    (`switch` 41,833 at `fe2e3af94` against 41,016 at `2a533ef91`, medians of three with the kit
-    as on `main` on 2026-11-30): 469 for the wire `Connection` at capture and 346 for the
-    subprotocol. On the own connection the subprotocol alone costs 345 (`switch-own` 40,387
-    against 40,042): by callgrind, a header look at capture and one at the 101, about 111 each,
-    and about 125 to collect the empty list and drop it. Every turnover case stays below `main`
-    of that day (`switch` 42,490, `switch-own` 47,458, `close` 27,219, `close-own` 25,553), and no
-    case that does not switch moved by more than one instruction a request.
-
-    A request with `Connection: upgrade, close` can switch on either connection. RFC 9112 9.6
-    requires no more HTTP requests and closure after the final response, not the interim 101;
-    RFC 9110 7.8 leaves the original request to be answered under the new protocol. Unlike hyper,
-    the own connection does not repeat `close` in a committed 101, which would require it to
-    close the transport after that message (RFC 9112 9.6).
-
-    A switch needs a proved request end, by decoding or the ordinary bounded discard. Where it
-    cannot prove the end, the own connection replaces the 101 with an empty 400 and closes. It does
-    the same when the framing indicates content, the request expects `100-continue`, and body
-    demand did not schedule the 100 (RFC 9110 7.8, the paragraph beginning "A client cannot begin").
-    It sends no late 100. When framing indicates there is no content, it commits without a 100 as
-    hyper does (RFC 9110 10.1.1, Requirements for servers). These 400s are for a switch that is
-    otherwise valid: the marker and the selection are checked first, so a 101 that does not carry
-    this request's switch is the empty 500 whatever the request's body or `Expect`, as on hyper's
-    connection, which sends a valid switch's 101 to a client still waiting for its 100. The 101
-    carries no content or framing headers, including ones supplied by middleware, on either
-    connection: a committed helper 101 handed to hyper loses a body, `Content-Length` and
-    `Transfer-Encoding` a layer gave it, as the own connection drops them; a raw hyper upgrade's
-    101 is left as the app made it. In the cases the paired test compares (a layer's body with
-    `Content-Length`, or `Transfer-Encoding`, on a 101 to a request with no body), the two 101s
-    are the same bytes once `Date` is masked. That is not said of every 101: to
-    `Connection: upgrade, close` the heads differ (above), and behind a body hyper could not drain
-    hyper may send no 101 at all ([Limit 13](#limit-protocol-switch)).
-    After the previous answers and the switch head
-    are flushed, the same watched socket and the bytes beyond the proved frame end go to the work
-    behind `Stream`. It drains those bytes once before reading the socket, with no HTTP parse.
-    The permit and send timeout stay, the header clock and request deadline end, and both
-    connections use the process-wide drain signal to tell switched work to stop without waiting
-    for it ([Limit 13](#limit-protocol-switch)).
-
-    **CONNECT.** No tunnel helper is added. A `CONNECT` to a host and port (its target in
-    authority form, as a tunnel asks) never reaches a route on either connection: the host check
-    answers it `501 Not Implemented` (`security::targeted`), since no route can take a target with
-    no path, where the same request was a 404, a 421 or a 400 by whose host it named before.
-    What RFC 9112 3.2 requires of every request comes first: a `CONNECT` with no `Host` (in
-    HTTP/1.1), two of them, or one that is no host and maybe a port is the `400`, and so is one
-    whose target is no host and port. RFC 9110 9.3.6 has a recipient reject a `CONNECT` whose
-    port is empty or invalid, so the target's port, optional in `Host`, is required here: a
-    target with none (`localhost`), an empty one (`localhost:`) or one past 65535 is the `400`
-    (`security::tunnel_port`, read only for a tunnel, after the same check of its host). The
-    app's names are not, as a probe for tunnels
-    (Http11Probe's `COMP-METHOD-CONNECT`, with `Host: example.com:443`) asks: a tunnel to
-    another host is the `501` and not the `421`. The connection is kept, as after the check's
-    other answers. What follows is of a `CONNECT` to a path that a
-    route takes. A route's non-switching refusal remains an ordinary
-    answer. A final `2xx` (or 101) becomes an empty `501 Not Implemented` and closes the connection.
-    The method decides before anything the answer carries: a 101 with a helper's marker to a
-    `CONNECT` is the 501 too, not the 500 of an invalid switch, since no tunnel is made here
-    whatever it carries (hyper's connection, which makes tunnels, answers that 101 with the 500).
-    The access event records the wire status for CONNECT and switch replacements
-    ([Choice 61](#choice-access-logs)). When no access event is in use, an unsupported tunnel
-    or invalid 101 logs a transport warning with both statuses. RFC 9110 9.3.6 makes any `2xx`
-    a tunnel; 501 names the unsupported functionality (15.6.2). A 405 would say that the resource
-    does not allow the request method and require `Allow`, although the route accepted it. A 403
-    would suggest an authorization refusal; a 400 would blame a well-formed request; a 500 would
-    suggest an unexpected failure rather than a transport that intentionally cannot tunnel.
-    Closing does not try to read another HTTP request from a client that sent tunnel bytes.
-    The switch check's replacement 400, 500 and 501 responses discard the app's headers and
-    say `Cache-Control: private, no-store`. The differential gate allows only the exact CONNECT
-    replacement or a whole parser refusal after an unused Upgrade or a refused `CONNECT` where
-    hyper sent a strict prefix of the refusal, before the last request of a stream or in the
-    answer to it. The judge reads the last accepted request's version from the shared request
-    prefix. The whole refusal must have that version, with no `Connection` line on HTTP/1.0.
-    The prefix must reach the status code, or replaying the same writes over a wide pipe to
-    hyper must reproduce Corten's complete outcome. In both cases the bytes before the refusal
-    must agree. A cut Date masks only bytes shaped like the value the servers write; its CR and
-    any bytes behind it remain in the prefix. Corten's refusal is judged on the whole capture,
-    and both connections must close in the snapshot in which its end arrived. Hyper's tunnel
-    head must be complete, with CRLF line ends. A refusal hyper cut there of a head that reaches the
-    limit, with the other of the first class's two statuses (stream 28203 of the long run
-    below: 400 begun by hyper, 431 whole from Corten), is of the first class only where the
-    same replay sent whole what the cut began and differs from Corten's outcome by that class
-    alone; no class was added or widened for it, and the first class's rule of complete
-    refusals applies to the replay, not to the cut it holds exact.
-
-    **No HTTP handoff.** The listener chooses Corten or hyper before reading a request. On
-    Corten's path, only a committed HTTP/1.1 switch can take the socket out of the HTTP loop;
-    it goes to the app's stream, not hyper. The test `own_http_1_never_constructs_a_hyper_connection`
-    counts the constructor on the listener's executor thread, with the switch-off path as a
-    positive control. A request without a body that Corten answers arrives with `Body::empty()`,
-    where hyper gives the handler a body that has already ended. Both hold nothing and report
-    that they have ended with length 0; only the body's `Debug` text differs.
-
-    **A switch on `App`, off.** `own_http1(enabled)` sits with `header_timeout`, `send_timeout`,
-    `max_request_head` and `max_connections`, a boolean as `access_log(enabled)` is, named for
-    the protocol as hyper's builder names it. It is not an environment variable, which an app's
-    author could not see in the app's code or test, nor a Cargo feature, which would give one
-    workspace two servers to test and a dependency the power to turn it on. With it off a
-    connection takes one more branch when it is accepted. Hyper still serves every request.
-    When access logging is enabled, the access stage also compares the request's version and
-    looks for the own-connection marker only on HTTP/1.0 requests. The original comparison,
-    before this logging change, found byte-identical answers from the kit's nineteen requests. The
-    compiled program was not the same, though, and with the switch off the kit counted between 2
-    instructions a request fewer than `main` and 6 more (10,589 and 10,587 on the shortest
-    request, 33,214 and 33,220 on the page; allocations the same; of the bytes an idle
-    connection holds, no median of three readings more than 1 byte from `main`'s), 0.02% of a
-    case's count at most, which is inside the +0.5%
-    [Choice 76](#choice-counted-or-measured) gives a counted change. That budget is
-    also the line [Choice 60](#choice-connection-info) draws for a change to the connection
-    task, on the kit's `get`, `unstaged`, `pipeline` and `text`, one request at a time or 16,
-    and the branch for the switch is such a change. On those rows the switch off reads between
-    2 instructions a request fewer and 1 more, where the budget is 42 to 92: `get` 18,353 on
-    `main` and 18,354 here, `unstaged` 12,547 and 12,548, `pipeline` 10,589 and 10,587, `text`
-    17,193 and 17,194, and 16 at a time 16,192 and 16,192, 10,316 and 10,316, 8,368 and 8,368,
-    15,044 and 15,043 (medians of three, `main` at `0e1d764fb`, this change at `568aa8d1a`), so
-    that Choice is not reopened. The hosted `Request Cost` job counts the same rows for each
-    head of a pull request, with the switch off as an app has it unless it asks.
-    The difference was larger at earlier heads, and where it came from was read from the
-    instructions that ran and is likely, not proven for each. At the first head measured
-    (`f02d8511f`) the count was 3 to 48 more (0.26% at most), and `main` with that
-    head's `Cargo.toml` and `Cargo.lock` and no other line of it counted 0 to 37 of those, on
-    the requests that go through the stages: two lookups in a request's extensions each compared
-    one entry more (16 instructions each), as a change in the type ids that map is keyed by
-    would make them. The ids themselves were not read, and which line of the manifest moved
-    them was not found. At a later head (`553b27040`, against `main` at `9afee60a8`) the count
-    was 2 to 12 more, and with that head's manifest, which names `httpdate` too, `main` counted
-    what it counted without it, to the 1 its repeats differ by: that fits a matter of where the
-    ids fall and not of code, and does not prove it. Those 2 to 12 were likely the
-    compiler's: a function with one caller is inlined where one with two
-    may not be, and the second connection gave functions on hyper's path a second caller. Sharing
-    its types with hyper's path cost 64 to 156 a request in all (`f92fb906d` against `main` at
-    `ba6a7fe56`); the 2 to 12 were what was left with distinct types for Corten's connection
-    and the former handoff. Corten's connection still uses its distinct IO and future wrapper
-    (`crates/corten/src/h1/apart.rs`). Those 2 to 12 were measured with the router's future, its fix and the mark for a
-    missing `Host` inlined always: the drop of the router's future, kept out of
-    line, and hyper's connection future laid out otherwise. Since then `main` has put hyper's
-    connection inside the wrapper that keeps its deadline timer
-    ([Choice 77](#choice-deadline-timer)), which compiles hyper's poll into the wrapper's, and
-    the difference reads within 6 either way; why it is smaller was not looked for.
-    **The gate** (`crates/corten/src/tests/h1_fuzz.rs`). The same bytes are sent to one app served
-    by hyper's connection and by Corten's own, over pipes in memory with time paused, and what
-    each sends back is compared as the bytes it was, with nothing passed over but the value of an
-    answer's own `Date`. Dates are masked once over the whole capture. The snapshot boundary is
-    mapped into that capture, so a cut inside a date does not leak its value or move unmasked
-    bytes to the wrong phase. A stream is one to four requests made from
-    a grammar of what clients and attackers send, changed at random three times in ten, cut into
-    several writes one time in three, with a request every server answers sent behind it to show
-    where each took the last message to end; before those come fixed streams cut and ended at
-    every byte. Three streams in ten go over a pipe that holds 64 bytes to 20 KB each way, so
-    the server's writes are taken in parts and wait for the client, one route's handler waits
-    before it answers, so requests arrive while one is being answered, and one route's body
-    waits a millisecond before its last piece, so the piece is ready as more of what the client
-    sent comes, or its end. Two limits on a head are
-    run, 32 KiB and 700 bytes. Since bodies are read here the gate sends them: of a known
-    length and chunked, with extensions and trailers, of a few bytes and of a few thousand,
-    framed as the grammar has them and in each wrong way the list of those has (the head's
-    lines, and 30 chunked bodies that are wrong or odd in one place each), to a handler that
-    reads all of the body, one that reads none, one that takes its first piece, one that
-    takes it and holds the body for three milliseconds, and one that gives the body back as
-    its answer; and eleven more fixed streams, with bodies of both framings behind and before
-    other requests (with extensions and trailers, expected, left unread, half read, held,
-    framed wrong, on HTTP/1.0, given back), each cut in two writes at every byte and ended at
-    every byte. A twelfth, a head with a length and chunks, is cut the same way in a test of
-    its own, `a_head_with_a_length_and_chunks_differs_by_its_class_alone_wherever_it_is_cut`,
-    which holds each of its streams that ends before the head does to an answer alike and each
-    other to the third class alone: its listed streams would swamp the class's bound if they
-    were counted in the general run. It fails on any stream where
-    Corten's connection is laxer than hyper's (it answers more requests, or the app answers one
-    hyper refused), on a difference in any byte that is not on the list, on a panic and
-    on a hang, which the test's own thread tells by the clock when no stream has finished in two
-    minutes (time on a run's thread is paused, and a server that never stops working would keep
-    it from passing). The list has eight classes. The sixth, seventh and eighth are the third,
-    fourth and fifth stricter rules (above): a body refused for a size line the grammar does not
-    have, read from the stream's bytes by the grammar written out apart from the connection's
-    reader (`outside_the_grammar`) and judged as a bare LF is; a head refused behind more than 32
-    bytes of empty lines, judged as both framings are; and a method that reaches the limit, a 501
-    where hyper sends a 431, or a 400 shown apart to be a malformed head's, judged so too; each needs the connection's own count of
-    its refusals as well. The fourth and fifth are the exact cut and
-    tunnel refusal above; the bodies branch's later rules bind them where they are true of
-    them (the close taken in the snapshot of the refusal's end, a complete CRLF head, nothing
-    behind the final answer, which their exact comparisons already require), and a
-    cut is held by its replay instead of the first class's rule of complete refusals. The
-    second and third are the two rules a
-    request is read by more strictly here: a stream in which Corten's connection refused a
-    body for an LF with no CR before it among its trailers, or a head for a `Content-Length`
-    and a `Transfer-Encoding` together, by the bytes of the refused request and the connection's
-    own count of each, and then closed. The judge compares the response bytes before that
-    request, other than `Date`. For bare LF it permits no final response, but requires a
-    complete head with CRLF line ends if one started: a streaming body may fail after the head
-    has gone out. The refusal is judged on the whole capture, and the close is taken in the
-    snapshot in which the final answer ended. For
-    both framing fields it requires a complete server 400 with a zero-length body. A stream
-    in which Corten is laxer is never of either class (`the_judge_names_each_kind_of_difference`
-    holds the judge to both, including differences in earlier headers and bodies and partial
-    refusals). The first class also requires complete server refusals with zero-length bodies:
-    a head that reaches the app's limit unfinished and is malformed further on is refused by
-    both, with 400 by one and 431 by the other. Which refusal is seen depends on where the reads end. Corten refuses an unfinished head at the
-    limit; bytes already in the buffer may include more than the limit, for instance from the
-    read that finished the previous body. The limit still bounds the size of a head Corten
-    accepts. That class is of the head that was refused and not of the stream:
-    the bytes sent from where the first request neither server answered begins are as many as
-    the limit, and no head ends in the first that many of them. The judge also needs independent
-    evidence of malformed grammar: an error from `httparse` other than too many header fields,
-    or, for a syntactically complete head, a 400 from hyper with a larger head limit and no body
-    or later request to refuse. Both comparisons use only the bytes the pipe accepted for the
-    connection that sent the 400, including partial writes and the probe. A planned write after
-    a closed connection, or bytes accepted only by a replay that sent 431, cannot supply the
-    evidence. The 431 is of the class only where the bytes its own connection had accepted when
-    it answered reach the limit too, and each refusal only where its connection closed in the
-    snapshot that holds its end; both hold on the replay path as well. Each check can only take
-    a stream out of the class (`a_431_sent_before_its_head_reached_the_limit_is_not_listed` and
-    `a_head_limit_refusal_that_does_not_close_behind_it_is_not_listed`, the two gaps of
-    [#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
-    The bytes are counted at the end of the exchange and not where the refusal begins, so a
-    431 begun below the limit while the rest of its head was still being accepted is not told
-    apart yet: that issue stays open for it.
-    (Two reviews found the gate had
-    compared the whole stream's length, which let a short head's refusal through behind requests
-    that were long together, and had compared text read leniently, which lets bytes that only
-    read alike through. A later one found it still counted to the end of everything sent and not of
-    the refused head, so a short head refused for its grammar, with enough sent behind it, could
-    have been listed; it now looks for a head's end within the limit, and the reviewer's input is
-    among the test's, `the_listed_class_is_of_the_head_that_was_refused`. And the handler that waits
-    found a difference of the first kind in its first long run, which is fixed: a client that
-    closes its side, above. So did the body that waits, in 45 streams, once a third review had
-    shown the gate what it lacked.) A difference of any other
-    class fails the run, so the list grows
-    only by a change to this Choice. The suite runs 3,000 streams made at random behind the fixed
-    ones on every `cargo test`. The ordinary grammar corpus does not generate a committed
-    switch. Every 257th random index also generates a separate valid echo or WebSocket switch,
-    sometimes pipelined behind an ordinary GET, over different pipe sizes and split at a seeded
-    byte. Both connections must send the same 101 and echo the same opaque bytes; no listed class
-    applies to those streams. An additional switch does not change its ordinary stream's index;
-    the kept HTTP/1.0 fixtures extend the fixed section before the generated streams.
-
-    The required `rust` check uses `rust-release` to run the ignored
-    test with the fixed streams and 250,000 made at random. In that canonical run the test
-    checks the seed and generated stream count, and pins exactly, for the feature set it was
-    built with (below), the streams alike, the streams listed, each listed class, the refusals
-    a replay held whole and the limit refusals a replay held. The head-limit, cut-refusal and
-    CONNECT classes together must be fewer than one stream in 200, and each of the five
-    stricter classes fewer than one in 2,000. A pull
-    request that changes either connection reports the seed and counts from
-    its CI log and updates a changed expected total in the same change. Before protocol
-    switches, the bodies branch's run at `17b71e898`, seed 20261124, sent 255,174 streams:
-    254,905 alike, the app answering
-    in 182,400 of those, and none failed the judge or the class bounds. It listed 269: 209 for
-    a head at the limit, 6 for a bare LF among trailers, and 54 for a head with both framing
-    fields. Only the imported expectation of 182 failed. The run at `659be93f1` passed with
-    the same figures and the corrected pin. The branch's
-    generator has 2,720 more fixed streams than the earlier generator and uses the same seed
-    with a different grammar for the 250,000 generated streams. It produces 27 more cases of
-    the earlier class and 60 in the two body classes; the three class totals equal those on the
-    branch before this merge (`d2b44049d`). Neither the search nor that merge changed the bodies
-    branch's generator, judge, or per-class bounds. With protocol switches, merged with the bodies
-    branch at `46e9e7b1e`, the run at `621106262` sent the same 255,174 streams: 254,436 alike,
-    the app answering in 181,931, none failed, 973 separate switches committed alike and 34
-    refusals corroborated by replay. It listed 738: 229 for a head at the limit (one of them a
-    refusal hyper cut behind an unused Upgrade, held by its replay), 8 for a bare LF among
-    trailers, 58 for both framing fields, 327 for a refusal behind an unused Upgrade and 116 for
-    a refused `CONNECT`. The generator is the bodies branch's; what differs is where a stream
-    goes after a request that offers a switch or is a `CONNECT`. The bodies connection hands
-    the rest of such a stream to hyper, so both sides answer it alike; this one keeps it, so its
-    later requests meet the first three classes (20, 2 and 4 more) and the two switch classes.
-    Those 469 streams are the 469 fewer alike; they were counted by class, not traced one by
-    one. The figures before the merge (751: 244 / 12 / 41 / 349 / 105) were made by the
-    generator before `main` added browser lines to each request, which changes every generated
-    stream. The first merged run failed one stream, 28203 (a head at the limit refused with
-    431, which hyper refused with 400 and cut over the narrow pipe behind an unused `upgrade:`
-    line); neither class judged the two together. Its wide replay now holds the cut exact, and
-    the head-limit class judges that replay, as it judges an uncut refusal. No class was added
-    or widened, and no bound changed. With the bodies branch's later judge changes merged
-    (`7b2d1fbc9`: the bare-LF answer read by its framing, a cut kept in the shared start of the
-    two limit statuses, no body behind an answer that has none), the run at `d10bc730f` gave
-    the same figures. Those totals are exact for a build with `compress`, as `--all-features`
-    and the `rust-release` job build it, and the test pins a second set for a build without
-    it. Behind an unused `Upgrade` hyper drops the part of a parser refusal it has not flushed
-    when its connection ends, and how much that is depends on the bytes of the answers before
-    it, which `compress` changes (its `vary: accept-encoding` line). Measured on `c9c609f37`
-    with the stream trace the pin's change adds, a build with the default features, without
-    `compress`, lists 701: 229 for a head at the limit (one held by a replay), 8, 58, 290 for a
-    refusal behind an unused Upgrade and 116, with 254,473 alike and 41 refusals held by a
-    replay. Of the fourth class, 40 streams are cut with `compress` and whole without it, and
-    three the other way; the replays hold 32 refusals only with it and 39 only without it. No
-    stream of another class moves. Neither set moved with the CPUs a run had: with all features
-    one binary gave the same totals, and the same class, replay and cut stream by stream, in
-    Linux containers held to 2, 3, 4 and 8 CPUs and on four CPUs it shared with other builds,
-    and without `compress` held to 4 and 8; no other system was run. The judge is unchanged.
-    Counting a refusal hyper sent whole behind an unused `Upgrade` in the fourth class too
-    makes that class 6,088 in both builds, but lists 6,499 streams, far over the bound of one
-    in 200.
-
-    After removing the handoff and merging the switches review fixes (`19b83fdcd`), the clean
-    canonical release run at `a45099ba4`, seed 20261124, sent 257,818 ordinary streams: 257,077
-    alike, the app answering in 183,631, with no unlisted difference. It listed 741: 230 head
-    limit and grammar (one held by replay), 8 bare LF among trailers, 59 length and chunks,
-    324 cut refusals after an unused Upgrade or refused CONNECT, and 120 refused tunnels.
-    All 973 separate switches committed alike, and 33 refusals were corroborated by replay.
-    Only the earlier pin, 738, failed. Stream 54149 in the first merged run had a kept HTTP/1.0
-    CONNECT refusal followed by a malformed head. Both servers began the same HTTP/1.0 400;
-    hyper cut it in `content-length` and Corten sent it whole. The judge now derives the refusal
-    version from the shared prefix. The reduced stream holds that refusal and the judge also
-    rejects the wrong version, an extra `Connection` line, and an HTTP/1.0 Upgrade line alone.
-
-    The switches parent sent 255,174 and listed 738. The HTTP/1.0 fixtures add 2,644 fixed
-    streams, advancing the indexes that seed the 250,000 generated streams. The two switch
-    classes now also see what used to hand off at HTTP/1.0. In class order the net changes are
-    +1 head-limit/grammar, no change in bare LF, +1 both-framings, -3 cut refusals, and +4
-    tunnels refused. The HTTP/1.0 parent (`be414cd24`) sent 257,818 with 257,538 alike and
-    280 listed: 231, 9 and 40 in its three classes. The merged generator adds the browser-line
-    draws from the switches parent, changing the generated requests even at the same indexes.
-    The first two classes now have one fewer each, the third 19 more; the 324 and 120 are the
-    two switches classes, which the old HTTP/1.0 parent did not exercise natively. These are
-    class totals from different corpora, not matched stream-by-stream changes.
-
-    After the next switches merge (`66beb9449`), the orchestrating session ran the canonical
-    release gate at `5c87dd0e0` in a container held to eight CPUs, with no `H1_FUZZ_*` variables.
-    It passed in 1,052 seconds, with the same counts as the previous HTTP/1.0 run: 257,818
-    streams, 257,077 alike, the app answering in 183,631, and none failed. The pin remains 741:
-    230 head-limit refusals (one held by replay), 8 bare LF, 59 length and chunks, 324 cut
-    refusals, and 120 refused tunnels. All 973 separate switches committed alike, and 33 refusals
-    were held by replay. No class total moved from the previous HTTP/1.0 run.
-
-    With `main`'s pin per feature set merged (`7baa15002`), the canonical long release gate
-    built with all features gave the same figures, and they are the pinned set with `compress`:
-    257,818 streams, 257,077 alike, 741 listed (230, one held by a replay, 8, 59, 324 and 120),
-    33 refusals held by a replay, none failed. Built with the default features, without
-    `compress`, it lists 705: 230 (one held by a replay), 8, 59, 288 and 120, with 257,113 alike
-    and 40 refusals held by a replay, the pinned set without it. As on `main`, only the class of
-    a refusal behind an unused Upgrade and the replays move with `compress`: 36 fewer streams in
-    that class here, where `main` has 37 fewer.
-
-    With the stricter size lines, the cap on empty lines and the long method's 501 (the third,
-    fourth and fifth stricter rules, above), the run at `0bd41ff24` with all features (eight CPUs;
-    a release build without LTO) sent the same 255,174 streams: 254,404 alike, the app answering
-    in 181,904, none failed, 973 switches committed alike and 34 refusals corroborated by replay.
-    It listed 770, 32 more than 738 and the 32 fewer alike: each of the five classes above as
-    before (229, one held by a replay, 8, 58, 327 and 116), and 29 for a size line outside the
-    grammar and 3 for a method at the limit (streams 40363, 60053 and 248335); none for empty
-    lines past the cap, which the gate does not write. Those 32 streams were alike before; none
-    moved from another class. Its first run, on four CPUs, failed ten streams: seven were the
-    empty lines that connection then dropped without holding them as hyper does (above), and
-    three the long method's 501, which had no class. With `main` merged at `31f71a87f` the test
-    pins the three new classes after the five, for each feature set: with `compress`, 254,404
-    alike and 770 listed (229, 8, 58, 327, 116, 29, 0, 3; 34 and 1 held by replays), and without
-    it 254,441 alike and 733 listed (229, 8, 58, 290, 116, 29, 0, 3; 41 and 1), the three new
-    classes the same in both builds.
-
-    With `main` merged again at `da3d92c44` (the HTTP/1.0 connection kept, and 257,818 streams),
-    the canonical release run (eight CPUs, no LTO) gave with `compress` 257,047 alike, the app
-    answering in 183,606, none failed, 973 switches committed alike, and 771 listed: 230 (one held
-    by a replay), 8, 59, 323, 120, 28, 0 and 3, with 33 refusals and one limit refusal held by
-    replays. Without `compress` it gave 257,082 alike and 736 listed: 230, 8, 59, 288, 120, 28, 0
-    and 3, with 40 and 1. Against `main`'s 741 and 705, read stream by stream with `H1_FUZZ_TRACE`
-    from a run of each: the first three classes and the refused `CONNECT`s are the same streams;
-    28 streams `main` answers alike are a size line outside the grammar and 3 a method at the
-    limit (streams 40363, 60053 and 248335), in both builds. In the fourth class, without
-    `compress`, the same 288 streams; with it, two leave and one comes, 324 to 323. All three
-    differ from `main` in an answer the host check now gives before a parser refusal that hyper
-    cuts behind an unused `Upgrade` or a refused `CONNECT`: how much of the refusal hyper drops
-    depends on the bytes of the answers before it (above), as it does with `compress`. Streams
-    54149 and 80690 send an authority-form `CONNECT` (HTTP/1.0 and HTTP/1.1) that `main`'s router
-    answers 404 and the host check here 501, and over their 512-byte pipe hyper's refusal behind
-    it now comes whole, so they are alike; stream 131823 sends `GET *` with an `upgrade:` line,
-    a 404 on `main` and the host check's 400 here, and hyper now cuts the refusal behind it, so it
-    is listed. Stream 248411's `POST *` is the same 404 to 400, and hyper's cut there moves from
-    33 bytes to 37 with `compress` and from 56 to 60 without it, in the same class. The pin is
-    these totals; the judge and the bounds are unchanged. Taking hyper's 400 into the eighth class
-    where its head is shown malformed (above) moved no stream: the same canonical run on this
-    branch gives those totals with and without `compress`.
-
-    Hosted coverage starts at the merge that adds the long run to required CI. The required
-    run normally tests the pull request's candidate merge as it stood when checked, and runs again
-    on tested `main` tips. A [verified prose-only PR](../CONTRIBUTING.md#checks) can reuse the full
-    Rust verdict from its exact base: it does not run the gate on its own merge. An older `rust`
-    result from before the long gate does not cover it. If the base advances
-    after a pull request's check without another run, CI can catch a difference on the tested
-    `main` tip after landing; it does not prevent that merge.
-    What the gate does not send is listed under what would make the connection the default, below.
-
-    **What the gate met in hyper.** Over the pipes that hold little, two streams of the first
-    run differed for a reason that is hyper 1.12.0's own, on both servers, since a request with
-    a body was hyper's on either then. A handler leaves a chunked body unread, and its answer waits
-    for the client in hyper's queue of buffers (it writes with `writev`). hyper then finishes
-    reading the body after the answer is whole and before it has gone, and takes the connection
-    for idle. It reads the next request with the answer before still queued, and from there two
-    things were seen. It does not write that next request's answer until something else wakes
-    the connection, having asked to be woken for nothing: hyper's own server stayed so for the
-    rest of the stream, while the connection Corten's handed over went on when the gate's last
-    request arrived, only because the read made behind the handed bytes had left a wake for the
-    socket. And where the next request is one hyper refuses, its `400` is written into the buffer
-    for heads, which is sent ahead of the queue: a debug build stops at hyper's own assertion
-    (`can_write_head`), and a release build wrote 103 bytes more ahead of the 514 queued bytes of
-    the answer before (read from the sizes of its writes; the bytes themselves were not looked
-    at). Both need a client that pipelines behind a chunked body its handler does not read and
-    takes the answer slowly enough to fill the socket, and neither was changed by the switch
-    while a body was hyper's on both. Now that Corten's connection reads the body itself, the
-    two would differ there by hyper's fault and not by anything the gate is for. So over a
-    pipe that holds little the gate sends a body only to a handler that reads all of it, and
-    changes no stream that has one at random; over a pipe that holds everything it sends
-    bodies to every handler. The defect is recorded here and has not been reported to
-    hyper.
-
-    **The names of a head's lines.** Names are 27% to 36% of the bytes in the four captured
-    browser field blocks used in the test (counting the field line endings but not the request
-    line or the final blank line). This is a share of bytes, not of parsing work. `http` makes
-    each name with `HeaderName::from_bytes`, which lowers each byte through a table, looks the
-    name up among those it has a constant for, and copies any other into an allocation of its own. A
-    navigation from Chromium has seven names of that kind (four `Sec-Fetch-` lines and three
-    client hints). Runtime requests that set `corten` add another name of that kind. So
-    `field_name` (`crates/corten/src/h1/head.rs`) matches twenty-three names by their bytes first, each
-    in two spellings, and gives `http`'s constant for it or the same `HeaderName` made once when
-    the crate compiles; a debug build checks each against what `from_bytes` makes of the same
-    bytes, so every debug test holds every arm (a release build counts the same with the check
-    and without it). A `HeaderName` compares and hashes
-    by its lower-case text, so each is equal to what `from_bytes` makes of the same bytes, which
-    every name in another spelling and every other name still goes to, to be read and refused as
-    it was; a name with a byte `from_bytes` refuses is equal to none of the twenty-three. A socket
-    test on both connections checks the app's names and duplicate value order in these and
-    other spellings, with one `Host` per request, and the refusal of space or tab before the
-    colon. `Upgrade` and `Expect` are not in the byte-matched list. `build` reads every field
-    as a `HeaderName`, whichever way it came, so `Content-Length` and `Transfer-Encoding` frame a
-    body, and `Upgrade` and `Expect` are read, by the same rules in any spelling; it uses the
-    framing fields to start a body where there is one, and checks for an HTTP/1.1 switch offer after
-    framing. `scan` has no handoff.
-    `Connection` is read for keep-alive by the same `HeaderName` whichever way it came. Three of
-    the twenty-three, `Content-Length`, `Content-Type` and `Transfer-Encoding`, are the names that
-    frame and type a request's body, added for requests that have one (each went through
-    `from_bytes` on every POST before). The other twenty are the names the heads of Chromium 159.0.8154.6, Firefox 159.0 and WebKit
-    27.2 had over HTTP/1.1 in a manual sample of requests without a body. Through Playwright
-    1.65.1, `node scripts/request-heads.mjs` captures a navigation, a link followed, a reload,
-    a stylesheet, an image and handwritten fetches that mirror selected runtime requests, and
-    prints each name as it came. It does not load the runtime and does not run in CI. No check
-    detects drift automatically; the Revisit when conditions say when to sample again. The
-    names are: `Host`, which every
-    HTTP/1.1 request has (RFC 9112 3.2); `User-Agent`, `Accept`, `Accept-Encoding`,
-    `Connection`, `Upgrade-Insecure-Requests`, `Sec-Fetch-Site`, `Sec-Fetch-Mode` and
-    `Sec-Fetch-Dest`, from all three; `Referer` and `Cookie`, from all three once there is one to
-    send; `Accept-Language`, from Firefox and WebKit (headless Chromium sent none);
-    `Sec-Fetch-User`, from Chromium and Firefox on a navigation the user made; `If-None-Match`,
-    from all three again for what came with an `ETag`, which Corten writes for its assets;
-    `sec-ch-ua`, `sec-ch-ua-mobile` and `sec-ch-ua-platform`, from Chromium on every request;
-    `Priority`, from Firefox on every request; `corten`, which the runtime
-    (`crates/corten/js/corten.js`) sets to `nav` or `page` on visits, and to `action` on action
-    submissions and their follow-up reads; and `purpose`, sent as `prefetch` on a hover prefetch
-    alongside `corten: nav`. The feed's GET (`corten.js`) and the JSON read helper (`read.js`) set
-    `accept: application/json`, not `corten`. Each listed name is taken in the spelling the browsers
-    wrote and in one other. The browsers wrote every name with each word's first letter a capital
-    but the client hints, `corten` and `purpose`, which Chromium wrote in lower case (WebKit wrote
-    `Purpose`); Chromium also wrote `accept` in lower case in the sample's feed GET. Front ends can
-    send the other spelling. A browser that
-    speaks HTTP/2 or HTTP/3 to a front end sends every name in lower case (RFC 9113 8.2, RFC
-    9114 4.2). nginx preserves the spelling of the fields it passes through
-    (`ngx_http_proxy_create_request`), but by default rewrites `Host` and `Connection` with
-    those capitals (`proxy_set_header Host $proxy_host` and `proxy_set_header Connection close`).
-    HAProxy normalizes HTTP field names to lower case and sends them that way on HTTP/1 unless
-    configured to adjust them (its configuration manual, 1.3.2, and `h1-case-adjust`). Envoy
-    sends HTTP/1.1 names in lower case by default unless configured to preserve case or write
-    them proper-cased (its header casing page). Google Cloud's target proxies page says the
-    global external Application Load Balancer's names might be converted to lower case; the
-    classic one converts them to lower case except on HTTP/1.1, where it proper-cases them. No
-    document was found for Amazon's.
-
-    Go's `net/http` canonicalizes names when it parses fields (`textproto.CanonicalMIMEHeaderKey`,
-    a capital at the start and after each hyphen). On HTTP/1, it writes `Host` and, when sent,
-    `User-Agent` first, then `Header.writeSubset` writes the other keys as stored, not by
-    canonicalizing them again. Caddy's `reverse_proxy` uses Go's `http.Transport` to send;
-    Go's `httputil.ReverseProxy` removes `Connection` on ordinary requests. Canonical keys
-    account for the second spelling of the client hints (`Sec-Ch-Ua` and the other two) and
-    for `Corten` and `Purpose` (WebKit sent `Purpose` too). Left out are
-    `If-Modified-Since`, which a browser sends only for an answer that had a `Last-Modified`,
-    which Corten does not write; `Cache-Control`, which Chromium sent on a reload alone; and
-    `Origin`, `Pragma` and `Content-Type`, which no browser sent on the captured requests without
-    a body. The same byte matching now runs on requests with a body that Corten reads, but those
-    heads were not the basis of this list. Of two orders counted before `purpose` was on the list, the other
-    way round (names and spellings both) cost 10 to 24 instructions more on the browser heads,
-    27 more on a scratch head shaped as Go writes one, and 34 fewer on Chromium's navigation
-    with every name lowered.
-
-    Counted by `bench/request-cost` from `dfc2ea497` to `a68bf1b5c`, with the switch on in both
-    builds: `get-browser-own` went from 23,497 to 22,172 instructions per request (5.64%
-    fewer) and 16 to 13 allocations; the compressed `page-browser-own` from 211,055 to
-    209,734 instructions (0.63% fewer) and 23 to 20 allocations. The other switch-on cases used
-    no more instructions or allocations. `get-own`, `unstaged-own` and `pipeline-own` each
-    saved 75 instructions, `unstaged-any-long-own` saved 77, and `pipeline-own` saved 76 at a
-    depth of 16, with eight allocations per request on both builds in each of three
-    supplemental runs. `post-own` was unchanged and `get-handed-own` differed by one instruction;
-    those two read requests served by hyper after the handoff. All 29 cases gave the same
-    answers on the two builds with `Date` and `ETag` masked. Across 5,000 idle connections,
-    the switch-on medians for allocator live growth were unchanged: 36,619,424 bytes after
-    one request, 37,259,424 after three browser requests and 23,901,024 before any byte. The
-    switch-off idle medians also held; the largest switch-off instruction rise was one
-    instruction, with allocations unchanged.
-
-    Before the kit had switch-on cases of its own, scratch cases of the shortest request with
-    one line more were counted at `7fd1cd46a` against `2f8984ddc`, with the switch on by a call
-    added to the probe. They read what each name is worth, less the 75 instructions
-    the request's own `Host` saves: a name `http` has a constant for saves 88 to 132 for its line
-    in either spelling, one it has none for 225 to 269 and an allocation, `purpose` 228 of them;
-    a name off the list costs from 5 fewer to 9 more for the look along the list, and a listed
-    name in a third spelling (`USER-AGENT`, `Sec-fetch-site`, `Sec-CH-UA`) 15 to 18 more. Whole
-    heads cost 2,601 fewer from Chromium's navigation as it came (32,412 to 29,811, and seven
-    allocations fewer), 2,531 from Chromium's fetch (seven), 2,195 from Firefox's fetch (five),
-    1,763 from WebKit's navigation (three) and 264 from curl's three lines (none). For Chromium's
-    navigation with every name lowered, the same list before `purpose` saves 2,585 instructions
-    with the lower-case spellings and 710 without them (32,412 to 29,827 and 31,702); those
-    spellings cost 7 to 23 on a head that has none of them. The list with `purpose` saves 2,583
-    instructions on the lowered head (32,412 to 29,829, seven allocations fewer). A scratch
-    head shaped as Go writes the same navigation saves 2,499 instructions (32,502 to 30,003,
-    seven allocations fewer); it was built for the count, not captured through a proxy. Listing `purpose`
-    saves 237 more on a request with that line, and costs up to 6 on a head without it. The check
-    that each name is the one `from_bytes` makes compiles to nothing in a release build: the
-    same builds without it counted the same, to 1, in every case.
-
-    The older idle readings used resident growth, not the current allocator live-byte rule
-    ([Choice 76](#choice-counted-or-measured)). No reading rose on the hosted job at `309a2a1dc`
-    against `2f8984ddc`, which ran with the switch off. Local readings after requests read no
-    rise either. Before a byte, they read 278,528 more bytes at `53c46ce23` with the switch off
-    against 86,016 allowed, and 49,152 more at `bb900a05f` with it on against 40,960 allowed.
-    Neither reading exercised the change, and both misses stand as published. The extra
-    readings after the first rise do not replace it. The current allocator live-byte medians
-    were unchanged. The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
-    decides the counted lane for this pull request without reclassifying either earlier reading.
-
-    The placement plan `own-http1-head-names` reads that saving in cycles on a Xeon Platinum
-    8280, from `371e7aea5` to `24af1bcbf`, with the switch on in both builds. The browser's
-    `GET` reads -2.45% at the median, bound -2.17%, establishing the declared 2% reduction at
-    K = 93. The browser's page (K = 33) and the bare `GET` (K = 53) meet +1%; neither declared
-    a reduction. The [published reading](https://github.com/corten-run/corten/pull/2233#issuecomment-7265567314)
-    names two deviations: the kit fixed each gated K, its pads and ranks before its turns, but
-    they were not posted before the turns as declared; and the launcher waited 350 s for a
-    login to end before the first pilot, with no turn overlapping it. This run decided nothing
-    on the counted lane. It compares the header names, not the switch on against off.
-
-    What is left of a browser's head is the map and the values. Each value is checked again by
-    `HeaderValue` after `httparse` has checked the same bytes, which only an `unsafe` constructor
-    would skip, and is not skipped here; and every line is hashed and put into a `HeaderMap`,
-    which is the type a request is. Keeping the places of a head's lines in slots from one head to
-    the next, where they are now cleared and pushed, was counted with the names and left out: 107
-    fewer on a browser's `GET` and about 240 on Chromium's whole heads, but 12 or 13 more on every
-    request without a browser's lines, the shortest included. Taking the values that recur
-    (`keep-alive`, `*/*`, `?1`, `navigate` and the other Fetch Metadata tokens) as static ones was
-    counted alone at 125 fewer on a browser's `GET`, and is not taken either: it is a second list,
-    of values, to keep beside the names, for a tenth of what they save.
-
-    **What is not done, and the limit that keeps it off.** Corten's connection sends no trailers
-    (an answer's are dropped, and no `Trailer` line is written) and no reason phrase but the
-    status's own. And a client that pipelines requests and reads no answer holds more of the
-    server's memory than on hyper's connection: under the public HttpArena harness's
-    pipelining flood, a 4 GiB container on two CPUs peaked at 2,178 to 2,323 MiB with the switch
-    on (median 2,248) and 2,101 to 2,137 MiB with it off (median 2,112), nine runs each at
-    `568aa8d1a`. Eight more sets of nine, at heads before it that had the same fix, read
-    medians of 2,253, 2,219, 2,236, 2,195, 2,220, 2,217, 2,224 and 2,236 with it on against
-    2,117, 2,107, 2,120, 2,123, 2,107, 2,129, 2,127 and 2,129 with it off (one run of the
-    last set peaked at 2,428 with it on, the most of any). Before the buffer of answers
-    dropped what had gone (above), the same runs read 2,185 to 2,371 (median 2,283) against
-    2,092 to 2,153 (median 2,120): the difference at the median went from 163 MiB to between 72
-    and 136, and is not closed. Where the rest of it is was then looked for, with a
-    probe compiled into the server for the flood alone and never committed: counters of the
-    room the two buffers of every live connection have, of the bytes written to the sockets and
-    read from them, and the container's own memory figures, sampled four times a second, three
-    runs each way at `553b27040`. A second review had named a candidate, a connection that
-    stops with 16 KiB unsent in a buffer of answers which then has room for 32,768 bytes. The
-    probe rules it out: no connection's buffer had that room at any sample, and at the peak
-    each of the 32,768 connections held one of 8,192 bytes, 256 MiB in all, beside 32 to 41 MiB
-    of read buffers. The process itself holds less with the switch on, 483 to 485 MiB of
-    anonymous memory at the peak against 526. What holds more is the kernel's socket buffers,
-    1,683 to 1,710 MiB against 1,512 to 1,535, and the bytes say why. By the peak, five seconds
-    in, the server had written 633 to 680 MiB of answers to clients that read none of them
-    where hyper's connection had written 295 to 323 MiB, and had read 119 to 129 MiB of their
-    requests where hyper's had read 256 MiB, 8,192 bytes from every connection, into buffers of
-    its own. So the difference is the answers this connection makes sooner, which the kernel
-    holds for clients that do not take them, less what it leaves in the kernel unread that
-    hyper holds in the process. It is not room a connection keeps, and a cap on the connection's
-    buffers would not take it away, so the room of the buffer of answers is left as it is.
-    Whether the two meet once every socket is full was then run, on a host with nothing beside
-    the runs, at `11c2397fa` (this connection with the answer count, above): they do not. Over
-    nine runs each way the server's container peaked at 2,234 MiB with the switch on against
-    2,110 with it off at the harness's own reading, and at 2,390 against 2,276 once both had
-    stopped growing (medians; the harness's client gives up writing after 5 seconds, and the
-    second reading is with a client that waits 30), about 5% more. The process held 30 to
-    41 MiB less anonymous
-    memory with the switch on in every set, and the kernel more. A list of every socket's
-    memory 10 seconds after the client starts (`ss`, three runs each way and three more each
-    way under `bpftrace`) says which of the kernel's queues: nearly all of it the write queue,
-    19,090 bytes a socket with the switch on against 14,895 with it off at the median, where the
-    receive queue held 37,782 against 37,596, and the container's socket memory was the sum over
-    its 32,768 sockets in every list. The sockets are not all alike on either side (some hold
-    one whole unsent segment, the rest answers sent and never acknowledged), so about 4 KB a
-    socket is the difference of the two medians in this flood and not a sum each connection
-    adds. The trace says how. The kernel cuts each socket's send
-    buffer to 4,608 bytes under the host's memory pressure; the client takes the first answers
-    and then advertises a window of zero; from then on every write is taken whole into the
-    unsent segment at the end of the queue, past the send buffer and whatever the write's size,
-    because the kernel looks at the send buffer (and at `TCP_NOTSENT_LOWAT`) only where a write
-    needs a new segment, and a write is refused only once that segment has been sent or has
-    reached 32,768 bytes, the most the kernel put in one segment towards this client. Hyper's
-    writes of one answer are taken the same way (one traced socket took twelve of them, from
-    3,480 to 6,990 bytes, against the 4,608-byte buffer). So a socket holds the answers written
-    to it while its client's window was zero, and this
-    connection writes more of them because it comes back to each connection sooner: a
-    batch of 16 answers every 0.5 to 1 second, two to five batches before the first refusal,
-    where hyper's loop returns after about 2 seconds, to a refusal. That is what was measured:
-    which queue, on the sockets listed, and the calls on the sockets traced (about 16 a run), on
-    one host's kernel. One segment is what a socket usually holds unsent and is not a limit on
-    it: of the sockets with unsent answers nearly all held exactly 32,768 bytes on either side,
-    but in seven lists each way (the six above and one more each way, from a first attempt at
-    the trace that caught almost nothing and whose list is whole) 0 to 133 of the 32,768
-    sockets held more with the switch on
-    (53,504 bytes on most of them, 119,168 at most) and 1 to 10 with it off (one in every list
-    held about 300,000, 324,544 at most), which was not explained. The first reports of these
-    runs, and the decision below as it was put to the maintainer, called one segment a bound on
-    both; it is the common case on both, the most any socket held was hyper's in every list,
-    and the limit either connection has is the kernel's own. That no rule on
-    the size of this connection's writes would close the difference is reasoned, not measured: the
-    answer count is the one rule that was run, and it did not (it holds handlers, not what a
-    writable socket takes), and a cap on the bytes offered in one write is hyper's pattern,
-    which the kernel was seen to take past the buffer as well; no cap was built or run. What
-    would change it, by the same reasoning, is a system call before each batch that asks the
-    socket what it holds unsent (a cost on every pipelined request, and a socket's own call
-    under an IO type that is generic), a second way of sending that ends a record with each
-    write, or answering a client that does read more slowly. None was built or measured, and
-    none will be on this evidence: the maintainer decided on
-    2026-11-29 that the difference is recorded and not removed
-    ([#2360 Corten's own HTTP/1.1 connection runs up to 219 handlers ahead of a client that reads nothing, and holds more memory under a pipelining flood: bound it by a count of requests before the switch can be the default](https://github.com/corten-run/corten/issues/2360#issuecomment-7253336607)).
-    Most of both peaks is
-    the kernel's socket buffers. `App::max_connections` bounds how many connections there are and
-    `App::send_timeout` how long one that takes nothing is kept; neither bounds what one
-    connection's own buffer holds, which the connection bounds itself (above; the first version
-    of this Choice said the two settings bounded the flood's memory, and for a client that kept
-    taking a little they did not). The difference is small beside the total, but it is a
-    difference in the wrong
-    direction on an attack, so it is recorded here as a known limit of this connection: about
-    4 KB more of the kernel's memory a connection, at the median of that flood, for clients
-    that read nothing, under the kernel's limits on a socket, which are the same for both
-    connections. An app behind a proxy that does not pipeline to its origin does not meet it.
-    At `568aa8d1a`, a connection handed to hyper held 10,082 idle bytes against 8,470 for
-    hyper alone and 7,423 for a native one. That reading was taken when requests with a body,
-    a switch or `CONNECT` were also handed over, not with the later HTTP/1.0-only handoff.
-    The handoff and its additional hyper connection allocation are now gone. The harness's
-    attacks that send a body, whose connections
-    were hyper's from their first request then, show what reading bodies here changed: at
-    `f02d8511f` huge-chunk peaked at 977 to 997 MiB against 905 to 939 and large-upload at 1,393
-    to 1,577 against 1,286 to 1,535 (nine runs each), and four more of the nine such attacks
-    were 21 to 58 MiB higher; at `a5496b2f8`, one run each way, eight of the nine peak lower
-    with the switch on: slow-body 175 against 264, huge-chunk 832 against 930,
-    chunk-extension-flood 843 against 1,301, chunk-size-overflow 359 against 443,
-    content-length-prealloc 172 against 368, large-upload 926 against 1,561,
-    expect-100-continue 108 against 377 and trailer-flood 386 against 587, with every liveness
-    probe answered in every run. The ninth, tiny-chunk-flood (32,768 connections each sending
-    a body of 500,000 chunks of a byte, again and again), peaked at 2,166 against 1,841, as it
-    did at earlier heads (2,245 against 1,899 at `3bf27fe3c`, three runs each), and is the one
-    attack that sends a body and reads higher. Why is not determined. It is not what a
-    connection holds for such a body: read in the middle of bodies of one-byte chunks once
-    every connection's body had come (three runs each way at `a5496b2f8`, each run a process
-    of the kit's probe on one CPU with the allocator's own figures read, 25 seconds in; every
-    connection's body was then ended and answered 200 with the two bytes it carried, so no
-    deadline had cut a body short), a connection holds less with the switch on, and its memory
-    grows with the body by about 0.75 bytes a chunk against hyper's 8.75: 23.4 against 26.6 KB
-    a connection at 2,000 chunks (19.5 against 41.4 KB allocated), 31.8 against 76 at 8,000,
-    61 against 265 at 32,000 (42.7 against 288 allocated). How much of each body had been read
-    at the reading was not shown, the process's count of bytes read being blind to the reads
-    the server makes. A flood of the attack's bodies from 2,000 connections for 15 seconds, two
-    runs each way, peaked lower with the switch on, 103 to 104 MiB against 160 to 161. What the
-    harness's run holds more of was not read; it is under the condition for the default that
-    no attack reads beyond what its runs vary by (below), and no condition is added for it.
-    The ten attacks that send no body and are not the flood all peaked lower with the
-    switch on, one run each at `f02d8511f` and not run again (slow-headers 252 against 642, redos-headers 720 against 1,466,
-    range-bomb 472 against 942), and header-bomb varied too much to tell the two apart (1,015 to
-    1,851 against 1,163 to 2,768, nine runs each). No server was killed for memory in any run; a
-    liveness probe went unanswered in five runs, four of them with the switch off.
-
-    **What would make it the default, and what would take it out.** The default changes when all
-    of these hold: under the pipelining flood the process holds no more with the switch on than
-    with it off, the kernel's share for one connection has the same bound on both, and the
-    difference in the container's peak is recorded here; and no other attack's peak is beyond
-    what its runs vary by (the flood's part was restated by the maintainer on 2026-11-29, in
-    the decision linked above: it used to ask that the flood's peak with the switch on be no
-    higher than with it off, which the answer count does not meet and which, by the kernel's
-    rule as it was read, a rule on the size of this connection's writes would not. The three
-    parts as restated are met for the build and the kernel that were read, `11c2397fa`, a
-    build from before this connection read request bodies; the flood has not been read again
-    with bodies read here, where the serving loop and the head's reader have changed, or at
-    any later head: the process held 30 to 41 MiB less, measured, and the difference at the
-    peak, about 5%, is recorded above. The middle part is met by a second decision, not by a
-    measured bound. The first was put with one 32,768-byte segment as the bound on both, which
-    the lists do not bear out for either (the correction is beside the decision on the issue).
-    What is known is that the kernel's rule and its limits on a socket are the same for both
-    and that the most one socket held unsent was 119,168 bytes with the switch on against
-    324,544 with it off; those maxima neither show nor rule out a common bound under the two
-    ways of writing. The maintainer, having seen the correction, decided on 2026-11-29 that the
-    same kernel rule and limits on both, with the largest socket seen being hyper's, are enough
-    ([the decision](https://github.com/corten-run/corten/issues/2360#issuecomment-7257327158)));
-    the handlers that run ahead of a client that does not read are held to a count that
-    stands when handlers wait, and not by bytes of answers alone (met by the 16-answer limit
-    between completed drains and flushes, above, including for requests with bodies);
-    request bodies are read on Corten's connection, which they now are (A request's body,
-    above: this condition also allowed a handoff shown to cost a connection with bodies
-    nothing in cycles and no more memory than hyper's own, but that handoff is gone);
-    the placement run below reads a CPU-cost win on the requests without a body and meets +1%
-    on the others; a security review of the connection and the gate has been made by someone
-    who wrote neither, with nothing it found left open; the gate, or a fixed test where the
-    gate cannot, covers what it does not send today; and the tree that makes the connection the
-    default passes the long run as described below, with no new class.
-
-    The placement run reads the tree that makes the connection the default, with bodies read
-    here, the switch on against off, under a plan declared before the run
-    ([Choice 72](#choice-placement-runs)), across placements, and only that run decides it: no
-    single-build reading decides or binds it. The plan declares its workloads before the run,
-    at least one for the requests without a body, read for the CPU-cost win above and held to
-    +1% (in the placement kit, `reads: ["margin", "reduction"]`), and at least one for
-    requests with a body, held to +1%, as are any others it reads (`reads: ["margin"]`, with
-    `reduction: null`). It says which
-    request kinds the `-own` cases of the request-cost kit count under the rule in
-    [Choice 76](#choice-counted-or-measured) each workload stands for (for example a bodyless
-    `GET`, a fixed-length or chunked `POST`, pipelined requests, a browser's header lines), and
-    names each such kind no workload stands for and says why it is left unread; the review of
-    the plan accepts the choice. The placement kit cannot time a protocol switch today, so this
-    reading has no workload for a switch's own cycles; the request-cost kit's
-    [`switch-own` case](../bench/request-cost/README.md#the-cases) counts a switch's
-    instructions. Whether the default waits for a way to time a switch, or goes ahead with that
-    count, is part of the default decision and is not decided here.
-
-    The maintainer first made a placement reading of a request with a browser's header lines
-    a condition on 2026-11-27 ([Choice 76](#choice-counted-or-measured)). The plan posted on
-    [#2133 Answer an HTTP/1.1 connection's requests without a body on Corten's own connection when an app asks (App::own_http1, off unless set)](https://github.com/corten-run/corten/pull/2133)
-    sent no browser header lines, so at that time a saving on a browser's request was claimed
-    in instructions alone.
-
-    That earlier condition had its reading. On a Xeon Platinum 8168, the plans
-    `own-http1-on-browser` and `own-http1-on-browser-2` compare `347015282` with the switch
-    off against the same tree with it on (`9373ed7e7`, made for the reading alone). The
-    [first plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7262046928)
-    at pilot K = 100 left the browser's `GET` unread: its pilot was not eligible. The browser's
-    page read -4.02% at the median, bound -3.50%, at K = 13, and the bare `GET` -8.05%, bound
-    -7.69%, at K = 26. The [second plan's reading](https://github.com/corten-run/corten/issues/2361#issuecomment-7266474893)
-    took the browser's `GET` alone with an eligible pilot at K = 150: -7.43%, bound -7.15%, at
-    K = 35. All three meet the plans' +1% margin; the bare `GET` establishes its declared 3%
-    reduction and the browser's `GET` its 2%; the page declared none. The records are under
-    `evidence/own-http1-on-off-2361`. This is one request at a time per connection over loopback,
-    on one CPU model, not a reading of latency, throughput, memory or TLS. The readings predate
-    Corten reading request bodies, switching protocols and keeping HTTP/1.0 connections on its
-    own connection.
-    This read the earlier browser-header condition, not the cycles condition now held on the
-    tree that makes the connection the default. The 2026-11-30 decision did not withdraw that
-    condition, so it stands, met by these readings, beside the reading before the default.
-
-    The long run tests both connections on the tree as it stands, so a pass is evidence about
-    that tree and not about each change in it: a difference one change brings and a later one
-    removes before a tip is tested is never seen. This condition used to ask that the gate had
-    run on every change to either connection. The repository's branch rules stay as they are
-    (the maintainer's decision, 2026-11-29: no requirement that a branch be up to date and no
-    merge queue), and under them a candidate's run can be on an older base, so a run of every
-    change as it lands cannot be promised. The condition is therefore restated on trees, which
-    is narrower in that one respect and is what an app is given. A tip
-    the gate did not run on is not covered. The pull request that makes the connection the
-    default must pass the long run on its candidate merge before it merges, and the long
-    run on `main` must pass at that exact merge commit. If that run fails, turn the default
-    back off before releasing anything from `main`. No release is cut from a `main` tip
-    without a passing long run on that exact tip.
-
-    What the gate does not
-    send today, each named by a review: an answer whose body fails, has trailers, or is cut by
-    its handler, a `1xx` and a head a handler makes that cannot be sent (fixed tests on both
-    connections cover a failing and a panicking body, an error between the two flush thresholds,
-    short and overlong bodies, trailers, a `101` nobody asked for, a head with invalid framing,
-    and an answer marked HTTP/0.9 or HTTP/3, to HTTP/1.1 alone and pipelined, to HTTP/1.0 with
-    and without `keep-alive`, and as a `101` or a `2xx` to `CONNECT` the route takes);
-    a request with a body over a pipe that holds little, except to a handler that reads all of
-    it, and none changed at random (above); a request that asks to switch in such a bodied
-    stream; body-bearing committed switches or arbitrary upgraded traffic (the generated
-    switches are bodiless fixed-length echoes; `both_connections_switch_at_the_same_byte_after_a_read_body`
-    compares a bodied switch's 101 and its opaque bytes separately); a body its handler holds
-    while the rest of it
-    comes in more than one write, or that is longer than hyper's first read (a fixed test
-    holds each side of both); a body of more than a few thousand bytes, except in the fixed
-    tests of the bounds and of a long body left unread; a stream longer than one of
-    hyper's reads, 8,192 bytes, except for heads at the limit (one fixed test crosses it with a
-    body left unread; `h1_compare.rs` records each connection's first read and checks which
-    mixed heads are answered before the next write; its fairness check allows at most 16
-    dispatches before another task runs, without pinning the exact yield); more than one change
-    to a stream, more than two limits on a head, and a target over 65,534 bytes or a header name
-    of 64 KiB (fixed tests compose edits to ordinary fields, but composed edits that change
-    framing or refusal stay uncovered; fixed tests bracket four more head limits and send the
-    longest accepted target and name and one byte more in pieces); a
-    client's end that comes with its request, but where a handler's wait or a body's ends as
-    its client closes, and a client's end while a write waits for it (a fixed test sends
-    each); an answer of megabytes that nothing waits in, to a client that leaves partway (a
-    fixed test checks each connection's reply is a prefix of the complete answer and that it
-    closes, without comparing the cut points; it also holds the last piece until the client
-    half-closes and checks that the reply stays incomplete); which handlers ran, since it compares
-    what is sent and not what the app was asked, and here a pipeline's handlers run before the answers
-    ahead of them have gone (above; fixed tests check this for a client that reads nothing and
-    record dispatch order and count for fixed response outcomes, and the fixed comparisons
-    check tagged dispatch order as well as wire bytes, including all orders of `304`, `HEAD`
-    and ordinary answers); a write or flush that fails
-    (a fixed test injects each on both connections); TLS, which no test in the crate has with
-    the switch on or off, since the crate
-    has no TLS library among its dependencies or its tests' (a fixed test compares both servers
-    through an IO that buffers writes until flush, a stand-in that does not implement TLS:
-    `a_connection_over_a_wrapped_io_answers_as_a_plain_one_does`); shutdown (fixed tests begin
-    it while an answer streams and while an answer waits for its client); several connections at once (a fixed comparison verifies that a client that has
-    sent its requests and reads nothing, so that the server's write to it waits, does not hold
-    up a second client on the same server, and that both get all their answers once the first
-    client begins to read);
-    and anything in real time, which the tests of the timeouts cover on a socket. It is taken out again if a difference from hyper
-    is found that the gate cannot be made to hold, if hyper's own connection comes within the
-    counts above (its server gains a flush rule that is safe for pipelines, or stops allocating
-    for a request without a body), or if a year passes with no app asking for it and none of the
-    conditions for the default nearer.
-
-    Not chosen: replacing hyper's connection outright, which would make this connection the
-    only reader of bodies and chunked framing before an app has run it, and take away the
-    switch that lets an app go back; reading bodies in the change that brought the switch,
-    since they are the part of a connection where a mistake is a smuggled request: they came
-    in a pull request of their own, behind it; reading a body ahead of the app as hyper does,
-    which would make two of the differences above go away (a body held while the rest of it
-    arrives) and have every connection hold a piece of a body no handler asked for; a `CONNECT`
-    tunnel helper on the own connection, which would add a public entry point for an operation
-    whose authority form cannot reach a route; a `Host` check in the connection, which would be a
-    second rule beside the one every request already meets; an environment variable or a Cargo
-    feature for the switch (above); and hyper's `pipeline_flush`, which answers a pipeline in one
-    write by looking at what the client sent and can hold an answer back from a client that is
-    waiting for it.
-
-    Stands on: measured (instructions and allocations a request and bytes an idle connection
-    holds, by `bench/request-cost` as it is on `main`, callgrind over a socket with jemalloc
-    preloaded, three counts of each case that agree within 1 and three runs of each idle figure
-    over 5,000 connections, for `main` at `0e1d764fb`, for this change at `568aa8d1a`, with the
-    switch off and on (on by one call added to the kit's probe); between `568aa8d1a` and
-    `2f8984ddc`, no file under `crates/` differs but in its tests and in documentation comments,
-    so the counts were not taken again in that range; the warmed `unstaged-any-long-own`
-    profile on `314630a42` showed no incomplete-head search. The figures with bodies read
-    here at `a5496b2f8` against `2f8984ddc`, the switch off and on, were taken once per case
-    (three requests, whose median is given, agreeing within 1) and once per idle figure,
-    with a chunked `post` and a body of 2,000 one-byte chunks added to a copy of the kit's
-    requests and committed nowhere; the shortest request's profile with line tables was
-    built at both for that reading and committed nowhere. These were earlier builds, before
-    the head copy was removed and before the browser header-name change was merged. The figures are in the
-    text above, and the ones of earlier heads it names were taken the same way against the
-    `main` of their time: `f02d8511f` against `8270df196`, `7076a0c95` and `8dbd3db5f` against
-    `aa526350f`, with the same files under `crates/`, `2764ce975` and `553b27040` against
-    `9afee60a8`, the second of them also with this change's two manifest files alone on that
-    `main`, `db425e336` against `cbca34579`, and `c9b910952` and `ffb331816` against
-    `e8734f929`; the counts with one of a round's changes taken out are of builds made for the
-    count from `db425e336`, `c9b910952` and `ffb331816`, with the switch on, and are committed
-    nowhere; the body counts in this entry do not measure cycles or time);
-    measured (what the listed names cost and save in the earlier probe at `7fd1cd46a` against
-    `2f8984ddc`, with the switch off and on, every reading `compare.mjs` then named; scratch cases
-    of one line more and of whole heads added to the kit for the count and committed nowhere,
-    on builds of the same code and of `bb900a05f` (the list without `purpose`) with the switch
-    on, and of that list without the lower-case spellings, in the other order and without the
-    debug check, each committed nowhere; the slots on uncommitted builds from `2f8984ddc` with
-    the switch on, and the values taken alone on builds of the same kind; the older resident
-    idle readings, hosted at `309a2a1dc` and local at `53c46ce23`, `bb900a05f` and `7fd1cd46a`);
-    measured (the committed kit on `86c6203cd` and `d2b44049d`, the same readings as the next,
-    with all 29 answers matched with `Date` and `ETag` masked);
-    measured (the committed kit on `86c6203cd` and `9fadbc1c8`, with the header-name change on
-    both and bodies read here on the latter; three Callgrind readings per instruction row, one
-    1,000-request allocation reading per case at depth one, and three readings per idle case
-    and build, each over 5,000 connections from one address with 4,096-byte pages; all 29 answers
-    matched with `Date` and `ETag` masked);
-    measured (the kit on `dfc2ea497` and `a68bf1b5c`, for the header-name change: three Callgrind
-    readings per instruction row, 1,000 requests per allocation reading at depth one, and three
-    runs per idle case and build, with 5,000 connections from one address and 4,096-byte pages;
-    the probes' 29 answers matched with `Date` and `ETag` masked);
-    measured (the gate on `a68bf1b5c`, seed 20261124: the standard run sent 5,454 streams,
-    of which 5,452 answered alike, the app answering in 4,018, with two listed and none
-    failed; the long release run sent 252,454, with 252,272 alike, the app answering in
-    178,556, with 182 in the one listed class and none failed; one run each. The extra random
-    draws for browser lines change the corpus at the same seed: the earlier run without those
-    draws had 178 listed, and the old parser with the new generator also had 182. The long
-    run's test expects 182 since `a304ff139`, the merge that brought that generator and the
-    expected total together, where one release run read the same figures);
-    platform (the names Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2 send over HTTP/1.1
-    on requests without a body, each in its case, as `scripts/request-heads.mjs` reads them
-    through Playwright 1.65.1, one capture; that a browser on HTTP/2 or HTTP/3 sends names in
-    lower case, RFC 9113 8.2 and RFC 9114 4.2; that nginx preserves the names it passes through
-    and by default writes its own `Host` and `Connection`, HAProxy and Envoy default to lower
-    case for HTTP/1, and Google Cloud's target proxies page distinguishes its global external
-    and classic Application Load Balancers as above; that Go's `net/http` canonicalizes names
-    on parse and writes stored keys as they are after `Host` and `User-Agent`, if sent; that
-    Caddy sends with Go's transport and Go's reverse proxy removes `Connection` on ordinary
-    requests, as their documents and source read);
-    measured (isolated count of the revised handoff, accepted by the ruling above in place of
-    a cycles comparison: bodiless `GET`s after a `POST` handed the connection to hyper went
-    from 17,746 to 17,593 instructions and 16 to 15 allocations a request. `post-own` went
-    from 22,247 to 22,253 instructions with allocations unchanged. The 23 switch-off rows
-    stayed within one instruction with allocations unchanged, and all 26 answers matched with
-    `Date` and `ETag` masked);
-    measured (cycles by workload across placements at `2f8984ddc` and `0bcb3138c`, the plans
-    and complete reports under `evidence/own-http1-cycles`, before the revised handoff and
-    before bodies were read here. By the same ruling the `post` and `deep` figures stand
-    without a rerun. The kit compared the answer to one `GET` of the path. For the actual
-    `POST` and 16-at-a-time pipeline, the only answer check was `wrk`'s failed-request count,
-    zero in every turn);
-    measured (the switch-on kit at `8c4957bea` against `2f8984ddc`: each case's three counts
-    on each of two builds of one binary agreed within one instruction. `get` read 17,095;
-    `pipeline` 9,335, or 6,928 sixteen at a time; `get-browser` 23,810 and 23,811; `post`
-    22,811 and 22,812; `unstaged-any-long` 24,313; and `page-browser` 211,954. The allocation
-    counts matched the earlier readings from a probe with the call added by hand. These
-    measurements precede the revised handoff and the allocator live-byte gate);
-    measured (the gate at `d2b44049d`, seed 20261124, the corpus of `c39d881dd`: the standard
-    run sent 8,174 streams, 8,172 alike, the app answering in 6,058, 2 listed by the first
-    class and none failed. The long release run sent 255,174, with 254,905 alike, the app
-    answering in 182,400, 269 listed (209, 6 and 54) and none failed. The three answers after a
-    half-close of the run below are answered alike now, and the refusal of a head with both
-    framing fields is listed by its class, judged by the close behind the gate's last request);
-    measured (the merged gate at `c39d881dd`, seed 20261124, with browser lines and bodies:
-    the standard run sent 8,174 streams, 8,172 alike, 2 listed by the first class and none
-    failed. The long release run sent 255,174, with 254,902 alike, the app answering in
-    182,398, 268 listed (209, 6 and 53), and four failing. Three failures are Corten answers
-    after a half-close where hyper does not, two with held chunked bodies; the other is the
-    refusal of a head with both framing fields, completed only by the gate's final write.
-    This run does not meet the gate's conditions and is not evidence for enabling the switch
-    by default. The older runs used a different corpus, without the browser-line draws);
-    measured (the gate's older long runs with bodies, seed 20261124: at `0a90cf296`, 255,174
-    streams, 254,889 answered alike, the app answering in 181,493, and 285 listed (235, 9 and
-    41), none failed; at `a5496b2f8`, 255,174 streams, 254,900 alike, the app answering in
-    181,504, and 274 listed (235, 9 and 30), none failed, in 726 s on eight CPUs; before the
-    third class, at `3bf27fe3c`, 255,448 streams and 255,204 alike);
-    measured (cycles a request across placements on a Xeon Platinum 8168, at `347015282`
-    with the switch off and `9373ed7e7` with it on: the page with a browser's lines and the
-    bare `GET` in `own-http1-on-browser`, then the browser's `GET` in
-    `own-http1-on-browser-2`, one gated run of each read workload, with eight recorded pairs
-    a placement; plans and records under `evidence/own-http1-on-off-2361`, figures above);
-    measured (the names' cycles across placements on a Xeon Platinum 8280, `own-http1-head-names`
-    at `371e7aea5` and `24af1bcbf`, with the switch on in both builds, one gated run of each
-    workload; records under the same tag, figures above);
-    measured (cycles a request across placements, with the switch on in both builds, one gated
-    run of each read workload and eight recorded pairs a placement: `own-http1-bodies-chunked`
-    at `1160f8d10` and `00d419ec5` on a Xeon Platinum 8168, and `own-http1-bodies` at
-    `ace12e5c2` and `659be93f1` on a Xeon Platinum 8280; records under
-    `evidence/own-http1-bodies-2277`, figures above);
-    measured (cycles a request across placements on a Xeon Platinum 8168, `own-http1-ahead`
-    and `own-http1-ahead-2` at `dfc2ea497` and `91d438cab` with the switch on in both builds,
-    one gated run of each read workload, with eight recorded pairs a placement; records under
-    `evidence/own-http1-ahead-2387`, figures above);
-    measured (the gate's long run, seed 20261124, at `7fd1cd46a`, with up to two of 41 browser
-    lines each request, every listed name in both spellings and five in others: 252,454 streams,
-    252,272 answered alike, the app answering in 178,556 of them, 182 in the one listed class,
-    none failed; the same figures on `2f8984ddc` with that gate. At `53c46ce23`, with the lines
-    that list had, 252,260 answered alike, 178,547 reached the app and 194 were listed on both);
-    measured (the gate's historical local long run, seed 20261124, at `568aa8d1a`, before
-    bodies were read here: 252,454 streams, 252,276 answered alike, the app answering in
-    177,925 of them, 178 in the one listed class, none failed; one run, which the same seed
-    repeats; before its app had a route whose body
-    waits, at `553b27040`, 252,282 were answered alike and 172 listed, none failed, the same
-    figures as at `36e5eb4db`, before the class was counted to the refused head's end; with
-    that route and before the look it asked for, at `506c25c8c`, 45 failed; and at
-    `7076a0c95` and `423722c21`, which looked for a client's end less often, 24 and 8 streams
-    failed, as told above);
-    measured (one [hosted rehearsal of the long gate](https://github.com/corten-run/corten/actions/runs/46214777453/job/141196255139)
-    on the candidate merge for pull request head `a6c49bda4`: the same seed and counts, before the start of
-    required hosted coverage on `main`);
-    measured (peak memory under the HttpArena harness's attacks, each in a fresh 4 GiB container
-    on CPUs of its own, under an app for that harness that is not in this
-    repository, with jemalloc as the starter image preloads it but a 64 KiB thread cache: the
-    pipelining flood nine runs at `568aa8d1a`, and before it at `7076a0c95`, `8dbd3db5f`,
-    `423722c21`, `2764ce975`, `553b27040`, `db425e336`, `c9b910952` and `ffb331816`, with the
-    switch on first in five and off first in four, and before those at `f02d8511f`, where
-    huge-chunk, large-upload and header-bomb were run nine times each, chunk-extension-flood
-    five and every other attack once; the nine attacks that send a body once each way at
-    `a5496b2f8`, with the switch on first, and at `3bf27fe3c` three times each way, the rest
-    not again since; what a connection holds in the middle of a body of one-byte chunks, by a
-    script made for the reading and committed nowhere that starts the kit's probe with
-    jemalloc's statistics printed, three runs each way at 2,000, 8,000 and 32,000 chunks, and
-    the small flood of such bodies, two runs each way, at `a5496b2f8`; and what a connection holds
-    after a request with a body, by `bench/request-cost`'s idle reading over 5,000 connections,
-    three runs each at `568aa8d1a`: 10,082 twice and 10,083 with the switch on, 8,470 twice
-    and 8,472 with it off, 8,469 three times on `main`);
-    measured (what the fixed tests of a client that closes its side, of shutdown and of the
-    read buffer read before their fixes and read now, each named in the text above, in a
-    debug build on both connections; the two connections' cuts where nothing waits by a test
-    made for the reading and not committed, one run);
-    measured (how many handlers run for a client that reads nothing, by the two fixed tests
-    named above at `93247e58b`, a debug build on in-memory IO with time paused, which gives
-    the same counts on every run: 16 where no handler waits, and where one does 219, 213 and
-    25 for answers of 75, 77 and 677 bytes on Corten's connection alone, and 24 against
-    hyper's 1 through an app whose answer is 697 bytes, with no feature of the crate and with
-    its default ones, and 23 against 1 with every feature, where the answer is 720 bytes; and
-    2,000 and 26 with the check behind each answer taken out, in a build made for that reading
-    and committed nowhere);
-    measured (the answer-count prototype on `29bfe8256`: one debug test run counted 16 handler
-    calls on Corten's connection against one on hyper's in each of four cases over an in-memory
-    pipe; the direct I/O test counted two writes for two batches of sixteen small answers, and
-    exercised both limits and a pending flush after writes were accepted; neither test measures
-    socket memory);
-    measured (where the flood's memory is, by a probe compiled into the server at `553b27040`
-    and never committed, three runs each way, read four times a second with the container's
-    `memory.current` and `memory.stat`: the figures above are of the sample where the container
-    held most; no cap on the buffer of answers was tried);
-    measured (the flood on a host with nothing beside the runs, `MDA2AV/HttpArena@3388e45`
-    against `11c2397fa`: nine runs each way for the two peaks and the process's anonymous
-    memory, then every socket's memory by `ss` 10 seconds after the client starts, three runs
-    each way, and three more each way under `bpftrace`, one of them tracing every send call on
-    about 16 sockets; the peaks, the process's memory, which queue holds the difference and
-    the calls traced are what this measured, on that host's kernel alone);
-    reasoned (from those traces and the kernel's source, not from a run: a write is taken past
-    the send buffer into the unsent segment at the end of the queue whatever its size, so no
-    rule on the size of this connection's writes would close the difference; no cap on a
-    write, and none of the three things named as able to change it, was built or measured, and
-    the few sockets that held more than one segment unsent, on both sides, were not explained);
-    bet (the maintainer's decision of 2026-11-29: about 5% more of a flood's peak, held by the
-    kernel, is worth recording and not worth a system call on every pipelined request to
-    remove; it was put with a bound of one segment a connection shared with hyper's, which the
-    lists left open, and a second decision that day took the same kernel rule and limits on
-    both as enough without one);
-    platform (hyper 1.12.0 reads a request's head with httparse 1.10.1 under the settings and
-    constructors `crates/corten/src/h1/head.rs` copies, writes an answer's head as that file
-    writes it and its `Date` with httpdate 1.0.3, reads 8,192 bytes at first, keeps a
-    connection after an unread body only if one more read ends the body, looks at the socket
-    for its client's end after each head with nothing behind it and while a request is
-    answered, which an answer is until all of it is flushed, reading before it writes each
-    time its task is woken, while it drains for shutdown too, answering nothing to a client
-    that has closed its side unless `half_close` is set and dropping what it has not written
-    of an answer it gives up, flushes each answer before it reads the next request's head,
-    refuses a header name of 64 KiB or more as a head too large, guards no
-    call of a body's against a panic, and holds up to 16 buffers or about 400 KB of an answer
-    before it must write; Tokio 1.54.1 takes a socket it has just accepted for readable before
-    the socket's first event; hyper has no public constructor for `OnUpgrade` or `Upgraded`,
-    so the native stream has its own IO implementation; it fulfills a pending upgrade once both
-    sides of its connection are closed, dropping what its write buffer still holds, which a
-    body the handler dropped and hyper's one attempt to drain did not end brings about before
-    the 101 is written, a chunked one or one of a length not all come (one fixed test, with a
-    transport whose writes or flush wait, on this branch, and for the chunked body on `main`
-    as it was on 2026-11-30); RFC 9110 7.8 describes upgrade
-    negotiation and the required ordering of `100` and `101`, and RFC 9110 9.3.6 gives every
-    `2xx` to `CONNECT` tunnel semantics; RFC 9112 6.3 ends a request with neither
-    `Content-Length` nor `Transfer-Encoding` at its head);
-    platform (hyper 1.12.0 reads `Connection` tokens and keeps any `close` in
-    `headers.rs` and `proto/h1/role.rs`; `proto/h1/conn.rs` saves the last parsed version,
-    normalizes an HTTP/1.0 reply's `Connection`, and closes after a close-delimited body;
-    RFC 9112 sections 2.3, 3.2, 6.1, 6.3 and 9.3, and RFC 9110 sections 7.8 and 10.1.1);
-    platform (http 1.5.0's `HeaderName::from_bytes` lowers a name through its table and gives
-    its constant for it or the lowered bytes, refusing a byte its table has no place for, and a
-    `HeaderName` is compared and hashed by its constant or those bytes, so one made by
-    `from_static` of the same lower-case text is equal to it);
-    reasoned (the native HTTP/1.0 path reuses the existing framing and host checks and treats
-    a refusal as part of the last version that parsed successfully, not the version in an
-    unaccepted request; only an HTTP/1.1 request can hold a switch capability);
-    reasoned (the request-local switch capability is cancelled on drop and only the
-    matching final response can commit it; only after the decoder's end and successful flush can
-    the watched socket and unread bytes move out of the HTTP loop, so the prefix is neither HTTP
-    input again nor taken for body data);
-    reasoned (in a stream longer than one of hyper's reads the cut of an unread body falls
-    elsewhere, as one test fixes, which only changes whether the requests behind it are
-    answered or the connection closed; no difference from hyper listed above has a request
-    begin at a byte its framing does not give: a body is read to the end its head frames, by
-    hyper's rules or the two stricter ones, or its connection is closed, so the differences
-    are in whether a connection is kept and in how much of an answer a client that has left
-    is sent, and in none does this connection take for a request bytes hyper would not);
-    reasoned (the extra instructions with the switch off are likely not code the change runs for
-    a request: at an earlier head the entries compared were in a hash map keyed by type ids,
-    which was read from the instructions that differed and not from the ids, and the functions
-    that differ are the same source inlined otherwise; neither was proven for each instruction);
-    bet (an app that turns this on and cannot give the kernel about 4 KB more for each
-    connection that reads nothing sits behind a proxy that
-    does not pipeline, or bounds connections with `App::max_connections`; its handlers, for
-    requests with a body or without, are cheap enough, or bounded by the app itself, that a
-    batch can run ahead of a flush, and further batches can run while the transport takes their bytes;
-    the names browsers send with a request without a body stay much the same as those three
-    browsers sent);
-    value (fast and proven fast, with a number behind the claim and none claimed that was not
-    taken, Value 1; correctness before speed, which is why a body is read by hyper's rules,
-    state for state, and more strictly only where RFC 9112 is and a proxy could disagree, why
-    switches wait for a proved boundary and a successful flush, why a differential test gates
-    the shared cases, and why the look for a client's end stays at what it costs; small surface
-    and deliberate dependencies, no new items or crates for bodies and protocol switches, Value 6).
-
-    Revisit when: any other condition for the default above comes true, or all of them; a
-    change to when this connection writes, or to how much it offers a socket in one write, which
-    takes the flood's reading again; a kernel is found to take a write past the send buffer
-    otherwise than the one traced; a request-cost or cycles reading shows the count changes
+    `aff499aa7`, and tokio 1.54.1 read for a timer's shutdown error; 2026-12-03, tokio 1.47.0,
+    the crate's new minimum, read for the wheel's lock, `Sleep::reset` and `Handle::id`.
+
+78. <a id="choice-own-http1"></a>**Corten's own HTTP/1.1 connection serves both `App` and
+    standalone `Server` services. It reads requests and their bodies, including on a kept
+    HTTP/1.0 connection, and commits HTTP/1.1 switches and explicitly enabled `CONNECT` tunnels.**
+    `App::own_http1` and the hyper serving path are removed. Hyper and its Tokio adapter remain
+    dev-dependencies for the differential gate. Comparisons below are historical measurements
+    or tests of the reference, not runtime choices. The alternate writer for planned JSON and
+    text reads emits the fixed fields, and with `compress` one `Content-Encoding` the response
+    added, with the ordinary connection's length, date and close rules.
+    A response outside that shape restores the fields and uses the ordinary encoder. With the
+    `json` feature the HTTP/1.1 differential compares a planned GET and HEAD with only `Host`
+    on one connection against hyper's ordinary service and counts both native writes. Separate
+    wire tests compare admitted and refused heads ([Choice 28](#choice-fixed-stages)), failures,
+    mixed pipelines and graceful drain with a pass-through layer, masking only `Date`.
+    The same wire comparison holds fixed text answers against a pass-through layer for
+    GET, both kinds of HEAD, failures, admitted client heads, and the scope's header settings.
+
+    The connection clears the response header map and reuses it to decode the next request.
+    For a direct unstaged text or bytes answer, keep the small map when the decoded request's
+    map had at most six slots: the answer needs only its content type and two security headers.
+    Above six slots the plain reply uses the ordinary reservation (`APP_HEADERS`, twelve slots).
+    When the decoded map has exactly that capacity and the handler reads only the URL or nothing,
+    reuse the cleared map's backing storage for the reply. `capacity() == 12` bounds the index,
+    not the storage retained for repeated values. Only these plain answers carry a box rather
+    than the whole map across the await. Other response types keep their ordinary conversion,
+    and a larger decoded index is not retained for the reply. The decoder reserves for the scanned header
+    lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
+    thirteen-field requests with the ordinary reservation. Staged answers still reserve for
+    the headers the app adds.
+    In the [controlled release-candidate comparison](https://github.com/corten-run/corten/issues/2132#issuecomment-7449627314),
+    removing the reservation saved 656 live requested bytes per idle socket after one unstaged
+    answer, but none before a request or after a staged answer. That is not an attribution of
+    the entire historical RSS difference. Revisit the split if the decoder stops reusing the
+    response map, the small map's capacity changes, or the unstaged defaults need more room.
+
+    The other 56 live requested bytes in the 0.2.0 to 0.3.0-candidate comparison were
+    already present **before** any request. Massif snapshots at 8 and 24 accepted, silent
+    sockets, with each parent/commit pair repeated in reverse order, separated three changes.
+    [The wake counter](https://github.com/corten-run/corten/commit/1a23717b74f0055332c06d68cc9188785a318ab8)
+    added 8 bytes per socket so replacing the writer's waker cannot lose a concurrent wake.
+    [The pending-write flag](https://github.com/corten-run/corten/commit/d38969a724e6b91da5c746b36dbb770abaac946b)
+    added 8 including padding so a successful flush cannot restart another write's stall deadline.
+    [The shutdown waker](https://github.com/corten-run/corten/commit/679c56cbd4ea9bd246cf24ba3cfe07af4e04f54c)
+    added 40 so the connection hears shutdown even when the first poll woke itself instead
+    of registering with the channel. Keep those guarantees; a smaller representation must
+    still pass the concurrent-wake, flush and shutdown controls. These are changes in the
+    historical builds' heap use, not estimates of current object sizes.
+
+    On 2026-12-05 the maintainer [waived the dedicated-host cycle reading for the default](https://github.com/corten-run/corten/pull/2636#issuecomment-7438782630)
+    at `3064be1fda`. The decision to make Corten's connection the default rested on four pieces
+    of evidence, comparing it against hyper on the same tree in each comparison:
+
+    1. On the earlier tree `4614847263`, the [dedicated-host cycle reading](https://github.com/corten-run/corten/pull/2636#issuecomment-7374869486)
+       used a Xeon Platinum 8168 with Linux 6.12.117. It measured `post` at -11.64%
+       (bounds -11.84% to -11.37%, 89 placements) and `switch` at
+       -5.63% (bounds -5.98% to -5.36%, 18 placements). It left `get` unread because its A/A
+       pilot was ineligible (lag-1 autocorrelation, p = 0.025), not because `get` read slower
+       ([the reading decision](https://github.com/corten-run/corten/pull/2636#issuecomment-7370695819)).
+    2. On `3064be1fda`, the hosted [Request Cost run](https://github.com/corten-run/corten/actions/runs/47518596229/job/145669627483)
+       used an AMD EPYC 9V45 and Callgrind 3.26.0. The completed rows measured `get` at
+       16,625 against 17,852 instructions per request (-6.9%) and 13 against
+       15 allocations; `post` at 19,363 against 22,512 instructions (-14.0%); `pipeline` at
+       9,368 against 10,678 (-12.3%); and `close` at 25,289 against 27,226 (-7.1%). The same
+       report refused some other allocation windows; the waiver cites these rows, not a
+       passing verdict for the entire cost kit.
+    3. On the same head, the measured live bytes over 5,000 idle connections were 35,338,400
+       against 101,899,424 after one request, and 22,621,024 against 93,581,024 before any byte.
+    4. On the same head, the canonical differential gate against hyper held its pins at seed
+       20261124: 256,094 alike and 1,724 listed with all features, 256,132 alike and 1,686 listed
+       with the default features, and none failed. Where the connections differ, Corten follows
+       RFC 9110 and RFC 9112, as the cases below explain.
+
+    Instructions are not cycles. The refusal rules, the half-close rule and `main`'s asset
+    preconditions changed after the cycle reading at `4614847263`. The hosted counts for each
+    change showed no rise, but do not extend those cycle results to a later head.
+
+    [Choice 25](#choice-axum-router) kept hyper until there was evidence for a smaller
+    connection of our own. `App::own_http1(false)` originally let apps fall back without
+    changing their routes. Because Corten is not yet stable, the maintainer
+    [waived shipping a release with that default before removal](https://github.com/corten-run/corten/issues/2846#issuecomment-7470411326).
+    The remaining condition, the deferred `get` cycle reading, passed on `main` at `fc9f13cc68`,
+    with both connections still selectable. The [dedicated-host gate](https://github.com/corten-run/corten/issues/2846#issuecomment-7523893731)
+    compared user-plus-kernel cycles per request over 42 placements with one staged `GET`
+    outstanding per kept connection. A/A resolved. Corten's change against hyper was -8.32%,
+    upper bound -8.01%, meeting the +1% margin and establishing the 3% reduction for that
+    workload only, not for other workloads or the unpadded release link. This result was not
+    inferred from the native-vs-native request-cost comparison. The waivers do not change the
+    ordinary request-path rules for later changes.
+
+    **Connection contract.** The [app guide](guide/app.md#cortens-own-connection) describes
+    what apps and clients see. The [connection module](../crates/corten/src/h1.rs) and its
+    [head](../crates/corten/src/h1/head.rs) and [body](../crates/corten/src/h1/body.rs) modules
+    own the implementation bounds; fixed tests hold the buffer and connection-future sizes,
+    batching and fairness, read and discard limits, response framing and switch boundaries.
+    Corten batches ready answers but drains and flushes before it waits; hyper's `pipeline_flush`
+    instead makes delivery depend on unread input. After dispatch, Corten reads bodies on demand
+    rather than keeping an unsolicited piece per connection. The request head limit also bounds
+    request trailers; only the test reference gives that limit to hyper.
+
+    A standalone service gets the same HTTP framing and `Host` and request-target checks, not
+    App's host allowlist, same-origin check, response policy or deadline. App still checks target
+    and host together, so its refusals keep their existing response policy and wire form.
+    Only a complete head that passes the transport checks asks the standalone connection's
+    service for a tower `poll_ready` permit. Idle sockets reserve none, and transport refusals
+    do not need one. While readiness is pending, the connection can flush a finished reply.
+    Before dispatch it may read into an empty inbox to notice a FIN or failed read. That can
+    bring a piece of an unfinished body, bounded by one read: the connection does not consume
+    those bytes or read past them before dispatch. This accepts a bounded read before there is a
+    body reader, not body prefetch for an admitted handler. A clean FIN does not cancel the held
+    head. As on an App path that is not reading, a reset need not be observed behind buffered
+    input or after a known FIN; without the idle clock or a failed write, the held head then
+    waits for readiness or shutdown. The keep-alive idle clock runs from acceptance or the
+    preceding reply's flush, so a head on a long-idle connection gets only the remaining time
+    to wait for readiness. Expiry without a complete head closes without a reply.
+
+    Both App and standalone poll the connection before checking the stop watch, which they poll
+    at first and when its own waker fires. A head that arrives on the same wake as shutdown can
+    therefore be read and answered. A complete head dispatches if its service is ready on that
+    poll, even when shutdown has been observed or the idle clock has just expired. If readiness is
+    still pending at either boundary, the server sends an empty `503` with
+    `Cache-Control: private, no-store` and closes without dispatching. Shutdown grace covers work
+    already started, not another admission wait. Admission refusals and transport refusals of a
+    complete head stop the idle clock so blocked delivery and the final drain still work
+    (RFC 9112 section 9.6); the send and drain limits still apply. A parser-level refusal does not
+    disarm the watch, as on App. For an admission refusal the standalone service clone drops
+    before flushing or draining, so it cannot retain a Tower permit
+    during close. The socket keeps its connection permit until it closes.
+
+    Corten drops response trailers and does not send `Trailer`. It writes standard status
+    reason phrases rather than app-supplied ones. Apps that used the former fallback to send
+    trailers or custom reason phrases can put that metadata or text in a header or body instead.
+
+    Corten wraps the service's future in `watch::Answer`. That future and the
+    test-only `ReferenceAnswer` use `watch::said_as_http11` to normalize version markers HTTP/1
+    cannot carry. Corten never switches on a raw `101`: to `CONNECT` it sends `501`, to
+    HTTP/1.0 or an HTTP/1.1 switch offer without the helper's marker it sends an empty `500`,
+    and with no HTTP/1.1 offer App sends just the head and closes. Standalone `Server` ignores
+    upgrade offers without making switch state and always replaces a service's `101` with an
+    empty `500` and a closing connection.
+
+    Batching stays the default. Apps that relied on the fallback's ordering can use
+    [`App::strict_pipelining(true)`](guide/app.md#cortens-own-connection): the next handler waits
+    for the previous final answer to be written in full and successfully flushed to the
+    transport. The same read limits and EOF look-ahead apply. This matched hyper 1.12's
+    ordering on bodyless pipelines and is stronger when an upload ends while its answer's flush
+    is pending. It does not show that the client read the answer or prevent retries.
+
+    **CONNECT.** Authority form has no path. The [app-wide opt-in](guide/app.md#connect-tunnels)
+    runs after the usual checks and app middleware, not through a path or prefix's policy. It
+    always uses document mode, even when middleware rewrites the method. The app must
+    authorize the caller and exact destination. Standalone `Server` refuses CONNECT without
+    handing over a socket.
+    On the wire, a CONNECT target must be a host and port alone
+    (RFC 9110 9.3.6 and RFC 9112 3.2.3). A path, absolute URL or `*` gets `400` at
+    the host and target check, before a route handler runs. Incorrect syntax or nonempty
+    framing never reaches the tunnel handler.
+    A tunnel callback takes a private `Signal` just as a protocol switch does, rather than
+    requiring the app to spawn a task and subscribe to a second process shutdown API.
+    The callback's acceptance belongs to the request and must survive in the final response.
+    Only the admitted request's final `2xx` hands over the socket, without HTTP content or
+    framing headers. Corten proves the boundary and flushes before handing over the buffered
+    suffix and watched socket. The test reference holds hyper's upgrade until success. A `101`,
+    an unadmitted success, or a success that carries no acceptance (the handler never called
+    `upgrade::tunnel`) becomes a `501`: a `2xx` to `CONNECT` says the connection now tunnels
+    (RFC 9110 9.3.6), and with no taker none would. Other refusal statuses stay. Every refusal closes
+    without processing more requests. The live judge requires zero cases of the hyper
+    reference opening an unadmitted tunnel, with or without a half-close.
+
+    <a id="own-http1-half-close"></a>**A client that closes its side.** A clean FIN alone
+    does not cancel a complete request (RFC 9112, section 9.6). The ordinary connection-ending rules
+    still apply. Browser and proxy closes can look like half-closes; an idle feed otherwise
+    holds its reader until its writes detect loss. Only the feed's open-ended subscription
+    carries the policy on its body. Returning `FeedResponse` as an answer attaches it;
+    Corten's lifetime and compression wrappers preserve it. Apps and the native Live
+    benchmark relay use `corten::http::Body::wrap_feed` when wrapping the raw body from
+    `into_http()`; a generic `Body::new` does not attach the policy. A replacement body cannot
+    inherit it from response metadata. Once the answer has begun,
+    cut it on EOF only with the producer pending and all output flushed to the transport,
+    not when only the writer is blocked. There is no lookup in the response head and no app
+    option. A feed's finite resync reply, length-framed answers and other streams, even SSE,
+    keep the ordinary rule. Revisit the exception if feed clients need to keep reading a subscription
+    after half-closing, or a started answer gains a way to tell those peers from departed readers
+    (the probe below can only go before an answer).
+
+    <a id="own-http1-fin-probe"></a>**A client that closed the whole connection.** A browser
+    that aborts a fetch over HTTP/1.1, and a proxy whose own client left, close their socket, and
+    the FIN that arrives is the one a half-close sends. Under the rule above such a handler ran
+    until it answered, its deadline or the quiet bound:
+    [#3085 Corten keeps a cancelled request's upstream call running after the client's FIN, where ASP.NET and Express cancel it](https://github.com/corten-run/corten/issues/3085)
+    found Mixed Production's slow-cancel cells with the app's upstream call still pending 500 ms
+    after the abort at `1b85419f64`, where ASP.NET and Express had cancelled theirs.
+    *Decision (2026-12-11): keep answering a client that closed only its sending side, as the
+    [2026-11-29 decision](https://github.com/corten-run/corten/issues/2406#issuecomment-7257327472)
+    requires, and tell the two apart rather than take every FIN for a cancellation.* On plain
+    TCP on Linux, when a handler waits behind a known EOF on an HTTP/1.1 request whose body the
+    connection no longer holds for the app (it had none, it came whole with the head, or it was
+    read to its end or given up) and none of its answer has been written, the connection writes
+    one `HTTP/1.1 100 Continue` ahead of that answer, once a connection. Every HTTP/1.1 client must
+    accept an interim answer it did not ask for (RFC 9110, section 15.2). A peer that has closed
+    its socket answers those bytes with a reset (RFC 1122, section 4.2.2.13). After a FIN a read
+    keeps returning EOF, but Linux leaves the reset's error in `SO_ERROR`; the connection asks for
+    it 1 ms after the probe flushes, then at waits that double up to the quiet bound, and a reset
+    ends the connection as any reset does, dropping the handler with `Disconnected`. A client
+    still reading gets the `100` and then its answer. Nothing changes for a handler that answers
+    without waiting, on the ordinary path or for a client that keeps its side open.
+
+    Not chosen: cancelling on any FIN before an answer begins, as Kestrel, Node and hyper's
+    default (Corten's former connection) do, which gives up the half-closed client RFC 9112
+    section 9.6 and the 2026-11-29 decision keep; an app option to choose either rule, a second
+    way where the transport can say which applies; looking by reading, since the read after a
+    FIN returns EOF before any error and Tokio keeps a closed read side ready, so nothing waits
+    for the reset; waiting on the socket's error event instead of looking, which needs a second
+    registration of a duplicated descriptor.
+
+    Limits. The handler is dropped a round trip after the client closes plus up to the next
+    look: about twice the round trip, never under 1 ms. Only HTTP/1.1 (no `1xx` may go to
+    HTTP/1.0), only plain TCP (TLS takes a TCP FIN without `close_notify` for a read error
+    already; other transports keep the rule above), only Linux, where the reset's `SO_ERROR` on a
+    socket that read a FIN was confirmed in the kernel's `tcp_reset` and by test; only before
+    an answer begins (a started answer's own writes meet the reset); and only once the
+    connection no longer holds the request's body, so a handler that waits before it reads a
+    body that did not come whole with its head (a chunked one, one behind
+    `Expect: 100-continue`, one not all there yet) is not probed until that body has been read,
+    and a body still arriving fails its read at the EOF. A half-closed reader is sent one `100`
+    it did not ask for (two where it asked with `Expect: 100-continue` and its handler waits
+    after reading the body, which RFC 9110 allows too), and a client that reads only the first
+    status line of what it is sent takes that for the answer. The reset reaches Corten only
+    where Corten's socket is the closed one: nginx before 1.29.7 speaks HTTP/1.0 to an upstream
+    unless `proxy_http_version 1.1` is set, so its requests get no probe, and a TCP relay that
+    passes the FIN on as a half-close (Docker's userland port proxy, a TCP-mode load balancer)
+    takes the reset on its own socket and leaves Corten's open. Those, a peer that vanished
+    without a reset, and a middlebox that drops resets, are still held to the deadline and the
+    quiet bound. The differential gate runs
+    over in-memory pipes, which carry no reset and get no probe, so its streams and pins are
+    unchanged; fixed tests over TCP hold the rule. No committed browser test holds it: the
+    browser smoke tests reach their example servers through Docker's published ports, which
+    Docker's userland proxy carries by default and which take the reset as any relay does, so a
+    browser's abort there is the relay case; the three engines' aborts were checked by hand
+    (Last checked). No Mixed Production round has been run on this rule.
+
+    Bound quiet work after EOF or an exhausted abandoned-upload discard, and treat
+    a reset as an error, not EOF. A reset ends processing after one best-effort offer of completed
+    answers; it does not wait or drain. The quiet floor under `send_timeout(None)` is not a
+    shutdown deadline, so TLS can still hold its connection while sending `close_notify`. The
+    app guide covers the header timeout, quiet response, TLS, runtimes without a clock and close
+    drainage. The nonblocking close read uses `socket2` 0.6, already in Tokio's
+    tree; [Choice 77](#choice-deadline-timer) records the corresponding Tokio minimum.
+
+    **Answer heads tightened past the reference.** Decided once hyper no longer served any
+    connection
+    ([#2622 Decide whether answer heads that match hyper but confuse strict clients are tightened on both HTTP/1.1 connections](https://github.com/corten-run/corten/issues/2622)).
+    hyper writes these heads as the handler set them, and the test reference still does; the
+    encoder departs from it in three places. Where no content follows (the answer to a `HEAD`,
+    a `304`), a `Content-Length` that is not a decimal number refuses the answer, as where
+    content follows and on HTTP/1.0: a strict client (curl, for one) otherwise rejects the
+    answer and drops the connection. A `304` with no body drops its lengths unchecked on
+    HTTP/1.1, as before, so none reaches the wire. Equal lengths there are written once, as the
+    first, which [RFC 9110 section 8.6](https://www.rfc-editor.org/rfc/rfc9110#section-8.6)
+    lets a recipient reject or replace with one value and hyper refuses on a `HEAD`; lengths
+    that disagree are refused. The
+    empty `500` in place of an interim answer says `connection: close` on HTTP/1.1, since the
+    connection ends after it ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6)):
+    a client that pipelined a request behind it learns that request was not taken. An upload a
+    task still reads is still read to its end before that close. Generated streams produce none
+    of these answers, so the gate's list and pins do not change; fixed outcome tests in
+    `tests/h1_outcomes.rs` and `tests/h1.rs` hold each against the reference.
+    Not changed: a `Transfer-Encoding: gzip` a handler sets without `chunked` is still sent
+    as `gzip, chunked` over the bytes the handler gave. The encoder cannot tell a body the app
+    coded from one it only labelled. The [deploy guide](guide/deploy.md) keeps an app's own
+    transfer coding (compression adds none under it). Applying the named coding would make
+    one the handler only named, and dropping the label would corrupt a body the app did code.
+
+    **Differential gate.** [The judge and corpus](../crates/corten/src/tests/h1_fuzz.rs) compare
+    Corten's connection and the hyper test reference on the same stream, including the follow-up
+    request and the close. Outside the listed differences, wire bytes must match apart from
+    `Date`; an unexpected acceptance, different reply, panic or hang fails. A listed difference
+    needs the evidence required for that class, not just a different status or the fact that one
+    side closed.
+
+    The list covers a head refusal at a read/limit boundary; stricter body and head framing
+    (trailer line ends, simultaneous length and transfer coding, extra codings and chunk size lines); capped empty
+    lines and overlong methods; hyper's cut refusal behind an unused upgrade or refused tunnel;
+    complete answers behind a half-close (the ninth class); narrowly proved answers after
+    hyper closed; and removal of a misleading HTTP/1.0 `keep-alive` token. These are scoped departures under RFC 9110 and
+    RFC 9112, not permission to accept a different request. Where a class uses captured input,
+    it checks the bytes accepted by that transport's pipe, not what the server had already parsed
+    or what only the other pipe took. The delayed 400 instead checks the planned stream. The
+    unfinished-body half-close walks the planned stream and corroborates the reply in an isolated
+    replay; that is not a capture of what the original pipe accepted. The class predicates, exact
+    replay requirements and feature-specific pins belong to the judge.
+
+    **Request transfer codings.** Revisited for
+    [#3238 Corten's own HTTP/1.1 connection passes a gzip transfer-coded body to the handler undecoded instead of answering 501](https://github.com/corten-run/corten/issues/3238).
+    The hyper test reference removes the last chunking but passes on the bytes under it.
+    A handler should not have to finish decoding the transport. Corten implements only
+    one bare `chunked`, case-insensitive with surrounding spaces and tabs allowed.
+    [RFC 9112 section 6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) framing checks
+    come first: a length alongside the coding, HTTP/1.0 or a final item other than bare
+    `chunked` (including an empty last item) still gets 400. Otherwise an earlier item,
+    on this line or a previous one, gets [501](https://www.rfc-editor.org/rfc/rfc9112#section-6.1)
+    and a close before dispatch. This covers unknown codings and `identity`, a repeated
+    `chunked` (which senders must not apply twice), and even an empty leading item.
+    We deliberately refuse rather than repair empty entries at a framing boundary:
+    this is stricter than general [list parsing](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.1.2).
+    The gate distinguishes the first item in the captured request: another coding, a
+    `chunked` followed by a comma, a bare `chunked` followed by another field, or an empty item.
+    Each needs the connection's own count of the refusal, identical earlier replies,
+    a complete empty server 501 and closure. The tagged pipeline comparison checks
+    hyper dispatches both requests and Corten dispatches neither.
+
+    For the serving connection, parse errors are decided from at most the configured head
+    limit, even when a previous body's read brought more. A head still unfinished at the
+    limit gets a final parse even without a blank line: a malformed header within the prefix
+    gets 400 ([RFC 9112 section 2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2));
+    an otherwise unfinished header gets 431 ([RFC 9110 section 5.4](https://www.rfc-editor.org/rfc/rfc9110#section-5.4)).
+    Both close. The existing long-method and empty-line refusals still apply.
+    Only a complete HTTP/2 client preface within the budget closes silently; an exact partial
+    match waits under the existing head deadline and a differing byte rules it out.
+    At cuts after 12, 18 or 23 bytes hyper already answers 400; Corten waits so that
+    splitting the same preface across reads does not change its silent close.
+    If a complete head has already been taken and both connections refuse its fields, they
+    close silently when the unread bytes after any line endings begin with the full preface.
+    Unread bytes cannot suppress Corten's 501 for an unsupported transfer coding.
+
+    In the head-limit class, a 400 and a 431 must each close in the snapshot that holds its
+    refusal's end. The 400 supplies grammar evidence from its own accepted input. The 431
+    must have reached the head limit in its pipe when the first raw byte of its status line
+    was written, even if that byte shares a write with the previous reply or the rest of the
+    status arrives later. Input accepted after that byte cannot justify the refusal. A wide
+    replay must prove its own first write, and if any of its 431 was already sent on the
+    original pipe, that pipe must also prove its first write. The
+    `later_input_cannot_justify_the_start_of_a_431` control checks these cases, including a
+    cut after a Date-bearing reply
+    ([#2446 The differential gate's head-limit class lists a 431 sent before the limit was reached, and a refusal that does not close](https://github.com/corten-run/corten/issues/2446)).
+
+    At seed 20261124, comparing `512ced34aa` with `bb69f31287`, the same stream numbers
+    moved in both feature builds. The following accounts for every change to a listed stream:
+
+    - **Both now send 400.** The final parse found the in-budget error that Corten had
+      answered with 431. These 37 leave the head-limit class: 15233, 19819, 40509, 41461,
+      61865, 62183, 69815, 73851, 74825, 104641, 111259, 114323, 126495, 135879, 136333,
+      138179, 142925, 146991, 149719, 165119, 171109, 173551, 178639, 188375, 198937,
+      207249, 207687, 210685, 216965, 217189, 223935, 225095, 225581, 232045, 234595,
+      241167 and 256797.
+    - **Corten now sends 400; hyper still sends 431.** These 70 were alike and enter the
+      head-limit class for the same in-budget final parse: 15477, 18427, 27713, 33483, 35749,
+      36245, 37541, 38525, 43889, 45983, 48463, 50971, 53529, 61975, 73153, 74891, 80577,
+      84125, 85389, 85855, 88539, 89299, 93655, 99533, 100683, 102915, 103167, 107643,
+      117205, 118363, 126769, 127043, 128633, 147287, 149767, 149779, 153099, 155869,
+      156215, 157781, 158987, 159999, 161483, 168169, 175661, 176055, 177491, 178107,
+      190335, 194139, 194365, 194399, 197191, 205415, 205653, 210087, 211307, 212617,
+      216907, 220591, 225191, 230235, 238633, 238817, 241483, 243573, 243653, 248971,
+      252923 and 253329. Three separately pinned (seed, stream) controls change from alike
+      to the same class and statuses: (77777777, 33789), (6101454330, 16977), (6101607416, 13891).
+    - **Corten now sends 431; hyper still sends 400.** Stream 28349 enters the head-limit
+      class: unlike hyper, Corten does not parse the malformed bytes beyond its budget.
+    - **Cut refusals after an unused Upgrade.** At 15791, 80187 and 235475 hyper's cut is
+      still the first 64 bytes of its 431; Corten now sends a full 400. These move from
+      the cut-refusal class to the head-limit class. Widening the pipe for replay also
+      changed hyper's status to 400. Sending the same bytes in pieces no larger than the
+      original pipe, with room for the full reply, recovers its 431. Both original and replay
+      must have reached the limit at the first write, close, and match the original cut.
+      Stream 28203 moves the other way: hyper's cut 400 now matches Corten's full 400,
+      so it no longer needs a replay of unlike statuses.
+
+    The HTTP/1.0 token difference is listed only on the final answer to a whole request that
+    both pipes accepted, or to a final fixed-length upload cut after its complete head. Both
+    connections must close before the probe, for a reason independent of the token: the request
+    does not permit persistence, the response says close, the body ends at EOF without a
+    length, or both test clients sent FIN after the pipes accepted all their planned bytes.
+    When the difference depends on FIN, the same writes without FIN must keep Corten's
+    connection open and retain the token, or leave the final cut upload waiting for its body.
+    This counterfactual rules out a late client shutdown being credited for an earlier close.
+    The FIN case cannot excuse leaving another buffered request unanswered. The judge refuses
+    opaque request Connection fields rather than treating their bytes as parsed request tokens.
+    The judge requires each answered request to have no transfer coding and at most one
+    decimal Content-Length, and accepts only removal of the
+    exact `keep-alive` tokens with their separators or empty field in a canonically spaced list.
+    The joined line cannot prove the boundaries of the app's original fields. Direct tests
+    check that untouched fields keep their spacing and that an opaque member cannot hide a
+    separate ASCII token. An opaque response field can veto reuse but cannot grant it.
+    A status, body, other header or closure difference remains unlisted.
+    The [earlier branch record](https://github.com/corten-run/corten/commit/5660c66f22256bf82dbececa3f876fb27dfd8763)
+    counted 248 of these differences in each 257,818-stream Linux release run, with no failures.
+    Those totals are evidence for that tree, not for the later response-header joining changes.
+    With the known-EOF rule, local Linux debug runs of the same seed and stream count, with
+    and without `compress`, each counted 253 such differences and no failures. The five
+    additional cases all end with a cut fixed-length upload. These are wire checks, not cost
+    measurements or substitutes for the hosted release builds.
+
+    The [hosted checks](../CONTRIBUTING.md#checks) run the long gate at seed 20261124 for both
+    feature sets and at nine more seeds of 30,000 streams. The closing HTTP/1.0 class is
+    independently bounded to fewer than one generated stream in 200. Fixed cases still must
+    match the exact verdict and count pins; their deliberately concentrated coverage is not
+    a rate sample. A verdict applies to the exact
+    tested tree, not to an untested merge or each constituent change. Follow the CONTRIBUTING
+    rule for verified reuse. The audited Request Cost tooling scope requires both long gate
+    steps and the release suite green on the exact base push; candidate Rust checks and Request
+    Cost still run. The default switch required a pass on the candidate merge and its exact
+    merge commit on `main`, without adding a difference class. Failure on `main` would have
+    required turning the default off. There is no fallback now: fix a native failure or revert
+    the change that introduced it. Do not release from a `main` tip without a passing long run
+    on that tip.
+
+    **Gate limits.** Generated streams do not cover all framing compositions, splits, head
+    limits, long bodies, failed or malformed app responses, body-bearing committed switches or
+    arbitrary switched traffic. The generator restricts bodies over small pipes to handlers
+    that read them, without random edits to those streams, because hyper 1.12.0 can misorder
+    or stall a reply behind an unread body there. It compares the wire, not every dispatch or
+    the trailer map the handler receives, and does not reach the 16-answer batching limit.
+    Fixed tests cover those observations and targeted compositions, a bodied switch, larger
+    buffers, injected IO errors and close, shutdown and multi-connection boundaries. They
+    do not cover arbitrary compositions and pipe schedules, IO read errors on hyper, real-time
+    scheduling in the generator or real TLS handshake and shutdown; the wrapped IO test is not TLS.
+    [#2365 The HTTP/1.1 differential gate leaves connection boundaries untested, and nothing hosted runs its long run before a change lands](https://github.com/corten-run/corten/issues/2365)
+    tracks remaining coverage; the hosted long run itself is already in place.
+
+    **Historical conditions for making the connection the default.** The decision required
+    bounded handler run-ahead even when a handler waited, bodies read on Corten's connection,
+    independent security review of the connection and gate with no open findings, and the
+    differential evidence above, supplemented by fixed tests where the generator did not reach
+    a boundary. Under a pipelining flood, process memory could not rise, both paths had to use
+    the same kernel socket rules and limits, and the container-peak difference had to be recorded.
+    Other attacks could not rise beyond run-to-run peak variation. The
+    [maintainer's kernel ruling](https://github.com/corten-run/corten/issues/2360#issuecomment-7257327158)
+    accepted the shared kernel rule and limits and the largest observed socket being hyper's,
+    not a measured common per-socket maximum. With no other connection to turn back to, the
+    conditions that still apply (bounded handler run-ahead, the differential evidence, an
+    independent security review of the connection and its gate with no open finding, and no
+    attack rising beyond run-to-run variation against a checked native baseline) are kept by
+    fixing Corten's connection or its gate, or by reverting the change that broke one.
+
+    At `4614847263`, HttpArena on a dedicated 16-CPU Debian 13 host (Linux 6.12.117, two CPUs
+    and 4 GiB for the server, jemalloc) measured a median pipelining-flood peak of 2,706 MiB for
+    Corten against 2,564 for hyper, seven interleaved runs each. Three separate sampled runs
+    per side showed lower sampled process memory and higher sampled socket memory with Corten;
+    they did not sample their partition at the actual container peak. The tiny-chunk flood's
+    medians were 2,283 and 3,156 MiB respectively, seven runs per side. Other supported attacks
+    did not peak beyond run-to-run variation; six requiring a route the entry lacks were not read.
+    In two longer liveness runs per side, the slowest new client took 2.8 seconds with Corten,
+    against 1.6 and 1.8 with hyper. This is neither a latency win nor the original memory threshold.
+
+    That wait came from how much of a body that had already arrived the connection gave the app
+    in one poll of its task
+    ([#2644 A new client waits longer under a flood of one-byte chunks on Corten's own connection](https://github.com/corten-run/corten/issues/2644)):
+    a handler up to 16 pieces (the bound of `TURN`, which counts whole requests), and an answer
+    streamed from its request's body as many as Tokio's budget allowed, where hyper gives one a
+    poll. In a flood of one-byte chunks a piece is a byte, so each flooding connection kept its
+    worker for 16 turns of the app's code before a new client's turn: a build of `9c117adaa`
+    that counted them gave the handler exactly 16 pieces in 766,275 of one second's 766,823
+    polls. The connection now gives a request's body two pieces in a poll of its task, and then
+    lets other tasks run (`PIECES` in `crates/corten/src/h1.rs`). One count takes in the piece
+    handed over with the request, what its handler takes and what an answer streamed from the
+    body takes, and nothing past the count is given in that poll. Where the handler, or an answer
+    waiting for the body, is given the piece that fills the count, the poll ends with it and the
+    app takes it at the start of the next, so in each poll the app takes two pieces, the last
+    poll's second and this poll's first. Where the look before an answer's next write gives that
+    piece, the answer takes it in the same poll and its next ask ends the poll. Either way the
+    connection gives the app no more than two pieces in a poll. The body's end, with its
+    trailers, is not a piece: where nothing but the last chunk's line of `0` can come next it is
+    given in the poll that gave the last piece, which then takes that piece and the end too, so
+    a body costs no poll for its end.
+    Each request answered in one poll (as many as `TURN`) begins its own count, as the piece
+    handed over with it stands for the one hyper reads ahead of its app, on which the rule for a
+    body the app dropped depends.
+
+    Measured on a 32-thread Ryzen 9 9955HX under Ubuntu 26.04 (Linux 7.0), shared with other
+    work but with no compiler running in any counted run: HttpArena's `scripts/resilience.sh`
+    at http-arena/HttpArena@42feb9fe37 with its Go attacker and tiny-chunk flood, the server
+    on CPUs 0 and 16 with 4 GiB and jemalloc, the attacker on the other 30, and the harness's
+    liveness GET (one a second, each after the last answered) sent from a second loopback
+    address, so that it does not share the attacker's ports. Each cell gives the median wait of
+    the probes answered between 0.5 and 25 seconds into the flood in each of three runs, the
+    builds' order turned each round, then the slowest answered:
+
+    | Probe cutoff | v0.3.2 (hyper) | `9c117adaa` | `41a8bd30e` |
+    | --- | --- | --- | --- |
+    | 10 s | 0.78, 0.77, 0.77 s; 0.80 | 1.93, 1.92, 1.80 s; 2.29 | 0.72, 0.67, 0.68 s; 0.79 |
+    | 2 s | 0.78, 0.79, 0.78 s; 0.80, none cut off | 1.47, 1.68, 1.74 s; 1.85, 11 of 28 cut off | 0.74, 0.74, 0.75 s; 0.77, none cut off |
+
+    Three runs that a build started during were set aside and taken again. One binary that
+    read the budget at startup, in one or two runs each under the 10-second cutoff, waited a
+    median 0.47 seconds at one piece a poll, 0.74 at two, 1.10 at four, 1.92 at eight and
+    1.60 at sixteen. Two is the largest that kept v0.3.2's wait. One waits less, but an upload
+    of many small chunks would then let other tasks run after every piece.
+
+    Taken again at `84157f40c`, where the count takes in the piece handed over with the request
+    and not the body's end, against v0.3.2 alone, three runs each in the same way, with no
+    compiler running at the start or the end of any run:
+
+    | Probe cutoff | v0.3.2 (hyper) | `84157f40c` |
+    | --- | --- | --- |
+    | 10 s | 0.78, 0.78, 0.78 s; 0.82 | 0.72, 0.71, 0.72 s; 0.81 |
+    | 2 s | 0.78, 0.73, 0.78 s; 0.80, none cut off | 0.75, 0.63, 0.74 s; 0.78, none cut off |
+
+    Under the 2-second cutoff the flood against `84157f40c` ended sooner, so each of its runs
+    sent 11 probes, against 21 to 23 for v0.3.2.
+
+    What the bound costs in work was counted with the kit's probe (`bench/request-cost`), built
+    against `14397b31e` and `84157f40c` on the same host and counted by Callgrind (valgrind
+    3.24.0, Rust 1.100.1), three windows of 1,000 requests a case, every case on Corten's
+    connection. A POST of 18 one-byte chunks that have all arrived (`post-chunked-own`) ran
+    48,504 instructions a request against 44,728 (+3,776, +8.4%), and with chunk extensions
+    54,435 against 50,660 (+7.5%), with the same 18 allocations: about 540 instructions for each
+    poll of the connection's task that two pieces a poll adds, a self-wake and a requeue, as the
+    18 chunks take 9 polls against the base's 2 (which let other tasks run once, at 16). Giving
+    the end in the poll of the last piece saves one of those polls a body; the first reading of
+    the bound (`41a8bd30e`, which counted the end as a piece and the piece handed over with the
+    request not at all) ran +3,990 on the same row. Two cases counted for this reading only, and not
+    added to the kit, put the bound on larger pieces: a POST whose 65,536-byte body is framed by
+    `Content-Length` ran a median 1,227,785 instructions against 1,227,006 (+779, +0.06%), and
+    an answer that echoes such a body as it arrives 27,453 against 26,646 (+807, +3.0%), each
+    with the same allocations on both builds; counting the piece handed over with the request
+    costs these two a little more than the first reading's +597 and +685. A GET, a two-byte POST
+    and a streamed answer (`get-own`, `post-own`, `media-stream`) ran 2 or 3 instructions
+    fewer with the same allocations. The rest of the kit was not counted again for this reading;
+    at `41a8bd30e` every other case changed by less than 0.35%, and no case's allocations or idle
+    memory changed. No cycles or times under ordinary load were read, so the counts say what the
+    yields cost in work and not in time.
+
+    A piece the app asks for now takes in the small chunks behind its own that the read already
+    holds whole, and gives them as one piece
+    ([#3105 Hand already-buffered small chunks of a request body to the app as one piece on Corten's own connection](https://github.com/corten-run/corten/issues/3105)):
+    up to 64 bytes counted from the first chunk's data, framing included (`GATHER` in
+    `crates/corten/src/h1/body.rs`), so at most 11 one-byte chunks. Their bytes are moved down
+    over the framing in the read's own buffer, so a piece still shares that buffer and nothing
+    is allocated. Only a chunk whose size line is one to fifteen hex digits with no leading zero
+    and no extension, and whose data the read holds whole, is taken in; anything else ends the
+    piece and is left to the decoder, so a body is found right or wrong, and ends with the same
+    trailers, exactly as before, which the decoder's tests check at every cut of each body. A
+    body that has had an extension (or a zero before a size, which counts with them) gathers
+    nothing more, so its chunks do not pay for looking behind them, only for the check at each
+    chunk's end that says not to (counted below). A piece that gathered fills the poll's
+    count by itself: the work a poll gives the app stays bounded by bytes, not by how small the
+    chunks are, and a flood of one-byte chunks costs a poll for each 64 bytes of what has
+    arrived where it cost one for each two chunks. The piece handed over with the request stays
+    one chunk, as the one hyper reads ahead that it stands for. For a body the app dropped, each
+    chunk gathered behind another is one hyper would have given the app as a piece of its own
+    and read past, so it is taken from the pieces the check reads, and none of those is then
+    the piece hyper read ahead (a body found wrong in it is answered, as hyper answers it).
+    For an app that reads to a set number of pieces or bytes this never keeps a connection
+    hyper's closes. An app that reads to a number of bytes is given them in fewer pieces than
+    on hyper's, and can have its connection closed where hyper's keeps it (behind exactly three
+    one-byte chunks, for one that reads three bytes); tests pin both. Counting a gathered piece
+    once instead would keep connections hyper's closes: the differential gate's long run at
+    `7ec7b883a` (seed 20261124), which did, found 19 streams answered on behind hyper's close and
+    one where own refused a request hyper never read, which the gate does not list.
+    Chunk boundaries were never the app's to rely on: the app guide already says the chunks it
+    reads need not match the client's.
+
+    Counted as above (the kit's probe, Callgrind, three windows of 1,000 requests, Rust 1.100.1,
+    valgrind 3.24.0, the same host), `14397b31e` (before the bound), `49712a33d6` (the bound),
+    `6a5eb77a27` (main, the base) and `a8af721afd` (gathering, 64 bytes) built one after another
+    into one directory: `post-chunked-own` ran 27,050 instructions a request against 48,801 on
+    main, 48,927 with the bound and 44,727 before it (-44.6% against main, -39.5% against before
+    the bound), with the same allocations. `post-chunked-extensions-own`, whose chunks are not
+    gathered, ran 55,053 against 54,733 (+320, +0.58%, over the kit's budget of 0.5%, 273
+    instructions) and 50,661 before the bound: it keeps the bound's cost and pays a little for the
+    check at each chunk's end and the gathering path beside the decoder's. Three scratch cases not
+    added to the kit: a POST of 65,536 bytes in sixteen chunks of 4,096, too large to gather, ran
+    1,218,227 against 1,217,891 (+336, +0.03%) and 1,212,161 before the bound; and a body framed by
+    `Content-Length`, which has no chunks to gather, the 65,536-byte POST and echo of the bound's
+    reading, ran 1,227,794 and 27,418 against 1,227,725 and 27,386, and 1,226,826 and 26,628 before
+    the bound. So those keep the bound's cost: about 0.5% for the large chunks and 3% for the echo,
+    where a poll still gives the app two reads of the body. The large chunks also pay the check at
+    each chunk's end (+336, more than that row's windows spread on one build, up to 89); the two
+    `Content-Length` rows' differences from main (+69 and +32) are within their windows' spread
+    (up to 219 and 79). `get-own`, `post-own` and `media-stream` counted within one
+    instruction of main's; allocations matched main's in every kit case, and every answer
+    matched main's byte for byte. An earlier build gathering up to 256 bytes (`b55b982b7e`,
+    against `49712a33d6`) counted `post-chunked-own` at 24,266, with two `realloc` calls a
+    request fewer. No cycles were read: the counts say what gathering saves and costs in work,
+    not in time.
+    The tiny-chunk flood's new-client wait was taken as above, three runs a build, the builds'
+    order turned each round, against v0.3.2 and `49712a33d6` (the bound). These runs were not
+    quiet: release builds and the differential gate's long runs were running on the same host for
+    most of them (one-minute load 2.3 to 6.9 at the start of a run), so they compare the builds
+    with each other and not with the tables above:
+
+    | Probe cutoff | v0.3.2 (hyper) | `49712a33d6` | `a8af721afd` (gathering, 64 bytes) |
+    | --- | --- | --- | --- |
+    | 10 s | 0.78, 0.78, 0.78 s; 0.82 | 0.73, 0.76, 0.76 s; 0.81 | 0.03, 0.08, 0.07 s; 0.75 |
+    | 2 s | 0.78, 0.76, 0.77 s; 0.81, none cut off | 0.79, 0.79, 0.79 s; 0.84, none cut off | 0.55, 0.54, 0.38 s; 0.74, none cut off |
+
+    Under the 10-second cutoff, with gathering, the probes in the flood's first 10 seconds waited
+    0.26 to 0.75 seconds and those from 13 seconds on 0.001 to 0.09; the bound's build also
+    waited less from 17 seconds on. Under the 2-second cutoff the flood against the bound's build
+    and gathering ended sooner, so their runs gave 6 to 12 probes to the median, against 14 for
+    v0.3.2. Gathering up to 256 bytes (`b55b982b7e`) waited less at the median (0.11, 0.02 and
+    0.05 seconds under the 10-second cutoff) but its slowest probe took 1.03, 1.08 and 1.23
+    seconds, against at most 0.84 for v0.3.2 and the bound's build in the same rounds. One binary
+    that read the bound at startup, two runs each under the 10-second cutoff, had a slowest probe
+    of 1.09 and 1.01 seconds at 256 bytes, 0.87 and 0.81 at 128 and 0.77 and 0.74 at 64; those
+    rounds ran no v0.3.2, whose slowest probe was 0.81 to 0.84 seconds in the others, so 64 is the
+    bound kept.
+
+    A head longer than a connection's first read cost the connection more than it cost hyper's
+    ([#3187 A new client waits about 4% longer under the redos-headers flood (heads over 8 KiB) on Corten's own connection than on v0.3.2](https://github.com/corten-run/corten/issues/3187)).
+    HttpArena's header floods (`cookie-flood`, `qvalue-cpu-bomb`, `range-bomb`,
+    `redos-headers`, `percent-decode-quadratic`) send heads of 6 to 12 KiB, one at a time on
+    each connection, each answered before the next. A connection's read buffer grew past what a
+    waiting connection keeps (`KEPT_READ`, 8 KiB) to hold one, so it was given up when the
+    connection next waited, and the next head began again at the first read's 2,560 bytes
+    (`FIRST`): every head was read three times, moved twice to a larger allocation and parsed by
+    `httparse` three times from its first byte, where hyper reads 8 KiB and parses once. With
+    `perf` on the host and setup above, the server process under `cookie-flood` at `fcff7788a7`
+    (two 10-second windows) used 10.1 microseconds of CPU an answered request against v0.3.2's
+    8.3, 65,000 instructions against 46,000, with three `recvfrom` calls a request against one;
+    `httparse`'s scan of header values alone took 2,084 nanoseconds a request against 917.
+    `qvalue-cpu-bomb` read the same: 10.0 and 10.4 microseconds against 8.0 and 8.1. Both builds
+    kept the server's two CPUs busy (1.93 cores) and switched context about 40 times a second, so
+    the new client waited longer behind more work for each turn an attacking connection took,
+    not behind fewer yields.
+
+    When the connection waits with nothing unread, it gives up an allocation larger than
+    `KEPT_READ` or one started larger than `FIRST` after a long head. Only on that reset does
+    the last head choose the next read's size: if longer than `FIRST`, the power of two that
+    holds it, from 8 KiB (`READ`, hyper's first read) to `READ_MOST`, and otherwise `FIRST`,
+    subject to the head limit. A head as long as the last that arrives together can then be
+    read and parsed once. A head longer than `FIRST` need not cause a reset: from
+    a fresh buffer, a 3,000-byte head grows the allocation to 5,888 bytes, leaving 2,888 for
+    the next. Another 3,000-byte head still takes two reads and a move.
+
+    An empty wait after a 6,500-byte head that grew the allocation past `KEPT_READ` holds no
+    read buffer. A head of that size can arrive in pieces that never do: as 2,000, 1,600 and
+    2,900 bytes the capacity goes 2,560, 4,280, then 6,680 bytes, no reset happens, and both
+    the empty wait and a following lone `G` keep those 6,680 bytes. After a reset, if just `G`
+    arrives next and the client pauses, the buffer stays allocated: 8,192 bytes of capacity
+    instead of 2,560 on the old path, 5,632 more per connection until more input or close
+    (including a head timeout, if enabled). After a head longer than 8 KiB it is the power of
+    two that holds that head, up to the smaller of the head limit and `READ_MOST` (256 KiB):
+    16,384 bytes after a head of 8 to 16 KiB, and under the default 32 KiB limit 32,768 after
+    one of 16 to 32 KiB, four times the 8,192 bytes main `33b9624579` held after any long head.
+    That stays inside the read buffer the [app guide](guide/app.md#connection-budget) budgets
+    for each waiting connection, 256 KiB or the head limit, whichever is larger. This is buffer capacity, not an allocator or peak-memory reading.
+    The idle readings below are for completed requests, not that pause.
+
+    The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,
+    which gave the room up after a short head) kept that allocation while the connection waited;
+    under a run of long heads the two do the same. Request-cost's idle reading (allocator live
+    bytes over 5,000 connections, three runs a build), with a case added locally for it of three
+    GETs a connection that each carry a 6,508-byte `Cookie` line, put `05e8fc00d5` at 8,240 bytes
+    a connection more than base `0eabea992c` (63,498,400 against 22,298,400 bytes in every run):
+    base gives up the buffer that grew for such a head and waits with none. Over the floods'
+    28,229 connections that is about 222 MiB (estimated), which accounts for the 207 to 227 MiB
+    rise of peak container memory `bd6105b55c` showed in four floods against main `fcff7788a7`,
+    and for none in `redos-headers`, whose heads, longer than 8 KiB, still grow and are given up
+    on both. So the read buffers kept explain the whole rise, within the estimate; nothing else
+    in the peak was attributed or measured. At `319eba147d` the reading equals base's in every run;
+    with a `get-own` after the three it is 22,298,400 bytes against base's 35,338,400, as that
+    connection waits with no read buffer after the short head where base keeps its 2,560 bytes,
+    until its next request. The local case counted 24,520 instructions and 14 allocations a
+    request against base's 35,051 and 16 (the first version: 24,218 and 12), with the same
+    answers. Even with the larger first read, a head longer than 8 KiB (`redos-headers`) still
+    needed at least two reads.
+
+    Its new client still waited about 4% longer than on v0.3.2 on main `59cc97f7df`, where the
+    other four floods were at parity or better
+    ([#3187 A new client waits about 4% longer under the redos-headers flood (heads over 8 KiB) on Corten's own connection than on v0.3.2](https://github.com/corten-run/corten/issues/3187)).
+    Request-cost, with a case added locally
+    that sends HttpArena's `redos-headers` request (a head of about 12 KiB) one at a time on a
+    kept connection, counted 39,168 instructions a request on main `33b9624579` against
+    v0.3.2's 23,169 on hyper. Restarting at 8 KiB, each head took two `recvfrom` calls, a move of
+    its first 8 KiB and two `httparse` passes over 20 KiB of it (12,883 instructions in
+    `match_header_value_vectored` against hyper's 7,691), where hyper's read buffer, which grows
+    while reads fill it and shrinks only after two reads that fill less than half, read and parsed
+    it once. With the next read's size taken from the last head (`9b626b97a6`), the same case
+    counted 30,061 instructions and 10 allocations against 39,168 and 11, with one `recvfrom` a
+    request against two, the same answers and the same value scan as hyper's. Heads of 8 KiB or
+    less are read as before: the kit's other own-connection cases moved by 1 to 15 instructions a
+    request. The rest of the gap to hyper is mostly `head::build` checking each value again
+    (9,941 instructions a request on these values), where hyper uses `http`'s unchecked
+    constructor. The flood's new-client wait, on the host and setup above against main
+    `33b9624579` and v0.3.2 `124aafa8c9`, with a second image of main's binary as a same-run A/A,
+    three runs a build in a rotating order (12 runs, all clean, no concurrent builds), was a pooled
+    median of 0.772 s with this change (`d0dded91aa`) against 0.821 s on main (-6.0%) and 0.807 s
+    on v0.3.2 (-4.3%). Every run with this change (0.762 to 0.781 s) was below every run of the
+    others (0.806 to 0.840 s), and the A/A read +1.0%. Peak memory stayed at 681 MiB (v0.3.2:
+    1,295 MiB).
+
+    The header floods on the host and setup above, against main `0eabea992c` and a second image
+    of the same binary (a same-run A/A), each round's three builds in a rotating order, one run a
+    build a round. A run was kept only if no Rust build ran on the host at any 2-second sample
+    from its start to its end, and was taken again otherwise; 39 runs were dropped so. `perf stat`
+    of the server process counted user and kernel cycles and instructions for 10 seconds in the
+    middle of each attack, all counters at 100%, divided by the `sendto` calls (one an answer)
+    counted in the same window. Six rounds completed with all three builds clean: two each of
+    `cookie-flood` and `range-bomb`, one each of `qvalue-cpu-bomb` and `redos-headers`; no round
+    of `percent-decode-quadratic` did. The change against main per round, then the A/A:
+
+    | Attack, round | Cycles a request (user + kernel) | User cycles | Probe median | A/A cycles | A/A probe |
+    | --- | --- | --- | --- | --- | --- |
+    | `cookie-flood` 1 | 52,170 -> 38,066 (-27.0%) | -32.9% | 0.795 -> 0.703 s | -0.9% | -2.3% |
+    | `cookie-flood` 2 | 49,912 -> 37,367 (-25.1%) | -34.1% | 0.797 -> 0.703 s | -2.6% | -0.1% |
+    | `qvalue-cpu-bomb` 1 | 50,899 -> 39,537 (-22.3%) | -31.8% | 0.810 -> 0.705 s | -3.5% | -0.8% |
+    | `range-bomb` 1 | 48,421 -> 40,339 (-16.7%) | -33.1% | 0.779 -> 0.687 s | +1.3% | -0.7% |
+    | `range-bomb` 2 | 50,590 -> 37,561 (-25.8%) | -34.1% | 0.794 -> 0.685 s | -2.9% | +0.5% |
+    | `redos-headers` 1 | 56,946 -> 57,451 (+0.9%) | -3.3% | 0.876 -> 0.847 s | +2.2% | -1.4% |
+
+    Over the six, the median change in cycles a request was -23.7% (one-sided 95% bounds of the
+    mean of the logs, -27.5% and -11.4%), and the A/A's -1.8% (-3.0% and +0.8%); user cycles
+    -33.0% (A/A -0.2%), kernel cycles -14.9% (A/A -2.7%), instructions -24.7% (A/A 0.0%), the
+    new client's median wait -11.8% (A/A -0.7%), and peak container memory unchanged (+0.0%;
+    A/A -0.3%; 438 to 681 MiB on every build). No worthwhile reduction or plan was declared
+    before these runs and no fixed placement class was used ([Choice 72](#choice-placement-runs)),
+    so they are evidence for a decision, not a pass. `redos-headers` sends heads longer than 8 KiB
+    and changes little, as the rule says it should. Every probe on every build answered within
+    2 seconds.
+    Apps can bound exposure to clients that pipeline and do not read
+    with `App::max_connections` and `App::send_timeout`, or use a proxy that does not pipeline
+    to its origin.
+
+    [The full prior account at fc9f13cc68](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L11740-L15765)
+    retains the historical measurements, exact gate classes and seed traces, framing and
+    half-close analysis, the history of CONNECT admission and the former placement requirement. It is
+    historical, not a second current connection specification.
+
+    Stands on: measured (the hosted Request Cost comparison at `3064be1fda`: fewer
+    instructions in `get`, `post`, `pipeline` and `close`, fewer allocations in `get`, and
+    fewer live bytes over 5,000 idle connections); measured (the earlier dedicated-host
+    placement run at `4614847263`: `post` and `switch` cost fewer cycles, and that run had no
+    qualifying `get` reading); measured (the deferred `get` gate on `fc9f13cc68`: -8.32% cycles
+    per request, upper bound -8.01%, A/A resolved over 42 placements after a sizing pilot);
+    measured (both pinned long differential runs at `3064be1fda`); measured (the interleaved
+    HttpArena comparisons at `4614847263`: lower sampled process memory in the pipelining flood,
+    higher peak container memory in that flood, and the separate tiny-chunk-flood liveness result,
+    as reported above); measured (the tiny-chunk flood's new-client wait at `41a8bd30e` against
+    `9c117adaa` and v0.3.2 and at `84157f40c` against v0.3.2, and the request-cost counts of
+    `84157f40c` against `14397b31e` and of `41a8bd30e` against `9c117adaa`, as reported above);
+    measured (the request-cost counts of `a8af721afd`, gathering, against `6a5eb77a27`,
+    `49712a33d6` and `14397b31e`, and the tiny-chunk flood's new-client wait with gathering at 64
+    bytes against v0.3.2 and `49712a33d6`, and at 128 and 256 bytes, as reported above);
+    measured (`perf` of `fcff7788a7` against v0.3.2 under two header floods; the floods' new-client
+    wait, peak memory and `perf` cycles a request of `319eba147d` against main `0eabea992c`, with a
+    same-run A/A of main against itself; and request-cost's idle readings and counts of
+    `319eba147d` and `05e8fc00d5` against `0eabea992c`, with a local long-head case, and the
+    counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
+    `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
+    against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
+    measured (handler dispatch counts show strict pipelining waits for the
+    complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
+    summarized below); reasoned (readiness gates dispatch, not a connection's sending and
+    header watch; the public-server regressions cover both waits);
+    platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
+    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
+    RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
+    `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
+    9.6 and RFC 9110 section 8.6 for the answer heads tightened past the reference); reasoned
+    (a handler's own `gzip` transfer coding is kept as labelled: the encoder cannot tell a body
+    the app coded from one it only named, `chunked` stays the final coding so a wrong label
+    fails decoding at the client and not framing, and the deploy guide keeps an app's own
+    transfer coding); reasoned (the release waiver rests
+    on native behavior and differential checks rather than first publishing the default);
+    value (proven user performance, correctness and deliberate dependencies, with the direct
+    `socket2` use already in Tokio's dependency tree).
+
+    Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
+    different tunnel boundary; the weekly trend run or a later HttpArena run shows a throughput
+    or latency regression attributable to the connection, or the long gate fails (fix the native
+    path or revert the change that introduced the failure before release); a change to when the
+    connection writes, or to how much it offers a socket in one write, which takes the flood's
+    reading again; strict pipelining is proposed as the default, which requires both the flood
+    and request-cost readings in that mode;
+    a kernel is found to take a write past the send buffer
+    otherwise than the archived trace at `11c2397fa`; a request-cost or cycles reading shows the answer count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
-    is fixed or argued here before the list grows;
+    is fixed or argued here before the list grows; a client is found that needs a non-decimal
+    or repeated length where no content follows, or that the `500`'s `connection: close`
+    misleads; an app needs Corten to apply a transfer coding it names, which reopens the kept
+    `gzip` label;
     hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
     and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
     a body's trailers, or a head with both a `Content-Length` and a `Transfer-Encoding`, which
-    takes the gate's second or third class off its list; `httparse` in hyper's
+    takes the gate's second or third class off its list; hyper refuses or decodes earlier
+    transfer codings, or Corten implements another one; `httparse` in hyper's
     tree and Corten's part versions; hyper changes HTTP/1.0 persistence or close-delimited
-    answers, or offers a constructor for `Upgraded`; an app needs a native `CONNECT` tunnel;
-    HTTP/2 changes which transport supplies switched streams; reading a body ahead of the app
-    is proposed, which reopens what a connection holds for a body no handler reads; a count
-    with the switch off moves away from `main` by more than
-    the 48 instructions it was at an earlier head; what tiny-chunk-flood holds more of with the
-    switch on is found, or its peak comes within what its runs vary by; the extra copy of a
+    answers, or offers a constructor for `Upgraded`;
+    HTTP/2 changes which transport supplies switched streams; body prefetch for an admitted
+    handler is proposed, the one-read admission probe needs to read past buffered input, or a
+    reset hidden by that buffer holds a connection often enough to change the admission bound;
+    any of these reopens what a connection holds for a body no handler reads; a current
+    native build's peak memory or new-client latency under a repeatable flood worsens beyond
+    run-to-run variation against a checked native baseline; a change to how many pieces of a
+    body that has arrived one poll gives the app (`PIECES`), or to how many bytes a piece
+    gathers or what it gathers (`GATHER`), which takes the tiny-chunk flood's new-client wait and
+    the chunked request-cost rows again; the extra copy of a
     bodiless request's head returns or starting the body grows the serving future beyond its
-    bound; the look for a client's end is found to be more
-    than hyper's own, or a way is found to know the client's end without it; the separate change
-    to answer a complete request after a write half-close is taken up for the default decision,
-    when the gate's requirement of no new class must also be revisited; the kit's cases
-    with the switch on count a case further from the counts above, taken with the call added
-    by hand, than the +0.5% budget of [Choice 76](#choice-counted-or-measured), so the two
-    probes are not one program; a placement reading with the switch on against off, on the tree
-    that makes the connection the default or on another CPU model, no longer meets the +1% margin
-    on one of the three workloads above, or misses or leaves unresolved a threshold that
-    reading's plan declares on a workload, the +1% margin or a CPU-cost win;
+    bound; a write or flush stalls past its send timeout, a quiet handler or stream waits past
+    that timeout after a known EOF or the discard cap, a live pipeline is cut by the quiet
+    timer, or the bound cuts off useful half-closed answers often enough to change policy;
+    a client that half-closes is found that cannot take the FIN probe's unrequested `100`, a
+    common proxy or middlebox is found not to return its reset, another platform is shown to
+    keep the reset in `SO_ERROR` the same way (extend the probe there), or Tokio offers a wait
+    for a socket's error without a second registration (wait for it instead of looking), or the
+    browser smoke tests reach an example server without a relay (hold the probe there);
+    a FIN still hidden by buffered input or an active upload leaves abandoned work often
+    enough, or clients are found holding handlers with a byte sent behind their requests, to
+    reopen the read-ahead rule; the 60-second floor under `send_timeout(None)` cuts
+    useful answers to clients that half-close and wait longer; a live client that reaches the
+    discard cap gets the 503 often enough to reopen the cap's bound, or a reset in its place
+    often enough to drain behind it; a 503 from the quiet bound is
+    found to mislead a client or cache more than a bare close; the closing drain drops a
+    complete reply or holds connections too long; a Tokio release reads the socket in
+    `try_read` whatever its cached readiness, or the close read can be made without
+    `socket2`, `unsafe` or a duplicated descriptor, which takes the direct dependency out;
+    Tokio moves to another `socket2` major, which would leave Corten's `socket2` as a second
+    copy in the tree; a runtime with no clock is found to be one apps run on, or a server is
+    found started and stopped often enough that asking for a clock once a server is not once;
+    hyper changes what its `half_close` setting does, or the gate stops comparing with hyper,
+    which takes the ninth class off its list; a current native-only request-cost or placement
+    run misses a threshold in [Choice 76](#choice-counted-or-measured), or a candidate-versus-tag
+    comparison finds a wire difference the release oracle does not explain;
     `http` changes how a `HeaderName` is made or compared, or gains a constant for a name on the
     list; a browser sends a name on most requests that the list lacks, or no longer sends one
-    it has; a front end named above changes the case it writes a name in; hyper is fixed
+    it has; one of the front ends named in the archived header-name comparison changes the
+    case it writes a name in; hyper is fixed
     where the gate met it, which lets the gate send bodies over pipes that hold
-    little; or hyper flushes a 101 before it fulfills the upgrade, which takes the sentence on
-    hyper's hand-over off [Limit 13](#limit-protocol-switch) once its fixed test reads so.
+    little; or hyper flushes a 101 before it fulfills the upgrade, which changes what
+    `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
+    hyper's connection.
 
-    Last checked: 2026-11-25, the rest of the HttpArena attack list on `f02d8511f`;
-    2026-11-26, the counts and idle figures with `bench/request-cost` on `0e1d764fb` and on
-    `568aa8d1a` with the switch off and on; 2026-11-26, the gate's long run and the suite on
-    both connections at `568aa8d1a`; 2026-11-26, the pipelining flood with
-    `MDA2AV/HttpArena@3388e45` on `568aa8d1a`, nine runs each way, and three more with the
-    probe on `553b27040`; 2026-11-26, hyper 1.12.0, httparse 1.10.1 and httpdate 1.0.3 as
-    `Cargo.lock` has them, hyper's server parse, encoder, read strategy, write queue and its
-    look for a client's end read against `crates/corten/src/h1.rs` and
-    `crates/corten/src/h1/head.rs` at `68f3437a0`;
-    2026-11-27, with bodies read here: the counts, idle figures and the shortest
-    request's profile with `bench/request-cost` on `a5496b2f8` against `2f8984ddc`, the gate's
-    long run on `a5496b2f8`, the nine attacks that send a body with
-    `MDA2AV/HttpArena@3388e45` on `a5496b2f8`, and what a connection holds in the middle of a
-    body of one-byte chunks there; 2026-11-27, hyper 1.12.0's framing of a request's body
-    (`proto/h1/role.rs`, `decode.rs` and `headers.rs`) read against RFC 9112 sections 6 and 7
-    and `crates/corten/src/h1/head.rs` and `body.rs` at `a5496b2f8`; 2026-11-27, the kit's
-    cases with the switch on, the kit at `8c4957bea` against this change at `2f8984ddc`, and
-    that the plan posted on the change's pull request did not read a browser's request in
-    cycles; 2026-11-27, the handlers that run for a client that reads nothing, by the two
-    fixed tests on `93247e58b`, with the connection's tests, the gate's 3,000 streams and
-    the server's on both connections there; 2026-11-27, cycles across placements at
-    `2f8984ddc` and `0bcb3138c`;
-    2026-11-27, the names' counts and idle figures with `bench/request-cost` on `7fd1cd46a`
-    against `2f8984ddc`, with the switch off and on, the hosted job's idle readings at
-    `309a2a1dc`, and the gate's long run on both;
-    2026-11-27, the browsers' heads by `node scripts/request-heads.mjs --heads` in Playwright's
-    `v1.65.1-noble` image, its Chromium 159.0.8154.6, Firefox 159.0 and WebKit 27.2, beside
-    nginx's proxy module source and directives, HAProxy's configuration manual, Envoy's header
-    casing page, Google Cloud's target proxies page, and Go's `net/http`, `textproto` and
-    Caddy's proxy transport as each was published that day, read for the case each writes a
-    name in (no version of those was recorded);
-    2026-11-27, the byte shares calculated from the four retained field blocks and the field
-    lines checked against the test arrays at `131137f1e` (the second reviewer reran the capture
-    and found that its lines matched the same four arrays);
-    2026-11-27, http 1.5.0's `HeaderName` as `Cargo.lock` has it read against `field_name`;
-    2026-11-28, the shutdown test fixed on `8e456e75f`, read against the connection's polls
-    and run with the switch forced on after the merge: five full library suites with no failures,
-    and 200 runs of the shutdown test under load with no failures; 2026-11-28, the maintainer's
-    rulings on the isolated handoff count at `06a627979` and the limits of the tagged `post`
-    and `deep` placement rows; 2026-11-28, the answer-count prototype on `29bfe8256`, the two
-    fixed tests and the long differential gate in a debug build (no new flood or cycles reading);
-    2026-11-28, one release run of the long gate at `04e7ee02a`,
-    seed 20261124, with 252,454 streams, 252,276 answered alike, 178 in the one listed class and
-    none failed; 2026-11-28, the fixed, tagged comparisons in `crates/corten/src/tests/h1_compare.rs`
-    on both connections and the first read and dispatch loop in the locked hyper 1.12.0 source;
-    2026-11-28, the fixed response outcomes on both connections at `ae643d990`
-    (`tests::h1_outcomes`); 2026-11-28, hyper 1.12.0's HTTP/1.0 request tokens, response
-    framing and version enforcement read against RFC 9112 and Corten's native connection;
-    2026-11-29, the pipelining flood with `MDA2AV/HttpArena@3388e45` on `11c2397fa` on a host
-    with nothing beside the runs, nine runs each way, and every socket's memory in six more
-    each way (seven for the most a socket held), with the maintainer's decision of that day on
-    the flood's condition, and a second that day on the one part of it the lists leave without
-    a shared bound;
-    2026-11-29, the warmed whole-head profile and its base revision `314630a42`, linked above;
-    2026-11-29, the committed request-cost kit, with switch-off and switch-on cases, answers
-    and allocator live-byte idle readings on `dfc2ea497` and `a68bf1b5c`, and the standard
-    and long differential gate runs at `a68bf1b5c`; 2026-11-29, the maintainer's lane ruling
-    linked above and the socket matrix at `55241de26`, run with both test defaults;
-    2026-11-29, one release run of the long gate at `a304ff139`, seed 20261124, with 252,454
-    streams, 252,272 answered alike, 182 in the one listed class and none failed;
-    2026-11-29, the `bench/request-cost` comparison of `9fadbc1c8` against `86c6203cd` after
-    the cold body-start change and the header-name merge; 2026-11-29, the merged parser's name
-    matching and body framing read together and tested against hyper with both test defaults
-    at `c39d881dd`, and the standard and long gate on that merged corpus (four failures in the
-    long run, above); 2026-11-29, both test defaults, the standard gate and the long gate at
-    `d2b44049d` (none failed, above), and the `bench/request-cost` comparison of `d2b44049d`
-    against `86c6203cd`; 2026-11-29, at `17b71e898`, the canonical long release run with
-    269 listed and none outside the list, and the split head behind a body at the limit
-    tested with both defaults and with the reset removed in an uncommitted test build;
-    2026-11-29, the maintainer's write-half-close decision against RFC 9112 section 9.6, and
-    the judge and fixed response tests at `5874940a0`, after reproducing the partial-refusal
-    and split-`Date` failures with the old judge and the missing interim answer in a
-    disposable test build;
-    2026-11-29, request and response `close`, `Expect`, and WebSocket accept checks read against
-    RFC 9110 7.6.1, 7.8 and 10.1.1, RFC 9112 9.6 and RFC 6455 4.1, 4.2.2 and 11.3.3, with
-    `tests::h1_switch` and the public `shutdown` integration test at `74fa66f5e`;
-    2026-11-29, hyper 1.12.0's server `role.rs`, `dispatch.rs` and upgrade types read against
-    RFC 9110 7.8 and 9.3.6 and the own switch's source at `d170f412a`;
-    2026-11-29, both connections' focused tests and public `shutdown` test at `d170f412a`,
-    including the parsed offer and selected protocol against RFC 9110 5.6.1.2 and 7.8 and RFC
-    6455 4.2.1. The differential gates there (seed 20261124): the standard gate sent 8,174
-    ordinary streams, 8,163 alike, 11 listed (6 / 0 / 1 / 3 / 1 in class order), none failed,
-    12 separate switches committed alike, and no refusal needed replay. The long release gate
-    sent 255,174, 254,423 alike, 751 listed (244 / 12 / 41 / 349 / 105), none failed, 973 separate
-    switches committed alike, and 38 refusals were corroborated by replay. The both-framings
-    corpus sent 274, 87 alike, 187 listed in class three, none failed;
-    2026-11-29, the switches branch merged with the bodies branch at `46e9e7b1e`, `cf91a9e45`
-    and `7b2d1fbc9`: the canonical
-    long release run at `621106262` and again at `d10bc730f` after merging `7b2d1fbc9` (738
-    listed, none failed, above), the standard gate at `d10bc730f` (8,174 streams, 8,160 alike,
-    14 listed, none failed), stream 28203 reduced and
-    judged by the head-limit and cut-refusal classes above, and a switch whose client closes its side
-    behind it compared on both connections;
-    2026-11-29, the judge changes kept in `da1c51005` and `744d54468`: a Date cut inside its value
-    or at its CR still matches, a wrong byte behind that CR does not, and a merely long head does
-    not justify 400, in the plain or replayed comparison. The test build before the WebSocket
-    fixes kept the prior standard and canonical release totals, including the replay of stream
-    28203 (seed 20261124, 14 and 738 listed respectively, none failed);
-    2026-11-29, two-request reduction of stream 54149, the old handoff control at `19b83fdcd`,
-    and the canonical release comparison at `a45099ba4` with the reviewed Date and grammar
-    checks (741 listed, no unlisted differences, above);
-    2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
-    `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
-    2026-11-29, at `a6cb35394`: the switch started only where hyper is handed the final response,
-    with hyper 1.12.0's `dispatch.rs` and `role.rs` read for when it gives a request an
-    `OnUpgrade`, both test defaults, the public `shutdown` test, the standard and long release
-    gates unchanged stream for stream from `19b83fdcd` (14 and 738 listed, none failed), the
-    head-limit judge's evidence from submitted bytes alone (an unsent header shown to have
-    justified a 400 at `19b83fdcd`), and the `bench/request-cost` comparison against `19b83fdcd`
-    and of its switch-off cases against `main` as it was that day, above;
-    2026-11-30, hyper 1.12.0's upgrade hand-over (`proto/h1/dispatch.rs`, `conn.rs` and `io.rs`)
-    read and tested with a transport whose writes or whose flush wait, on this branch and on
-    `main` as it was that day, with the `Sec-WebSocket-Protocol` rule read against RFC 6455 4.1
-    and 4.2.2 and both connections' focused tests for the wire `Connection` option, the selected
-    subprotocol and either kind of marker;
-    2026-11-30, at `fe2e3af94`: both test defaults, the public `shutdown` test, the standard and
-    long release gates with the totals of `2a533ef91` class by class (14 and 738 listed, none
-    failed), and the `bench/request-cost` comparison against `2a533ef91` and `main` as it was
-    that day, above;
-    2026-11-30, at `157b5a63a` (`main` at `c9f3d7c90` merged): both test defaults, the public
-    `shutdown` test, and the standard and long release gates with the totals of `2a533ef91`
-    class by class (14 and 738 listed, none failed), in a container with eight CPUs. A long
-    release gate run in a container held to four CPUs and 6 GiB listed 701 at `6b161ae5e` and
-    at `675f71469` alike (229, 1 of them held by a replay, 8, 58, 290 and 116; none failed; 41
-    refusals replayed where the canonical run has 34). That was first taken for a total that
-    depends on the machine
-    ([#2450 The long differential gate's pinned totals differ between machines: 37 refusals behind an unused Upgrade are listed on one and alike on another](https://github.com/corten-run/corten/issues/2450)).
-    It is the total of a build without `compress` in every container tested (the next
-    entry), and which features that run was built with was not recorded;
-    2026-12-01, on `c9c609f37` with the stream trace: the long release gate built with all
-    features and with the default ones, each in containers held to four and to eight CPUs
-    (with all features also to two and three, and to four CPUs shared with other builds),
-    738 and 701 listed and the same stream for stream on every machine, and the judge with
-    whole refusals counted in the fourth class (6,499 listed in both builds, not kept), and with
-    the pin per feature set, the long release gate built with all features, with the default
-    ones and with `compress` alone, each passing on four CPUs with 738, 701 and 738 listed;
-    2026-12-02, at `4c3a51571` (`main` at `9ca049d0e` merged, with its new body reader for the
-    own connection): the long release gate with the default features on four CPUs, 701 listed
-    as before (229, 1 of them held by a replay, 8, 58, 290 and 116; 41 refusals replayed), from
-    a tree that counted the limit refusals a replay held without pinning them: `712c1dda1` pins
-    the 1 it counted;
-    2026-12-02, at `7baa15002` (HTTP/1.0 keep-alive with `main`'s pin per feature set merged):
-    the long release gate with all features, 741 listed and passing its pin, and with the
-    default features, 705 listed (230, 1 of them held by a replay, 8, 59, 288 and 120; 40
-    refusals replayed), the set now pinned without `compress`, none failed in either;
-    2026-12-02, the hosted request-cost count of `f4caf8036` against `main` at `31f71a87f`,
-    which meets the Revisit-when condition above for a count with the switch off more than 48 instructions
-    from `main`: `switch` counts 58 fewer (42,394 and 42,336; 95 fewer against `66beb9449` at
-    an earlier head of the same change), and every other case with the switch off 5 to 17
-    more. A fall leaves what the switch-off path costs no higher, so the Choice stands, and
-    where the fall comes from was not traced;
-    2026-12-02, the request-cost count of `c56d77206` (the HTTP/1.1 compliance fixes) against
-    `main` at `da3d92c44`, which meets the same condition: `post-absolute` counts 65 more
-    (25,091 and 25,156; 63 more at `a0b6fb939`), every other case with the switch off 10 to 34
-    more (`switch` 42,258 and 42,277), and no case over the +0.5% budget. The rise is the host
-    check's reading of a request-target (`security::targeted` and `security::ordinary`), which
-    both connections run before routing by design, and an absolute target's is the larger
-    because its path and query are read whole out of line. None of it is this connection's
-    code on hyper's path, and `Dispatch`, which every request reads, is as on `main`. The check
-    answers what HTTP requires of a target ([Choice 28](#choice-fixed-stages)), so the Choice
-    stands;
-    2026-11-29, the on-against-off placement plan `own-http1-on-browser` at `347015282` and
-    `9373ed7e7`, every turn of it on that day, records under `evidence/own-http1-on-off-2361`;
-    2026-11-30, the plan `own-http1-on-browser-2` at `347015282` and `9373ed7e7`, begun on
-    2026-11-29 and ended on 2026-11-30, records under the same tag; 2026-11-30, the header names placement
-    plan `own-http1-head-names` at `371e7aea5` and `24af1bcbf`, begun on 2026-11-29 and ended
-    on 2026-11-30, records under the same tag;
-    2026-11-30, the placement plans `own-http1-bodies-chunked` at `1160f8d10` and `00d419ec5`,
-    and `own-http1-bodies` at `ace12e5c2` and `659be93f1`, records under
-    `evidence/own-http1-bodies-2277`;
-    2026-11-30, the placement plans `own-http1-ahead` and `own-http1-ahead-2` at `dfc2ea497`
-    and `91d438cab`, records under `evidence/own-http1-ahead-2387`; 2026-11-30, the default's
-    cycles conditions, the request-cost kit's switch count and the placement kit's switch
-    limit read at `c9f3d7c90` against the decision in
-    [Choice 76](#choice-counted-or-measured) (no new cycle reading); 2026-11-30, an answer
-    marked HTTP/0.9 or HTTP/3 by `a_response_version_http1_cannot_say_is_written_as_http11` on
-    both connections, failing with hyper's panic on `main` at `85fbfbac5` in its first case (a
-    lone HTTP/1.1 request; the test stops there, so the other cases were not run on `main`) and
-    passing in every case with the change at `2314d8da1`, against hyper 1.12.0's `role.rs`,
-    `conn.rs` and `dispatch.rs`;
-    2026-11-30, the canonical long release gate at `5c87dd0e0` in an eight-CPU container after
-    the merge of the switches head `66beb9449`: the same totals, class by class, as the prior
-    HTTP/1.0 run at `a45099ba4`, with 741 listed and none failed;
-    2026-12-01, the protocol-switch placement runs, `66beb9449` and `f370cc06f` each against
-    `c9f3d7c90`, begun on 2026-11-30 and ended on 2026-12-01, with the maintainer's acceptance
-    of the `pipeline` miss that day, records under `evidence/own-http1-switches-2394`;
-    2026-12-01, hyper 1.12.0's `role.rs` (`Server::encode`, `encode_headers`) and `conn.rs`
-    (`encode_head`) read for an answer's lengths and codings and for a final informational
-    status, against `crates/corten/src/h1/head.rs` and `h1.rs` with the HTTP/1.0 framing,
-    exact-length, `204` and upload-cancelling changes of
-    [#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380),
-    and `tests::h1_outcomes` on both connections there.
+    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
+    1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
+    outcome tests
+    failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
+    2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the raw HTTP/1.1 names on one loopback navigation and one `fetch` with `corten: nav` per
+    engine all matched `field_name` in `h1/head.rs`. This does not measure their frequency in apps;
+    2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
+    `96bfa341e5`. At `c52a37442e`, the all-feature debug canonical run classified 50, 41,
+    106 and 40 transfer refusals respectively, with no unclassified difference. The earlier
+    head refusal replaces three trailer differences and one half-close difference in the
+    totals. The gate pins each count for both feature sets and at each additional seed;
+    2026-12-12, `b48f5aaab3` (planned reads for client heads):
+    `planned_json_wire_heads_match_the_layered_service` compared every admitted and refused client
+    head, and a GET and a HEAD with more admitted names than a staged answer's header map holds,
+    each followed by another request on the connection, against the ordinary stages with only
+    `Date` masked, and `planned_text_matches_staged_wire_answers` passed with all features and
+    without default features;
+    2026-12-12, `8b83b996a` (fixed text): the native loopback comparison
+    `planned_text_matches_staged_wire_answers` passed with all features and without default
+    features. It compares GET, implicit and explicit HEAD, fallbacks and failures against the
+    ordinary stages, including field order and masking only `Date`;
+    2026-12-11, `df3bd18456` reproduced the different answers to whole and
+    split malformed heads, body read-ahead and HTTP/2 preface cuts; 2026-12-11, `bb69f31287`
+    passed those controls, and the individual differential changes are accounted for above;
+    2026-12-12, `489f965307`, after the preface repairs `ed42e1bcd9` and `86cb64f7ae` and a merge of
+    main, passed them again with both long differentials at 257,818 streams
+    ([#2667 Give a malformed head the same 400 or 431 however its bytes are read](https://github.com/corten-run/corten/issues/2667));
+    2026-12-11, CONNECT callback admission and shutdown on `e1335ef610` ([Limit 13](#limit-protocol-switch));
+    2026-12-12, on `c1ed486fe1`, an admitted CONNECT's `2xx` without the handler's acceptance, against
+    RFC 9110 9.3.6, now a closing `501` on both connections
+    ([#3176 A CONNECT handler that returns a plain 2xx without accepting the tunnel tells the client a tunnel opened, then drops the connection](https://github.com/corten-run/corten/issues/3176));
+    2026-12-11, `a8af721afd`: gathering's request-cost counts and the tiny-chunk
+    flood's new-client wait above; 2026-12-12, `319eba147d`: the header floods' new-client
+    wait, peak memory and cycles, and the idle readings above;
+    2026-12-11, `a3784887a4` (FIN probe), Linux over TCP: a handler left waiting
+    by a client that closed its socket, with no deadline and a 30-second send timeout, was dropped
+    with `Disconnected` within the test's 2-second bound, whether the close came before or after
+    the handler started, and the only connection place came back. The same test failed at base
+    `de9d1e5108`. A half-closed client read `100 Continue` and then its 300 ms answer over
+    HTTP/1.1, and its answer alone over HTTP/1.0. At `a4208dd1d7`, on one Linux host over
+    loopback, a server with no deadline and a 20-second send timeout and a handler that never
+    answers: a `fetch` aborted 200 ms after it began had its handler dropped with `Disconnected`
+    2 to 4 ms after the abort from Node 22 (the client Mixed Production's cancel cases use),
+    4 to 6 ms from Chromium, 3 to 30 ms from Firefox and 3 to 4 ms from WebKit (Playwright
+    1.65.1, three aborts each). Through Docker's userland port proxy the same Node abort was
+    dropped only by the 20-second bound, 20,002 to 20,004 ms after it. No Mixed Production round
+    has been run. Its native capture runs that Node client in the app container's network
+    namespace against `127.0.0.1:8080` (`bench/mixed-production/run.mjs`), the direct case, with
+    no relay between them. The branch's commits after `a4208dd1d7` change only tests, documents
+    and a debug-build assertion. Main merged in at `9775f49abe` brought the body-piece count
+    (`84157f40c`), which leaves the probe's conditions as they were, and the FIN tests pass on
+    the merged head.
+    These are behavior checks, not cost readings;
+    2026-12-11, `84157f40c`: the tiny-chunk flood's new-client wait and the
+    request-cost counts above; 2026-12-11, the head-limit class's first-write and replay control at
+    `c100de80c8`; 2026-12-11, `32609f0864`: the all-features Linux loopback test with
+    `Body::wrap_feed` and an identity-encoded `Relay` saw the subscriber count drop from one to
+    zero within 5 s of TCP FIN; 2026-12-10, standalone checks at `08409a5f7` for held bodies, half-close
+    and reset, buffered delivery, readiness at shutdown and expiry, a second head under the
+    remaining idle time, and complete transport refusals and admission `503` replies before
+    drain. At `33d05f398`, shared permits, transport refusals, and blocked writes at the send
+    timeout, with independent uncommitted negative controls at `60b8b5b66`;
+    2026-12-10, `59235c3ee` (feed-only EOF exception): the loopback test
+    observes both identity and gzip feeds lose their subscriber after TCP FIN within the
+    5 s test bound, before any keep-alive. Chromium, Firefox and WebKit closed a native
+    EventSource against a quiet Watchlist feed and its reader count went from one to zero.
+    Deterministic pipe tests deliver the tail of ordinary SSE in HTTP/1.0 and HTTP/1.1,
+    including a replacement for a feed body, and flush a slow reader's ready bytes plus the
+    chunk terminator when the producer ends. The generic tail and slow-reader controls failed
+    at `8cf531a332`. The x86-64 Linux all-features debug connection future was 720 bytes
+    at `8c28806a33`, 728 bytes at `8cf531a332`, and 720 bytes with the body policy.
+    Before any fix, an idle benchmark feed held its reader for 30.009 s on local TCP after a
+    clean close. These are teardown and layout checks, not comparative request cost or
+    whole-group qualification;
+    2026-12-10, the code and tests at `1660a54193` in the final head of
+    [#3049 Bind planned JSON reads at startup in App](https://github.com/corten-run/corten/pull/3049/commits):
+    the planned writer sends no body on HEAD even with a positive buffer length. Timeout,
+    panic and parameter failure replies match the layered service byte for byte except for `Date`;
+    2026-12-09, `468ae42586351e24a2502bf42b3f7510053813e6`: the
+    [hosted release check](https://github.com/corten-run/corten/actions/runs/48308596493/job/148319427749)
+    ran the CONNECT admission tests and both canonical HTTP/1.1 comparisons. Each feature set
+    compared 257,818 streams, with no unclassified differences. One formerly listed difference
+    now agrees with the oracle. This checks admission and comparison, not the cost of the new
+    refusal. 2026-12-08, `4c7edd3280`: source inspection of the native-only serving path,
+    retained test-only hyper oracle and response encoder, with the release waiver linked above;
+    2026-12-08, the deferred `get` gate on `fc9f13cc68` read as above;
+    2026-11-27, [request framing against RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15406-L15412)
+    at `a5496b2f8`; 2026-11-29, [upgrade and tunnel boundaries against RFC 9110 and RFC 9112](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L15466-L15475)
+    at `74fa66f5e` and `d170f412a`;
+    2026-12-02, the dedicated host HttpArena runs at `4614847263`, including
+    the separate liveness observations (the preceding source retains the
+    [full dated evidence and earlier premises](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14839-L15582));
+    2026-12-05, for the waiver at `3064be1fda`, the maintainer's decision record linked above:
+    the dedicated-host cycle results at `4614847263` and the decision to leave `get` unread,
+    the hosted Request Cost report's instruction, allocation and allocator live-byte figures at
+    `3064be1fda`, and the canonical gate totals for both feature sets. None of those runs was
+    repeated for the waiver. 2026-12-06, the gate tightening at `91a0cb2e9e` and the one-shot
+    reset offer at `737e4ddfb6`: the canonical seed had no failures with either feature set,
+    and nine additional all-feature seeds passed. These later checks attest to their own
+    trees, not a new cycle reading or a test of the current tip. The full prior account
+    identifies their local and hosted evidence separately. 2026-12-06, the controlled transport
+    tests at `595d2d4704`: with ready, blocked, partial and failed writes and blocked and failed
+    flushes, the tests recorded 16 starts in default mode and one in strict mode or on hyper
+    before the first successful flush. This is an ordering check, not a flood or TLS measurement.
+    2026-12-06, [refused CONNECT against RFC 9931 section 8](https://github.com/corten-run/corten/blob/fc9f13cc68ddea133dfc9326a7320fb76a487f0b/docs/design.md#L13174-L13177)
+    and paired CONNECT wire tests at `1fae14c577`: a 407 closed and both
+    accepted tunnels echoed early bytes. Invalid framing and a replaced success did not hand
+    over a socket. At `34e81b5b06` browser-mode headers still produced ordinary 301 or 303
+    redirects with no handoff. At `c2f38ece1d` CONNECT retained document mode after a method
+    rewrite while the ordinary browser POST still got its runtime redirect. The full prior
+    account distinguishes those controls from the in-process tests and gives the exact cases.
+
+79. <a id="choice-per-core"></a>**An app may serve connections on single-threaded event loops;
+    the caller's runtime stays the default.** On Linux `App::per_core()` and `Server::per_core()`
+    use the same pool, one loop per available CPU. Each worker registers descriptors for the original listening sockets with
+    its own reactor; the reactor that accepts a TCP stream owns it. This needs neither a port shared with other
+    processes nor a listener per worker from an app that serves HTTPS. The connection permit
+    is acquired before accept and can be used on any address. There is one router, kept-answer
+    store, set of app tasks and shutdown, not an app per loop. The header/send clock starts before
+    the optional workers. If a worker runtime or thread cannot start, the partial pool is stopped
+    and joined; that server warns and uses the caller's runtime with the same clock. If the listener
+    is not Tokio TCP or its descriptor cannot be duplicated or registered, workers serialize
+    accepts rather than reject an otherwise working listener. A blocked worker can hold or be
+    next for the pending accept in this mode, stopping accepts on that server. Even with TCP
+    descriptors on every worker, an idle accept can reserve the server's last connection permit.
+    If that worker blocks, the other workers cannot accept even when no connection is open.
+    No request hands its connection to another worker. For each server, a worker yields after at
+    most eight consecutive accepts without waiting, even when the listener is still ready. A wait
+    for a connection permit or an accept resets the count because the worker has already yielded.
+    Pending handshakes do not add a connection limit: a stalled handshake does not stop accepts
+    below the server's configured connection limit, even if the head timeout is disabled.
+
+    Workers are shared by servers and last for the process, so a blocked handler can delay
+    other servers' accepts and cleanup on its worker. On shutdown or cancellation of its
+    future, `serve` stops listening on the TCP sockets it opened itself; `Server::serve_tcp`
+    does the same for TCP sockets passed with exclusive ownership. When accepts are serialized,
+    the worker and the caller share ownership of the original descriptor so the caller can
+    still stop the socket without waiting for a blocked worker. On `serve_on` and the wrapped
+    entries, Corten drops only its own descriptors; a supervisor or replacement server may
+    keep using its copy. During shutdown the caller allows the accept loops the greater of
+    App's grace and longest request deadline, or just the standalone server's grace, plus
+    100 ms to collect the workers' close counts without extending connection deadlines. A slow or
+    blocked worker may not report its count before that limit; the warning says the count may
+    be incomplete. The timer normally runs independently of the caller and workers. If its
+    thread cannot start, each worker runs a timer for the same absolute deadline. Any worker
+    that can still poll can enforce it; if all are blocked, the caller must wait until one runs
+    again. A blocked worker may hold accepted connections past their limits.
+    Detached handler tasks
+    can outlive `serve` and the caller's runtime; `Signal` and `App::task` are the same lifecycle
+    hooks as on the default runtime.
+
+    The case for separate timers is strongest when many handlers wait concurrently. Keeping a
+    timer for the framework deadline ([Choice 77](#choice-deadline-timer)) does not move a
+    handler's own sleep off Tokio's shared timer wheel. Under the 10 ms delay workload, 79 of
+    640 worker stacks on the default runtime were blocked registering or cancelling a timer,
+    and 17 on the shared run queue ([#2838 With 32,000 connections each waiting 10 ms, Corten serves 51% of ntex's rate at 1.9 times its CPU a request (HttpArena async)](https://github.com/corten-run/corten/issues/2838#issuecomment-7460259489)).
+    But using a separate *app* too was not established as a gain: the earlier comparison
+    changed the Corten revision, the HTTP connection implementation and the run window. In the
+    same prototype binary, the shared app served 807,577 requests/s and separate apps 808,633,
+    at 19.74 and 19.62 CPU microseconds per request (medians of three interleaved 10-second
+    runs, 21,328 connections, 16 server CPUs). Three of 384 shared-app worker stacks waited on
+    the shutdown channel's notification lock, against none of 384 in the separate apps. The
+    current connection polls that wait again only when notified, not on each socket wake. No
+    split of app state follows from that difference.
+
+    On the HttpArena entry's `/delay/10` handler and its single listening socket, main, the
+    candidate without the option and the same binary with it served 808,582, 816,696 and
+    904,426 requests/s; ntex served 1,052,530. Server CPU was 17.09, 16.85, 17.69 and 14.64
+    microseconds per request respectively, and the p99s were 40.36, 39.91, 27.61 and 23.63 ms.
+    These are measured, indicative medians of three interleaved runs on a shared host; main's
+    throughput range overlapped the candidate's without the option. Of 384 serving-worker
+    stacks sampled with the option off, 82 waited cancelling a timer, 36 registering it and
+    seven on the shared run queue; five more stopped in the scheduler without identifying
+    the lock. None of 384 on the local workers showed those waits. The Corten answer headers
+    except `Date` were identical in every run. On the earlier staged fixture, which supplies
+    16 listeners sharing one port, the four rates were 719,578, 730,344, 829,299 and 971,356. Here the
+    candidate's p99 went the other way: 50.37 ms without the setting, 53.64 ms with it. The
+    separate-app control in the same binary served 850,752 at 18.40 CPU microseconds/request,
+    against 18.41 for the shared app; their throughput ranges overlapped.
+
+    Why register the sockets on each worker rather than share one accept lock? With 21,328
+    clients connecting in a burst that waits for all opens before sending requests, both one
+    accept per turn and a batch of up to 32 lost early connections to the unchanged header
+    timeout. With a descriptor on each worker all 21,328 clients received a checked answer
+    before timing began in every run. Time from starting the client through validating all
+    answers and a two-second warmup was 3.29 to 7.36 seconds with this setting and 19.53 to
+    22.63 seconds in the same binary without it. Opening sockets and serving already open
+    ones are different measurements.
+
+    With the eight-accept yield alone, the established-request p99 during 1,024 new arrivals
+    was 47.09 ms on the per-core base (`280189fc7d`), 9.68 ms on the per-core candidate
+    (`2e4781ef16`) and 7.49 ms on the candidate's default runtime for TCP plus TLS. These are
+    medians of three interleaved loopback runs with 16 server CPUs. The window for starting
+    requests covered at least one second and the end of each burst; per-core TLS p99 improved
+    in all three rounds. For TCP-only arrivals the
+    medians were 10.98, 8.26 and 0.29 ms. Two of three pairs favored the yield and the base
+    spread (7.74 to 16.48 ms) exceeded the median improvement, so a TCP-only gain is not
+    established. The candidate's TCP-only gap to the default runtime remains unexplained.
+    In separate three-round trials the short-lived median rose from 1,011,554 to 1,068,929
+    requests/s with the yield; the candidate's default runtime served 662,438 requests/s.
+    Steady JSON/TLS did not show a consistent gain. These are throughput readings, not a
+    CPU-cost verdict. [#3149 Bound new connection admission on per-core workers](https://github.com/corten-run/corten/pull/3149)
+    gives the windows and per-profile results.
+
+    A version that also capped wrapping steps at 64 per worker (`df9384d0f4`) reduced the
+    established-request p99 during 1,024 new arrivals from 9.51 to 4.29 ms (TCP only) and
+    from 51.01 to 11.23 ms (TCP plus TLS), medians of three interleaved loopback runs with
+    16 server CPUs. Sixty-four silent connections per worker could stop accepts until the head
+    timeout, or indefinitely with it disabled. The cap was removed. Those timings do not
+    isolate the eight-accept yield.
+
+    Without the option, the [request-cost kit](../bench/request-cost/README.md) counted
+    16,650 then 16,654 instructions for `get-own`, 25,334 then 25,237 for `close-own` and
+    19,359 then 19,360 for `post-own` (`79cb210472` against `2836c2a678`, medians of three
+    1,000-request windows per build). Allocations/frees stayed at 13/13, 22/22 and 16/15
+    respectively. Both accept loops now spawn the same task type for the same stream. In
+    separate kept-request profiles the outer task poll itself used 148 instructions per request
+    on both builds; jemalloc accounted for 3.3 more instructions per GET and 2.4 per POST in those windows.
+    On turnover the TCP listener polls its single pending accept directly, with the same
+    retries and `TCP_NODELAY`, instead of constructing a readiness future per accept.
+
+    Stands on: measured (the sleeping-handler comparison above is closed-loop loopback,
+    not a database workload or an Internet latency result); platform (on a Tokio current-thread
+    runtime a handler that blocks stops its worker, `block_in_place` panics and a socket opened
+    elsewhere keeps its reactor); reasoned (dividing a database pool among workers can strand
+    idle slots, and many requests behind a few connections do not use all workers); value
+    (leave the default safe for apps that do not choose those costs).
+
+    Revisit when: a standalone service needs per-worker construction instead of clones, a
+    stable shared Tokio runtime removes the contended timer cost, or a real deployment
+    measures a better default including a small proxy connection pool, blocking
+    work and upstream pool limits. Revisit serialized accepts if turnover, rather than active
+    requests, limits throughput with this setting. Revisit the accept batch when a matched
+    comparison explains the residual TCP-only gap to the default runtime, finds that yielding
+    delays admission of a burst, or finds a different batch that improves established-request
+    latency without worsening admission or turnover.
+
+    Last checked: 2026-12-11, the three-round yield-only burst and turnover measurements of
+    `280189fc7d` and `2e4781ef16` above. The Linux admission test checks the eight-accept bound
+    across all 65 wrapping steps with none finishing, and that a natural wait gives the next
+    batch its full allowance. The test checks scheduling, not latency under load.
+    2026-12-10, a standalone boxed service and
+    wrapped connection metadata on Linux workers at `33d05f398`; 2026-12-06, the shared and
+    separate app modes on the same prototype binary at `abfc550a31`, the staged handlers on
+    `79cb210472` and `4e3d0d8d00`, and the
+    real entry on `79cb210472` and `2836c2a678` (three interleaved runs per mode including
+    ntex, every response body checked). Each stack comparison sampled the 16 serving workers
+    24 times per mode. The earlier samples are linked above. The socket-ownership checks at
+    `7161c6b542` verified that shutdown stops an owned duplicate while a worker is blocked and
+    leaves a supervisor's socket usable. The per-core server tests at `a6b11da418` checked that
+    sockets `serve` owns refuse new connections and can be rebound while the worker is still
+    blocked: on shutdown after failed duplication, and on cancellation with or without duplication.
+    The tests at `ebe381f9d` checked that cancellation closes a worker's active connection
+    without waiting for its shutdown grace, on both HTTP/1.1 connections. 2026-12-06, Tokio
+    1.54.1 source: the current-thread scheduler has no other worker to take over, `block_in_place`
+    panics on it, and sockets register with the runtime where they are opened. 2026-12-07, the
+    supervisor-socket check at `2c5cd740ca` waited for every worker's accept to end before its
+    probe and found the supervisor's socket usable after both shutdown and cancellation.
+
+80. <a id="choice-feed-reconnect"></a>**A live feed gets one immediate retry; spread the retries that follow.**
+    `subscribe()` uses `EventSource` to parse SSE, but closes the failed source and reopens at
+    its last applied cursor. The native retry waits for the server's `retry: 1000` even on an
+    isolated drop. The server still sends that hint for consumers that use native reconnect.
+    Once a stream has opened, its first drop schedules a zero-delay timer. A new patch or at
+    least one second open restores that retry. A loaded snapshot resets the failure count
+    before the immediate retry, but neither restores that retry nor resets the count after it:
+    empty streams alternating with `sync` cannot start a fast snapshot loop. The subscription's
+    signal owns both the source and the timer.
+
+    The old 20 to 80 ms spread charged even an isolated drop a median 50 ms of requested
+    delay. We cannot keep it just for restarts: shutdown ends the stream without a distinct
+    event. A `sync` instead means the cursor needs a fresh snapshot and keeps its own handling.
+    If a restart drops N healthy subscriptions, all N can now retry together. If those requests
+    fail, spread the second attempt over 1,000 to 1,250 ms after failure. Keep the existing
+    1, 1, 1, 2, 2, 4, 4 s backoff for stream and snapshot failures, adding a fresh uniform
+    0 to 250 ms only after the immediate retry is spent. Cap the sum at 30 s. This leaves
+    cold starts alone and gives retries a wider spread without adding another fast attempt.
+    Browser timers can coalesce and the cap removes jitter: this is not a server load bound.
+
+    Stands on: measured (12 alternating drops per build in Chromium with a routed Watchlist
+    feed, from stream error to replayed patch: median 51.85 ms at `9c1f109edc` (24.4 to
+    77.3), 0.9 ms at `02cdc5bf7` (0.6 to 1.2). In one simulated shared drop per build,
+    500 subscriptions with stub sources and timers requested at most 93 first retries in a
+    10 ms bin before, all 500 at zero after. With all immediate attempts failing together,
+    the busiest 10 ms bin held 27 second retries. These are requested delays, not arrivals.
+    Separately, one Node process opened 500 idle Watchlist feeds at once over loopback at
+    `02cdc5bf7`. All 500 readers registered in each of three bursts; median time to the
+    last opening frame was 42 ms (38 to 120). This tests local acceptance, not a production
+    restart, snapshot load or a new Recoverable Live result); bet (one burst is worth
+    avoiding the wait on every isolated drop).
+
+    Revisit when: a shared drop overloads a recovering server, shutdown acquires a distinct
+    signal, or quiet streams repeatedly back off despite replay being available.
+
+    Last checked: 2026-12-13, Watchlist at `9c1f109edc` and `02cdc5bf7`, Playwright 1.65.1.
+
+81. <a id="choice-api-security-headers"></a>**An API answer omits framing and referrer headers that need not repeat the browser's policy.**
+    A staged API answer (also an early staged Host refusal such as `421`) has no nonce. It
+    keeps `default-src 'none'; frame-ancestors 'none'`, `nosniff`, the app's opener policy,
+    and HSTS when configured. Cache and `Vary` are settled as before. Enforced
+    `frame-ancestors` denies framing on its own; with a report-only CSP, `X-Frame-Options: DENY`
+    remains because reporting alone cannot deny framing. A relay that brings its own enforced CSP
+    under report-only also gets a separate, enforced `frame-ancestors 'none'` beside it, and keeps
+    `DENY`. Omitting `Referrer-Policy: strict-origin-when-cross-origin` gives the same policy in a
+    browser that uses the spec default for the document, even if a handler returns HTML or SVG.
+    A redirect with no line keeps the incoming request's policy for the next hop; a scope or
+    handler can still set a policy there. An API sends a stricter scope policy, and a handler's
+    explicit policy is still held to the scope's. Pages keep their existing headers; unstaged
+    answers keep their own rules ([Choice 28](#choice-fixed-stages)).
+
+    The omission trades away a legacy fallback. Engines that read
+    [`X-Frame-Options`](https://caniuse.com/mdn-http_headers_x-frame-options) but not enforced
+    [`frame-ancestors`](https://caniuse.com/mdn-http_headers_content-security-policy_frame-ancestors)
+    can now frame an API answer without the fallback: IE 8–11 (IE 6–7 read neither), Edge 12–14,
+    Chrome 4–39, Firefox 4–32 and Safari 4–9.1. Edge's [IE mode](https://learn.microsoft.com/en-us/deployedge/edge-ie-mode)
+    uses IE11's engine for sites configured to use that mode. This matters for clickjacking when
+    a handler serves HTML, not for ordinary JSON or text. Browsers with a looser default can send
+    more of an API document's URL on a cross-origin request or link click: the
+    [browser compatibility data](https://raw.githubusercontent.com/mdn/browser-compat-data/main/http/headers/Referrer-Policy.json)
+    dates the switch to the spec default to Chrome and Chromium Edge 85, Firefox 87, and Safari 15.
+
+    Stands on: platform (the [HTML Standard's X-Frame-Options processing](https://html.spec.whatwg.org/multipage/speculative-loading.html#the-x-frame-options-header)
+    and [CSP Level 3 §6.4.2.2](https://www.w3.org/TR/CSP3/#frame-ancestors-and-frame-options)
+    give precedence to enforced `frame-ancestors`, not report-only; [Referrer Policy's empty
+    policy](https://w3c.github.io/webappsec-referrer-policy/#referrer-policy-empty-string) falls back
+    to [the default](https://w3c.github.io/webappsec-referrer-policy/#default-referrer-policy),
+    `strict-origin-when-cross-origin`, when no policy is set; [Fetch's HTTP-redirect fetch](https://fetch.spec.whatwg.org/#http-redirect-fetch)
+    applies a redirect's referrer policy when it supplies one).
+
+    Revisit when: a supported browser (the Playwright Chromium, Firefox and WebKit builds in
+    [Limit 10](#limit-tested-browsers) for this Choice) enforces `X-Frame-Options` but not
+    `frame-ancestors`, or uses a different default referrer policy. Revisit also if Corten adds
+    support for a browser with either difference.
+
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), each engine refused a cross-origin frame under `frame-ancestors 'none'` alone and
+    under `X-Frame-Options: DENY` alone, and with no referrer policy set sent only the origin
+    cross-origin and the full URL same-origin (loopback HTTP, so not the HTTPS-to-HTTP case);
+    2026-12-10, the framing and referrer rules, the browser compatibility sources
+    above, and the API answer before the change at `628589f586`.
+
+82. <a id="choice-request-gzip-first"></a>**A body compressed as it is sent is zstd, then gzip, then
+    Brotli where the client's weights tie, up to 16 KiB, and zstd, then Brotli, then gzip past it;
+    its gzip is Corten's own level 1, in safe Rust, with one coder a thread; stored forms stay
+    Brotli first.** A page, a patch or JSON made for one request goes out in the coding the client
+    ranks highest (its q-values), and among codings it ranks the same, in the server's order: zstd
+    1, gzip 1, Brotli 1 for a body up to 16 KiB, and zstd 1, Brotli 1, gzip 1 past it. That gzip is
+    made by `compress/deflate.rs`, a deflate encoder that follows libdeflate's level 1 (libdeflate
+    1.27, MIT, whose notice the file keeps) and writes the same bytes, with no `unsafe` and no new
+    dependency (its CRC-32 is flate2's, which `crc32fast` already computes for flate2). Each thread
+    that gzips makes one coder at its first such answer and keeps it for its life, with up to
+    64 KiB of output space; its match table holds positions that keep counting from one answer to
+    the next, so it is not cleared for each answer, and an earlier answer's positions are always
+    past the window and never read, so nothing carries from one answer to the next. An answer made
+    while the thread's coder is in use (none is, today), or a body past 1 GiB, falls back to
+    flate2's gzip 1. Stored forms are unchanged: the runtime and assets are Brotli 11 and gzip 9,
+    held JSON Brotli 9 and gzip 9, both by flate2 for gzip, and Brotli first for a client that
+    takes both. A stream stays zstd or flate2's gzip 3 ([Choice 32](#choice-stream-coding)), since
+    this coder compresses only a whole body in one buffer.
+
+    Before this Choice the order was zstd, Brotli, gzip at every length, with flate2's gzip. What
+    changes is the answer to a client that offers gzip and Brotli at one weight and zstd at none or
+    a lower one, for a body up to 16 KiB: Safari before 26.3 and Playwright's WebKit over HTTPS
+    (`gzip, deflate, br`, or `deflate, gzip, br` on Windows), an HTTP client that sends both, and
+    every request that comes through CloudFront with gzip and Brotli both on in its cache policy
+    from a viewer that names both: CloudFront then sends the app `Accept-Encoding: br,gzip`, without
+    the viewer's other values or weights (a viewer that names one of them is sent that one alone)
+    ([cache policies, Compression
+    support](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-key-understand-cache-policy.html#cache-policy-compressed-objects)),
+    so behind it every current browser's page up to 16 KiB, since every one names both, now leaves
+    the app as gzip where it was Brotli 1, and a longer one is Brotli 1 as before. A client that
+    sends gzip without Brotli, or ranks gzip higher, gets this gzip in place of flate2's at every
+    length. Chrome, Edge, Firefox and Safari from 26.3 send zstd and still get zstd from an app they
+    reach directly; a client that takes only Brotli, or ranks it above gzip, still gets Brotli 1.
+    An app built with `compress-rust` has no zstd, so to those browsers it sends what this Choice
+    sends a client that offers gzip and Brotli alike ([Choice 83](#choice-compress-rust)).
+
+    The probe, the sweep, the load scripts, their outputs and their SHA-256 digests are kept under
+    the tag `evidence/request-gzip-rust`, whose history also holds the prototype and coder commits
+    named below. The program that pins the seeded answers' digest to libdeflate's, and the
+    Request Cost kit's readings of the coder at `ebbf6e5f98` against main `f739eadf1d`, are kept
+    under the tag `evidence/request-gzip-rust-2`.
+
+    Measured codec by codec on one Linux x86-64 host (a probe built with fat LTO, one thread's CPU
+    time over 3,000 calls a round on one pinned CPU, the codecs' order turned each round, the
+    median of the rounds; nine rounds on HttpArena's three JSON answers of 4,190, 6,707 and 8,397
+    bytes, five on card-market's item page of 9,804 bytes; bytes the mean of the three answers;
+    miniz_oxide's as raw deflate in a gzip frame, `fdeflate`'s with zlib's frame, 12 bytes shorter
+    than gzip's). The host was also running other builds: on the JSON one to four of each codec's
+    nine rounds (six of `libflate`'s) were more than 1% from its median, the slowest up to 37.6%
+    above it, and on the item page at most one of five (three of `libflate`'s, up to 8.2%); the
+    medians are what the table gives. Corten's gzip is called as `compress.rs` calls it. Three rows
+    are not: Brotli 1 is the stock `brotli::CompressorWriter`, as `compress.rs` writes a body past
+    16 KiB, where a body up to 16 KiB goes through `compress.rs`'s kept scratch and one finishing
+    call (`small_brotli`), which this probe did not time; and flate2's deflate on `miniz_oxide`
+    and on `zlib-rs` keep one compressor a thread and reset it each call, where `compress.rs`'s
+    flate2 gzip makes a new encoder for each body. So the Brotli 1 row is the stock path's CPU, and
+    `small_brotli`'s, the one a client that takes only Brotli gets up to 16 KiB, may be lower:
+
+    | Codec | JSON answers: bytes, µs | Item page: bytes, µs |
+    |---|---|---|
+    | Brotli 1 (`brotli` 9.1.3) | 1,505, 13.18 | 2,473, 20.19 |
+    | Corten's gzip 1 (this Choice) | 1,380, 8.96 | 2,310, 12.54 |
+    | libdeflate's gzip 1 (`libdeflater` 1.27.1, C, not a dependency) | 1,380, 8.48 | 2,310, 11.51 |
+    | flate2's deflate 1 (`miniz_oxide` 0.9.1) | 1,645, 10.41 | 2,608, 14.10 |
+    | flate2's deflate 2 (`miniz_oxide` 0.9.1) | 1,451, 17.58 | 2,340, 25.59 |
+    | flate2's gzip 1 on `zlib-rs` 0.6.8 | 1,769, 6.54 | 2,918, 10.44 |
+    | flate2's gzip 2 on `zlib-rs` 0.6.8 | 1,436, 13.75 | 2,379, 20.41 |
+    | `fdeflate` 0.3.7, its one level | 9,555, 3.45 | 14,632, 5.28 |
+    | `libflate` 2.3.2 | 1,590, 113.40 | 2,469, 174.71 |
+    | `yazi` 0.2.2 at its best speed (raw deflate in a gzip frame) | 1,640, 17.48 | 2,461, 23.96 |
+    | `deflate` 1.0.0 at its fast level, unmaintained (as `yazi`) | 1,639, 18.07 | 2,461, 25.06 |
+
+    The last two rows are from a later run of the same probe, in which Brotli 1, libdeflate and
+    this gzip each measured 0.0% to 0.8% below the table's figures, and every round of every codec
+    was within 1% of its median.
+
+    Corten's gzip 1 wrote the same bytes as libdeflate's level 1 on all 22,601 inputs it was
+    checked on (every length from 0 to 4,096 of noise, repeating text, runs, the bodies' text and
+    zeros; the fifteen bodies here whole and cut at the block limits from 1 KiB to 128 KiB; noise,
+    repeating text, runs and one byte repeated from 64 KiB to 3 MiB; text past 1 MiB; 2,000 bodies
+    built from a fixed seed of noise, text, runs and copies at every distance), and flate2's
+    decoder read each back to its input; `compress.rs`'s tests repeat the
+    lengths up to 4,096, bodies past 1 MiB and 600 seeded bodies against flate2's decoder on every
+    run, pin the CRC-32 and length of those 600 answers to libdeflate 1.27's level 1 on the same
+    bodies, start the coder's positions again at the edge of `u32::MAX`, and write a stored block
+    after a coded one at every count of bits left waiting. On the four bodies above (4,190 to
+    9,804 bytes) it took 5.7% (JSON) and 8.9% (item page) more CPU than libdeflate's at the same
+    bytes, and as a codec alone 32% to 38% less than the stock Brotli 1 writer, which is not the
+    path these bodies took before (`small_brotli`, not timed), so no gain in a request's CPU is
+    read from it.
+
+    Sizes by length, against Brotli 1: the bodies of the sweep in
+    [#1971 Compress a request's small body with gzip by libdeflate for a client without zstd](https://github.com/corten-run/corten/pull/1971)
+    (kept under the tag `evidence/request-gzip-1971`; card-market's pages made again from today's
+    tree, and HttpArena's current 12,482-byte dataset in place of the 13,298-byte one it had), twelve
+    bodies cut from 1 KB up, 161 in all, of which seven are counted twice: the item page's cuts
+    from 1 KiB to 8 KiB are the same bytes as the long item page's, so 154 are distinct. Up to
+    16 KiB gzip was smaller on 99 of 103 distinct bodies, by 0.5% to 10.1%, and
+    larger on four, all cut from card-market's smoke fixture (8 to 16 KiB, by 2.8% to 11.6%). Past
+    16 KiB it was larger on 23 of 51, by up to 30.5% (a body that repeats, as a list does, gains
+    most from Brotli's longer window), and smaller on the rest, by up to 7.4%. Since its bytes are
+    libdeflate's, #1971's own sweep reads the same. A limit of 8 KiB would give Brotli the 28 other
+    cuts past 8 KiB and up to 16 KiB, of ten bodies, where gzip was 4.3% to 10.1% smaller, to win
+    back three of the smoke fixture's four (its 8 KiB cut, 2.8% larger, would stay gzip); a limit
+    past 16 KiB would let through the 20 KB bodies that are up to 30.5% larger. So the limit stays
+    at 16 KiB.
+
+    Measured under load: HttpArena's `json-comp` requests (`GET /json/{25,40,50}`, offering gzip
+    and Brotli, not zstd), its Corten entry built with features `json` and `compress` from main
+    `9a14402477` (base), from the libdeflate prototype at `f8e993fc45`, and from this change at
+    `c013c3c4f4`, each server in a container on four logical CPUs (two cores), `gcannon` on
+    sixteen others of the same host with 512 connections of 25 requests each, 3 s of warm-up and
+    10 s counted, the server's CPU read from its cgroup; five rounds, the builds' order turned each
+    round. The host was running other work throughout: the load averages kept with the evidence
+    read 27.3, 36.5 and 33.6 just before the rounds and 8.9, 17.3 and 25.0 just after them, and
+    none was read during them; and the base's own rounds ranged from 851,670 to 1,222,824
+    responses, so these readings are wide. Per round, against base:
+
+    | Reading | Base | libdeflate | This gzip | This gzip against base: median, range |
+    |---|---|---|---|---|
+    | Responses in 10 s, median | 1,037,464 | 1,559,609 | 1,513,629 | +26.6%, +5.7% to +77.7% |
+    | Server CPU a response, median | 39.13 µs | 25.79 µs | 26.65 µs | -20.8%, -6.3% to -43.5% |
+
+    The run kept each round's responses and CPU, not its answers. The three answers' bytes, by
+    the probe on the base's answers, are 1,084, 1,554 and 1,876 as Brotli 1 and 1,012, 1,421 and
+    1,708 as this gzip and libdeflate's, 8.3% fewer in all. Against the
+    libdeflate prototype this gzip's CPU a response was +3.2% at the median (+0.2% to +11.4%),
+    within what code placement alone moves a Brotli answer's cycles
+    ([#2337 A Brotli answer's cycles spread 4.6% across placements on two CPU models, so no change to that path can be read under the placement rule](https://github.com/corten-run/corten/issues/2337)),
+    so the load run cannot tell the two apart; against the base the median, -20.8%, is far past
+    that spread, but one round of five, -6.3%, is only 1.7 points past it, and the codec figures
+    above, not this run, carry the size of the gain. Base wrote these answers, all under 16 KiB,
+    through `small_brotli`, the path this change replaces for them, which the probe did not time;
+    so the load run reads no gain over that path. The placement reading below does.
+
+    Measured across placements: the declared reading of this change at `9480ab38dd` against main
+    `438f3c461b`
+    ([result](https://github.com/corten-run/corten/pull/3226#issuecomment-7676318199)), on one
+    fresh host at one visible CPU, user plus kernel cycles a request, the change's median and its
+    upper bound at K placements of four recorded pairs. On the four workloads whose answers went
+    from `small_brotli`'s Brotli 1 to this gzip 1 (gzip and Brotli offered at one weight, no
+    zstd; JSON of 1,447 and 16,371 bytes and text of 1,513 and 16,340 bytes decoded;
+    [Choice 72](#choice-placement-runs)'s `brotli` class, K = 80), the change read -19.91% (bound
+    -19.76%) on the small JSON, -20.80% (-19.67%) on the large, -23.77% (-23.68%) on the small
+    text and -23.26% (-23.16%) on the large: each establishes the declared 2% reduction, with
+    every A/A resolved. A client offering gzip alone, now sent this gzip in place of flate2's on
+    the 16,340-byte text, read -11.52% (bound -10.83%; `ordinary` class, K = 23), a margin pass
+    with no benefit declared for it. The zstd (-0.09%, bound +0.25%) and identity (+0.12%, bound
+    +0.52%) controls passed the +2% margin, so those answers are unchanged within it. The
+    catalog's page and JSON were inside the band, not decided. These are fewer cycles on that
+    host and probe, not lower latency, and say nothing of other sizes, offers, worker counts or
+    TLS. Neither build had main's planned reads
+    ([#3136 Plan buffered text and JSON reads when the client offers compression](https://github.com/corten-run/corten/pull/3136)),
+    so each JSON and text gate above was read as an ordinary-path request. A planned read now
+    takes the same order, its one-byte winner settled by the body's length
+    ([Choice 28](#choice-fixed-stages)), and calls the same `encode(.., Level::Fast)`, so the
+    saving is expected to carry to it, but no cycle reading has run on that path. Request Cost's
+    planned JSON (`json-compressed-own`, 2,791 bytes of 50 near-identical rows) is one body this
+    gzip makes larger: 210 bytes against Brotli 1's 184 (+14.1%).
+
+    What it costs: about 840 lines of safe Rust to own (`compress/deflate.rs`, the libdeflate
+    notice included), which must stay valid deflate for every input; the tests above decode every
+    answer they make. Each thread that gzips holds one coder, 339,840 bytes as glibc counts it
+    (`mallinfo2` around `Gzip::new`), most of it a match table of 32-bit positions that is not
+    cleared between answers (only when positions near `u32::MAX`; each answer takes its length
+    and 32 KiB more, so for bodies of 1 to 16 KiB every 87,000 to 127,000 answers on one thread,
+    estimated from the code), and up to 64 KiB of output space. Not
+    chosen: libdeflate through `libdeflater` and `libdeflate-sys` (Apache-2.0, libdeflate's C MIT),
+    5% to 8% cheaper at the same bytes, but C compiled into every build with the feature by `cc`
+    and `unsafe` behind the binding (Value 6); flate2 on its pure-Rust `zlib-rs` backend, which at
+    level 1 costs less than every row above save `fdeflate` but is 17.5% larger than Brotli 1 on
+    the JSON answers, and at
+    level 2 is smaller but costs more than Brotli 1, so no level of it is both smaller and
+    cheaper, which is what lets gzip take a tie; flate2's default backend, larger than Brotli 1 at
+    level 1 and costlier at 2; `fdeflate`, made for PNG's fast path, six to seven times larger on
+    these bodies; `libflate`, about 8.6 times Brotli 1's CPU; gzip at every length, as the
+    prototype before this Choice sent it, which is up to 30.5% larger past 16 KiB; and a C Brotli
+    encoder, which keeps Brotli's bytes and was not measured.
+
+    Stands on: measured (codec bytes and one thread's CPU time on four bodies, nine or five rounds,
+    one host under other load; byte identity with libdeflate on 22,601 inputs; sizes on 161 cut
+    bodies, 154 distinct, one pass, bytes fixed by the encoders; rate and CPU a response under load,
+    five interleaved rounds on that host; cycles a request across placements, the declared reading
+    of `9480ab38dd` against `438f3c461b` on one fresh host, four `brotli`-class gates at K = 80 and
+    three `ordinary` at K = 23; the coder's memory, one call); platform (Chrome, Edge,
+    Firefox and Safari from 26.3 send zstd, and Playwright's WebKit sends gzip and Brotli without
+    it; CloudFront sends the app `br,gzip` with both compressions on when the viewer names both);
+    bet (pages, patches and JSON compressed per request are mostly under 16 KiB, where gzip 1 is the
+    smaller; a body that cuts like the smoke fixture between 8 and 16 KiB is rare enough that its 3%
+    to 12% does not show); value (bytes and CPU at the user's end, Value 1, without a C dependency,
+    Value 6, at 5% to 9% of the codec's CPU and a deflate encoder to own).
+
+    Revisit when: a maintained pure-Rust deflate is as small as this gzip 1 at no more CPU on these
+    bodies, so Corten can drop its own; zstd reaches every client that matters, so the gzip path
+    is no longer taken (Safari before 26.3 and Playwright's WebKit gone, CloudFront or its peers
+    pass zstd on); a Brotli 1 encoder matches this gzip's CPU at its bytes; pages compressed per
+    request past 16 KiB are shown to take Brotli's CPU where gzip's bytes would do, or ones under
+    it shown larger as gzip by enough that its bytes show at the user's end; libdeflate's level 1
+    changes in a way this coder should follow; or CloudFront stops rewriting the field.
+
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a loopback HTTPS navigation and `fetch` offered zstd in Chromium and Firefox. WebKit
+    offered `gzip, deflate, br` over HTTPS and `gzip, deflate` over HTTP;
+    2026-12-12, the codecs, the sizes and the coder's memory with `brotli` 9.1.3,
+    `libdeflater` 1.27.1, `miniz_oxide` 0.9.1, `zlib-rs` 0.6.8, `fdeflate` 0.3.7, `libflate` 2.3.2,
+    `yazi` 0.2.2 and `deflate` 1.0.0, on the coder at `c013c3c4f4`; 2026-12-12, the load on base
+    `9a14402477`, the prototype `f8e993fc45` and `c013c3c4f4`; 2026-12-12, CloudFront's
+    cache-policy documentation as it read that day, against `compress.rs` at `c013c3c4f4`;
+    2026-12-12, CloudFront's Compression support section read again for which viewers it sends
+    `br,gzip` for, against `compress.rs` at `ebbf6e5f98`; 2026-12-12, the codec rounds, the sweep's
+    cuts and the load readings read again from the tag `evidence/request-gzip-rust` (commit
+    `5d138140a0`); 2026-12-12, the pinned digest of the 600 seeded answers
+    with `libdeflater` 1.27.1, against the coder at `ebbf6e5f98`; 2026-12-12, that base
+    `9a14402477` wrote Brotli 1 up to 16 KiB through `small_brotli`, read from its `compress.rs`;
+    2026-12-13, the placement reading of `9480ab38dd` against `438f3c461b`, read from its posted
+    result.
+
+83. <a id="choice-compress-rust"></a>**libzstd stays the zstd coder; `compress-rust` builds without C.**
+    `compress` keeps zstd from libzstd (`zstd-sys`, which compiles libzstd's C sources unless it
+    finds a system libzstd), with Brotli and gzip, and the starter keeps `compress`. An app that
+    must build with no C compiler (a cross build, a C-less image or CI) changes the word to
+    `compress-rust`: the same module, coders and levels without zstd, all Rust (`brotli`, and
+    `flate2` on `miniz_oxide`, and Corten's own gzip). Such a build has no zstd coding at all
+    (`Coding::Zstd` exists only with `compress`) and reads an offered `zstd` as a coding it does
+    not know, so negotiation, `Vary` and the browser-line fast path are otherwise unchanged: a
+    browser that offers `gzip, deflate, br, zstd` gets gzip 1 for a page up to 16 KiB and
+    Brotli 1 past it ([Choice 82](#choice-request-gzip-first)) and gzip 3 for a stream
+    ([Choice 32](#choice-stream-coding)), and a zstd-only offer gets the body as it is. `compress`
+    turns `compress-rust` on, so naming both, or a dependency that names `compress`, is
+    `compress` with zstd; nothing on the wire of an app that names `compress` changes. No header
+    or format of Corten's own is added ([Rule 10](#rule-standard-formats) asks for no Choice); this records why the default
+    keeps C.
+
+    Not chosen: (a) a pure-Rust zstd crate as the coder: `ruzstd` has one encoder level and no
+    flush that keeps a frame open, so a stream could send only one frame an event; `mzstd` writes
+    libzstd 1.6.0's bytes but doubles a clean build and counts about +31% codec instructions a
+    page. (b) zstd out of `compress`, so the starter builds without C: every zstd browser would
+    pay the bytes and CPU below for a build-time saving the starter's Dockerfile already has.
+    (d) a port of zstd level 1 into Corten, as `deflate` was: an estimated 4,000 to 6,000 lines
+    of entropy coding Corten would own, with `mzstd`, a faithful safe port, as the measured
+    proxy for what it would reach.
+
+    Stands on: measured (in [#3268 A Corten app needs a C compiler only for zstd: four ways to remove it, measured, and a pure-Rust compress-rust feature recommended](https://github.com/corten-run/corten/issues/3268),
+    on one shared 16-core Linux host in `rust:1-trixie`: a clean release build of the starter
+    at `51c4113a13`, three runs each on 8 CPUs, 17.0 s compiling zstd, 14.1 s linking the system
+    libzstd, 13.9 s without zstd, and two each on 2 CPUs, 40.5 and 44.6 s against 35.8 and
+    32.4 s; `mzstd` added 15 s, compiling for 19.8 s on the critical path; codec only, one coder a
+    thread, card-market's 500 item pages: zstd 1 2,207.6 bytes and 229,174 instructions a page,
+    Brotli 1 2,378.4 and 705,313, Corten's own gzip 1 (the coder of
+    [Choice 82](#choice-request-gzip-first), which `51c4113a13` does not have, measured beside them) 2,224.9 and 333,211, `mzstd`
+    the same bytes as zstd and 301,367; a stream event of a 40-row redraw, 10,000 events, zstd 1
+    33,952 instructions and gzip 3 187,697; the Request Cost kit's `page-browser`, three windows
+    of 1,000 requests, medians: 786 bytes in zstd and 209,130 instructions a request at
+    `51c4113a13`, 1,238 bytes in Brotli and 619,659 on it with zstd left out; with Corten's own
+    gzip, 787 bytes in zstd and 209,225 at `9480ab38dd`, 1,144 bytes in gzip and 343,173 on it
+    with zstd left out; 20 allocations each; with `CC=false`, and under `cargo check` for three targets
+    with no cross C toolchain, the starter failed in `zstd-sys` and one without zstd built);
+    platform (`zstd-sys` is the starter's one C build: `cargo tree -i cc` on a fresh starter
+    shows only that path on six targets; `ruzstd` 0.9.1 encodes only `Fastest`; `mzstd` 0.2.17
+    first released in October 2026, 19 releases in six weeks from one publisher; Chromium,
+    Firefox and Safari over HTTPS offer zstd); value (performance at the user's end before
+    developer convenience: an app that names `compress` keeps zstd, Values order).
+
+    Revisit when: a pure-Rust zstd encoder, a crate or a port into Corten, writes libzstd's
+    level-1 bytes, streams with a flush that keeps the window, counts within the Request Cost
+    budget on `page-browser` and within a few percent a stream event, and builds faster than
+    `zstd-sys`: make it the zstd coder and drop `compress-rust`'s reason; `mzstd`, or another,
+    has a year of releases from more than one maintainer and builds in a few seconds: measure it
+    again; browsers stop offering zstd; or the starter's Dockerfile stops linking the system
+    libzstd.
+
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), Chromium and Firefox still offered zstd over HTTPS and WebKit did not;
+    2026-12-13, the builds, codec counts and kit counts above at `51c4113a13`,
+    except Corten's own gzip, whose codec counts are the coder [Choice 82](#choice-request-gzip-first) added and whose kit counts are at
+    `9480ab38dd`, with zstd 0.14.5 (`zstd-sys` 2.2.0+zstd.1.6.0), brotli 9.1.5 and flate2 1.1.11 on
+    miniz_oxide 0.9.1 as a fresh starter resolved them, `mzstd` 0.2.17, `ruzstd` 0.9.1 and
+    rustc 1.100.1.
+
+84. <a id="choice-declared-roots"></a>**Declare component roots instead of inferring them from handlers.**
+    A root belongs to a component, not to a particular rendering. `#[component(root)]`,
+    top-level refs and a script importing `keep` each require exactly one local element.
+    The element always gets the existing `data-scope` mark. A component that just supplies
+    children, styles or handlers need not introduce an element.
+
+    Check `scope` at the handler call. The script function requires its own declaration,
+    or, for a shared script, the supplying component's. A part borrowing a script can have
+    a separate local root. Both requirements survive taking a function pointer. A free
+    markup factory has no component declaration of its own: keep its construction owner
+    (or the placement root for an unowned view). Rust cannot prove the eventual parent
+    of a value returned as `impl Render`. A shared handler in a free helper can
+    compile even when it ends up with no ancestor root. Its caller must provide one.
+
+    Each component gives `html!` its declaration through the local `corten` path.
+    An absolute path would always select the free helper's default. Reserve that
+    name for the path: reject explicit imports binding it and type or module
+    declarations named `corten` in the body, including nested blocks. Values and
+    functions do not shadow a path prefix. The attribute sees tokens before
+    expansion: it cannot detect a `use` generated by another macro or resolve
+    the names imported by a glob. Either can rebind `corten` and bypass the check.
+
+    Write the short address only under the destination in the same output string. A
+    different buffer can be placed under another root. Naming the destination there
+    uses the same browser lookup as a detached patch. Ref declarations follow
+    the same rule, or a child can take a detached ref meant for its parent.
+    The document's own declared root contributes to its shell key. When readable,
+    the application executable identifies changes to nested Rust markup across
+    builds. Within a build, the document expansion distinguishes layouts even
+    when a macro gives them the same location ([Choice 10](#choice-app-owns-document)).
+    Do not scan arbitrary macro tokens
+    for tags, require metadata on props structs or move nested items out of their
+    lexical scope. A navigation does not draw a skipped header to learn its shape.
+    Within a build, request-dependent changes to that header must travel with
+    the page rather than depend on the key detecting a different runtime branch.
+
+    Keep the construction owner, rendering root and output address in one thread-local
+    frame, but read and write each field separately. An immediately drawn view can then
+    lose the construction-owner check without losing the output check. Inline the
+    binding loop where the number of handlers is known. For a ref in the same
+    output, identical string slices need no byte comparison. Compare the names
+    by value otherwise: the same name can have two addresses.
+
+    The original [#3300 Declare component roots and check scope at the handler call](https://github.com/corten-run/corten/pull/3300)
+    cost 41.8 instructions per document and 23.5 per navigation on its small router
+    fixture (`ba7dd58f1f` to `16b3baf405`). On a reconstruction with a ref, a nested
+    root and a handler, `fa21a248b4` to `f1c1214e0a` saved 53.9 and 55.7 respectively,
+    and about 50 per render of the component alone. A separate page without a root saved
+    4.0 and 5.0. Card Market's item page includes a rooted listing sorter: it saved
+    518.3 and 506.7. We subtracted the unrounded medians of six alternating Callgrind
+    pairs on x86-64 Linux, then rounded the savings. The ranges were disjoint and
+    allocation counts unchanged.
+    These are instruction counts, not latency measurements.
+
+    Stands on: measured (the rooted and rootless renders above); reasoned (a token scan sees a quoted
+    call and misses a macro expansion. The same erased view type can carry either
+    handler, and a button missing on the initial page can be patched in later. Neither
+    type nor one render proves the absence of a boundary. A sole child is not an
+    implicit delegate: its tag can be an alias, and a detached part cannot inspect
+    the child); value (correctness before convenience, even at the cost of a source migration).
+
+    Revisit when: stable Rust can pass a hygienic declaration between the two
+    macro expansions, Rust can check the caller of a free view factory without changing
+    how views are passed, or an app needs one-hop delegation and the child's rooted
+    identity can be proved without evaluating the child or guessing from its spelling.
+
+    Last checked: 2026-12-14 at `f1c1214e0a` against `fa21a248b4`, render counts and output qualification;
+    2026-12-14 at `c053f5ca37`, type-namespace shadowing and import controls;
+    2026-12-14 at `27cce0a100`, early returns, nested templates and lent children;
+    2026-12-14 at `edbf1c3e0c`, detached refs and nested helper resolution;
+    2026-12-13 at `808e6001eb`, the paired programs in
+    [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
 ## Rules
 
@@ -14362,7 +15184,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
    names
    ([#980 Check at startup that a listed component's styled children are served with it, so the list check runs in every build and covers areas](https://github.com/corten-run/corten/issues/980)).
 10. <a id="limit-tested-browsers"></a>`corten-ui` is tested in Playwright's builds: Chromium
-    159.0.8154.6, Firefox 159.0 and WebKit 27.2 (revision 2388) in Playwright 1.65.1.
+    160.0.8195.19 (revision 1259), Firefox 162.0 (revision 1586) and WebKit 27.2
+    (revision 2405) in Playwright 1.66.0.
     Its popups are placed by the design system's CSS with anchor positioning (Baseline since
     January 2026); a browser without it shows them where `popover` puts them by default, centered.
     Tabs are horizontal.
@@ -14399,27 +15222,29 @@ by design; where it is known, a limit says what would lift it or why it is so.
     ([Choice 28](#choice-fixed-stages)), not as hooks at several: a step that must see the raw
     request before every stage is a tower layer around the whole app (`.layer(l)`), and there is
     no step for one route, whose needs are its handler's arguments and return type. A route
-    takes every stage or, with `unstaged`, none: no same-origin check, deadline, middleware,
-    error page, security headers but `nosniff` and `sandbox`, cache rule but `private` on a
+    takes every stage or, with `unstaged`, none. Planning a buffered JSON or fixed text read
+    changes where the fixed work runs, not what a route may omit. [Router layers](router-layers.md)
+    designs how a route might name the stages it goes without. Missing context now fails
+    ([Choice 28](#choice-fixed-stages)), but it does not change which stages a route takes.
+    An unstaged route has
+    no same-origin check, deadline, middleware,
+    error page, security headers but `nosniff`, `sandbox` and, under `Policy::hsts`,
+    `Strict-Transport-Security`, cache rule but `private` on a
     cookie, or allowed origins, which its handler gives itself if it needs them; the host check
     and, under an API's prefix, the API's JSON for a failure stay; it answers reads only; a wrong
     method or a missing suffix at its path is a plain 405 (501 for a method no route in the app
     has) or 404 (the API's JSON under an
     API's prefix), a failure elsewhere is sent as its handler made it (plain text, not Problem
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
+    This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 served by `corten::serve`; HTTP/2's extended `CONNECT` is not supported. On both
-    connections a helper's work starts only for the final 101 the connection sends, after
-    middleware, when it still carries this request's `Switch` and the helper's selection; a
-    `Switch` dropped, replaced or lost to an error or a panic starts nothing. An invalid
-    helper 101 gives an empty 500 and closes. A raw hyper upgrade (an app's own `OnUpgrade`,
-    on hyper's connection only) is not checked. The own connection also proves where the
-    request ends and flushes the 101 without content or framing headers before handing over
-    the socket ([Choice 78](#choice-own-http1)). hyper's connection does not after a request
-    body the handler dropped that hyper could not drain in its one attempt (a chunked one, or
-    one of a length whose bytes had not all come): hyper hands over the socket with the 101
-    perhaps still unwritten, so the work can start before the client has it, and the 101 is
-    lost when the socket cannot take it at once.
+    relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
+    and HTTP/2's extended `CONNECT` is not supported. On
+    Corten's connection a helper's work starts only for the final 101 the connection sends after
+    middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
+    dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
+    an empty 500 and closes. The connection proves where the request ends and flushes the 101
+    without content or framing headers before handing over the socket ([Choice 78](#choice-own-http1)).
     Frames, message limits, buffering, per-message checks and how long
     the connection may sit idle are the WebSocket library's and the route's, though
     `App::send_timeout` still ends a write the client makes no room for. `App::header_timeout`
@@ -14433,15 +15258,21 @@ by design; where it is known, a limit says what would lift it or why it is so.
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
     on a switched connection is told when shutdown begins and is not waited for.
 
-    With `own_http1(true)`, Corten never hands over a `CONNECT` socket or writes a `2xx` for
-    it, even after a kept HTTP/1.0 request. An app's final `2xx` or 101 is replaced by an empty,
-    non-cacheable `501 Not Implemented` and connection close. For a replaced `CONNECT` or
-    invalid 101, the access event records the wire status if access logging is enabled;
-    otherwise a `corten::h1` warning gives both statuses. A refused `CONNECT` stays an ordinary
-    response. On hyper's connection a `2xx` still opens a tunnel with no body, `Content-Length`
-    or `Transfer-Encoding` (RFC 9110 9.3.6); apps that use `hyper::upgrade::on` directly for it
-    must keep the opt-in off. The authority form a client sends (`CONNECT host:443`) names no path
-    a route can match, so it is a `404` ([Choice 25](#choice-axum-router), migration step 1).
+    Each protocol switch or CONNECT callback has its own `Signal` state and observes process drain directly.
+    It subscribes only when code waits for shutdown, not simply because a connection switches.
+    A retained copy still sees drain after the callback returns; receiving it late
+    does not hide a drain that has already begun.
+
+    Only an admitted authority-form HTTP/1.1 `App::connect` request can
+    open a tunnel, and only with its final `2xx`, sent without content or framing fields
+    ([Choice 78](#choice-own-http1)). The app authorizes the destination and port. An app's
+    final `101` to `CONNECT`, an unadmitted `2xx`, or a `2xx` without this request's
+    acceptance becomes a closing, empty, non-cacheable `501 Not Implemented`. Other refused CONNECTs keep their status and close, as RFC 9931
+    section 8 requires. Corten flushes the refusal before closing. For a replaced `CONNECT` or invalid `101`, the access event records
+    the wire status if access logging is enabled; otherwise a `corten::h1` warning gives both
+    statuses. A registered CONNECT callback starts only when the final success still carries the
+    acceptance for that exact request. The app bounds idle tunnel work and uses the callback's
+    shutdown `Signal`, as on a protocol switch.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration
@@ -14474,7 +15305,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     the kit's pagers take as `on:link`), so written on an element of its own it accepts any
     element: `ordered::link` on a `<button>` compiles, is reported in the console, and does nothing.
 19. <a id="limit-permissions-policy"></a>The `Permissions-Policy` a document is sent (`Feature`) is enforced by Chromium-based browsers
-    (measured in Chromium 156: with the location granted, `geolocation=()` refuses it). Firefox 157
+    (measured in Chromium 160: with the location granted, `geolocation=()` refuses it). Firefox 162
     and WebKit 27.2 gave the location under the same header (probed), so in them the features it
     denies are the browser's to grant, as before. Chromium on Linux, without Web Bluetooth, logs one
     warning a page load for the `bluetooth` name.
@@ -14507,10 +15338,86 @@ by design; where it is known, a limit says what would lift it or why it is so.
     With `compress`, only explicitly named codings Corten can send count.
     Without it, any named non-identity coding with a positive weight counts, as does a positive
     `*` (it allows unlisted codings, RFC 9110 section 12.5.3). An absent or empty
-    `Accept-Encoding` does not count in either build. An otherwise taggable `HEAD` gets a weak
+    `Accept-Encoding` does not count in either build. A body of exact size the app did not hand
+    over whole (its own `Body::new`, a request body sent back) is read for a tag only for a
+    request whose `If-None-Match` names one (or is `*`), and only when its exact size is at most
+    2 MiB, the default of `App::body_limit` (a fixed bound: it does not follow the app's setting,
+    which is raised for uploads, not answers). So a conditional request makes Corten read at most
+    2 MiB of such an answer, and the frame that crosses it if the body goes on past the size it
+    gave. A body read in several frames is gathered in a buffer that grows as it is read, so the
+    allocation can be about twice what it holds (more for a moment as it grows), and it is kept at
+    that size until the answer has been sent. A larger body is not read: it goes out as it does without the condition,
+    untagged and uncompressed, its head before its last byte and its trailer frames kept, so a
+    request for it is never answered `304`. An app that knows such a body's version can send its
+    own `ETag` and answer the condition itself
+    ([#3120 Bound the memory a conditional request makes Corten read from an exact-size body it does not hold](https://github.com/corten-run/corten/issues/3120)).
+    `*` names any current answer (RFC 9110 section 13.1.2), yet such a body is still read to tag
+    its `304`: a `304` without a validator has a cache that holds one untagged copy freshen it
+    (RFC 9111 section 4.3.4), and an untagged copy is what an unconditional request for such a
+    body leaves in a cache. Over 2 MiB, `*` gets the untagged `200`, as it does for a stream or
+    any other answer Corten does not tag, though RFC 9110 section 13.1.2 asks an origin for a
+    `304` there: Corten answers `If-None-Match` only with a tag it made.
+    On a successful read, the answer waits until the body ends (its trailers too), loses its
+    trailer frames and `Trailer` header, and is sent uncompressed as read, as it is without the
+    condition. The read has no deadline of its own (a body that never ends holds its head back
+    until the client leaves). A body that fails while read, or goes on past 2 MiB after giving a
+    smaller size, gives an empty `private, no-store` answer instead. An accepted coding, an
+    unconditional `HEAD`, or an `If-None-Match` that names
+    no tag (empty, commas alone, a list that does not parse) leaves it untagged and unread, so its
+    head is not held back and the body keeps its trailer frames for whatever relays it (Corten's
+    HTTP/1 connection does not send an answer's trailers). An event stream of that kind is not
+    compressed either
+    ([#2560 Compression waits for an exact-sized streaming response before returning its headers](https://github.com/corten-run/corten/issues/2560)).
+    Why not infer a coding or a validator from the length? Two different representations can have
+    the same length. A custom body may have bytes ready, wait indefinitely, or still have trailers;
+    its size hint distinguishes none of these. App-supplied whole bytes already take the buffered
+    path. A received request sometimes fits in one socket read: making that case a whole response
+    would make the coding of an echo depend on how its request arrived. Bytes buffered by the
+    conditional tag read are not proof either: coding just those would make a tag miss select a
+    different representation from an unconditional request.
+
+    In `an_unheld_exact_body_is_read_for_a_tag_only_when_the_request_names_one` at `7205a01c34`,
+    the 4,096-byte cacheable custom-body control's unconditional gzip-accepting GET and
+    HEAD returned without a generated tag, even with the producer pending (500 ms virtual
+    deadline). A nonmatching tag on the ready GET returned all 4,096 bytes, a generated tag and
+    no trailers; asking again with that tag returned a bodyless 304. Keep the unconditional
+    answer untagged rather than pay that read before headers. An app that already knows the
+    representation version can send its own `ETag` and handle the condition itself; Corten's
+    generated-tag stage leaves that validator alone.
+
+    An app declaration cannot insert a content coding inside an already-applied transfer coding.
+    The client removes the transfer coding first. Decoding and reapplying a known transfer coding
+    would require a decoder and another encoder for an app-owned transform, and still could not
+    handle unknown transfer codings. Nor can a saved coded copy prove which
+    representation a middleware used to produce the current wire body: slicing either the wire
+    bytes or the original asset would guess at range offsets and the validator
+    ([Choice 37](#choice-asset-ranges)). Keep the whole response; bare chunked framing alone is
+    not a transformation. In the two 4 KiB wire fixtures from
+    [#2562 Compress only bytes Corten can safely transform](https://github.com/corten-run/corten/pull/2562),
+    rerun at `7205a01c34`, the custom and gzip-transfer-coded replies measured 4,765 and 4,831 bytes respectively
+    (one complete HTTP/1 answer each, Date and ETag masked, both decoded payloads checked).
+    The earlier smaller replies withheld the head or put the codings in the wrong order.
+
+    `Content-Digest` and `Repr-Digest` cover the content and selected representation data,
+    respectively ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530.html)). Adding a content
+    coding changes those bytes. Keep an answer with either digest field, in its headers or
+    named in `Trailer`, unrecoded rather than
+    pass a digest for the old bytes, discard the app's integrity information, or guess which
+    digests to recompute. The paired gzip tests use a held 2 KiB success and a passed-through
+    failure: without a digest they decode to the original bytes; with either digest they keep
+    the original bytes and header. Compression checks the final response fields, including on
+    kept hits: middleware can add a digest without replacing the stored body. For a small
+    response head (16 distinct names or fewer, a conservative cap rather than a measured
+    crossover) it compares the distinct field names once; for larger heads it looks up the
+    three names instead. In either case it reads every `Trailer` line until it finds a digest.
+
+    An otherwise taggable `HEAD` whose body Corten holds gets a weak
     `ETag` in both builds even without an accepted coding or `If-None-Match`. The tag cannot match
     a stored untagged `GET`, so the cache should consider that copy stale even if the new answer
     has the same `Content-Length` ([RFC 9111 section 4.3.5](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3.5)).
+    A generated tag distinguishes a compression opt-out from the same body without one. When
+    middleware adds `no-transform`, a cache must replace its old coded body, not keep it after a
+    `304` drops `Accept-Encoding` from its `Vary`.
     A file of a type compression does not vary on (a PNG, a PDF, `no-transform`) is tagged for
     every other client, since its `304` saves the whole body. Its `Vary` does not name `Accept-Encoding`, though
     whether it carries a tag depends on it, so a shared cache whose fetch of a public file accepted
@@ -14558,7 +15465,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     keeping it would hold. The end-to-end times, the other counts and peak memory are in
     [#897 Upload: a file passed over does not count toward the limit; the reader's cost no longer depends on how the body is cut](https://github.com/corten-run/corten/pull/897).
 23. <a id="limit-csp-reports"></a>CSP reports (`Policy::report_to`) reach the app from Firefox and WebKit, in two shapes:
-    Firefox 157 posts a batch in the Reporting API's format (`application/reports+json`, a list)
+    Firefox 162 posts a batch in the Reporting API's format (`application/reports+json`, a list)
     with `Origin` set, and WebKit 27.2 posts each report alone as `application/csp-report` with
     `Origin: null` (probed; both say `Sec-Fetch-Site: same-origin`, so the write check lets them
     through). `security::Violations` reads both, since an app reading the Reporting API's shape
@@ -14602,8 +15509,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     It lifts when apps need the received payload in the page for their users, not their
     developers, or when Chromium's panel stops showing an event stream's messages.
 26. <a id="limit-origin-scheme"></a>Without `Policy::hsts`, a write or a WebSocket handshake that carries no `Sec-Fetch-Site`
-    (every handshake from Chromium and Firefox, and any write from a plain-http page, to which
-    browsers send none) is checked against the request-target's authority, or `Host` when the
+    (a handshake from Chromium, and any write from a plain-http page, to which browsers send
+    none; on loopback HTTP Chromium 160 sent none on a handshake and Firefox 162 and WebKit 27.2
+    sent `same-origin`, where this limit had said Firefox sent none; HTTPS handshakes were not
+    probed) is
+    checked against the request-target's authority, or `Host` when the
     target names none. Only the `Origin`'s name and port are compared, not its scheme: a
     plain-http page on the app's host passes against the app served over HTTPS
     ([#1212 A write or WebSocket handshake without Sec-Fetch-Site is checked against Host without the scheme, so a plain-HTTP page on the app's host passes against the HTTPS app](https://github.com/corten-run/corten/issues/1212)).

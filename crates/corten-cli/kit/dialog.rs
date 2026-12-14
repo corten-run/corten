@@ -5,7 +5,7 @@
 //!
 //! ```rust,ignore
 //! <button class={Button { variant: ButtonVariant::Outline, size: ButtonSize::Md }} type="button" command="show-modal" commandfor={RenameId}>"Rename"</button>
-//! <dialog class={Dialog { size: DialogSize::Md }} id={RenameId} closedby="any" open={!errors.is_empty()} on:connect={dialog::modal(target)} on:corten:error={dialog::failed(event, target, said)}>
+//! <dialog class={Dialog { size: DialogSize::Md }} id={RenameId} closedby="any" open={!errors.is_empty()} on:connect={dialog::modal(target, signal)} on:corten:error={dialog::failed(event, target, said)}>
 //!     <div class={DialogHeader {}}>
 //!         <h2>"Rename the deck"</h2>
 //!         <button class={Button { variant: ButtonVariant::Ghost, size: ButtonSize::Sm }} type="button" command="close" commandfor={RenameId}>"Close"</button>

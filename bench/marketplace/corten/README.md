@@ -46,13 +46,15 @@ In both profiles, the API source's existing ten-second whole-read timeout now
 answers 504, through Corten's native HTML or JSON error response. It covers both
 waiting for upstream headers and consuming the body. Other upstream/parse errors
 retain their previous error contract. Fixture reads have no upstream timer.
-Client disconnect still drops the handler's awaited reqwest future; no spawned
-fetch, shared renderer or framework change is involved. The app's existing
-request deadline and matched connection limit remain unchanged.
+Dropping the active read closes its socket; a caller disconnect does not guarantee the
+server drops that read. The lifetime probe has observed it still pending after 500 ms
+on both fresh and pooled connections (see [#3085 Corten keeps a cancelled request's upstream call running after the client's FIN, where ASP.NET and Express cancel it](https://github.com/corten-run/corten/issues/3085)).
+The app's existing request deadline and matched connection limit remain unchanged.
 
-With the API source, the native record JSON route opens a fresh connection per read and
-disables Reqwest retries. The fresh connection also rules out Hyper's separate
-canceled-request retry on a pooled connection. Page and alert reads keep their
+With the API source, the native record JSON route reuses a completed HTTP/1.1 exchange's connection
+for up to four seconds idle. It sends at most one GET, even if a reused connection fails.
+The read owns its socket through the last body frame; cancelling it or reaching its
+deadline closes the socket without another task. Page and alert reads keep their
 existing upstream pool.
 
 `tests/lifetime.mjs` exercises real native production images for Corten, ASP.NET

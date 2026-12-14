@@ -1,1 +1,0 @@
-- Client Heavy has an opt-in Chromium diagnostic for retained resources and detached DOM across repeated mounts in one document. It does not change measured runs. [#1322 Benchmark parity: qualify React, Vue, Solid, Svelte and Remix client-heavy screens](https://github.com/corten-run/corten/issues/1322).

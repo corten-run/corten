@@ -14,6 +14,13 @@ and observes caller disconnects. An in-flight read owns its upstream connection;
 the per-thread idle-client pool is bounded. Aggregate concurrency/body limits and
 DNS/TLS-stage cancellation are not qualified by this work.
 
+The image builds Drogon at upstream commit
+[571161281f](https://github.com/drogonframework/drogon/commit/571161281fb14bc583a33d84b527985cb7b084cf),
+after v1.9.14, for [drogonframework/drogon#2665 fix: harden HTTP message framing on request and response paths](https://github.com/drogonframework/drogon/pull/2665): the record
+client then reads a chunked response through its trailer section and final blank line
+before reporting it. No Drogon release carries the fix yet; return to a tagged release once
+one does. The Live Delivery Drogon app still builds v1.9.14.
+
 Marketplace page GET and POST source reads use that same native lifetime mechanism,
 including the complete upstream body. A source deadline returns a native 504 page;
 caller disconnect closes that read and skips subsequent rendering/session mutation.
@@ -58,6 +65,20 @@ The HTTP driver checks both payloads and sources, complete-record correctness,
 malformed responses, redirects, deadlines, disconnect cleanup and recovery. Raw
 observations stay under ignored `tests/results/`. These are correctness checks,
 not production qualification, native audit receipts or benchmark throughput.
+
+Native record JSON transport failures and timeouts send their 502 or 504 after
+local teardown of the connected upstream socket, without waiting for the peer.
+On the Linux production image, run `tests/json-terminal-peer-close.mjs` for a peer
+that closes before headers, and `tests/json-terminal-http.mjs` for stalls, with
+`node bench/fullstack/apps/drogon/TEST_PATH IMAGE STRACE_DIR` from the repository root.
+`tests/json-terminal-informational.mjs IMAGE [STRACE_DIR]` checks that a connection whose upstream
+answered only an informational status is not reused. With the optional trace, it also checks
+that both local upstream descriptors close before the first 502 is written.
+The directory must contain a Linux `strace` binary and any libraries it needs that
+are absent from the image. Both traces check that both descriptors close before
+the reply write and that each payload sends exactly one upstream GET. The stall
+body controls send valid JSON but withhold a Content-Length byte or the last chunk.
+This does not claim DNS/TLS-stage cancellation or change page/form behavior.
 
 The page lifetime driver uses the shared mixed plan's unmodified API slow GET paths
 for all three locales: healthy completion, real caller abort after upstream entry,
@@ -121,7 +142,7 @@ Existing version-00 flag transport is unchanged. Missing/invalid parsed parents 
 header. With a valid parent, tracestate is copied as HTTP field bytes, including
 8-bit obs-text, but never CR/LF, NUL, DEL or other controls apart from HTAB.
 This is transparent tracestate transport, not validation of its vendor grammar.
-Drogon's pinned v1.9.14
+Drogon's v1.9.14 (and the pinned commit's)
 [native input parser](https://github.com/drogonframework/drogon/blob/3aae769cc405cf5abb9d477675c6430924f02c7c/lib/src/HttpRequestImpl.cc)
 stores fields with `headers_.emplace`; its public `getHeader` and `headers()` APIs
 cannot recover discarded repetitions. This is a known W3C repeated-tracestate

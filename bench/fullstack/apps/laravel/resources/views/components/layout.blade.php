@@ -11,7 +11,9 @@
 @livewireStyles
 <script>
 // The browser benchmark reads this mark: Livewire and Alpine have started.
-document.addEventListener('livewire:initialized', () => { window.__hydratedAt ??= performance.now(); });
+if (window.__hydratedAt === undefined) {
+    document.addEventListener('livewire:initialized', () => { window.__hydratedAt ??= performance.now(); }, { once: true });
+}
 </script>
 </head>
 <body>

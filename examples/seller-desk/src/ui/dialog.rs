@@ -5,7 +5,7 @@
 //!
 //! ```rust,ignore
 //! <button class={Button { variant: ButtonVariant::Outline, size: ButtonSize::Md }} type="button" command="show-modal" commandfor={RenameId}>"Rename"</button>
-//! <dialog class={Dialog {}} id={RenameId} closedby="any" open={!errors.is_empty()} on:connect={dialog::modal(target)}>
+//! <dialog class={Dialog {}} id={RenameId} closedby="any" open={!errors.is_empty()} on:connect={dialog::modal(target, signal)}>
 //!     <h2>"Rename the deck"</h2>
 //!     <p>"The new name shows everywhere the deck does."</p>
 //!     <form method="post" action={url::Rename} data-patch>..</form>

@@ -14,11 +14,12 @@ import { finalBlock, problems as maskProblems, starts, stated, values } from "./
 import { gauss, rng } from "./model.mjs";
 import { pads } from "./pads.mjs";
 import { LIMIT } from "./pilot.mjs";
-import { declaration, inputs, problems, resolve } from "./plan.mjs";
-import { phaseDiagnostic, report, sizing } from "./report.mjs";
-import { wireProof } from "./request.mjs";
+import { declaration, EVENTS, inputs, problems, resolve } from "./plan.mjs";
+import { phaseDiagnostic, replay304Counts, report, sizing } from "./report.mjs";
+import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
+import { checkTurn, workers } from "./workers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const EXAMPLE = JSON.parse(readFileSync(join(here, "example", "plan.json"), "utf8"));
@@ -26,6 +27,122 @@ const plan = (change = () => {}) => { const p = structuredClone(EXAMPLE); change
 const tmp = mkdtempSync(join(tmpdir(), "placement-report-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const has = (why, word) => assert.ok(why.some((w) => w.includes(word)), `no "${word}" in: ${why.join(" | ") || "nothing"}`);
+
+const multi = join(here, "multiworker", "plan.json");
+test("multiworker selects a separate CPU pair, ordinary change and own A/A, never a weekly default", () => {
+  const p = JSON.parse(readFileSync(multi));
+  assert.deepEqual(problems(p), []);
+  const w = p.workloads[0], r = resolve(p, "gated", "multiworker");
+  assert.deepEqual([r.workerCpus, r.K, r.R, r.comparisons], [[2, 3], 23, 4, ["aa-multiworker", "change-multiworker"]]);
+  for (const c of r.comparisons) assert.equal(r.schedule.filter((s) => s.comparison === c).length, 23);
+  p.workloads.push({ ...w, name: "other", secondCpu: undefined });
+  assert.equal(resolve(p, "gated", "other").workerCpus, undefined);
+  const trend = JSON.parse(readFileSync(join(here, "trend", "plan.json"))).plan;
+  assert.deepEqual(trend.workloads.map((w) => [w.name, w.secondCpu]), [["plain", undefined], ["unstaged", undefined]]);
+  for (const cpu of [undefined, null, -1, 1.5, "3", [3], 2, 4, 5, 7]) {
+    w.secondCpu = cpu;
+    has(problems(p), "secondCpu");
+  }
+  w.secondCpu = 0;
+  assert.deepEqual(problems(p), []);
+  assert.deepEqual(resolve(p, "gated", w.name).workerCpus, [0, 2]);
+  w.request.batch = 2;
+  has(problems(p), "single ordinary GET");
+  delete w.request.batch;
+  p.load.connections = 1;
+  has(problems(p), "two workers need");
+});
+
+test("the resolved multiworker turn cannot drop or substitute its second CPU", () => {
+  const work = join(tmp, "multiworker"), dir = join(work, "plan");
+  const result = spawnSync(process.execPath, [join(here, "plan.mjs"), multi, "gated", "multiworker", work], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /two per-core workers pinned together to CPUs 2,3/);
+  assert.match(readFileSync(join(dir, "resolved.sh"), "utf8"), /^CPU_SERVER='2,3'$/m);
+  const wire = (cpus) => spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "test", join(dir, "plan.json"),
+    "multiworker", join(dir, "request.lua"), "200", "/unstaged", join(dir, "headers.txt"), join(dir, "mask.json"), cpus], { encoding: "utf8" });
+  assert.equal(wire("2,3").status, 0);
+  for (const cpu of ["2", "2,4"]) {
+    const bad = wire(cpu);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /multiworker unavailable/);
+  }
+});
+
+for (const [workload, file, missing, message] of [
+  ["multiworker", multi, 3, "multiworker unavailable: no CPU 3 to pin to"],
+  ["plain", join(here, "example", "plan.json"), 2, "no CPU 2 to pin to"],
+]) test(`run refuses an unavailable CPU for ${workload} before perf`, { skip: process.platform !== "linux" }, () => {
+  const work = join(tmp, "clipped-" + workload), bin = join(work, "bin");
+  const env = { ...process.env, DRYRUN: "1", PATH: `${bin}:${process.env.PATH}` };
+  const part = workload === "plain" ? "pilot" : "gated";
+  const made = spawnSync(process.execPath, [join(here, "plan.mjs"), file, part, workload, work], { env, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
+  mkdirSync(bin);
+  writeFileSync(join(bin, "built-for.txt"), `plan ${r.plan} inputs ${r.inputs} part ${r.part} workload ${workload} K ${r.K} dry 1\n`);
+  writeFileSync(join(bin, "taskset"), `#!/bin/sh\n[ "$2" != ${missing} ]\n`, { mode: 0o755 });
+  const run = spawnSync("sh", [join(here, "run.sh"), work], { env, encoding: "utf8", timeout: 10000 });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stdout, `RUN-ENDED refused: ${message}\nALL-DONE\n`);
+  assert.ok(!existsSync(join(work, "results")));
+});
+
+test("a fallback, clipped CPU mask, idle or replaced worker gives no turn", () => {
+  const root = join(tmp, "proc"), tasks = join(root, "task");
+  mkdirSync(tasks, { recursive: true });
+  const status = (dir, mask) => writeFileSync(join(dir, "status"), `Cpus_allowed_list:\t${mask}\n`);
+  status(root, "2-3");
+  const task = (n, ticks, mask = "2-3", start = 123) => {
+    const tid = String(30 + n), dir = join(tasks, tid), name = `corten-core-${n}`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "comm"), name + "\n");
+    status(dir, mask);
+    writeFileSync(join(dir, "stat"), [tid, `(${name})`, "S", ...Array(10).fill(0), ticks, 0, ...Array(6).fill(0), start, 0].join(" "));
+  };
+  const check = (served = [0, 0]) => workers(root, "2,3", served);
+  task(0, 1);
+  assert.throws(() => check(), /expected two/);
+  task(1, 2, "2");
+  assert.throws(() => check(), /not pinned/);
+  task(1, 2);
+  const before = check();
+  const turn = (served = [500, 500], slot = "slot 1 base") => checkTurn(
+    Buffer.from(`slot 1 base\n${JSON.stringify(before)}\n${JSON.stringify(check(served))}\n`), "2,3", slot, 1000);
+  task(0, 10);
+  assert.throws(() => turn(), /no CPU time/);
+  task(1, 10, "2-3", 456);
+  assert.throws(() => turn(), /changed identity/);
+  task(1, 10);
+  turn();
+  assert.throws(() => turn([1000, 0]), /10% request share/); // Both live and CPU-active.
+  assert.throws(() => turn([99, 901]), /10% request share/);
+  turn([100, 900]);
+  turn([164, 900]);
+  assert.throws(() => turn([163, 901]), /10% request share/);
+  assert.throws(() => turn([165, 900]), /disagree/);
+  assert.throws(() => turn([500, 499]), /disagree/);
+  assert.throws(() => turn(undefined, "slot 1 head"), /another turn/);
+  before.workers[0].served = 1;
+  assert.throws(() => turn(), /disagree/);
+  status(root, "2");
+  assert.throws(() => check(), /server is not pinned/);
+});
+
+test("304 replay reconstructs the counted rows from its exact sequence of raw turns", () => {
+  const perf = "11,,cycles:u,1000,100.00,,\n22,,cycles:k,1000,100.00,,\n33,,instructions:u,1000,100.00,,\n44,,L1-icache-load-misses,1000,100.00,,\n";
+  const order = ["w1 base", "w1 head", "1 base", "1 head", "2 head", "2 base"];
+  const raw = order.map((h, i) => `## pair ${h}\n${perf}RESULT ${100 + i} 0 0 0 0 0\n`).join("");
+  const csv = Buffer.from("pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n"
+    + "1,base,102,11,22,33,44\n1,head,103,11,22,33,44\n2,head,104,11,22,33,44\n2,base,105,11,22,33,44\n");
+  const run = (log, rows = csv) => replay304Counts(Buffer.from(log), rows, 2);
+  assert.doesNotThrow(() => run(raw));
+  assert.throws(() => run(raw.replace("RESULT 103 0 0 0 0 0", "RESULT 103 0 0 0 1 0")), /status 1/);
+  assert.throws(() => run(raw.replace("RESULT 103", "RESULT 113")), /do not reproduce/);
+  assert.throws(() => run(raw.replace("## pair 2 head", "## pair 2 base")), /out of order/);
+  assert.throws(() => run(raw.slice(0, raw.lastIndexOf("## pair"))), /missing its exact set of turns/);
+  assert.throws(() => run(raw, Buffer.from(csv.toString().replace("1,head,103", "1,head,113"))), /do not reproduce/);
+});
 
 test("the example plan is usable, and each field that is not is named", () => {
   assert.deepEqual(problems(EXAMPLE), []);
@@ -75,12 +192,23 @@ test("the example plan is usable, and each field that is not is named", () => {
   bad((p) => { p.workloads[0].request.method = "HEAD"; }, "request.method");
   bad((p) => { p.workloads[0].request.body = ["ok"]; }, "request.body: UTF-8 text");
   bad((p) => { p.workloads[0].request.batch = 257; }, "request.batch");
-  for (const status of [103, 204, 205, 304])
+  for (const status of [103, 204, 205])
     bad((p) => { p.workloads[0].request.batch = 2; p.workloads[0].status = status; }, "status that allows content");
-  assert.deepEqual(problems(plan((p) => { p.workloads[0].status = 304; })), []);
+  const revalidates = (p) => { p.workloads[0].status = 304; };
+  bad(revalidates, "timed exact 304");
+  assert.deepEqual(problems(plan(revalidates), { historical: true }), []);
   bad((p) => { p.workloads[0].request.batch = 3; p.workloads[0].request.headers = ["Connection: close"]; }, "no framing or connection headers");
   bad((p) => { p.workloads[0].request.body = "b".repeat(4096); p.workloads[0].request.batch = 256; }, "exceeds 1 MiB");
   bad((p) => { p.workloads[0].mask = [{ header: "age", value: "3" }]; }, "age has a field other than header and range");
+});
+
+test("a split plan requires an exact CPU model without changing older plans", () => {
+  for (const cpuModel of [null, undefined, "", " ", " Model "])
+    has(problems(plan((p) => { p.host.split = true; p.host.cpuModel = cpuModel; })), "host.cpuModel: a split plan needs one exact CPU model");
+  has(problems(plan((p) => { p.host.split = false; })), "host.split: true for a split plan, or absent");
+  assert.deepEqual(problems(plan((p) => { p.host.split = true; p.host.cpuModel = "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz"; })), []);
+  assert.deepEqual(problems(plan((p) => { p.host.cpuModel = null; })), []);
+  assert.deepEqual(problems(plan((p) => { p.host.cpuModel = "Xeon"; })), []);
 });
 
 test("a chunked plan declares every body byte and cannot supply its own framing", () => {
@@ -186,14 +314,22 @@ const MAP = (align, late = ".text.crc") => [row(0x1000, 0x400, 64, ".text"), row
 let made = 0;
 const PROBE = "fn main() {}\n";
 const numbered = (edit = () => {}) => (p) => { p.R = 2; p.workloads[0].K = 5; p.workloads[0].sizedFrom = "an A/A made up for a test"; p.pilot = { K: 30, why: "made up for a test" }; edit(p); };
-function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
+function results({ part = "gated", change = () => 0, edit = () => {}, align = 16, map = MAP(align), touch = () => {}, sizedFrom = null, phaseFrom = null, retryFrom = null, refused = null, dry = null, model = "Made-up CPU", runId = RUN } = {}) {
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
-  writeFileSync(join(dir, "plan.json"), JSON.stringify(plan(numbered(edit)), null, 1));
+  const input = plan(numbered(edit)), workload = input.workloads[0].name;
+  writeFileSync(join(dir, "plan.json"), JSON.stringify(input, null, 1));
   const env = { ...process.env, ...(dry ? { DRYRUN: "1", ...dry } : {}) };
   if (!dry) delete env.DRYRUN;
-  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work, ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : [])], { encoding: "utf8", env });
+  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, workload, work,
+    ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : []), ...(retryFrom ? ["--retry-from", retryFrom] : [])], { encoding: "utf8", env });
+  if (refused) {
+    assert.equal(made_.status, 1, made_.stderr);
+    assert.match(made_.stderr, refused);
+    assert.ok(!existsSync(work));
+    return;
+  }
   assert.equal(made_.status, 0, made_.stderr);
   const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json"), "utf8")), second = align > 16;
   cpSync(join(work, "plan"), join(res, "plan"), { recursive: true });
@@ -217,11 +353,11 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
   const t = (n) => new Date(Date.UTC(2026, 10, 24, 12, 0, 0) + 1000 * n).toISOString().replace(/\.\d+Z$/, "Z");
   for (const s of r.schedule) {
     const [A, B] = sides(s.comparison, s.i, r.P, r.Q, r.balancedPhase), p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`), x = change(s.comparison, s.i, A, B);
-    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload plain`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, `run ${runId}`, `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
+    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload ${workload}`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, `run ${runId}`, `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
     put(join(p, "answers", "verdict.txt"), "answers: same\n");
     const u = typeof x === "number" ? x : x.u, k_ = typeof x === "number" ? x : x.k;
     const line = (pair, version, on) => `${pair},${version},100000,${Math.round(3e9 * (1 + on * u))},${Math.round(1e9 * (1 + on * k_))},9000000000,2000000\n`;
-    put(join(p, "counts-plain.csv"), "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n" + Array.from({ length: r.R }, (_, k) => (k % 2 ? line(k + 1, "head", 1) + line(k + 1, "base", 0) : line(k + 1, "base", 0) + line(k + 1, "head", 1))).join(""));
+    put(join(p, `counts-${workload}.csv`), "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n" + Array.from({ length: r.R }, (_, k) => (k % 2 ? line(k + 1, "head", 1) + line(k + 1, "base", 0) : line(k + 1, "base", 0) + line(k + 1, "head", 1))).join(""));
   }
   touch(res, put, r);
   return res;
@@ -259,17 +395,244 @@ test("pass: the change's bound under +1% and the A/A resolved in both readings",
   near(r.json["change-plain"].measures["instructions, user"].recorded.bound, 0);
 });
 
-test("an undeclared workload keeps the fixture's resolution, schedule and reports byte for byte", () => {
-  const res = results({ change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
+const fixed = (K = "ordinary") => (p) => {
+  p.R = 4;
+  p.load = { threads: 2, connections: 64, seconds: 3 };
+  p.host.cpuModel = null;
+  delete p.pilot;
+  Object.assign(p.workloads[0], { K, reads: ["margin"], recordsSpread: false });
+  delete p.workloads[0].sizedFrom;
+};
+
+function workerResults() {
+  const runId = `sealed-v1-${RUN}`;
+  const edit = (p) => { delete p.pilot; Object.assign(p, JSON.parse(readFileSync(multi))); };
+  const hash = (b) => createHash("sha256").update(b).digest("hex");
+  return results({ edit, runId, change: (c) => c === "aa-multiworker" ? 0.001 : 0.005, touch(res, put, r) {
+    const proof = answerProof(JSON.parse(readFileSync(multi)).workloads[0]);
+    const shas = new Map(readFileSync(join(res, "sha256.txt"), "utf8").trim().split("\n").map((l) => l.split(" ")));
+    for (const [b, sha] of shas) if (b.includes("-p")) {
+      const side = b.replace(/-p\d+$/, "");
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined,
+        `${runId} ${shas.get(side)} ${b} ${sha}`, undefined, r.workload));
+    }
+    for (const s of r.schedule) {
+      const p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`);
+      const receipt = join(p, "placement.txt"), file = join(p, `counts-${r.workload}.csv`);
+      const original = readFileSync(join(res, receipt), "utf8");
+      const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
+      const confirmed = sameHandoff(put, join(p, "answers"), proof, undefined, undefined, scope, r.workload);
+      put(join(p, "answers", "confirmed.txt"), confirmed);
+      const [header, ...rows] = readFileSync(join(res, file), "utf8").trim().split("\n");
+      const csv = [header + ",workers_sha256", ...rows.map((row, i) => {
+        const [pair, side] = row.split(","), id = 100 + 100 * s.seq + 2 * i;
+        const sample = (ticks) => JSON.stringify({ cpus: r.workerCpus.join(","), workers: [0, 1].map((j) =>
+          ({ tid: String(id + j), start: String(id), ticks, served: ticks ? 50000 : 0 })) });
+        const log = `${scope} ${pair} ${side}\n${sample(0)}\n${sample(100)}\n`;
+        put(join(p, `turn-${pair}-${side}.perf.tools.log`), log);
+        return row + "," + hash(log);
+      })].join("\n") + "\n";
+      put(file, csv);
+      const answer = confirmed.trim().slice(-64);
+      const counts = hash(`placement-counts/v1\n${scope}\n${answer}\n${hash(csv)}\n`);
+      put(receipt, original.replace(/^ended /m, `answers sha256 ${answer}\ncounts sha256 ${counts}\nended `));
+    }
+  } });
+}
+
+test("multiworker reads process counts per request with its own two-direction A/A", () => {
+  const dir = workerResults();
+  const r = report(dir);
+  assert.equal(r.exit, 0, r.md);
+  assert.match(r.md, /Two per-core workers share CPUs 2, 3/);
+  assert.match(r.md, /Figures are per request/);
+  near(r.json.gated.aaBound, 0.001);
+  near(r.json.gated.aaBoundSwapped, 1 / 1.001 - 1);
+  near(r.json.gated.changeBound, 0.005);
+  const log = (p, turn) => join(dir, "aa-multiworker", p, `turn-${turn}.perf.tools.log`);
+  const target = log("p001", "1-base"), saved = readFileSync(target, "utf8");
+  for (const other of [log("p001", "1-head"), log("p001", "2-base"), log("p002", "1-base")]) {
+    const foreign = readFileSync(other, "utf8");
+    assert.notEqual(foreign, saved);
+    writeFileSync(target, foreign);
+    const swapped = report(dir);
+    assert.equal(swapped.exit, 1);
+    assert.equal(swapped.json.gated.aaBound, null);
+    assert.match(swapped.md, /worker observations do not match the sealed turn/);
+  }
+  writeFileSync(target, saved.replace('"ticks":100', '"ticks":101'));
+  assert.match(report(dir).md, /worker observations do not match the sealed turn/);
+  writeFileSync(target, "");
+  assert.match(report(dir).md, /worker observations do not match the sealed turn/);
+  writeFileSync(target, saved);
+  assert.equal(report(dir).exit, 0);
+  writeFileSync(join(dir, "run-id"), RUN + "\n");
+  assert.match(report(dir).md, /two workers require sealed placement counts/);
+  const file = join(dir, "plan", "resolved.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), workerCpus: [2] }));
+  assert.match(report(dir).md, /workerCpus is not what plan.mjs gives/);
+});
+
+test("fixed PR classes pin K, the measured load and the +2% margin without pilot sizing", () => {
+  for (const [kind, K] of Object.entries({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 })) {
+    const p = plan(fixed(kind));
+    assert.deepEqual(problems(p), []);
+    const gated = resolve(p, "gated", "plain", { K: 5 });
+    assert.deepEqual([gated.K, gated.fixedK, gated.margin, gated.schedule.length], [K, kind, 0.02, 2 * K]);
+    assert.match(declaration(gated).join("\n"), /the margin \(\+2%, no floor\)/);
+    assert.throws(() => resolve(p, "pilot", "plain"), /no pilot/);
+    p.workloads[0].retry = true;
+    assert.deepEqual(problems(p), []);
+    const retry = resolve(p, "gated", "plain");
+    assert.deepEqual([retry.K, retry.retry, retry.margin], [Math.ceil(1.5 * K), true, 0.02]);
+    assert.match(declaration(retry).join("\n"), /predeclared retry/);
+  }
+  for (const K of ["other", "constructor", ["ordinary"]]) has(problems(plan(fixed(K))), "a fixed PR class");
+  const refuse = (edit, reason) => has(problems(plan((p) => { fixed()(p); edit(p); })), reason);
+  refuse((p) => { p.R = 3; }, "needs R = 4");
+  refuse((p) => { p.workloads[0].retry = false; }, "retry: true or absent");
+  has(problems(plan((p) => { p.workloads[0].retry = true; })), "only with a fixed PR class");
+  refuse((p) => { p.load.seconds = 2; }, "3 s turns");
+  refuse((p) => { p.host.cpuModel = "Xeon"; }, "host.cpuModel: null");
+  refuse((p) => { p.pilot = { K: 100 }; }, "no pilot");
+  refuse((p) => { p.workloads[0].sizedFrom = "another run"; }, "only with such a K");
+  refuse((p) => { p.workloads[0].balancedPhase = true; }, "balanced blocks");
+  refuse((p) => { p.workloads[0].recordsSpread = true; }, "standing spread");
+  refuse((p) => { p.workloads[0].reads = ["reduction"]; p.workloads[0].reduction = 0.01; }, "reads the margin");
+});
+
+test("fixed K reports the user equivalent, enforces both upper bounds, and fails closed on tampering", () => {
+  const edit = fixed();
+  const read = (change, touch) => report(results({ edit, change, touch }));
+  const pass = read(() => 0.015);
+  assert.deepEqual([pass.json.K, pass.json.sized, pass.json.gated.fixedK, pass.json.gated.reading], [23, null, "ordinary", "pass"]);
+  near(pass.json.gated.userEquivalent, 0.02 / 0.75);
+  assert.equal(pass.json.gated.aaDiagnostics.K, 23);
+  assert.match(pass.md, /Same-run A\/A pilot diagnostics \(not a second gate\)/);
+  for (const text of ["lag-1 autocorrelation", "Spearman's correlation", "zero inside", "Shapiro-Wilk", "Anderson-Darling"]) has([pass.md], text);
+  // A persistent A/A shift below the margin can fail the eligibility screen without vetoing a pass.
+  const screened = read((c) => c === "aa-plain" ? 0.01 : 0);
+  assert.equal(screened.json.gated.aaDiagnostics.eligible, false);
+  assert.equal(screened.json.gated.reading, "pass");
+  assert.match(pass.md, /of total cycles is \+2\.67% of base's user cycles if kernel cycles stay fixed/);
+  assert.equal(pass.json.gated.shadowCurtailment.checks.aaSwappedMargin.threshold, 0.02);
+  assert.equal(read((c) => c === "aa-plain" ? 0 : 0.021).json.gated.margin, "misses +2%");
+  for (const aa of [0.021, -0.021]) {
+    const not = read((c) => c === "aa-plain" ? aa : -0.05);
+    assert.equal(not.json.gated.reading, "not resolved");
+  }
+  const tampered = read(() => 0, (dir, put, r) => put(join("plan", "resolved.json"), JSON.stringify({ ...r, margin: 0.01 })));
+  assert.equal(tampered.exit, 2);
+  has(tampered.json.refused, "resolved.json's margin is not what plan.mjs gives");
+});
+
+test("a fixed class cannot pass with an incomplete A/A even when the change is complete", () => {
+  const r = report(results({ edit: fixed(), change: () => 0, touch: (dir) => {
+    rmSync(join(dir, "aa-plain", "p001", "placement.txt"));
+  } }));
+  assert.equal(r.exit, 1);
+  assert.deepEqual(r.json.complete, { "aa-plain": false, "change-plain": true });
+  assert.deepEqual([r.json.gated.aaBound, r.json.gated.aaBoundSwapped], [null, null]);
+  assert.equal(r.json.gated.aaDiagnostics.eligible, false);
+  assert.equal(r.json.gated.margin, "the A/A has no bound: does not pass");
+});
+
+test("a fixed-class retry requires the complete matching first run and records its report digest", () => {
+  const edit = (p) => { fixed()(p); p.workloads[0].retry = true; };
+  const unresolved = (c) => c === "aa-plain" ? 0.03 : 0;
+  results({ edit, refused: /needs its first run's results/ });
+  const pass = results({ edit: fixed() });
+  results({ edit, retryFrom: pass, refused: /A\/A must read "not resolved"/ });
+  const first = results({ edit: fixed(), change: unresolved });
+  results({ edit: (p) => { edit(p); p.workloads[0].seed++; }, retryFrom: first, refused: /match the first run's plan and inputs/ });
+  const retry = results({ edit, retryFrom: first, change: unresolved, runId: "0f8fad5b-d9cb-469f-a165-70867728950f" });
+  const replay = report(retry);
+  assert.equal(replay.exit, 0);
+  assert.match(replay.md, /K = 35 is the retry size for PR class ordinary \(class K = 23\)/);
+  const digest = spawnSync(process.execPath, [join(here, "report.mjs"), "--recompute-digest", first], { encoding: "utf8" });
+  assert.equal(digest.status, 0, digest.stderr);
+  assert.deepEqual(replay.json.gated.retryAdmission, { run: RUN, report: digest.stdout.trim() });
+  results({ edit, retryFrom: retry, refused: /A\/A must read "not resolved"/ });
+  rmSync(join(first, "change-plain", "p001", "placement.txt"));
+  results({ edit, retryFrom: first, refused: /first run must be complete/ });
+  const path = join(retry, "plan", "resolved.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  delete saved.retryAdmission;
+  writeFileSync(path, JSON.stringify(saved));
+  has(report(retry).json.refused, "no usable first report digest");
+});
+
+test("shadow curtailment waits for the late placement that can flip the margin", () => {
+  const seed = 3;
+  const edit = (p) => { p.workloads[0].K = 8; p.workloads[0].seed = seed; };
+  const order = schedule("gated", "plain", 8, seed)
+    .filter((s) => s.comparison === "change-plain").map((s) => s.i);
+  assert.notEqual(order.at(-1), 8, "the late placement must not also be last in index order");
+  const change = (last) => (c, i) => c === "aa-plain" ? 0 : i === order[0] ? 0.02 : i === order.at(-1) ? last : 0;
+  const miss = report(results({ edit, change: change(0.02) }));
+  const pass = report(results({ edit, change: change(0) }));
+  for (const [r, holds, gate] of [[miss, false, "misses +1%"], [pass, true, "meets +1%"]]) {
+    assert.equal(r.exit, 0);
+    assert.equal(r.json.gated.margin, gate);
+    assert.equal(r.json["change-plain"].placements.length, 8);
+    const shadow = r.json.gated.shadowCurtailment;
+    assert.equal(shadow.settledAt, 8);
+    assert.deepEqual(shadow.outcomes, { resolution: 7, margin: 8 });
+    assert.deepEqual(shadow.checks.aaRecordedMargin, { rank: 7, operator: "<", threshold: 0.01, turn: 7, holds: true, verdictSettled: false });
+    assert.deepEqual(shadow.checks.changeMargin, { rank: 7, operator: "<", threshold: 0.01, turn: 8, holds, verdictSettled: true });
+    assert.match(r.md, /Fixed-K curtailment \(shadow only\)/);
+    assert.match(r.md, /The A\/A resolution and declared gate outcomes were fixed after paired placement 8 of 8 \(resolution: 7; margin: 8\) if the remaining placements are valid\./);
+  }
+  const incomplete = report(results({ edit, change: change(0), touch: (res) => {
+    rmSync(join(res, "change-plain", `p${String(order.at(-1)).padStart(3, "0")}`, "placement.txt"));
+  } }));
+  assert.equal(incomplete.exit, 1);
+  assert.equal(incomplete.json.gated.shadowCurtailment, undefined);
+});
+
+test("the shadow report includes reduction rows only when the run reads the reduction", () => {
+  const read = (reads) => report(results({
+    edit: (p) => Object.assign(p.workloads[0], { reads, reduction: 0.02 }),
+    change: (c) => c === "change-plain" ? -0.03 : 0,
+  }));
+  const both = read(["margin", "reduction"]), margin = read(["margin"]);
+  for (const r of [both, margin]) assert.equal(r.exit, 0);
+
+  const reductionChecks = (r) => Object.fromEntries(
+    Object.entries(r.json.gated.shadowCurtailment.checks).filter(([name]) => name.endsWith("Reduction")),
+  );
+  const check = (rank, operator) => ({ rank, operator, threshold: -0.02, turn: 5, holds: true, verdictSettled: true });
+  assert.deepEqual(reductionChecks(both), {
+    aaRecordedReduction: check(1, ">"),
+    aaSwappedReduction: check(1, ">"),
+    changeReduction: check(5, "<="),
+  });
+  assert.equal(both.json.gated.shadowCurtailment.outcomes.reduction, 5);
+  assert.deepEqual(reductionChecks(margin), {});
+  assert.deepEqual(margin.json.gated.shadowCurtailment.outcomes, { resolution: 5, margin: 5 });
+  for (const label of ["A/A as recorded", "A/A labels swapped", "Change"]) {
+    const row = `| ${label}: reduction |`;
+    assert.ok(both.md.includes(row), row);
+    assert.ok(!margin.md.includes(row), row);
+  }
+});
+
+test("an undeclared workload keeps the fixture's resolution, schedule and non-shadow reports byte for byte", () => {
+  // Keep the original compiler label in this byte fixture when the runnable example advances.
+  const res = results({ edit: (p) => { p.probe.toolchain = "1.100.0"; },
+    change: (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : 0.002 + i / 1000) });
   const r = report(res), sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
   const legacy = join(res, "plan", "mask.sed");
   assert.equal(existsSync(legacy), false, "a new plan writes only the JSON mask");
   writeFileSync(legacy, "s/^.*$/not an answer/\n");
   assert.deepEqual(report(res), r, "a saved plan's unused sed file does not change its report");
   const pilot = resolve(EXAMPLE, "pilot", "plain");
+  const md = r.md.replace(/^## Fixed-K curtailment \(shadow only\)\n[\s\S]*?(?=^## )/m, "");
+  const json = structuredClone(r.json);
+  delete json.gated.shadowCurtailment;
   assert.deepEqual([
     sha(declaration(pilot).join("\n")), sha(readFileSync(join(res, "plan", "resolved.json"))), sha(readFileSync(join(res, "schedule.txt"))),
-    sha(r.md), sha(JSON.stringify(r.json, null, 1) + "\n"),
+    sha(md), sha(JSON.stringify(json, null, 1) + "\n"),
   ], [
     "fc3e5ea5a30cf90d1cbb40833cf408376a59d28398321acfcc5eff645fa636e2",
     "74f1d745e5d53956053c0f8c0d9a50aaf4a20607e0c81dc03189a029783c488e",
@@ -425,25 +788,267 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
+function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement, workload = "plain") {
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
+  const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement }) + "\n";
+  for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
+  return `turns: ${workload}: handoff sha256 ${sha(seal)}\n`;
+}
+
+test("the runner records distinct machines and boots without exposing raw machine IDs", (t) => {
+  const probe = spawnSync("sh", ["-c", "command -v sha256sum"], { timeout: 5000 });
+  if (process.platform !== "linux" && probe.status !== 0) return t.skip("requires sh and sha256sum");
+  assert.equal(probe.status, 0, String(probe.error ?? probe.stderr));
+  const source = readFileSync(join(here, "run.sh"), "utf8").replaceAll("\r\n", "\n");
+  const record = source.match(/^record_host_id\(\) \{\n[\s\S]*?^\}/m)?.[0];
+  assert.ok(record, "run.sh must write a host identity");
+  const firstMachine = "a".repeat(32), secondMachine = "b".repeat(32);
+  const firstBoot = "12345678-9abc-def0-1234-56789abcdef0", secondBoot = "12345678-9abc-def0-1234-56789abcdef1";
+  const fixtures = [
+    [firstMachine, firstBoot], [firstMachine, secondBoot], [secondMachine, firstBoot],
+    ["missing", firstBoot], [firstMachine, "missing"],
+    ["invalid", firstBoot], [firstMachine, "invalid"],
+    ["g" + firstMachine.slice(1), firstBoot], [firstMachine, firstBoot.replace("-", "a")],
+    ["0".repeat(32), firstBoot],
+  ];
+  const got = spawnSync("sh", ["-u", "-c", `
+cat() {
+    case "$1" in
+        /etc/machine-id) [ "$fixture_machine" != missing ] && printf '%s\\n' "$fixture_machine" ;;
+        /proc/sys/kernel/random/boot_id) [ "$fixture_boot" != missing ] && printf '%s\\n' "$fixture_boot" ;;
+        *) return 1 ;;
+    esac
+}
+awk() { printf '%s\\n' 0x1; }
+uname() { printf '%s\\n' fixture-kernel; }
+${record}
+while [ "$#" -gt 0 ]; do
+    fixture_machine=$1 fixture_boot=$2
+    record_host_id 'Same CPU model'
+    printf 'exit %s\\n' "$?"
+    shift 2
+done
+`, "sh", ...fixtures.flat()], { encoding: "utf8", timeout: 60000 });
+  assert.equal(got.status, 0, String(got.error ?? got.stderr));
+  const receipts = fixtures.slice(0, 3).map(([machine, boot]) => {
+    const id = createHash("sha256").update(`corten-placement/v1\n${machine}\n`).digest("hex");
+    return `model Same CPU model\nmicrocode 0x1\nkernel fixture-kernel\nmachine-id ${id}\nboot-id ${boot}\nexit 0\n`;
+  });
+  assert.equal(got.stdout.replaceAll("\r\n", "\n").replace(/^os .*\n/gm, ""), receipts.join("") + "exit 1\n".repeat(fixtures.length - receipts.length));
+});
+
+test("the placement writer does not finish a receipt for changed binary bytes", (t) => {
+  const probe = spawnSync("sh", ["-c", "command -v sha256sum"], { timeout: 5000 });
+  if (process.platform !== "linux" && probe.status !== 0) return t.skip("requires sh and sha256sum");
+  assert.equal(probe.status, 0, String(probe.error ?? probe.stderr));
+  // Exercise run.sh's actual placement boundary without starting a server or taking a count.
+  const source = readFileSync(join(here, "run.sh"), "utf8").replaceAll("\r\n", "\n");
+  const production = source.slice(source.indexOf("nth() {"), source.indexOf('say "== run $RUN_ID'));
+  assert.match(production, /^nth\(\).*\none\(\)/s);
+  for (const mode of ["unchanged", "changed-before", "changed-during"]) {
+    const work = mkdtempSync(join(tmp, "placement-writer-"));
+    const bin = join(work, "bin"), res = join(work, "results"), placement = join(res, "p001");
+    mkdirSync(bin); mkdirSync(res);
+    const sha = data => createHash("sha256").update(data).digest("hex");
+    const original = "base bytes\n", other = "head bytes\n";
+    writeFileSync(join(bin, "base-p16"), mode === "changed-before" ? "changed bytes\n" : original);
+    writeFileSync(join(bin, "head-p16"), other);
+    const manifest = `base-p16 ${sha(original)} 11 bytes\nhead-p16 ${sha(other)} 11 bytes\n`;
+    for (const root of [bin, res]) writeFileSync(join(root, "sha256.txt"), manifest);
+    const result = spawnSync("sh", ["-u", "-s", "--", work.replaceAll("\\", "/"), mode], {
+      encoding: "utf8", timeout: 15000,
+      input: `
+root=$1
+mode=$2
+B=$root/bin RES=$root/results
+W=plain PADS_P=16 PADS_Q=32 RUN_ID=fixture PLAN_SHA=fixture R=1
+EXPECT= CPU_DRIVER=0 PLACEMENT_SECONDS=10 KIT=unavailable
+# Stand in for the placement child; record only that the runner dispatched it.
+timeout() {
+    printf '%s\\n' ran >"$root/dispatched"
+    printf '%s\\n' 'header' 'a' 'b' >"$RES/p001/counts-plain.csv"
+    printf '%s\\n' "answers sha256 ${"0".repeat(64)}" >>"$RES/p001/placement.txt"
+    if [ "$mode" = changed-during ]; then printf '%s\\n' later >"$B/head-p16"; fi
+}
+${production}
+one change-plain 1 "$RES/p001" 1
+`,
+    });
+    const receipt = join(placement, "placement.txt");
+    const saved = existsSync(receipt) ? readFileSync(receipt, "utf8") : "";
+    assert.equal(result.status, mode === "unchanged" ? 0 : 1, `${mode}: ${result.error ?? result.stderr}`);
+    assert.equal(existsSync(join(work, "dispatched")), mode !== "changed-before", mode);
+    assert.equal(/^ended /m.test(saved), mode === "unchanged", saved);
+    if (mode !== "unchanged") assert.match(result.stderr, /build digest mismatch/, mode);
+  }
+});
+
+test("new known GET reports require post-stop answer and mask seals but historical GET reports still read", () => {
+  const at = join("change-plain", "p001", "answers");
+  const runId = `sealed-v1-${RUN}`;
+  const bins = new Set();
+  const hash = (b) => createHash("sha256").update(b).digest("hex");
+  const headers = (nonce, status = "200 OK") => `HTTP/1.1 ${status}\r\nX-Nonce: ${nonce}\r\n\r\n`;
+  const head1 = headers(1), head2 = headers(2);
+  let firstReceipt;
+  let starts;
+  const dir = results({ runId, edit: (p) => { p.workloads[0].mask = [{ header: "x-nonce" }]; }, touch: (res, put, r) => {
+    const proof = answerProof(JSON.parse(readFileSync(join(res, "plan", "plan.json"))).workloads[0]);
+    starts = (one, two, run = runId) => `two starts of base: every header the plan masks differs between them (x-nonce)\nstarts ${run} ${hash(JSON.stringify(proof))} sha256 ${hash(one)} ${hash(two)}\n`;
+    put(join("verify", "start-1.raw-headers"), head1);
+    put(join("verify", "start-2.raw-headers"), head2);
+    put(join("verify", "starts.txt"), starts(head1, head2));
+    put("verify.log", starts(head1, head2));
+    for (const s of r.schedule) {
+      for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
+      const path = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
+      const receipt = join(path, "..", "placement.txt");
+      const original = readFileSync(join(res, receipt), "utf8");
+      const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
+      const confirmed = sameHandoff(put, path, proof, undefined, undefined, scope);
+      put(join(path, "confirmed.txt"), confirmed);
+      const answer = confirmed.trim().slice(-64);
+      const csv = readFileSync(join(res, path, "..", "counts-plain.csv"));
+      const counts = hash(`placement-counts/v1\n${scope}\n${answer}\n${hash(csv)}\n`);
+      firstReceipt ??= receipt;
+      put(receipt, original.replace(/^ended /m, `answers sha256 ${answer}\ncounts sha256 ${counts}\nended `));
+    }
+    const sha = (name) => Buffer.from(name.padEnd(32, ".")).toString("hex");
+    for (const b of bins) {
+      const side = b.replace(/-p\d+$/, "");
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined, `${runId} ${sha(side)} ${b} ${sha(b)}`));
+    }
+  } });
+  const marked = report(dir);
+  assert.equal(marked.exit, 0, marked.md);
+  assert.match(marked.md, /Replay checked the original two-start GET mask proof/);
+  assert.doesNotMatch(marked.md, /original GET mask check is not replayed/);
+  const put = (file, value) => writeFileSync(join(dir, file), value);
+  const planFile = (file) => join("plan", file);
+  const tamper = (file, bytes, message) => {
+    const original = readFileSync(join(dir, file));
+    put(file, bytes);
+    try {
+      const r = report(dir);
+      assert.equal(r.exit, 2);
+      has(r.json.refused, message);
+    } finally { put(file, original); }
+  };
+  tamper(planFile("headers.txt"), "Accept-Encoding: identity\n", "effective GET headers differ");
+  tamper(planFile("mask.json"), '[{"header":"x-other"}]\n', "effective GET mask differs");
+  tamper(planFile("resolved.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, planFile("resolved.json")))), status: 418 }), "effective GET status differs");
+  const maskProof = join("verify", "starts.txt");
+  tamper(maskProof, "", "not the ordered mask proof");
+  const headerFile = join("verify", "start-2.raw-headers");
+  for (const [second, run, message] of [
+    [head1, runId, "two starts"],
+    [headers(2, "201 Created"), runId, "does not have the planned status 200"],
+    [head2, runId.slice(0, -1) + (runId.endsWith("a") ? "b" : "a"), "not the ordered mask proof"],
+  ]) {
+    put(headerFile, second);
+    put(maskProof, starts(head1, second, run));
+    put("verify.log", starts(head1, second, run));
+    try { const r = report(dir); assert.equal(r.exit, 2); has(r.json.refused, message); }
+    finally { put(headerFile, head2); put(maskProof, starts(head1, head2)); put("verify.log", starts(head1, head2)); }
+  }
+  tamper("verify.log", "", "does not confirm the saved two-start mask proof");
+  const other = join("change-plain", "p002", "answers");
+  const receiptFile = join(at, "..", "placement.txt");
+  const receipt = readFileSync(join(dir, receiptFile), "utf8");
+  const files = ["handoff.json", "confirmed.txt", "bodies.txt", "diff.txt", "verdict.txt"];
+  const answerBytes = files.map((f) => readFileSync(join(dir, at, f)));
+  for (const f of files) put(join(at, f), readFileSync(join(dir, other, f)));
+  const donorReceipt = readFileSync(join(dir, other, "..", "placement.txt"), "utf8");
+  put(receiptFile, receipt.replace(/^(?:answers|counts) sha256 .+$/gm, (line) =>
+    donorReceipt.split("\n").find((x) => x.startsWith(line.split(" ")[0] + " sha256 "))));
+  const wrongSlot = report(dir);
+  for (const [i, f] of files.entries()) put(join(at, f), answerBytes[i]);
+  put(receiptFile, receipt);
+  const countsFile = join(at, "..", "counts-plain.csv");
+  const counts = readFileSync(join(dir, countsFile), "utf8");
+  put(countsFile, counts.replace(/^(1,head,\d+,)(\d+)/m, (_, prefix, counter) => prefix + (Number(counter) + 1000)));
+  assert.notEqual(readFileSync(join(dir, countsFile), "utf8"), counts, "changed one valid count");
+  const wrongCounts = report(dir);
+  put(countsFile, counts);
+  assert.deepEqual([wrongSlot.exit, wrongCounts.exit], [1, 1]);
+  has(wrongSlot.json.problems["change-plain"], "does not name this run's placement");
+  has(wrongCounts.json.problems["change-plain"], "not the placement's recorded counts");
+  const reportFile = join(dir, "report.json");
+  const saved = JSON.stringify(report(dir).json, null, 1) + "\n";
+  put("report.json", saved);
+  const digest = () => spawnSync(process.execPath, [fileURLToPath(new URL("./report.mjs", import.meta.url)), "--recompute-digest", dir], { encoding: "utf8" });
+  const verified = digest();
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.equal(verified.stdout.trim(), createHash("sha256").update(saved).digest("hex"));
+  const tampered = JSON.parse(saved);
+  tampered.gated.changeBound = 0.07;
+  put("report.json", JSON.stringify(tampered, null, 1) + "\n");
+  const rechecked = digest();
+  assert.equal(rechecked.status, 0, rechecked.stderr);
+  assert.equal(rechecked.stdout, verified.stdout);
+  const tamperedBytes = readFileSync(reportFile);
+  assert.equal(JSON.parse(tamperedBytes).gated.changeBound, 0.07);
+  assert.notEqual(createHash("sha256").update(tamperedBytes).digest("hex"), verified.stdout.trim());
+  const donor = [...bins].find((b) => b.startsWith("head-p")), target = [...bins].find((b) => b.startsWith("base-p"));
+  const targetLog = join("verify", `${target}.log`), targetHandoff = join("verify", target, "answers", "handoff.json");
+  const targetBodies = join("verify", target, "answers", "bodies.txt");
+  const savedLog = readFileSync(join(dir, targetLog)), savedHandoff = readFileSync(join(dir, targetHandoff)), savedBodies = readFileSync(join(dir, targetBodies));
+  // Bodies, verdict, and difference are identical. Moving just a genuine donor seal and its
+  // matching stop confirmation must fail on the binary pair, not on incidental body bytes.
+  put(targetLog, readFileSync(join(dir, "verify", `${donor}.log`)));
+  put(targetHandoff, readFileSync(join(dir, "verify", donor, "answers", "handoff.json")));
+  put(targetBodies, readFileSync(join(dir, "verify", donor, "answers", "bodies.txt")));
+  const transplanted = report(dir);
+  assert.equal(transplanted.exit, 2);
+  has(transplanted.json.refused, `${target}: the handoff does not name this run's verification binary pair`);
+  put(targetLog, savedLog);
+  put(targetHandoff, savedHandoff);
+  put(targetBodies, savedBodies);
+  const original = readFileSync(join(dir, firstReceipt), "utf8");
+  put(firstReceipt, original.replace(/^started \S+/m, "started 2026-04-31T12:00:00Z"));
+  const impossible = report(dir);
+  assert.equal(impossible.exit, 1);
+  has(Object.values(impossible.json.problems).flat(), "no valid UTC start and end instants");
+  put(firstReceipt, original);
+  const verdict = join(dir, at, "verdict.txt");
+  writeFileSync(verdict, "answers: differ only as the plan's expected difference says\n");
+  const changed = report(dir);
+  assert.equal(changed.exit, 1);
+  has(changed.json.problems["change-plain"], "is not the verdict of the outcome");
+  put(join(at, "confirmed.txt"), sameHandoff(put, at, undefined, "2".repeat(16)));
+  const copied = report(dir);
+  assert.equal(copied.exit, 1, "a consistent donor handoff cannot replace the placement's confirmation");
+  has(copied.json.problems["change-plain"], "not the placement's recorded answer seal");
+  for (const [i, f] of files.entries()) put(join(at, f), answerBytes[i]);
+  const id = join(dir, "run-id");
+  writeFileSync(id, `${RUN}\n`);
+  const downgraded = report(dir);
+  assert.equal(downgraded.exit, 1);
+  has(downgraded.json.problems["change-plain"], `placement.txt line 4 is "run ${runId}", not "run ${RUN}"`);
+  writeFileSync(id, `${runId}\n`);
+  writeFileSync(verdict, "answers: same\n");
+  rmSync(join(dir, at, "confirmed.txt"));
+  const missing = report(dir);
+  assert.equal(missing.exit, 1);
+  has(missing.json.problems["change-plain"], "confirmed.txt");
+  writeFileSync(id, `sealed-v2-${RUN}\n`);
+  has(report(dir).json.refused, "run-id is not a run's id");
+  assert.equal(report(results()).exit, 0);
+});
+
 test("declarative replay checks the generated script and sealed batch count for both stages", () => {
   const request = { path: "/post", headers: ["Content-Type: text/plain"], method: "POST", body: "ok", batch: 3 };
   const wire = wireProof(request), edit = (p) => { p.workloads[0].request = request; };
-  const sha = (b) => createHash("sha256").update(b).digest("hex");
-  const confirmed = (put, dir, proof) => {
-    const bodies = `body 12 bytes as received, sha256 ${"1".repeat(16)} A and ${"1".repeat(16)} B\n`;
-    const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof }) + "\n";
-    for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
-    return `turns: plain: handoff sha256 ${sha(seal)}\n`;
-  };
   const dir = (mode) => results({ edit, touch: (res, put, r) => {
     const bins = new Set();
     for (const s of r.schedule) {
       for (const b of sides(s.comparison, s.i, r.P, r.Q)) bins.add(b);
       const d = join(s.comparison, `p${String(s.i).padStart(3, "0")}`, "answers");
       if (mode === "missing" && s.comparison === "change-plain" && s.i === 1) continue;
-      put(join(d, "confirmed.txt"), confirmed(put, d, wire));
+      put(join(d, "confirmed.txt"), sameHandoff(put, d, wire));
     }
-    for (const b of bins) put(join("verify", `${b}.log`), confirmed(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
+    for (const b of bins) put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), mode === "old" ? undefined : wire));
   } });
   const valid = report(dir());
   assert.equal(valid.exit, 0, valid.md);
@@ -455,6 +1060,67 @@ test("declarative replay checks the generated script and sealed batch count for 
   const old = report(dir("old"));
   assert.equal(old.exit, 2);
   has(old.json.refused, "did not seal the declared wire request and reply count");
+});
+
+for (const marked of [false, true]) test(`an exact 304 report with ${marked ? "placement" : "legacy"} seals requires original headers and successful raw turns`, () => {
+  const request = { method: "GET", path: "/asset", headers: ['If-None-Match: "v1"'], countStatus: 304 };
+  const sha = b => createHash("sha256").update(b).digest("hex");
+  const rawHeaders = "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n";
+  const empty = sha("").slice(0, 16), bodies = `body 0 bytes as received, sha256 ${empty} A and ${empty} B\n`;
+  const runId = marked ? `sealed-v1-${RUN}` : RUN;
+  const digest = name => Buffer.from(name.padEnd(32, ".")).toString("hex");
+  const wire = marked ? answerProof({ request, status: 304, mask: [] }) : wireProof(request);
+  const evidence = (put, a, { verification, placement } = {}) => {
+    const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies),
+      wire, headers304: Array(3).fill(sha(rawHeaders)), verification, placement }) + "\n";
+    for (const name of ["A", "A-again", "B"]) put(join(a, `${name}.raw-headers`), rawHeaders);
+    for (const [file, text] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(a, file), text);
+    return sha(seal);
+  };
+  const dir = results({ runId,
+    edit: p => { Object.assign(p.workloads[0], { request, status: 304 }); },
+    touch: (res, put, r) => {
+      const bins = new Set();
+      for (const { comparison, i } of r.schedule) {
+        for (const b of sides(comparison, i, r.P, r.Q)) bins.add(b);
+        const p = join(comparison, `p${String(i).padStart(3, "0")}`), a = join(p, "answers");
+        const file = join(p, "placement.txt"), record = readFileSync(join(res, file), "utf8");
+        const placement = marked ? sha(record.split("\n").slice(0, 6).join("\n") + "\n") : undefined;
+        const answer = evidence(put, a, { placement });
+        put(join(a, "confirmed.txt"), `turns: plain: handoff sha256 ${answer}\n`);
+        const csv = readFileSync(join(res, p, "counts-plain.csv"));
+        if (marked) {
+          const counts = sha(`placement-counts/v1\n${placement}\n${answer}\n${sha(csv)}\n`);
+          put(file, record.replace(/^ended /m, `answers sha256 ${answer}\ncounts sha256 ${counts}\nended `));
+        }
+        const rows = csv.toString("utf8").trimEnd().split("\n").slice(1);
+        const raw = [rows[0].replace(/^1,/, "w1,"), rows[1].replace(/^1,/, "w1,"), ...rows].map(row => {
+          const [pair, version, requests, ...counts] = row.split(",");
+          const perf = EVENTS.split(",").map((event, j) => `${counts[j]},,${event},1000,100.00,,\n`).join("");
+          return `## pair ${pair} ${version}\n${perf}RESULT ${requests} 0 0 0 0 0\n`;
+        }).join("");
+        put(join(p, "raw-plain.log"), raw);
+      }
+      for (const b of bins) {
+        const side = b.replace(/-p\d+$/, "");
+        const verification = marked ? `${runId} ${digest(side)} ${b} ${digest(b)}` : undefined;
+        const seal = evidence(put, join("verify", b, "answers"), { verification });
+        put(join("verify", `${b}.log`), `turns: plain: handoff sha256 ${seal}\n`);
+      }
+    },
+  });
+  const good = report(dir);
+  assert.equal(good.exit, 0, good.md);
+  const p = join(dir, "change-plain", "p001"), header = join(p, "answers", "B.raw-headers"), raw = join(p, "raw-plain.log");
+  writeFileSync(header, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+  const changed = report(dir);
+  assert.equal(changed.exit, 1);
+  has(changed.json.problems["change-plain"], "headers do not match the 304 seal");
+  writeFileSync(header, rawHeaders);
+  writeFileSync(raw, readFileSync(raw, "utf8").replace("RESULT 100000 0 0 0 0 0", "RESULT 100000 0 0 0 1 0"));
+  const failed = report(dir);
+  assert.equal(failed.exit, 1);
+  has(failed.json.problems["change-plain"], "status 1");
 });
 
 test("masked declarative replay requires the two original captures and checks their last slot", () => {
@@ -542,6 +1208,21 @@ test("a pilot is read for its spread and sizes a K only when it is eligible", ()
   assert.equal(sizing(results({ part: "pilot", touch: (res) => rmSync(join(res, "run-id")) }), 5).ok, false);
 });
 
+test("sizing refuses a directory in place of a saved evidence file", () => {
+  const pilot = results({ part: "pilot", touch: (res) => {
+    const id = join(res, "run-id");
+    rmSync(id);
+    mkdirSync(id);
+  } });
+  const result = report(pilot);
+  assert.equal(result.exit, 2);
+  assert.match(result.json.refused[0], /run-id is a directory, not a regular file/);
+  const lines = ["sizing: these results are refused:", `  ${result.json.refused[0]}`];
+  assert.deepEqual(sizing(pilot, 5), { ok: false, refused: true, lines });
+  const cli = spawnSync(process.execPath, [join(here, "pilot.mjs"), pilot, "5"], { encoding: "utf8" });
+  assert.deepEqual([cli.status, cli.stdout, cli.stderr], [1, lines.join("\n") + "\n", ""]);
+});
+
 const balanced = (p) => { p.workloads[0].balancedPhase = true; };
 const phase = (bin) => Number(bin.split("-p")[1]) % 64;
 const PHASE_RUN = "12345678-9abc-def0-1234-56789abcdef0";
@@ -598,6 +1279,7 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   const dir = run(), got = report(dir);
   assert.equal(got.exit, 0, got.md);
   assert.deepEqual([got.json.balancedPhase, got.json.K, got.json.gated.reading], [true, 6, "pass"]);
+  assert.equal(got.json.gated.shadowCurtailment, undefined);
   near(got.json.gated.aaBound, 0); near(got.json.gated.aaBoundSwapped, 0);
   near(got.json.gated.changeBound, 0.006);
   assert.match(got.md, /K = 6 blocks \(24 placements per comparison\)/);
@@ -673,6 +1355,8 @@ test("replay labels the saved admission and rejects a pilot citing itself", () =
   assert.equal(offline.json.phaseAdmission.reverified, false);
   assert.match(offline.md, /Admission as recorded at resolution \(not re-verified by this replay\)/);
   assert.doesNotMatch(offline.md, /Admission checked/);
+  save({ run: `sealed-v1-${a.run}` });
+  assert.equal(report(dir).exit, 0);
   for (const fields of [{ run: RUN }, { plan: saved.plan }]) {
     save(fields);
     const self = report(dir);
@@ -739,6 +1423,7 @@ test("a dry run says what it is on its page and sizes nothing", () => {
   const gated = report(results({ dry: {} }));
   for (const word of ["**DRY RUN: a test of the scripts, read for nothing.", "K = 6 is the dry run's, not one the plan declares or the sizing check passed.", `\`plain\`: **pass${U}**`]) assert.ok(gated.md.includes(word), word);
   assert.deepEqual([gated.json.dry, gated.json.K, gated.json.sized], [true, 6, null]);
+  assert.equal(gated.json.gated.shadowCurtailment, undefined);
 });
 
 const RUN = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -811,6 +1496,7 @@ test("--sized-from: each result that does not size this plan's K is refused in i
   refused(resolved(same, results({ part: "pilot", change: even(40) })), "does not pass K = 5 for plain: the plan takes no K the sizing check does not allow");
   // An A/A read under another plan sizes this one only on this plan's setup.
   const setup = (edit, word, probe) => refused(resolved(edit, aa, { probe }), `was read on another setup than this plan's: its ${word}`);
+  setup((p) => { p.workloads[0].secondCpu = 3; }, "workerCpus differs");
   setup((p) => { p.load.connections = 128; }, "load differs");
   setup((p) => { p.workloads[0].start = "$BIN $PORT other"; }, "start differs");
   setup((p) => { p.probe.start = "$BIN $PORT other"; }, "start differs");

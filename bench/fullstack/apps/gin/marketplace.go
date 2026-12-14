@@ -129,7 +129,7 @@ func (r *marketplaceRecord) validate() error {
 type marketplaceSource struct {
 	fixture      map[string]*marketplaceRecord
 	client       *http.Client
-	jsonClient   *http.Client
+	jsonClient   *recordJSONClient
 	base         string
 	publicOrigin *url.URL
 }
@@ -199,8 +199,8 @@ func newMarketplaceSource() (*marketplaceSource, error) {
 			s.fixture[id] = &record
 		}
 	} else {
-		s.client = newRecordHTTPClient(false)
-		s.jsonClient = newRecordHTTPClient(true)
+		s.client = newRecordHTTPClient()
+		s.jsonClient = newRecordJSONClient()
 	}
 	return s, nil
 }
@@ -218,11 +218,12 @@ func (s *marketplaceSource) load(ctx context.Context, id string, mode recordRead
 	}
 	trace, _ := ctx.Value(marketplaceTraceKey{}).(marketplaceTrace)
 	trace.apply(req)
-	client := s.client
+	var res *http.Response
 	if mode == recordJSON {
-		client = s.jsonClient
+		res, err = s.jsonClient.Do(req)
+	} else {
+		res, err = s.client.Do(req)
 	}
-	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

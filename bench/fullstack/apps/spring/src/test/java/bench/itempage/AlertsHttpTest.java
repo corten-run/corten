@@ -21,17 +21,19 @@ import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.json.JsonMapper;
 
 class AlertsHttpTest {
-    private static MarketplaceSource source;
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
+    private static String upstreamBase;
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     @Import(MarketplaceController.class)
     static class TestApplication {
-        @Bean MarketplaceSource marketplaceSource() { return source; }
+        @Bean MarketplaceSource marketplaceSource() { return new MarketplaceSource(JSON, upstreamBase, null); }
     }
 
     @Test void failedNativeSourceDoesNotCommitAnAlert() throws Exception {
-        var json = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
+        var json = JSON;
         String valid = json.writeValueAsString(MarketplaceTest.sample());
         var current = new AtomicReference<>(valid);
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -43,7 +45,7 @@ class AlertsHttpTest {
         });
         upstream.start();
         try {
-            source = new MarketplaceSource(json, "http://127.0.0.1:" + upstream.getAddress().getPort(), null);
+            upstreamBase = "http://127.0.0.1:" + upstream.getAddress().getPort();
             try (var context = new SpringApplicationBuilder(TestApplication.class).run("--server.port=0");
                     var client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build()) {
                 String base = "http://127.0.0.1:" + ((WebServerApplicationContext) context).getWebServer().getPort();

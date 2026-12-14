@@ -8,6 +8,9 @@ An accepted marketplace POST appends exactly one row after checking the locale,
 item, email and localized target. Invalid fields, missing items and cross-site
 requests do not append. The original localized messages remain the form result.
 React Router's Form calls the native route action and revalidates its loader. Without JavaScript it posts a document.
+The app sends its fixed route manifest up front; it does not observe document
+mutations to discover more routes after hydration. Home is an ordinary link
+to a document that does not load the client router.
 Only POST reaches form parsing or storage. Its validated source record is passed
 to the loader through the native request context, so a plain POST does not fetch
 again after committing. Enhanced submissions still perform native GET
@@ -64,6 +67,12 @@ non-document POST in enhanced mode, and reads back through
 `context.request.get` using the browser context's own cookie jar. HTTP checks
 also cover rejected writes, multiple clients and concurrent accepted requests.
 These are functional checks, not throughput measurements.
+
+The localized Marketplace header follows a native link to
+`/?marketplace-cleanup=1`, the script-free shelf document. Ordinary `/` still
+hydrates for same-document item navigation. To check that path, also set
+`ITEM_SOURCE=fixture` and point `FIXTURE_PATH` at the card-market smoke fixture
+when starting the production server, then run `node --test home-browser.test.mjs`.
 
 `node --test alerts-source-http.test.mjs` starts the built native server and a
 synthetic HTTP upstream. It checks same-request record reuse, unsafe methods,

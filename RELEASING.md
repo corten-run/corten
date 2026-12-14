@@ -27,21 +27,68 @@ keeping or changing the cadence. No schedule is in effect until approved.
    for the candidate and link the recovery issue in the release-preparation pull request, or
    keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
-   P0/P1 defect. Take
-   [`bench/request-cost`](bench/request-cost/README.md)'s counts of the candidate and of the
-   last release's tag and record both in the release-preparation pull request, or that its
-   probe does not build against that tag, unless
-   [the trend's page](bench/placement/trend/README.md) has a row to cite in their place: its
-   base is the last release's tag, its head is the commit of `main` to which the candidate
-   adds that pull request alone, and every workload is read. The row stands in for the counts
-   only when that pull request adds no change to code a request runs. The first row, of
-   2026-11-26, reads `main` at `056aba61c` against `v0.2.0`, so a candidate made from a later
-   commit of `main` has no such row until a run reads that commit. A row past its threshold is
-   no gate. The first release to record the counts is
-   the baseline:
-   the changes before it were not counted. From the release after it, a case that counts over
-   2% more is no gate: it reopens
-   [design Choice 76](docs/design.md#choice-counted-or-measured).
+   P0/P1 defect. For a release from `main`, take the
+   [standing trend](bench/placement/trend/README.md) row for the candidate against the last
+   release's tag. Normally every workload in that comparison must be read, its A/A must
+   resolve, and no lower bound may reach +2%.
+
+   At the release checkpoint, read the previous-head reading in every trend row of the
+   interval, through the candidate's row inclusive. The interval starts after the row the last
+   release from `main` kept for its candidate; a patch from a release tag reads no row and
+   starts no interval. Where that release kept no row, start at the first row whose run
+   completed after its tag was created. Completion decides, not the row's date, which is the
+   run's start: compare the end instant in UTC recorded with the run's evidence against the
+   tag's creation time, and include a row with no such record. The 2026-11-26 row started at
+   18:03 UTC, before `v0.3.0` was tagged at 22:30 UTC, and ended at 00:52 UTC the next day, so
+   it falls after `v0.3.0`. A row in the interval counts with its whole previous-head reading,
+   even when the row it was compared with falls before the interval. Do not skip intervening
+   rows that name a different release baseline.
+
+   Check each reading's predecessor against the published history. The row it names must be
+   the row directly below it on the trend page of a freshly fetched `origin/main`, with the
+   candidate's row placed by its date if it is not published yet: the same date and the same
+   full head SHA. For a row that says it has the same head as its predecessor, the row below it
+   must have that date and a full head SHA equal to this row's own. A reading that names any
+   other row, a same-head claim whose predecessor's SHA differs, or a claim of no previous row
+   while one is below it, was taken against the wrong head: treat it as unread. `trend.mjs`
+   refuses a page that lacks a row `origin/main`'s page has when it starts, but cannot see a
+   row published during its run.
+
+   Each required comparison must pass for every workload, or have a recorded maintainer
+   decision in the release record for each exception: accept a flag (a lower bound strictly
+   above +0.5%) with a linked recovery issue, or accept an unread workload with the reason.
+   A later row never clears an earlier row's flag or unread reading. A row with no
+   predecessor or the same head as its predecessor needs no previous-head comparison and
+   is not a pass for any other row. If a historical row lacks a comparison it would have
+   needed, treat it as unread; do not infer it from release-relative figures.
+
+   The candidate's row must name that exact commit and release tag, except for the
+   preparation-only allowance below. Keep the row and its receipts with the release record
+   before tagging; do not advance the candidate by merging its results into `main` first.
+   Publish the row to the trend page
+   separately. Request Cost's counts do not replace the row. An unread release comparison
+   may be taken again on a later date only if no workload was flagged; keep both rows.
+
+   For an urgent patch prepared on `main` or a fix there with an accepted correctness cost, still
+   take and record the row. An unread or flagged row goes to the maintainer for a recorded
+   decision rather than automatically blocking release. For an accepted correctness cost, the
+   exception covers only the cost accepted under the correctness-cost policy; unrelated findings
+   still block. If the patch cannot wait for the turns to finish, record the row as unread at the
+   decision and attach its result when it finishes. Record why shipping without a pass is
+   necessary, with the evidence and follow-up as above. If a row finishes after shipping and is
+   flagged, open the performance follow-up. For an embargoed fix keep the row, receipts,
+   decision and follow-up in the private record until disclosure.
+
+   For a patch from a release tag, use
+   [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
+   of the candidate and the last release's tag and record both commits and the results in the
+   release record, or record that its probe does not build against that tag. Compare only
+   equivalent rows. For an intentional wire change, give both checked expectations and why
+   the row was not compared. An unexplained missing or different answer, missing figure, or
+   failed tool is incomplete evidence, not a release comparison. Report a `sameProbeInconsistent`
+   row as a disagreement between counts of identical probes, not a release regression. A case
+   that counts over 2% more reopens [Choice 76](docs/design.md#choice-counted-or-measured); it
+   does not by itself establish a regression in cycles.
 3. Make the changelog explain what users get and what they need to do. Ship related breaking
    changes as one coherent upgrade, with updated guides and migration steps, not successive
    releases that leave users between APIs. Before 1.0, a release that changes the API bumps the
@@ -80,7 +127,10 @@ publication.
    yet on crates.io, plan the [bootstrap](#before-a-release-that-adds-a-crate) before proceeding.
    Open its temporary token window only after validating the candidate and before pushing the tag.
 2. Open one release-preparation pull request. Set `version` in `[workspace.package]` and the same
-   version on every `corten*` entry in `[workspace.dependencies]` in `Cargo.toml`. Update
+   exact requirement (for example `version = "=0.4.0"`) on every `corten*` entry in
+   `[workspace.dependencies]` in `Cargo.toml`. A published sibling needs the crate it was built
+   with, not a newer compatible release already on the registry. CI checks the requirements
+   before verifying the actual package tarballs. Update
    `Cargo.lock` and the benchmark app lockfiles that build from `crates/`: `bench/catalog/corten`
    and `bench/marketplace/corten` (built with `--locked`), `bench/live/apps/corten` and
    `bench/nodelay/app`. `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's
@@ -92,8 +142,10 @@ publication.
 3. Run `node scripts/changelog.mjs release X.Y.Z YYYY-MM-DD` with the release version and date.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
-   pending-notes link under `## Unreleased`. It moves the previous release section unchanged to
+   pending-notes link under `## Unreleased`. It moves the previous release to
    `CHANGELOG.X.Y.Z.md` beside `CHANGELOG.md` and adds its link under `## Release archive`.
+   The archive preserves the release text and its line endings, but ends with one newline
+   instead of the blank lines that separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
    Review the changelog diff and include the archive and fragment deletions in the preparation
@@ -105,8 +157,12 @@ publication.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
    commit, including green CI, a passing
    [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
-   the workspace publish dry run in the checks and
-   `node scripts/changelog.mjs --check-release` from a clean checkout of that SHA. The command
+   the workspace publish dry run in the checks, the trend evidence from
+   [Readiness checkpoints](#readiness-checkpoints), and `node scripts/changelog.mjs --check-release`
+   from a clean checkout of that SHA. For the trend only, a row on the preparation merge's
+   first parent may stand for the candidate if the preparation PR changed no request-path
+   code or other input that could change the standing workloads' measurements. Record both
+   SHAs and why the row still applies. The command
    fails if any fragments or inline Unreleased entries remain. The pending-notes link may stay.
    If a fragment or an inline entry lands after collection, rerun preparation from the updated
    base. If preparation already merged, restore its consumed fragments and prior inline
@@ -114,7 +170,7 @@ publication.
    alone), and rerun step 3 in a follow-up preparation PR, keeping any notes that arrived since
    the original cut. A check on the pull
    request head or a later tip is not a check on this candidate. If the candidate changes,
-   repeat validation on the new SHA before tagging it.
+   repeat validation on the new SHA before tagging it, except for the trend allowance above.
 
 ### Patch from a release tag
 
@@ -152,8 +208,9 @@ branch for one patch, not a maintained release branch.
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
-   newest release in `CHANGELOG.md`. Move the older of the two sections unchanged into its
-   own `CHANGELOG.X.Y.Z.md` and link it under `## Release archive` in version order. Remove the
+   newest release in `CHANGELOG.md`. Move the older section into its own `CHANGELOG.X.Y.Z.md`,
+   following the archive rule in [Prepare the candidate](#prepare-the-candidate), and link it
+   under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
 

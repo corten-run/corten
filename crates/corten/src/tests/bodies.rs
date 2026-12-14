@@ -16,6 +16,21 @@ async fn with_cookie_sets_each_cookie_in_order() {
     assert_eq!(cookies, ["a=1; Path=/; SameSite=Lax; HttpOnly; Secure", "b=; Path=/; SameSite=Lax; Max-Age=0; HttpOnly; Secure"]);
 }
 
+#[tokio::test]
+async fn a_response_encodes_utf8_cookie_paths_and_keeps_uri_redirects() {
+    let routes = Table::new().route(
+        "/",
+        get(|req: Req| async move {
+            let to = "https://example.com/caf\u{e9}?city=Z\u{fc}rich".parse::<http::Uri>().unwrap();
+            Ok::<_, Error>(req.moved::<ForOne>(&to)?.with_cookie(SetCookie::new("a", "1").path("/caf\u{e9}")))
+        }),
+    );
+    let res = app(routes, None).oneshot(Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(res.headers()[header::LOCATION].as_bytes(), "https://example.com/caf\u{e9}?city=Z\u{fc}rich".as_bytes());
+    assert_eq!(res.headers()[header::SET_COOKIE], "a=1; Path=/caf%C3%A9; SameSite=Lax; HttpOnly; Secure");
+}
+
 /// Bytes as the app names their type: private by default, and a year in any cache when the URL
 /// names the content (`Public::immutable`), cookies or not, unless a caller was read.
 #[tokio::test]
@@ -66,7 +81,7 @@ async fn a_download_names_its_file_and_stays_private() {
         "attachment; filename=\"Pok_mon.csv\"; filename*=UTF-8''Pok%C3%A9mon.csv"
     );
     assert_eq!(res.headers()[header::CACHE_CONTROL], "private, no-cache");
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
     let res = router.oneshot(Request::get("/slip").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.headers()[header::CONTENT_DISPOSITION], "inline; filename=\"slip.pdf\"", "the last one given");
@@ -185,7 +200,7 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
     assert!(!headers.contains_key(header::CONTENT_ENCODING), "an image is sent as it is: {headers:?}");
     assert_eq!(body.len(), 4096);
 
-    #[cfg(feature = "compress")]
+    #[cfg(feature = "compress-rust")]
     {
         use std::io::Read;
         // Decoded by readers that check for the coding's end: a body without zstd's frame end or
@@ -193,12 +208,15 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
         let decoded = |coding: &str, body: &[u8]| -> std::io::Result<Vec<u8>> {
             let mut out = Vec::new();
             match coding {
+                #[cfg(feature = "compress")]
                 "zstd" => zstd::stream::read::Decoder::new(body)?.read_to_end(&mut out)?,
                 _ => flate2::read::GzDecoder::new(body).read_to_end(&mut out)?,
             };
             Ok(out)
         };
-        for coding in ["zstd", "gzip"] {
+        // zstd where the build has it (`compress`, not `compress-rust` alone).
+        let codings: &[&str] = if cfg!(feature = "compress") { &["zstd", "gzip"] } else { &["gzip"] };
+        for &coding in codings {
             let accept = if coding == "gzip" { "gzip".to_owned() } else { format!("gzip, {coding}") };
             for path in ["/export", "/sized"] {
                 let (_, headers, body) = get_with(path, Some(&accept)).await;
@@ -221,8 +239,8 @@ async fn a_streamed_download_is_media_sent_as_it_is_made() {
             assert_eq!((headers[header::CONTENT_LENGTH].to_str().unwrap(), &body[..]), ("8", &b"a,1\nb,2\n"[..]));
             assert_eq!(headers[header::VARY], "accept-encoding");
         }
-        // A client that takes brotli and gzip, as WebKit asks, gets gzip, where a buffered body
-        // would be brotli: the stream's own coding, not the page's.
+        // A client that takes brotli and gzip, as WebKit asks, gets gzip at any length: a stream's
+        // own coding, where a buffered body is gzip only up to 16 KiB and brotli past it.
         for path in ["/export", "/sized"] {
             let (_, headers, body) = get_with(path, Some("gzip, deflate, br")).await;
             assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{path}");
@@ -351,7 +369,7 @@ async fn told(request: Request<Body>) -> String {
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // A `2xx` to a `CONNECT` has no body to say it in, so this one is refused.
+    // Refuse the tunnel so the handler can report the request body's properties in HTTP.
     async fn refused(request: Request<Body>) -> (StatusCode, String) {
         (StatusCode::FORBIDDEN, told(request).await)
     }
@@ -361,12 +379,12 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     let routes = Table::new()
         .route("/told", crate::router::any(told))
         .route("/none", crate::router::any(within_none))
-        .route("/refused", crate::router::any(refused))
         .route("/text", crate::router::post(|text: String| async move { format!("{text:?}") }));
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, App::new(Routes::from(routes)), async {
+    let app = App::new(Routes::from(routes)).connect(refused);
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));
     // Everything the server sends for what `sent` asks, until it closes the connection.
@@ -381,17 +399,15 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
         answer(format!("{method} {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n{lines}\r\n{body}"))
     };
 
-    let own = std::env::var_os("CORTEN_TEST_OWN_HTTP1").as_deref() == Some(std::ffi::OsStr::new("1"));
-    let ended = |stays_on_own| if own && stays_on_own { OWN_ENDED } else { HYPER_ENDED };
     // A length of zero, with `Expect` or without, frames no body, and stays on Corten's own.
-    for (method, lines, stays_on_own) in [
-        ("GET", "", true),
-        ("POST", "content-length: 0\r\n", true),
-        ("POST", "content-length: 0\r\nexpect: 100-continue\r\n", true),
-        ("DELETE", "", true),
+    for (method, lines) in [
+        ("GET", ""),
+        ("POST", "content-length: 0\r\n"),
+        ("POST", "content-length: 0\r\nexpect: 100-continue\r\n"),
+        ("DELETE", ""),
     ] {
         let got = ask(method, "/told", lines, "").await;
-        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(ended(stays_on_own)), "{method} with {lines:?}: {got}");
+        assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{method} with {lines:?}: {got}");
         let got = ask(method, "/none", lines, "").await;
         assert!(got.starts_with("HTTP/1.1 200") && got.ends_with("Some(0)"), "{method} with {lines:?}, no byte allowed: {got}");
     }
@@ -400,21 +416,20 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     // A request that asks to switch protocols has no body either, and still brings what switches.
     let got =
         answer("GET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close, Upgrade\r\nupgrade: websocket\r\n\r\n".into()).await;
-    let switching = if own { OWN_ENDED.to_owned() } else { HYPER_ENDED.replace("switches false", "switches true") };
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&switching), "{got}");
-    // So does a `CONNECT`.
-    let got = ask("CONNECT", "/refused", "", "").await;
-    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(&switching), "{got}");
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(OWN_ENDED), "{got}");
+    // A CONNECT also has no body, but neither connection exposes hyper's unchecked upgrade.
+    let got = answer("CONNECT localhost:443 HTTP/1.1\r\nhost: localhost\r\n\r\n".into()).await;
+    assert!(got.starts_with("HTTP/1.1 403") && got.ends_with(OWN_ENDED), "{got}");
     // Without a length or a request to keep the connection, HTTP/1.0 stays on Corten's own.
     let got = answer("GET /told HTTP/1.0\r\nhost: localhost\r\n\r\n".into()).await;
-    assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(ended(true)), "{got}");
+    assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(OWN_ENDED), "{got}");
     // The connection goes on to its next request.
     let got = answer(
         "GET /told HTTP/1.1\r\nhost: localhost\r\n\r\nGET /told HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n".into(),
     )
     .await;
     assert_eq!(got.matches("HTTP/1.1 200").count(), 2, "{got}");
-    assert_eq!(got.matches(ended(true)).count(), 2, "{got}");
+    assert_eq!(got.matches(OWN_ENDED).count(), 2, "{got}");
 
     // Chunked, the end of the body is in the body: nothing is known of it until it is read.
     const OPEN: &str = "ended false, length None, whole false, Body(..), keeps a stream, switches false; read";
@@ -439,8 +454,7 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     assert!(got.starts_with("HTTP/1.0 200") && got.ends_with(sized), "{got}");
     // A length on a request that asks to switch protocols is a body to read, like any other.
     let got = ask("POST", "/told", "connection: Upgrade\r\nupgrade: websocket\r\ncontent-length: 2\r\n", "hi").await;
-    let expected = if own { sized.to_owned() } else { sized.replace("switches false", "switches true") };
-    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&expected), "{got}");
+    assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(sized), "{got}");
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
@@ -880,8 +894,15 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
     // One that makes more than it said sends what fits and ends there.
     let long = read_all(request("/long").await).await;
     assert!(long.contains("content-length: 5") && long.ends_with("\r\n\r\nabc"), "{long}");
-    #[cfg(feature = "compress")]
-    for (coding, accept) in [("zstd", "accept-encoding: zstd\r\n"), ("gzip", "accept-encoding: gzip\r\n")] {
+    // zstd where the build has it (`compress`, not `compress-rust` alone).
+    #[cfg(feature = "compress-rust")]
+    let codings: &[(&str, &str)] = if cfg!(feature = "compress") {
+        &[("zstd", "accept-encoding: zstd\r\n"), ("gzip", "accept-encoding: gzip\r\n")]
+    } else {
+        &[("gzip", "accept-encoding: gzip\r\n")]
+    };
+    #[cfg(feature = "compress-rust")]
+    for &(coding, accept) in codings {
         use std::io::Read;
         let mut stream = request_with("/broken-text", accept).await;
         let mut raw = Vec::new();
@@ -905,6 +926,7 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
         assert!(!body.is_empty(), "{coding}: compressed bytes were sent before the failure");
         let mut out = Vec::new();
         let decoded = match coding {
+            #[cfg(feature = "compress")]
             "zstd" => zstd::stream::read::Decoder::new(&body[..]).unwrap().read_to_end(&mut out),
             _ => flate2::read::GzDecoder::new(&body[..]).read_to_end(&mut out),
         };
@@ -915,9 +937,113 @@ async fn a_streamed_download_is_pulled_as_the_client_reads_and_dropped_when_it_l
     server.await.unwrap().unwrap();
 }
 
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn compression_ownership_keeps_app_transfer_coding_decodable_on_http1() {
+    use std::io::{Read as _, Write as _};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const PLAIN: [u8; 4096] = [b'a'; 4096];
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::none());
+    encoder.write_all(&PLAIN).unwrap();
+    let gzipped = crate::http::Bytes::from(encoder.finish().unwrap());
+    assert!(gzipped.len() as u64 >= crate::compress::MIN_SIZE);
+    let gzip = gzipped.clone();
+    let routes = Table::new()
+        .route(
+            "/",
+            get(move || {
+                let gzip = gzip.clone();
+                async move {
+                    Response::builder()
+                        .header("content-type", "text/plain")
+                        .header("transfer-encoding", "gzip, chunked")
+                        .body(Body::from(gzip))
+                        .unwrap()
+                }
+            }),
+        )
+        // Bare `chunked` only frames the bytes, so a content coding may go inside it.
+        .route(
+            "/chunked",
+            get(|| async {
+                Response::builder()
+                    .header("content-type", "text/plain")
+                    .header("transfer-encoding", "chunked")
+                    .body(Body::from(&PLAIN[..]))
+                    .unwrap()
+            }),
+        );
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let app = App::new(Routes::from(routes));
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    // Each path, what the request accepts, the transfer coding sent and the content coding.
+    let cases = [
+        ("/", "identity", "gzip, chunked", None),
+        ("/", "br", "gzip, chunked", None),
+        ("/chunked", "identity", "chunked", None),
+        ("/chunked", "gzip", "chunked", Some("gzip")),
+    ];
+    for (path, accept, transfer, content) in cases {
+        let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close, TE\r\nTE: gzip\r\nAccept-Encoding: {accept}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+        let head = std::str::from_utf8(&wire[..end]).unwrap().to_ascii_lowercase();
+        let case = format!("{path}, {accept}");
+        assert!(
+            head.starts_with("http/1.1 200 ") && head.contains(&format!("transfer-encoding: {transfer}\r\n")),
+            "{case}: {head}"
+        );
+        match content {
+            Some(coding) => assert!(head.contains(&format!("content-encoding: {coding}")), "{case}: {head}"),
+            None => assert!(!head.contains("content-encoding:"), "{case}: {head}"),
+        }
+        let mut wire = &wire[end + 4..];
+        let mut bytes = Vec::new();
+        loop {
+            let end = wire.windows(2).position(|part| part == b"\r\n").unwrap();
+            let size = usize::from_str_radix(std::str::from_utf8(&wire[..end]).unwrap(), 16).unwrap();
+            wire = &wire[end + 2..];
+            bytes.extend_from_slice(&wire[..size]);
+            assert_eq!(&wire[size..size + 2], b"\r\n");
+            wire = &wire[size + 2..];
+            if size == 0 {
+                break;
+            }
+        }
+        assert!(wire.is_empty(), "{case}");
+        if path == "/" {
+            assert_eq!(bytes, gzipped, "{case}");
+        }
+        if path == "/" || content.is_some() {
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice()).read_to_end(&mut decoded).unwrap();
+            assert_eq!(decoded, PLAIN, "{case}");
+        } else {
+            assert_eq!(bytes, PLAIN, "{case}");
+        }
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}
+
 /// A relayed answer goes through the whole app uncompressed, a page-sized body and an event stream
 /// alike, so a long model stream holds no compression context (#205).
-#[cfg(feature = "compress")]
+#[cfg(feature = "compress-rust")]
 #[tokio::test]
 async fn a_relay_is_not_compressed_by_the_app() {
     fn upstream(content_type: &'static str, body: Body) -> crate::Relay {
@@ -956,7 +1082,9 @@ async fn a_relay_is_not_compressed_by_the_app() {
     // The same body as the app's own answer is compressed, so the app does compress.
     let req = Request::get("/own").header("accept-encoding", "zstd, br, gzip").body(Body::empty()).unwrap();
     let res = router.oneshot(req).await.unwrap();
-    assert_eq!(res.headers()["content-encoding"], "zstd");
+    // zstd where the build has it; without it (`compress-rust` alone) gzip, which takes a tie with
+    // brotli for a body this short.
+    assert_eq!(res.headers()["content-encoding"], if cfg!(feature = "compress") { "zstd" } else { "gzip" });
 }
 
 #[cfg(feature = "json")]

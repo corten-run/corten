@@ -72,6 +72,9 @@ inherited fullstack entries. No new library is introduced. On 2026-11-23 Phoenix
 runs measured before that keep the versions they recorded.
 The [November 28 image update](../../../fullstack/server-runtime-refresh.md)
 then took OTP 29.1.3 and Debian 13.8 without changing the app or its Mix lock.
+On 2026-12-10 the [Phoenix and OTP security refresh](../../../fullstack/server-refresh.md#phoenix-and-otp-security-refresh-2026-12-10)
+moved Phoenix to 1.8.18 and the builder to OTP 29.2; runs measured before that keep
+the versions they recorded.
 The Dockerfile builds a normal production OTP
 release, serves standard esbuild-bundled installed Phoenix/LiveView clients, and
 runs as a non-root user. `ERL_FLAGS` bounds VM scheduler threads in both build and

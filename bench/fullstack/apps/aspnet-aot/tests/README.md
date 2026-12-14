@@ -9,7 +9,9 @@ dotnet run --project tests/Records.Tests.csproj -c Release
 This package-free executable links the actual source/model/serializer files and disables JSON
 reflection. It checks complete DTO round trips, escaping, numeric/null values, fixture loading
 once, request-time HTTP parsing, encoded identifiers, missing records, upstream errors,
-malformed/missing data and cancellation after an HTTP request is already in flight. Marketplace
+malformed/missing data and cancellation after an HTTP request is already in flight. It checks
+that local body work has ended and the response has been disposed when cancellation returns
+from a stalled success or not-found response. Marketplace
 validation checks every required field and nested type/null rule, all numeric bounds, unique row
 IDs, requested/fixture record IDs and fixture item references. It exits unsuccessfully on the
 first failed assertion.
@@ -30,7 +32,9 @@ absence of page routes. It rejects malformed marketplace inputs using independen
 against the canonical oracle and exercises invalid fixture startup. For both sources and
 payloads it runs the reviewed shared JSON gate, retaining actual responses in
 `tests/results/review-native-raw.ndjson`. For each HTTP source it aborts real in-flight requests
-and waits for the actual ten-second request deadline, while stalled before headers and during
-the body. It checks that the upstream socket closes, no retry occurs, and a following read and
+and waits for the actual ten-second request deadline, while stalled before headers or during
+a 200 or 404 body. Raw framing controls distinguish a complete 404 from a short fixed-length
+or unterminated chunked 404. The wire check verifies that the upstream socket closes,
+no second GET occurs, and a following read and
 readiness check work. It does not perform load testing, change group admission, or replace the
 standard benchmark runner. `tests/results/` is ignored for locally saved command output.

@@ -3,7 +3,12 @@ package bench.itempage;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,6 +18,8 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -26,19 +33,22 @@ import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.json.JsonMapper;
 
 class JsonHttpTest {
-    private static CatalogSource catalog;
-    private static MarketplaceSource marketplace;
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
+    private static String upstreamBase;
+    private static String catalogFixture;
+    private static String marketplaceFixture;
 
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration
     @Import({CatalogController.class, MarketplaceController.class, RecordJsonErrors.class})
     static class TestApplication {
-        @Bean CatalogSource catalogSource() { return catalog; }
-        @Bean MarketplaceSource marketplaceSource() { return marketplace; }
+        @Bean CatalogSource catalogSource() { return new CatalogSource(JSON, upstreamBase, catalogFixture); }
+        @Bean MarketplaceSource marketplaceSource() { return new MarketplaceSource(JSON, upstreamBase, marketplaceFixture); }
     }
 
     @Test void nativeJsonForBothPayloadsAndSources() throws Exception {
-        var json = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
+        var json = JSON;
         var catalogRecord = new CatalogRecord("record_1", "Title", "Subtitle", "Description", List.of(), List.of(), List.of());
         var marketplaceRecord = MarketplaceTest.sample();
         var status = new AtomicInteger(200);
@@ -63,10 +73,10 @@ class JsonHttpTest {
             var marketplaceFile = folder.resolve("marketplace.json");
             Files.writeString(catalogFile, json.writeValueAsString(Map.of("record_1", catalogRecord)));
             Files.writeString(marketplaceFile, json.writeValueAsString(Map.of("item_1", marketplaceRecord)));
-            String api = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            upstreamBase = "http://127.0.0.1:" + upstream.getAddress().getPort();
             for (boolean fixture : List.of(true, false)) {
-                catalog = new CatalogSource(json, api, fixture ? catalogFile.toString() : null);
-                marketplace = new MarketplaceSource(json, api, fixture ? marketplaceFile.toString() : null);
+                catalogFixture = fixture ? catalogFile.toString() : null;
+                marketplaceFixture = fixture ? marketplaceFile.toString() : null;
                 try (var context = new SpringApplicationBuilder(TestApplication.class).run("--server.port=0")) {
                     int port = ((WebServerApplicationContext) context).getWebServer().getPort();
                     try (var client = HttpClient.newHttpClient()) {
@@ -164,6 +174,38 @@ class JsonHttpTest {
             upstream.stop(0);
             try (var paths = Files.list(folder)) { for (var path : paths.toList()) Files.delete(path); }
             Files.delete(folder);
+        }
+    }
+
+    @Test void closesIdleUpstreamWithoutAnotherRequest() throws Exception {
+        try (var upstream = new ServerSocket(0, 1, InetAddress.ofLiteral("127.0.0.1"));
+             var records = new JsonRecordRead()) {
+            upstream.setSoTimeout(5000);
+            var uri = URI.create("http://127.0.0.1:" + upstream.getLocalPort() + "/record");
+            var read = new FutureTask<>(() -> records.get(uri, null, JsonMapper.builder().build(), String.class, "test"));
+            Thread.startVirtualThread(read);
+            try (var peer = upstream.accept()) {
+                peer.setSoTimeout(5000);
+                var input = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.US_ASCII));
+                assertEquals("GET /record HTTP/1.1", input.readLine());
+                String header;
+                do {
+                    header = input.readLine();
+                    assertNotNull(header, "request headers ended before the blank line");
+                } while (!header.isEmpty());
+                var output = peer.getOutputStream();
+                output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                        + "Connection: keep-alive\r\nContent-Length: 8\r\n\r\n\"record\"").getBytes(StandardCharsets.US_ASCII));
+                output.flush();
+                assertEquals("record", read.get(5, TimeUnit.SECONDS));
+                try {
+                    assertEquals(-1, input.read(), "upstream must see EOF without another request or client close");
+                } catch (SocketTimeoutException timeout) {
+                    fail("upstream did not see EOF within 5 seconds of the completed read", timeout);
+                }
+            } finally {
+                read.cancel(true);
+            }
         }
     }
 

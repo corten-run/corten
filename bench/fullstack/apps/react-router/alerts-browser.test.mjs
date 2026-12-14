@@ -60,3 +60,48 @@ test("native browser forms persist alerts with and without JavaScript using thei
     }
   } finally { await browser.close(); }
 });
+
+test("hydrated alerts keep their document without installing route discovery; Home replaces it", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ headless: true, args: ["--renderer-process-limit=2"] });
+  try {
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      window.routeDiscoveryObservations = 0;
+      const observe = MutationObserver.prototype.observe;
+      MutationObserver.prototype.observe = function(target, options) {
+        if (target === document.documentElement && options?.attributeFilter?.includes("data-discover"))
+          ++window.routeDiscoveryObservations;
+        return observe.call(this, target, options);
+      };
+    });
+    const path = "/marketplace/en-US/item_1";
+    await page.goto(base + path);
+    await page.waitForFunction(() => window.__hydratedAt !== undefined);
+    const document = await page.evaluateHandle(() => window.document);
+    const form = page.locator(".marketplace__alert form");
+    await form.locator('[name="email"]').fill("native-home@example.test");
+    await form.locator('[name="target_price"]').fill("1.25");
+    const [write] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST"),
+      form.locator('button[type="submit"]').click(),
+    ]);
+    assert.equal(write.status(), 200);
+    assert.equal(write.request().resourceType(), "fetch");
+    assert.equal(new URL(write.url()).pathname, path + ".data");
+    await expect(page.locator(".marketplace__message")).toContainText("native-home@example.test");
+    assert.equal(await document.evaluate((node) => node === window.document), true);
+    assert.deepEqual(await (await page.request.get(base + "/api/alerts")).json(),
+      [{ item_id: "item_1", email: "native-home@example.test", target_minor: 125 }]);
+    assert.equal(await page.evaluate(() => window.routeDiscoveryObservations), 0,
+      "lazy discovery installed a document-wide mutation observer during the hydrated journey");
+    await document.dispose();
+    const [home] = await Promise.all([
+      page.waitForResponse((r) => r.request().isNavigationRequest() && r.url() === base + "/?marketplace-cleanup=1"),
+      page.getByRole("link", { name: "Card Market", exact: true }).click(),
+    ]);
+    assert.equal(home.status(), 200);
+    assert.equal(home.request().resourceType(), "document");
+    assert.doesNotMatch(await home.text(), /<script\b/i);
+    await expect(page.locator("h1")).toHaveText("Popular items");
+  } finally { await browser.close(); }
+});

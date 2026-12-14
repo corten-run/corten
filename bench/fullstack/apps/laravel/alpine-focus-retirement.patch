@@ -1,0 +1,35 @@
+--- a/node_modules/@alpinejs/focus/dist/module.esm.js
++++ b/node_modules/@alpinejs/focus/dist/module.esm.js
+@@ -1435,9 +1435,14 @@
+ function src_default(Alpine) {
+   let lastFocused;
+   let currentFocused;
++  const connectedFocus = (reference) => {
++    const element = reference?.deref();
++    return element?.isConnected ? element : undefined;
++  };
+   window.addEventListener("focusin", () => {
+     lastFocused = currentFocused;
+-    currentFocused = document.activeElement;
++    const element = document.activeElement;
++    currentFocused = element ? new WeakRef(element) : undefined;
+   });
+   Alpine.magic("focus", (el) => {
+     let within = el;
+@@ -1467,13 +1472,13 @@
+         return isFocusable(el2);
+       },
+       previouslyFocused() {
+-        return lastFocused;
++        return connectedFocus(lastFocused);
+       },
+       lastFocused() {
+-        return lastFocused;
++        return connectedFocus(lastFocused);
+       },
+       focused() {
+-        return currentFocused;
++        return connectedFocus(currentFocused);
+       },
+       focusables() {
+         if (Array.isArray(within))

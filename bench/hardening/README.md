@@ -33,7 +33,7 @@ incomplete requests, connection caps, large bodies or server-enforced deadlines.
 A passed row is not evidence that those protections exist.
 Connection-flood resistance: not measured.
 
-Use the [grouped benchmark procedure](../workloads/CLOUD.md) for an official round.
+Use the [remote runner](../REMOTE.md) to run this group on a throwaway host.
 For a deployed-edge case, nginx accepts the public `localhost:8080` authority
 and forwards the original `Host` and `Origin`. The app receives the exact
 `MARKETPLACE_PUBLIC_ORIGIN=https://localhost:8080` configuration; native direct
@@ -44,14 +44,9 @@ differs from r96, where nginx forwarded its internal upstream name as `Host`.
 The Corten marketplace adapter also requires the exact configured origin on
 alert writes to the public authority; its direct listener retains the native check.
 
-Before a full rerun after a deployment change, a dedicated test host can exercise
-one fixture case per app against the real TLS edge with the same qualification gates:
-
 ```sh
-node bench/hardening/run.mjs w1 --build --out /tmp/hardening-edge-check --review edge-deployment-check --verify-case deployed-edge --verify-source fixture --verify-phase request-limit
+node bench/remote.mjs --group hardening
 ```
-
-This filtered run is diagnostic, not an official group result.
 
 Before the first cell, the runner prepares its Node upstream, Playwright checker,
 nginx edge and OpenSSL certificate images. It reuses successful local lookups
@@ -63,33 +58,14 @@ uses the inspected image IDs; failure here is an apparatus failure, not a
 framework result. This setup does not warm any measured endpoint or alter the
 request schedule.
 
-Isolated grouped runs pin the service, upstream, optional proxy, apparatus and host
-command to separate CPU sets. Replay checks live Linux cgroups for the service
-containers and native probe at the two boundaries of the probe's work, including
-the effective sets of occupied child cgroups. Setup and terminal helpers are
-checked against their Docker launch receipts, not sampled as timed participants.
-This is boundary evidence, not continuous monitoring of every process.
-When replay compares inherited execution defaults, an omitted or null image
-`Config.Entrypoint` or `Config.Cmd` must match an explicit null in the container
-receipt. Explicit image values, including empty arrays, and commands supplied by
-the runner must match exactly.
+The runner checks the actual container commands, image IDs, CPU and memory
+limits, mounts and network namespace against the cell that launched them. It
+checks terminal health before removal and verifies cleanup by original ID.
+When explicit CPU placement is active it also checks effective Linux cgroup
+sets at both boundaries of the probe, not continuously.
 
-The Hardening binding includes every tracked input to each application's source
-digest, even files under an app's `results/` directory if they are in its build
-context. This does not change the archive recipe or which files it selects. The
-Corten root archive still binds the full measured checkout, including its harness.
-Other groups keep the ordinary source inventory. An all-group plan keeps a shared
-source digest and records the full Hardening closure on its own binding; a dedicated
-Hardening plan records it in both places. Existing reservations replay with their
-pinned measured checkout.
-
-Offline replay checks the saved native evidence; it does not run a new measurement:
-
-```sh
-node bench/hardening/verify.mjs bench/hardening/results/w1
-```
-
-The current archive schema is `native-hardening-run/v3`. The
-[previous contract and qualification notes](https://github.com/corten-run/corten/blob/ab40c8b1d60ada54c33e959cae73f3ef8c1768f8/bench/hardening/README.md)
-describe different traffic and have no compatible baseline here. Replay earlier
-captures at their original measured commit; do not import individual cells into v3.
+Publish the collected summary with
+`node bench/results/publish.mjs hardening <remote-run-directory>`.
+`groupReady` describes observation of the entire matrix, not production
+qualification. Each adapter has 12 cells. The report shows how many were
+observed, the separate qualification verdict and any missing features.

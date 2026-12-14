@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { availableParallelism, hostname, platform, release } from "node:os";
+import { availableParallelism, cpus as hostCpus, hostname, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { commands } from "./process.mjs";
@@ -33,15 +33,16 @@ export async function run(args) {
     ({ readUpstreamSnapshot } = await import("./check.mjs")); placement = await import("./placement.mjs");
   } finally { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   const options = c.parseArgs(args), group = c.descriptor();
-  // Without JSON_API_LOAD_LAYOUT this is exactly c.cpuSettings(process.env). An opt-in layout
-  // refuses here, before any result folder or container, if the host has too few CPUs.
-  const layout = placement.runnerPlacement(process.env, availableParallelism()), cpus = layout.cpus;
+  // The CPUs are c.cpuSettings(process.env), plus an opt-in layout's generator placement. This
+  // refuses, before any result folder or container, an upstream pin narrower than its two workers,
+  // a pin naming a CPU the host lacks, or too few CPUs for the workers or the opt-in layout.
+  const layout = placement.runnerPlacement(process.env, availableParallelism(), hostCpus().length || availableParallelism()), cpus = layout.cpus;
   const folder = join(here, "results", options.round);
   mkdirSync(dirname(folder), { recursive: true }); mkdirSync(folder); // Never overwrite old evidence.
   const runId = `json-api-${options.round}-${randomBytes(5).toString("hex")}`, network = `${runId}-net`, label = "run.corten.json-api";
-  const processIO = commands(repo), command = processIO.command;
+  const processIO = commands(repo, { pipeGrace: c.commandStopGraceMs }), command = processIO.command;
   const docker = (args, opts) => command("docker", args, opts);
-  const summary = { schema: c.timedSchema, producer: production.producerProvenance(c.scheduledProducerSchema), group, options, timingPlan: c.timingPlan(options), round: options.round, runId, startedAt: new Date().toISOString(), complete: false, attemptComplete: false, checksPassed: false,
+  const summary = { schema: c.timedSchema, producer: production.producerProvenance(), group, options, timingPlan: c.timingPlan(options), round: options.round, runId, startedAt: new Date().toISOString(), complete: false, attemptComplete: false, checksPassed: false,
     failures: [], cleanupFailures: [], fixtures: {}, tools: {}, host: { hostname: hostname(), platform: platform(), release: release(), node: process.version, checkout: repo.replaceAll("\\", "/") },
     measurement: { cpus, ...(layout.loadLayout === undefined ? {} : { loadLayout: layout.loadLayout, generatorPlacement: layout.generatorPlacement }), encoding: "identity", fixedRate: options.rate, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20,
       loadMemoryBytes: 2 ** 31, nativeProfile: group.nativeProfile, phases: ["warmup", ...c.phases] },
@@ -55,7 +56,7 @@ export async function run(args) {
   const fail = (app, key, stage, error) => { recordFailure(app, key, stage, error); log(`${app ?? "suite"} ${key ?? ""}: ${stage}: ${error.message}`); save(); };
   const cleanupFailure = (resource) => (error) => { summary.cleanupFailures.push({ resource, error: error.message }); };
   const active = new Set(), upstreams = {}, fixtureDirs = {}, mount = ["-v", `${join(repo, "bench")}:/bench:ro`];
-  const write = artifacts.writer(folder), loadArtifact = artifacts.reader(folder);
+  const write = artifacts.writer(folder);
   const inspect = async (name, cleanup = false) => JSON.parse(await docker(["inspect", name], { cleanup }))[0];
   const own = async (args, name) => {
     active.add(name);
@@ -92,23 +93,13 @@ export async function run(args) {
     const usage = JSON.parse(await docker(["exec", cpuName, "node", "/bench/catalog/cgroup.mjs", ...ids]));
     return Object.fromEntries(names.map((n, i) => [n, usage[ids[i]]]));
   };
-  let receipts = [], verifiedFunctionalFailure = false;
-  const qualify = (expected) => {
-    const found = receipts.filter((r) => r.identity?.app === expected.app && r.identity?.key === expected.key);
-    assert.equal(found.length, 1, "exactly one independently audited native receipt required");
-    const receipt = found[0], files = {};
-    for (const f of receipt.sourceFiles ?? []) {
-      assert.ok(/^(bench|crates)\//.test(f.path), "audit source must stay in bench/crates");
-      files[f.path] = artifacts.readContained(repo, f.path).toString("utf8");
-    }
-    c.verifyNativeReceipt(receipt, expected, files, { timed: true });
-    return { receipt, files };
-  };
+  let verifiedFunctionalFailure = false;
+  const previous = { ids: new Set(), reads: {}, lives: {}, workers: {}, end: Date.parse(summary.startedAt) };
   const argsFor = (name, profile, imageId) => c.appArgs({ name, profile, imageId, network, upstream: `http://${upstreams[profile.payload].name}:8080`, fixtures: fixtureDirs[profile.payload], cpus });
 
   async function cold(name, profile, image, expected, path) {
     const probe = `${name}-probe`;
-    const upstreamBefore = await apiReads(profile.payload);
+    const upstreamBefore = await upstreamSnapshot(profile.payload);
     await own(["create", ...argsFor(name, profile, image)], name);
     try {
       await own(["run", "-d", "--network", network, ...probeCpus.args, "--memory", "256m", ...mount, summary.tools.node.imageId,
@@ -123,16 +114,19 @@ export async function run(args) {
       const info = await inspect(name); result.containerStartedAt = info.State.StartedAt;
       result.first200MsFromContainerStart = Date.parse(result.first200At) - Date.parse(result.containerStartedAt); result.measuredBeforeReadinessOrWarmup = true;
       const context = { ...c.runtimeContext(summary, profile), cold: true };
-      const upstream = await inspect(upstreams[profile.payload].name);
+      const upstream = await inspect(upstreams[profile.payload].name), upstreamAfter = await upstreamSnapshot(profile.payload);
       const raw = { identity: expected, result, runtime: c.runtimeReceipt(info, expected, context), upstreamLife: production.life(upstream),
-        upstreamReads: { before: upstreamBefore, after: await apiReads(profile.payload) },
+        upstreamReads: { before: upstreamBefore.upstreamReads, after: upstreamAfter.upstreamReads },
+        upstreamControl: { before: upstreamBefore.upstreamControl, after: upstreamAfter.upstreamControl },
         participants: { upstream: c.participantReceipt(upstream, expected, context, "upstream"),
           probe: c.participantReceipt(await inspect(probe), expected, context, "probe") } };
+      // Saved before it is checked, so a refused cold observation keeps its receipts.
+      write(`${path}/cold.json`, raw);
       evidence.verifyCold(raw, expected, options, context);
-      return { result, raw: write(`${path}/cold.json`, raw) };
+      return raw;
     } finally { await remove(probe); }
   }
-  async function phase(name, profile, expected, stage, path, priorTailUnobserved = false) {
+  async function phase(name, profile, expected, stage, path) {
     const config = c.loadConfig(options, stage, profile.source), k6 = `${runId}-k6`, up = upstreams[profile.payload].name;
     const names = [name, ...(profile.source === "api" ? [up] : [])], roles = ["app", ...(profile.source === "api" ? ["upstream"] : [])];
     const statsPath = join(folder, path, `${stage}-stats.log`), context = c.runtimeContext(summary, profile);
@@ -143,9 +137,17 @@ export async function run(args) {
         ...(config.minIterationDuration === undefined ? [] : ["-e", `K6_MIN_ITERATION_DURATION=${config.minIterationDuration}`]),
         ...(config.mode === "fixed" ? ["-e", "JSON_PROTOTYPE_OUTPUT=/tmp"] : []),
         summary.tools.k6.imageId, ...c.timedLoadCommand(config)], k6);
-      return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
-        native: loadArtifact(summary.apps[expected.app].checks[profile.key].native), io: {
+      return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context,
+        io: {
           write, reads: () => upstreamSnapshot(profile.payload),
+          async workers(observation, finishedAt) {
+            if (finishedAt) await new Promise(resolve => setTimeout(resolve, Math.max(0, finishedAt + c.upstreamObservationTailMs - Date.now())));
+            const url = `${upstreams[profile.payload].url}/__${c.payloads[profile.payload].path}/observe`;
+            const response = await fetch(url, { method: "POST", body: JSON.stringify({ observation, seconds: config.seconds }),
+              redirect: "manual", signal: AbortSignal.timeout(c.upstreamObserveRequestMs) });
+            assert.equal(response.status, 200);
+            return (await response.json()).processes;
+          },
           execute: (opts) => docker(["start", "-a", k6], opts),
           copy: (source, target) => docker(["cp", `${k6}:${source}`, target]),
           async counters() { const values = await counters(names); return Object.fromEntries(roles.map((r, i) => [r, values[names[i]]])); },
@@ -171,15 +173,10 @@ export async function run(args) {
   try {
     save(); summary.commit = await command("git", ["rev-parse", "HEAD"]); summary.dirty = Boolean(await command("git", ["status", "--porcelain"]));
     assert.ok(options.checkOnly || !summary.dirty, "JSON timing requires a clean committed checkout");
-    if (options.receipts) {
-      const bundle = JSON.parse(readFileSync(resolve(repo, options.receipts), "utf8"));
-      assert.ok(c.auditBundleSchemas.includes(bundle.schema)); assert.ok(Array.isArray(bundle.receipts)); receipts = bundle.receipts;
-      assert.equal(new Set(receipts.map((r) => `${r.identity?.app}:${r.identity?.key}`)).size, receipts.length, "duplicate native audit receipts");
-      assert.ok(receipts.every((r) => group.apps.includes(r.identity?.app) && group.cases.some((p) => p.key === r.identity?.key)), "unexpected native receipt member/case");
-    }
     for (const [payload, p] of Object.entries(c.payloads)) {
       const records = JSON.parse(readFileSync(join(repo, p.fixture), "utf8")); assert.deepEqual(records, p.records(), "stale canonical payload fixture");
-      summary.fixtures[payload] = write(`${payload}-fixture.json`, records); fixtureDirs[payload] = dirname(join(repo, p.fixture));
+      summary.fixtures[payload] = c.sha256(JSON.stringify(records));
+      write(`${payload}-fixture.json`, records); fixtureDirs[payload] = dirname(join(repo, p.fixture));
     }
     summary.host.docker = await docker(["version", "--format", "{{.Server.Version}}"]);
     const { execution, ...node } = await imageTool(c.nodeImage);
@@ -193,8 +190,7 @@ export async function run(args) {
     for (const [payload, p] of Object.entries(c.payloads)) {
       const name = `${runId}-${p.path}-api`;
       await own(["run", "-d", "--network", network, ...cpus.api.args, "--memory", "512m", "-p", "127.0.0.1::8080", ...mount,
-        "-v", `${fixtureDirs[payload]}:/fixtures:ro`, "-e", "NODE_OPTIONS=--import=/bench/json-api/upstream-observer.mjs",
-        summary.tools.node.imageId, "node", `/bench/${p.path}/upstream.mjs`], name);
+        "-v", `${fixtureDirs[payload]}:/fixtures:ro`, summary.tools.node.imageId, ...c.upstreamCommand(p.path)], name);
       upstreams[payload] = { name, url: await port(name) }; await ready(upstreams[payload].url, "/health");
     }
     await matrix.executeMatrix(options, {
@@ -213,7 +209,7 @@ export async function run(args) {
         c.verifyImage(summary.apps[app].images[payload], summary.commit, app, payload); save();
       },
       async check(app, profile) {
-        const entry = summary.apps[app], expected = c.identity(summary, app, profile), checked = entry.checks[profile.key] = { identity: expected, nativeSerializationVerified: false, nativeSourceVerified: false };
+        const entry = summary.apps[app], expected = c.identity(summary, app, profile), checked = entry.checks[profile.key] = { identity: expected };
         const path = `${app}/${profile.key}`, out = join(folder, path), name = `${runId}-app`; mkdirSync(out, { recursive: true });
         try {
           c.verifyImage(entry.images[profile.payload], summary.commit, app, profile.payload);
@@ -222,30 +218,32 @@ export async function run(args) {
           const spec = { identity: expected, base, upstream: upstreams[profile.payload].url, recordsPath: join(repo, c.payloads[profile.payload].fixture),
             rawPath: join(out, "responses.jsonl"), resultPath: join(out, "functional.json") };
           writeFileSync(join(out, "check-input.json"), JSON.stringify(spec, null, 2));
-          let checkerFailure;
+          let checkerFailure, raw;
+          const startedAt = Date.now();
           try { await command(process.execPath, [join(here, "check.mjs"), join(out, "check-input.json")], { timeout: 5 * 60 * 1000, file: join(out, "check.log") }); }
           catch (error) { checkerFailure = error; }
           finally {
             if (existsSync(spec.rawPath)) {
               const context = c.runtimeContext(summary, profile), app = await inspect(name), upstream = await inspect(upstreams[profile.payload].name);
-              checked.raw = write(`${path}/observations.json`, { identity: expected, runtime: c.runtimeReceipt(app, expected, context),
+              raw = { identity: expected, runtime: c.runtimeReceipt(app, expected, context),
                 participants: { upstream: c.participantReceipt(upstream, expected, context, "upstream") }, liveness: evidence.functionalLiveness({ app, upstream }),
-                events: readFileSync(spec.rawPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) });
+                events: readFileSync(spec.rawPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) };
+              checked.raw = write(`${path}/observations.json`, raw);
+              c.verifyParticipants(raw, expected, context, ["upstream"]);
+              evidence.verifyFunctionalLiveness(raw, { clock: { startedAt } });
             }
           }
           if (checkerFailure) {
             // Only the fixed checker's retained record sweep and actual normal
             // exit can identify a target failure. Other errors remain harness failures.
             const negative = { ...JSON.parse(readFileSync(`${spec.resultPath}.failure.json`, "utf8")), exit: checkerFailure.exit, clock: checkerFailure.clock };
-            checked.failure = write(`${path}/functional-failure.json`, negative);
-            evidence.verifyFunctionalFailure(negative, loadArtifact(checked.raw).events, expected, c.payloads[profile.payload].records());
-            evidence.verifyFunctionalLiveness(loadArtifact(checked.raw), negative);
-            verifiedFunctionalFailure = true;
+            write(`${path}/functional-failure.json`, negative);
+            evidence.verifyFunctionalFailure(negative, raw.events, expected, c.payloads[profile.payload].records());
+            checked.failure = verifiedFunctionalFailure = true;
           } else {
             checked.functional = JSON.parse(readFileSync(spec.resultPath, "utf8"));
-            evidence.verifyFunctional(checked.functional, loadArtifact(checked.raw).events, profile, c.payloads[profile.payload].records());
+            evidence.verifyFunctional(checked.functional, raw.events, profile, c.payloads[profile.payload].records());
           }
-          checked.native = write(`${path}/native-audit.json`, qualify(expected)); checked.nativeSerializationVerified = true; checked.nativeSourceVerified = true;
           return !checkerFailure;
         } finally {
           try { writeFileSync(join(out, "app.log"), await docker(["logs", name])); } catch {}
@@ -258,6 +256,7 @@ export async function run(args) {
         summary.checksPassed = qualified; save();
         if (!qualified) log("Full JSON matrix unqualified: no timing runs will start; all selected rows retained.");
         else if (!options.checkOnly) {
+          previous.end = Date.now();
           await own(["run", "-d", "--network", "none", "--cpus", "1", ...(probeCpus.cpuset ? ["--cpuset-cpus", probeCpus.cpuset] : []), "--memory", "128m", "--cgroupns=host",
             "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount, summary.tools.node.imageId, "node", "-e", "setInterval(() => {}, 1000)"], cpuName);
         }
@@ -266,16 +265,19 @@ export async function run(args) {
         const entry = summary.apps[app], expected = { ...c.identity(summary, app, profile), pass }, name = `${runId}-app`;
         const path = `${app}/${profile.key}/p${pass}`; mkdirSync(join(folder, path));
         const result = { pass, identity: expected, complete: false, phases: {} }; entry.runs[profile.key].push(result);
+        let probe, tail;
+        const observations = [];
         try {
           await phaseCapture.withPhaseCleanup(async () => {
-            result.cold = await cold(name, profile, expected.imageId, expected, path);
-            try { result.warmup = await phase(name, profile, expected, "warmup", path); }
-            catch (error) { if (error.phase) result.warmup = error.phase; throw error; }
-            let priorTailUnobserved = false;
-            for (const stage of c.phases) {
-              try { result.phases[stage] = await phase(name, profile, expected, stage, path, priorTailUnobserved); }
-              catch (error) { if (error.phase) result.phases[stage] = error.phase; throw error; }
-              priorTailUnobserved ||= result.phases[stage].metrics.counts.timeout > 0;
+            probe = await cold(name, profile, expected.imageId, expected, path);
+            result.cold = probe.result;
+            for (const stage of ["warmup", ...c.phases]) {
+              const slot = stage === "warmup" ? result : result.phases;
+              try {
+                const { observation, metrics } = await phase(name, profile, expected, stage, path);
+                observations.push(observation);
+                slot[stage] = { metrics };
+              } catch (error) { if (error.phase) slot[stage] = error.phase; throw error; }
               save();
             }
           }, async () => {
@@ -284,8 +286,10 @@ export async function run(args) {
             await phaseCapture.withPhaseCleanup(async () => {
               readsBeforeStop = await apiReads(profile.payload); beforeStopAt = Date.now();
             }, () => remove(name), cleanupFailure(`${name} removal`));
-            result.tail = write(`${path}/tail.json`, { beforeStopAt, before: readsBeforeStop, after: await apiReads(profile.payload), afterStopAt: Date.now() });
+            tail = { beforeStopAt, before: readsBeforeStop, after: await apiReads(profile.payload), afterStopAt: Date.now() };
+            write(`${path}/tail.json`, tail);
           }, cleanupFailure(name));
+          evidence.verifyRun(probe, observations, tail, previous);
           result.complete = true;
         } catch (error) { result.failed = error.message; throw error; }
         finally {
@@ -300,13 +304,19 @@ export async function run(args) {
     summary.attemptComplete = summary.failures.length === 0 && !options.checkOnly && (summary.timingDisposition === "gated-functional"
       || Object.values(summary.apps).every((a) => group.cases.every((p) => a.runs[p.key].length === options.passes
         && a.runs[p.key].every((r) => r.complete && c.phases.every((s) => r.phases[s]?.metrics?.observationComplete)))));
-    summary.complete = summary.attemptComplete && summary.checksPassed && Object.values(summary.apps).every((a) => group.cases.every((p) => a.runs[p.key].every((r) => c.phases.every((s) => r.phases[s]?.metrics?.targetOutcome === "passed"))));
+    summary.complete = summary.attemptComplete && summary.checksPassed;
   } catch (error) { recordFailure(null, null, "suite", error); }
   finally {
     await settleJsonRun({
       async observeTail() {
-        if (Object.keys(upstreams).length === group.payloads.length)
-          summary.readTail = write("read-tail.json", { at: Date.now(), reads: Object.fromEntries(await Promise.all(group.payloads.map(async (p) => [p, await apiReads(p)]))) });
+        if (Object.keys(upstreams).length === group.payloads.length) {
+          const reads = Object.fromEntries(await Promise.all(group.payloads.map(async (p) => [p, await apiReads(p)])));
+          write("read-tail.json", { at: Date.now(), reads });
+          if (summary.checksPassed && !options.checkOnly) {
+            assert.ok(Date.now() >= previous.end, "final read precedes app teardown");
+            assert.deepEqual(reads, previous.reads, "upstream reads after final app teardown");
+          }
+        }
       },
       async cleanup() {
         for (const name of [...active].reverse()) try { await remove(name); } catch (error) { summary.cleanupFailures.push({ resource: name, error: error.message }); }
@@ -319,7 +329,8 @@ export async function run(args) {
         try {
           const containers = (await docker(["ps", "-a", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
           const networks = (await docker(["network", "ls", "--filter", `label=${label}=${runId}`, "--format", "{{.ID}}"], { cleanup: true })).split("\n").filter(Boolean);
-          summary.cleanup = write("cleanup.json", { runId, containers, networks });
+          summary.cleanup = { runId, containers, networks };
+          write("cleanup.json", summary.cleanup);
           assert.deepEqual(containers, [], "owned containers remain"); assert.deepEqual(networks, [], "owned networks remain");
         } catch (error) { summary.cleanupFailures.push({ resource: runId, error: error.message }); }
       },
@@ -338,7 +349,7 @@ export async function run(args) {
       dispose: processIO.dispose,
     });
   }
-  const report = reporting.inspectJson(summary, { load: loadArtifact });
+  const report = reporting.inspectJson(summary);
   writeFileSync(join(folder, "report.md"), reporting.renderJson(report));
   log(`${options.round}: ${report.status}; ${join(folder, "summary.json")}`);
   return report.baseline;

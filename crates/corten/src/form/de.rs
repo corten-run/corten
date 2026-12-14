@@ -78,43 +78,57 @@ pub(crate) fn from_pairs<T: de::DeserializeOwned>(mut pairs: Vec<Pair<'_>>) -> R
     T::deserialize(Form(&pairs))
 }
 
-/// A query string's pairs sorted by key (the values of one key in the order sent), for
-/// [`field`] and [`prefixed`]: what `Params` reads a route's query parameters from.
-pub fn sorted_pairs(query: &str) -> Vec<Pair<'_>> {
-    // What `form_urlencoded::parse` reads, in one walk over the bytes: fields at `&`, empty ones
-    // skipped, key and value at the first `=`, a field with no `=` a key with an empty value. The
-    // walk that finds a key's or a value's end also sees whether it has a `+` or a `%`, so one
-    // with neither is borrowed as it is (a `&str` is UTF-8 already), which is every key and value
-    // of a link an app writes itself (`?a=1&b=2`), and only one that has either is decoded.
+/// Calls `read` with a query's pairs sorted by decoded key, keeping equal keys in the order
+/// sent. Hold up to two pairs on the stack; only longer queries need a vector for the pairs.
+pub fn with_sorted_pairs<'a, T>(query: &'a str, read: impl FnOnce(&[Pair<'a>]) -> T) -> T {
+    // As in `form_urlencoded::parse`, skip empty fields, split at the first `=` and use an
+    // empty value when there is no `=`. `half` borrows plain text and decodes only escapes.
     let bytes = query.as_bytes();
-    // The empty fields a query begins with are passed first, so what is left has a pair in it or
-    // is nothing: an empty query, or one of `&` alone, takes no memory, and any other takes room
-    // for four pairs at once, as collecting the decoder's took with its first.
     let mut at = 0;
-    while bytes.get(at) == Some(&b'&') {
-        at += 1;
+    if !seek_pair(bytes, &mut at) {
+        return read(&[]);
     }
-    if at == bytes.len() {
-        return Vec::new();
+    let first = query_pair(query, &mut at);
+    if !seek_pair(bytes, &mut at) {
+        return read(&[first]);
     }
-    let mut pairs: Vec<Pair<'_>> = Vec::with_capacity(4);
-    while at < bytes.len() {
-        let start = at;
-        let key = half(query, &mut at, true);
-        let value = if bytes.get(at) == Some(&b'=') {
-            at += 1;
-            half(query, &mut at, false)
-        } else {
-            Cow::Borrowed("")
-        };
-        // A field with nothing in it is no pair; `=` alone is one, of an empty key and value.
-        if at > start {
-            pairs.push((key, value));
+    let second = query_pair(query, &mut at);
+    if !seek_pair(bytes, &mut at) {
+        return if first.0 <= second.0 { read(&[first, second]) } else { read(&[second, first]) };
+    }
+    let mut pairs = Vec::with_capacity(4);
+    pairs.push(first);
+    pairs.push(second);
+    loop {
+        pairs.push(query_pair(query, &mut at));
+        if !seek_pair(bytes, &mut at) {
+            break;
         }
-        at += 1;
     }
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
-    pairs
+    read(&pairs)
+}
+
+/// Skip separators with no field between them. A field of just `=` is still a pair.
+#[inline]
+fn seek_pair(bytes: &[u8], at: &mut usize) -> bool {
+    while bytes.get(*at) == Some(&b'&') {
+        *at += 1;
+    }
+    *at < bytes.len()
+}
+
+#[inline]
+fn query_pair<'a>(query: &'a str, at: &mut usize) -> Pair<'a> {
+    let key = half(query, at, true);
+    let value = if query.as_bytes().get(*at) == Some(&b'=') {
+        *at += 1;
+        half(query, at, false)
+    } else {
+        Cow::Borrowed("")
+    };
+    *at += 1;
+    (key, value)
 }
 
 /// The key (`key`) or the value of a query's field that starts at `at`, which is left at its
@@ -163,7 +177,7 @@ fn unescaped(text: &str, plus: bool, percent: bool) -> Cow<'_, str> {
     Cow::Owned(String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
-/// One field of a route's query, by its key, from [`sorted_pairs`]. A key that is missing is
+/// One field of a route's query, by its key, from [`with_sorted_pairs`]. A key that is missing is
 /// `None` for an `Option`, empty for a list, and `default` (`#[serde(default)]`) or an
 /// error for anything else, the way a link leaves those out.
 pub fn field<T: de::DeserializeOwned>(pairs: &[Pair<'_>], key: &str, default: Option<fn() -> T>) -> Result<T, FormError> {
@@ -942,7 +956,11 @@ mod tests {
         assert!(from_bytes::<Filter>(b"sort=due_now").is_err());
     }
 
-    /// What the form decoder makes of `query`, sorted as [`sorted_pairs`] sorts.
+    fn sorted_pairs(query: &str) -> Vec<Pair<'_>> {
+        with_sorted_pairs(query, <[_]>::to_vec)
+    }
+
+    /// What the form decoder makes of `query`, sorted as [`with_sorted_pairs`] sorts.
     fn decoded(query: &str) -> Vec<Pair<'_>> {
         let mut pairs: Vec<Pair<'_>> = form_urlencoded::parse(query.as_bytes()).collect();
         pairs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1028,6 +1046,20 @@ mod tests {
             "the values of one key in the order sent"
         );
         assert_eq!(sorted_pairs(&long_keys), pairs(&[("a", "1"), (long, "v"), (long, ""), (long, "w")]));
+    }
+
+    #[test]
+    fn equal_decoded_keys_keep_their_order_with_or_without_a_vector() {
+        for query in ["&&k=second&&%6B=first&&", "&&k=second&&%6B=first&&a=other&&"] {
+            with_sorted_pairs(query, |pairs| {
+                assert_eq!(field::<Vec<String>>(pairs, "k", None).unwrap(), ["second", "first"]);
+                assert_eq!(
+                    field::<String>(pairs, "k", None).unwrap_err().to_string(),
+                    "k: sent 2 times; a field that takes several values is a Vec"
+                );
+            });
+            read_as_decoded(query);
+        }
     }
 
     #[test]
@@ -1224,7 +1256,9 @@ mod tests {
         let reads: usize = std::env::var("QUERY_READS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
         let query = std::env::var("QUERY").unwrap_or_else(|_| "a=1&b=2".into());
         for _ in 0..reads {
-            std::hint::black_box(sorted_pairs(std::hint::black_box(&query)));
+            with_sorted_pairs(std::hint::black_box(&query), |pairs| {
+                std::hint::black_box(pairs);
+            });
         }
     }
 }

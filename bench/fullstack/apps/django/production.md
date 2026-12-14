@@ -11,18 +11,20 @@ dependency. The default profile's middleware, hosts and limits are unchanged.
 
 The default build retains the original three synchronous Gunicorn workers and
 does not install Granian. `docker build --build-arg PROFILE=matched` selects a
-separate production stage with `granian==2.8.9`; its default command executes
+separate production stage with `granian==2.8.10`; its default command executes
 `start_matched.py`, which replaces itself with Granian's native WSGI CLI. The
 application, templates, source fetch/parse and CSRF remain Django's normal WSGI
 path, with no ASGI adaptation or shared proxy/renderer/application-level cap.
 
-Reason: sync workers ignore `worker_connections`. In installed Gunicorn 26.2.0,
-gthread's initial-data wait occupies request threads, partial headers lack a
-deadline, and the native ASGI worker does not enforce its connection count.
-Uvicorn's immediate overload 503 is not the qualifier's queued admission behavior.
+The original qualification found that Gunicorn 26.2.0 sync workers ignored
+`worker_connections`, gthread's initial-data wait occupied request threads,
+partial headers lacked a deadline, and the native ASGI worker did not enforce its
+connection count. The default image now pins Gunicorn 27.0.1; these are findings
+from 26.2.0, not a retest of 27.0.1. The same qualification observed Uvicorn's
+immediate overload 503 rather than the qualifier's queued admission behavior.
 Granian supplies native accept-loop backpressure and a header-read timeout.
-See [pinned Gunicorn source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
-and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v2.8.9/README.md).
+See [Gunicorn 26.2.0's worker source](https://github.com/benoitc/gunicorn/tree/26.2.0/gunicorn/workers)
+and [Granian's native settings](https://github.com/emmett-framework/granian/blob/v2.8.10/README.md).
 
 The matched command explicitly selects one worker, one Rust runtime thread,
 one runtime I/O blocking thread, and at most three Python blocking request threads.
@@ -81,8 +83,10 @@ HTTP/1 limits, backpressure and runtime-thread settings, but selects ASGI, with
 WebSocket handling disabled and one Granian blocking thread rather than the
 WSGI-only pool of three. Django's sync middleware, rendering and ORM may still
 use Python threads; record actual thread/process counts on the pinned image.
-Default Gunicorn, matched Granian WSGI and the live Uvicorn entry point keep
-their existing commands, settings and routes.
+New default Mixed builds use the `defaults-asgi` stage and the same async
+routes, without opting into the matched settings or server limits.
+The ordinary Gunicorn image, matched Granian WSGI and live Uvicorn entry points
+keep their existing commands, settings and routes.
 
 Only the marketplace page/form and marketplace record JSON callbacks differ in
 this URL configuration. An async view awaits one HTTPX read for API mode (none

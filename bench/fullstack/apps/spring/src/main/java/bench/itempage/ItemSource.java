@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
@@ -24,7 +25,8 @@ public class ItemSource {
 
     public ItemSource(ObjectMapper json) {
         this.json = json;
-        this.api = RestClient.create(System.getenv().getOrDefault("API_BASE", "http://localhost:8080"));
+        this.api = RestClient.builder().baseUrl(System.getenv().getOrDefault("API_BASE", "http://localhost:8080"))
+                .requestFactory(new JdkClientHttpRequestFactory()).build();
         if ("fixture".equals(System.getenv("ITEM_SOURCE"))) {
             var root = json.readTree(new File(System.getenv().getOrDefault("FIXTURE_PATH", "fixtures/items.json")));
             var items = new HashMap<String, ItemView>();

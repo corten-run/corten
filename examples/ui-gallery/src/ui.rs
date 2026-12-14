@@ -307,19 +307,18 @@ pub(crate) mod tests {
         let href = page.text().split_once(r#"<link rel="stylesheet" href=""#).expect("the stylesheet is linked").1;
         let href = corten::Local::parse(href.split_once('"').unwrap().0).unwrap();
         let first = app.get(&href).header(header::ACCEPT_ENCODING, "identity").await;
-        let plain_tag = first.headers()[header::ETAG].clone();
-        let sent = |coding: &'static str, tag: &'static str| {
+        let sent = |coding: &'static str, suffix: &'static str| {
             let (app, href) = (app.clone(), href.clone());
-            // The stored form's tag is the file's with its coding's (`"0123..ef-br"`).
-            let stored_tag = format!("{}-{tag}\"", plain_tag.to_str().unwrap().trim_end_matches('"'));
             async move {
                 // Until the stored forms are made (once, at the highest levels, started by the first
                 // request that accepts one), each answer is compressed per request at the fastest
                 // level, under the weak form of the file's tag (`W/"0123..ef"`).
+                // The stored form has a strong, coding-specific tag over the encoded bytes.
                 for _ in 0..1200 {
                     let res = app.get(&href).header(header::ACCEPT_ENCODING, coding).await;
-                    let got = res.headers().get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap().to_owned());
-                    if got.as_deref() == Some(coding) && res.headers()[header::ETAG] == stored_tag.as_str() {
+                    let got = res.headers().get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok());
+                    let tag = res.headers()[header::ETAG].to_str().unwrap();
+                    if got == Some(coding) && tag.starts_with('"') && tag.ends_with(suffix) {
                         return res.bytes().len();
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -327,7 +326,7 @@ pub(crate) mod tests {
                 panic!("the stored {coding} form was never sent");
             }
         };
-        let (now_raw, now_brotli, now_gzip) = (first.bytes().len(), sent("br", "br").await, sent("gzip", "gz").await);
+        let (now_raw, now_brotli, now_gzip) = (first.bytes().len(), sent("br", "-br\"").await, sent("gzip", "-gz\"").await);
         let near = |stated: usize, now: usize| stated.abs_diff(now) * 100 <= now * 3;
         assert!(
             near(raw, now_raw) && near(brotli, now_brotli) && near(gzip, now_gzip),

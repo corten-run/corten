@@ -102,6 +102,13 @@ test("a range, or the video or audio a player loads, is left to the network", ()
   assert.equal(answers({ url: "/assets/abc123/sound.m4a", destination: "audio" }), false);
 });
 
+test("a versioned request with If-Match is left to the network", () => {
+  const answers = load();
+  const url = "/assets/abc123/app.css";
+  assert.equal(answers({ url }), true);
+  assert.equal(answers({ url, headers: { "if-match": '"earlier-file"' } }), false);
+});
+
 test("other requests are not touched", () => {
   const answers = load();
   assert.equal(answers({ url: "/api/items" }), false, "a network-only prefix");

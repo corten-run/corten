@@ -26,7 +26,10 @@ const MARKS: usize = BOUND / 256;
 
 #[cfg(feature = "compress")]
 const CODINGS: &[&str] = &["identity", "zstd", "br", "gzip"];
-#[cfg(not(feature = "compress"))]
+// Without zstd (`compress-rust` alone) an offered zstd is answered as it is, so identity covers it.
+#[cfg(all(feature = "compress-rust", not(feature = "compress")))]
+const CODINGS: &[&str] = &["identity", "br", "gzip"];
+#[cfg(not(feature = "compress-rust"))]
 const CODINGS: &[&str] = &["identity"];
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -112,11 +115,17 @@ async fn get(stream: &mut TcpStream, read: &mut Vec<u8>, path: &str, coding: &st
     text.lines().any(|line| line.starts_with("age:"))
 }
 
+/// Count what one app's store holds while serving over HTTP/1.1.
 #[tokio::test]
 async fn what_the_kept_pages_hold_stays_within_the_bound() {
+    within_the_bound().await;
+}
+
+async fn within_the_bound() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(corten::serve_on(vec![listener], App::new(url::router()).dev(false).kept_answers(BOUND)));
+    let app = App::new(url::router()).dev(false).kept_answers(BOUND);
+    let server = tokio::spawn(corten::serve_on(vec![listener], app));
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let mut read = Vec::with_capacity(64 << 10);
     // What a request leaves behind that is no kept page (a connection's buffers, each coder's
@@ -157,7 +166,9 @@ async fn what_the_kept_pages_hold_stays_within_the_bound() {
     let held = LIVE.load(Ordering::Relaxed).saturating_sub(before + COUNTS + MARKS);
     assert!(get(&mut stream, &mut read, &format!("/kept?n={}", PAGES - 1), "identity").await, "the newest is kept");
     assert!(!get(&mut stream, &mut read, "/kept?n=0", "identity").await, "and the oldest went to make room");
+    drop(stream);
     server.abort();
+    let _ = server.await;
     // The figure `docs/design.md#choice-kept-pages` cites:
     // `cargo test -p corten-run --all-features --test kept_memory -- --nocapture`.
     println!("the kept pages hold {held} bytes under a bound of {BOUND}");

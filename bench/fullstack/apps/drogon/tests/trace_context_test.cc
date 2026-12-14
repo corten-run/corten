@@ -54,14 +54,16 @@ int main()
     {
         if ((byte >= 32 && byte != 127) || byte == 9) continue;
         const auto control = std::string(1, static_cast<char>(byte));
-        // Public setters preserve these bytes. Capture must reject them whenever
-        // they reach the adapter, including the VT/FF the wire parser trims away.
+        // Public setters preserve these bytes, except CR and LF, which the pinned Drogon
+        // drops with the whole field. Capture must reject them whenever they reach the
+        // adapter, including the VT/FF the wire parser trims away.
+        const bool dropped = byte == '\r' || byte == '\n';
         for (const auto &parent : {control + a, a + control, "01" + a.substr(2) + "-" + control})
         {
             auto caller = drogon::HttpRequest::newHttpRequest();
             caller->addHeader("traceparent", parent);
             caller->addHeader("tracestate", "must=not-leak");
-            assert(caller->getHeader("traceparent") == parent);
+            assert(caller->getHeader("traceparent") == (dropped ? std::string() : parent));
             check(Context::capture(caller), "", "");
         }
     }

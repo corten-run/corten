@@ -11,7 +11,7 @@ takes one, and its parts' ids are made from it (`{id}-button`, `{id}-tab-0`), so
 
 | Component | Without JavaScript | The script adds |
 |---|---|---|
-| `NumberField` | a native `<input type="number">` (arrow keys, `min`, `max`, `step`, `required`), for a count or a measure (a quantity, seats, a weight), on an `Entry` field (`qty: Entry<u32>`), within the `Bounds` of its number type that its handler reads it with (`Number::new` takes no other field's name, a typed `qty: u32` included, and no other type's bounds), and drawn again after a refusal with the number as sent (text that is no number, which a number input cannot hold, as empty); a price is a text input instead (below). Its step buttons are drawn, so the field does not move as the script loads: the design system hides them under `@media (scripting: none)`, as the kit's `Stepper` does. With `step="any"` (`Bounds::<f64>::any_step` or `Bounds::<f32>::any_step`) there is no step for a button to add, so both are drawn disabled and a number is shown as it is (with an exponent past 18 digits written out, `1e-20`, which avoids a fixed-notation parsing problem in Chromium and WebKit); the arrow keys stay the browser's, using the drawn bounds as native hints; the handler enforces the logical bounds, and Home and End move the caret | step buttons with press and hold, Page Up and Down, Home and End, the step's decimals |
+| `NumberField` | a native `<input type="number">` (arrow keys, `min`, `max`, `step`, `required`), for a count or a measure (a quantity, seats, a weight), on an `Entry` field (`qty: Entry<u32>`), within the `Bounds` of its number type that its handler reads it with (`Number::new` takes no other field's name, a typed `qty: u32` included, and no other type's bounds), and drawn again after a refusal with the number as sent (text that is no number, which a number input cannot hold, as empty); a price is a text input instead (below). Its step buttons are drawn, so the field does not move as the script loads: the design system hides them under `@media (scripting: none)`, as the kit's `Stepper` does. With `step="any"` (`Bounds::<f64>::any_step` or `Bounds::<f32>::any_step`) there is no step for a button to add, so both are drawn disabled and a number is shown as it is (with an exponent past 18 digits written out, `1e-20`, which avoids a fixed-notation parsing problem in Chromium and WebKit); the arrow keys stay the browser's, using the drawn bounds as native hints; the handler enforces the logical bounds, and Home and End move the caret | decimal steps with the arrow keys and buttons (hold to repeat), Page Up and Down, Home and End |
 | `ComboBox` | a native `<select>`, which keeps the value; its options are `Choice`s of the type the form field reads, each written as its `Display` as a route writes a field, with a route's contract that `Display` writes what the field's `Deserialize` reads (true of numbers, text, `Uuid` and `UrlValue` enums; `Choice::new(Condition::NearMint, "Near Mint")` for `condition: Condition`, `Choice::new(line.id, &line.name)` for `line: i32`), so the values it offers are the ones the handler reads, and `Picker::new` takes only the name of a field that reads them (a picker of conditions on `f.size` does not compile) | a text input that filters a listbox (ARIA 1.2 combobox) by each choice's label and `terms` (`Choice::new(..).terms(&["NM"])`, words that find it without being shown, `&str`s or the `String`s a row computed), the best matches first; validation reported on the input |
 | `TabGroup` | tabs that are typed links to the page with that tab selected | roving focus, arrow keys, switching in place with the address following in the keys the tabs differ in (another control's stay) |
 | `ChoiceGroup` and `ShownFor` | one choice, a `Chosen { id, value }` (its `#[derive(Id)]` id and the value the handler read), drawn by a radio group whose options are typed links to the page with that choice (`?window=90`), where the server checks it and draws every `ShownFor` part for another value `hidden`, wherever on the page the part is | roving focus (the first option when none is chosen), arrow keys and Space, choosing in place with the address following in the keys the options differ in (another control's keys stay), and every part of the choice (also one a patch adds later) shown or hidden for it; group and parts take the same `Chosen`, so a part's values are the choice's type and a word of another enum does not compile. A part is a `<div>` around its children: a kit `Table` in it scrolls wherever the part is, but other wide content (an app's own table, a `<pre>`) needs the room to shrink: in a grid of the app's own, give the grid `minmax(0, 1fr)` tracks (as the kit's card content has), or it widens the grid rather than scrolling; in a flex row of the app's own that does not wrap, give the row's children `min-width: 0` (`.row > * { min-width: 0; }` in the row's stylesheet) |
@@ -38,31 +38,41 @@ holding the text the form sent, so a refused entry is shown back as typed, read 
 `t.parse_money(&input.price, USD)` in the page's locale into `Minor` units ([Views](views.md)).
 ui-gallery's listing has both.
 
-The step buttons and Page Up and Down can add trailing zeroes, but do not round
-away digits. For example, from a minimum of 0.5 with a step of 1, the increase
-button keeps the browser's 1.5 instead of rounding it to 2.
-Home keeps the exact minimum too: it goes to 0.5, not 1.
+On a stepped field, Arrow Up and Down and the buttons move one step. Page Up
+and Down move ten. From between steps the next step in that direction counts
+as the first. Home goes to the minimum and End to the last step the handler
+can read within the bounds. For example, from 0.25 to 0.9 by 0.5, End stops at
+0.75. A move sends `input` then `change`. At the limit the field keeps your
+text, including trailing zeroes, without sending either event.
 
-The first render can use the minimum's extra decimal places when it finds a point
-within the drawn bounds that reads as the stored value. A field with minimum 0.5
-and step 1 can start at 1.5 and be submitted unchanged without JavaScript. Text
-from a rejected submission is still shown as sent.
+With JavaScript these controls use the decimal minimum and step, not the
+browser's arithmetic. This also works on large integers and very fine grids:
+from zero to `1e-9` by `2.9e-18`, End selects `0.0000000009999999994`.
+Steps that read as the same float don't count as a change. If native validation
+would block a selection, the widget adjusts only the conflicting hints until
+you edit or reset the field. A cancelled reset keeps the selection. Restoring
+the hints leaves changes made by your app alone. The handler always checks
+the submitted text with the original `Bounds`.
 
-For an integer field, End goes to the last whole step from the minimum. On an integer
-grid whose step or either endpoint falls outside JavaScript's safe integer range,
-Home, End and the widget's step controls keep a whole value on its exact grid rather than rounding it through a JavaScript
-`Number`. A browser can reject even a correctly spelled step at that size. If it
-rejects the target, the widget leaves the value alone and sends no change event.
-The input's own arrow keys and native validation still belong to the browser;
-the handler checks the submitted text with the same typed `Bounds` with or without script.
+Only pages that use `NumberField` load its script. The release UI Gallery at
+`60b2070475` served `ui.number_field.js` (6,770 bytes, 2,527 gzipped).
 
-For ordinary decimal steps, End picks the last step at or below the drawn maximum.
-For example, with a minimum of 0.25, a maximum of 0.9 and a step of 0.5, it goes to
-0.75, not 0.9. If native validation refuses that step, End leaves the entry alone.
-The Increase button can still look enabled there: on a decimal grid it follows
-the drawn maximum, and a click does nothing when no higher native step fits.
-On very fine grids browsers can disagree with the handler; the HTML bounds do not
-change, and the handler still checks the result.
+Without JavaScript the input keeps its native arrows and validation. A browser
+can round a negative maximum toward zero when it has more decimal places than
+the step. From `-0.01` by `0.001` up to `-0.0010000000000000002`, the widget
+stops at `-0.002` with script. Without it, Arrow Up can reach `-0.001` and
+the form can submit it. The handler refuses it with HTTP 422. A tighter
+`max` would also block valid input: some browsers compare a long exponent
+spelling of `-0.0019999999999999999` as `-0.001`, but the handler reads it
+as `-0.002`.
+
+Browsers can also round a step or reject a decimal the handler would accept. A stored float
+can use the minimum's extra decimal places or another spelling of the same
+`f32` to fit the native grid. For example, from 0.5 by 1 the form can show and
+submit 1.5 unchanged. Otherwise a stepped field shows the stored number to the
+step's decimal places, rounding once and keeping trailing zeroes. Text from
+a rejected submission stays as sent. See [Choice 64](../design.md#choice-exclusive-ends)
+for the grid limits and measured render cost.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
 breaking the widgets. Their scripts use callable methods exposed by forms and fall back to the
@@ -124,6 +134,7 @@ shows, but it is not modal, so focus and Tab leave it for the page behind, which
 and there is no backdrop. `corten_ui::dialog::modal` makes such a dialog modal when it joins the
 page (a load, a navigation or a patch) and focuses the first field marked invalid in it; one drawn
 closed stays closed. It takes the dialog itself, so on any other element it does not compile.
+Pass `signal` to end the handler's listeners when the dialog leaves the page.
 An invalid custom field or form can supply its own `focus()` to reach its internal control.
 List `corten_ui::COMPONENTS` and it is served.
 
@@ -152,7 +163,7 @@ navigation updates to a kept layout element in place.
 
 ```rust,ignore
 <button type="button" command="show-modal" commandfor={RenameId}>"Rename"</button>
-<dialog id={RenameId} open={!errors.is_empty()} on:connect={dialog::modal(target)}
+<dialog id={RenameId} open={!errors.is_empty()} on:connect={dialog::modal(target, signal)}
     on:corten:error={dialog::failed(event, target, said)}>
     <div role="alert"><p ref={said} hidden>{t.not_saved()}</p></div>
     <form method="post" action={url::Rename} data-patch>..</form>

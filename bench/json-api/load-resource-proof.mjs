@@ -8,6 +8,8 @@ const root = "/sys/fs/cgroup", cgroup2 = 0x63677270;
 export const loadResourcePeriodMs = 1000;
 export const loadResourceCaptureSchema = "json-api-load-resources/v1";
 const edgeNs = 5_000_000_000n;
+const clockToleranceMs = 2;
+const interruptedClockReads = new WeakMap();
 const msNs = (ms) => BigInt(ms) * 1_000_000n;
 const natural = (n) => Number.isSafeInteger(n) && n >= 0;
 const positive = (n) => natural(n) && n > 0;
@@ -69,8 +71,35 @@ function withParts(fd, parts, index, fn) {
   return withDir(`${fdPath(fd)}/${parts[index]}`, (next) => withParts(next, parts, index + 1, fn));
 }
 
+function assertClockBrackets(a, b) {
+  const elapsed = b.at - a.at;
+  assert.ok(b.before >= a.after && elapsed >= 0 && elapsed >= b.before - a.after - clockToleranceMs
+    && elapsed <= b.after - a.before + clockToleranceMs, "load acquisition clock discontinuity");
+}
+
+export function pairedLoadClock(wall = Date.now, monotonic = () => performance.now()) {
+  const interrupted = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = monotonic(), at = wall(), after = monotonic();
+    const span = after - before;
+    assert.ok(Number.isFinite(span) && span >= 0, "load acquisition clock discontinuity");
+    // A retry must not erase a wall step: the elapsed wall time must fit all
+    // the observed monotonic brackets, including those too wide to retain.
+    const bracket = { before, at, after };
+    for (const prior of interrupted) assertClockBrackets(prior, bracket);
+    // Detect a scheduler pause without changing which timestamps are compared.
+    if (span <= 1) {
+      const reading = { at, monotonic: after };
+      if (interrupted.length) interruptedClockReads.set(reading, interrupted);
+      return reading;
+    }
+    interrupted.push(bracket);
+  }
+  throw new Error("load acquisition clock pairing unavailable");
+}
+
 const linux = {
-  clock: () => ({ at: Date.now(), monotonic: performance.now() }),
+  clock: pairedLoadClock,
   withProcess(pid, fn) {
     assert.equal(process.platform, "linux", "load sampler requires the Docker host's Linux PID namespace");
     const path = `/proc/${pid}`;
@@ -130,10 +159,10 @@ function groupSnapshot(group) {
   return { mount, groupObject, populated: true };
 }
 
-export function acquireLoadResources({ id, pid, sequence }, source = linux) {
+export function acquireLoadResources({ id, pid, sequence, previous }, source = linux) {
   assert.ok(containerId(id) && positive(pid) && natural(sequence), "exact load container, live PID and sequence required");
   const begin = source.clock();
-  const raw = source.withProcess(pid, (proc) => {
+  const read = (proc) => {
     const processBefore = processSnapshot(proc, pid, true);
     return source.withGroup(pathParts(processBefore.path, id), (group) => {
       const before = { ...processBefore, ...groupSnapshot(group) };
@@ -143,18 +172,43 @@ export function acquireLoadResources({ id, pid, sequence }, source = linux) {
       const groupAfter = groupSnapshot(group), after = { ...processSnapshot(proc, pid), ...groupAfter };
       return { before, after, usageUsec, memoryCurrent: Number(memory), inactiveFile };
     });
-  });
+  };
+  let raw;
+  try { raw = source.withProcess(pid, read); }
+  catch (error) {
+    // A wall-clock step must not make an otherwise required slot look optional.
+    if (previous && (error instanceof LoadProcessAbsentBeforeRead || error instanceof LoadProcessExitedBeforeCounters)) {
+      const end = source.clock();
+      clockDelta(begin, end);
+      for (const prior of [previous.begin, previous.end]) {
+        clockDelta(prior, begin);
+        clockDelta(prior, end);
+      }
+    }
+    throw error;
+  }
   const end = source.clock();
   const row = { sequence, begin, end, ...raw };
   validateRow(row, id, pid);
   return row;
 }
 
+function checkInterruptedClockReads(a, b) {
+  const left = interruptedClockReads.get(a), right = interruptedClockReads.get(b);
+  if (left || right) {
+    const point = ({ at, monotonic }) => ({ at, before: monotonic, after: monotonic });
+    for (const x of [...(left ?? []), point(a)]) {
+      for (const y of [...(right ?? []), point(b)]) assertClockBrackets(x, y);
+    }
+  }
+}
+
 export function clockDelta(a, b) {
   for (const clock of [a, b]) assert.ok(natural(clock?.at) && Number.isFinite(clock.monotonic) && clock.monotonic >= 0, "load acquisition clock missing");
   const wall = b.at - a.at, monotonic = b.monotonic - a.monotonic;
   // Checks clock consistency, not lifetime or coverage tolerance. Date.now floors to milliseconds.
-  assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= 2, "load acquisition clock discontinuity");
+  assert.ok(wall >= 0 && monotonic >= 0 && Math.abs(wall - monotonic) <= clockToleranceMs, "load acquisition clock discontinuity");
+  checkInterruptedClockReads(a, b);
   return msNs(b.at + 1) - msNs(a.at);
 }
 function validateRow(row, id, pid) {
@@ -175,6 +229,12 @@ export function loadResourceInterval(previous, row) {
   const elapsedMin = Math.min(row.begin.at - previous.end.at - 1, row.begin.monotonic - previous.end.monotonic);
   const delta = row.usageUsec - previous.usageUsec;
   assert.ok(elapsedMin > 0 && delta >= 0, "overlapping load acquisitions or reset CPU counter");
+  // Check retries against both endpoints of the neighboring live acquisition.
+  // The outer endpoints were already checked by clockDelta above. On replay
+  // there are no discarded readings, so the saved-clock rules are unchanged.
+  checkInterruptedClockReads(previous.begin, row.begin);
+  checkInterruptedClockReads(previous.end, row.begin);
+  checkInterruptedClockReads(previous.end, row.end);
   return { elapsedMin, delta };
 }
 

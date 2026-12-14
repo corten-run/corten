@@ -1,6 +1,8 @@
 //! Addresses outside the app. Each is a `Uri`, not text, so no view writes one as a string.
 use corten::http::Uri;
 
+use crate::cert::Workload;
+
 pub fn repository() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten")
 }
@@ -39,6 +41,28 @@ pub fn deploying() -> Uri {
 /// Where the method and every round's full table are.
 pub fn performance() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/docs/performance.md")
+}
+
+/// The index of the workload groups' published runs.
+pub fn results() -> Uri {
+    Uri::from_static("https://github.com/corten-run/corten/blob/main/bench/results/README.md")
+}
+
+/// A workload group's published report (a test holds each to the group's directory).
+pub fn report(workload: Workload) -> Uri {
+    Uri::from_static(match workload {
+        Workload::CatalogPage => "https://github.com/corten-run/corten/blob/main/bench/results/catalog-page/report.md",
+        Workload::LocalizedMarketplace => {
+            "https://github.com/corten-run/corten/blob/main/bench/results/localized-marketplace/report.md"
+        }
+        Workload::Hardening => "https://github.com/corten-run/corten/blob/main/bench/results/hardening/report.md",
+        Workload::JsonApi => "https://github.com/corten-run/corten/blob/main/bench/results/json-api/report.md",
+        Workload::MixedProduction => "https://github.com/corten-run/corten/blob/main/bench/results/mixed-production/report.md",
+        Workload::FullstackBrowser => "https://github.com/corten-run/corten/blob/main/bench/results/fullstack-browser/report.md",
+        Workload::ClientHeavy => "https://github.com/corten-run/corten/blob/main/bench/results/client-heavy/report.md",
+        Workload::LiveDelivery => "https://github.com/corten-run/corten/blob/main/bench/results/live-delivery/report.md",
+        Workload::RecoverableLive => "https://github.com/corten-run/corten/blob/main/bench/results/recoverable-live/report.md",
+    })
 }
 
 pub fn changelog() -> Uri {

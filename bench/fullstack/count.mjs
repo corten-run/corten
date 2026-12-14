@@ -27,9 +27,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apps as catalog, countCpus, k6Net, k6User, loadCpus, network, runArgs, tier } from "./apps.mjs";
-import { COUNT_OUTPUT, COUNT_OUTPUT_ARG } from "./count-admission.mjs";
+import { COUNT_OUTPUT, COUNT_OUTPUT_ARG, roundNameError } from "./count-admission.mjs";
 import { ACK_FD, ACK_MS, acknowledgments, CONTROL_FD, EVERY_EVENT, GRACE_MS, HALT_EXIT, measurePerfCounts, PROBE_MS, PROBE_SETS, passEvents, perfCountArgs, perfProbeArgs, probeVerdict, runBounded, selectedCpus, UnconfirmedPerf } from "./count-perf.mjs";
-import { roundNameError } from "./round.mjs";
 import { k6Image, recordLoadTool } from "./load-tool.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -57,7 +56,7 @@ await recordLoadTool(dir);
 /**
  * Exits HALT_EXIT, a perf not seen to end, after `diagnose` has written what it can: a write or
  * teardown that fails in it is reported, and the exit is still HALT_EXIT, never an ordinary failure
- * that count-pairs.mjs or run-all.mjs would go on past. `diagnose` waits on nothing outside this
+ * that count-pairs.mjs would go on past. `diagnose` waits on nothing outside this
  * process (removeUnwaited), so the exit reaches the caller however Docker answers.
  * @param {() => void} diagnose
  * @returns {never}
@@ -240,7 +239,7 @@ async function counted(id, name, work, events) {
 // the step here with the reason (in main's whole set, a note: probeVerdict). With EVERY_EVENT=1
 // every event is required. Each set is written to count-kernel.txt before it runs, so
 // a host that stops as one runs leaves its name (#2151); a stopped host cannot refuse, and is the
-// watcher's to notice (droplet.mjs). r8's droplet locked up as counting started (#466); this probe
+// watcher's to notice (the former launcher). r8's droplet locked up as counting started (#466); this probe
 // has no `-G`, so it would not have caught that, but the round's log says how far counting got.
 const kernel = spawnSync("uname", ["-r"], { encoding: "utf8" }).stdout.trim();
 const cpu = existsSync("/proc/cpuinfo") ? /^model name\s*:\s*(.+)$/m.exec(readFileSync("/proc/cpuinfo", "utf8"))?.[1]?.trim() ?? "unknown" : "unknown";
@@ -354,7 +353,7 @@ for (const name of appsArg.split(",")) {
           removeUnwaited(container);
         }
       });
-      // One line, never empty: summarize.mjs prints it in a table and reads an empty one as a count.
+      // A failed count needs a nonempty reason.
       const why = (e instanceof Error ? e.message : String(e)).trim().split("\n")[0] || "the count failed with no message";
       console.log(name, target + suffix, "failed:", why);
       results[`${name}/${target}${suffix}`] = { failed: why };

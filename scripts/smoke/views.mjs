@@ -1,13 +1,33 @@
 import { readFileSync } from "node:fs";
-import { shadowing, check } from "./helpers.mjs";
+import { deliverFixture, driverStep, reportChecksAfter, shadowing, watchRoute, withCleanup, withPage } from "./helpers.mjs";
+
+/** @template T @param {import("@playwright/test").Page} page @param {string} name
+ * @param {() => Promise<T>} run */
+function withViewModule(page, name, run) {
+  const fixture = watchRoute(page, name, "**/smoke-views.js", route =>
+    deliverFixture(`${name}: serve the built view module`, route, { contentType: "text/javascript", body:
+      readFileSync(new URL("../../crates/corten/js/dist/view.js", import.meta.url), "utf8") + "\nexport { view, rows };\n",
+    }));
+  return withCleanup(async () => {
+    await fixture.install();
+    return run();
+  }, fixture.remove);
+}
 
 export async function viewHelpers(page, browser) {
   // The optional views helper, using its actual built bytes under the watchlist's CSP. This
   // fixture needs no app view class: the nested deck-builder smoke also uses generated classes.
-  await page.route("**/smoke-views.js", (route) => route.fulfill({ contentType: "text/javascript", body:
-    readFileSync(new URL("../../crates/corten/js/dist/view.js", import.meta.url), "utf8") + "\nexport { view, rows };\n",
-  }));
-  const branches = await page.evaluate(async () => {
+  await reportChecksAfter(record => withViewModule(page, "views module", () => viewChecks(page, record)));
+  // A walk through the form's own parentNode would never end. Use a separately owned page so a
+  // failed or timed-out walk can be torn down without closing the shared smoke page.
+  const name = "views row walk";
+  const url = page.url();
+  await reportChecksAfter(record => withPage(browser, name, walkPage =>
+    withViewModule(walkPage, name, () => walkChecks(walkPage, url, record))));
+}
+
+async function viewChecks(page, check) {
+  const branches = await driverStep("views module: read branch adoption", page.evaluate(async () => {
     const { view } = await import("/smoke-views.js");
     class View { constructor(el) { this.el = el; } }
     const host = document.createElement("div");
@@ -46,7 +66,7 @@ export async function viewHelpers(page, browser) {
     try { view(host, View, template); } catch { rejectsHiddenCollision = host.firstElementChild === external; }
     host.remove(); outside.remove();
     return { adopted, copied, follows, refused, rejectsHiddenCollision };
-  });
+  }));
   check("view adopts SSR without replacing local state, focus or identity", branches.adopted);
   check("view clones a branch with intact label IDs and CSP-safe custom properties", branches.copied);
   check("view follows external replacement rather than a detached cache", branches.follows);
@@ -54,7 +74,7 @@ export async function viewHelpers(page, browser) {
   check("view refuses an outside ID even when the outgoing tree has the first match", branches.rejectsHiddenCollision);
   // Rows and a view's root that are forms with controls named after the members the helper reads
   // or calls on them (`<button name="remove">`, a hidden `id`, and the rest of `shadowing`).
-  const formViews = await page.evaluate(async (names) => {
+  const formViews = await driverStep("views module: read form roots and rows", page.evaluate(async (names) => {
     const { view, rows } = await import("/smoke-views.js");
     const controls = names.map((name) => `<input type="hidden" name="${name}" value="x" disabled>`).join("");
     // As #[component(view)] writes a keyed view's class, with a hole on the root itself
@@ -103,10 +123,10 @@ export async function viewHelpers(page, browser) {
     }
     host.remove();
     return { removed, viewed };
-  }, [...shadowing, "id"]);
+  }, [...shadowing, "id"]));
   check("rows() finds, removes, reorders, fills and drops rows that are forms with controls named remove, getAttribute and the like", formViews.removed === "a,c;c,a;true/false;c", formViews.removed);
   check("view() draws and adopts a root that is a form with controls named id, children and the like", formViews.viewed === "true", formViews.viewed);
-  const formParent = await page.evaluate(async (names) => {
+  const formParent = await driverStep("views module: read the form host", page.evaluate(async (names) => {
     const { view, rows } = await import("/smoke-views.js");
     const own = Element.prototype;
     const form = document.createElement("form");
@@ -142,19 +162,17 @@ export async function viewHelpers(page, browser) {
       own.remove.call(form);
       for (const control of controls) control.remove();
     }
-  }, shadowing);
+  }, shadowing));
   check("view() and rows() use a form host's DOM members past named associated controls", formParent);
+}
+
+async function walkChecks(walkPage, url, check) {
   // Form rows with controls named parentNode and nextSibling: `of` walks up from a control inside
-  // one (a walk through the form's own `parentNode` would never end, so this runs on its own page,
-  // timed), from `window` and from a node of another realm; `swap` moves neighbors past one, and a
+  // one, from `window` and from a node of another realm; `swap` moves neighbors past one, and a
   // key a script changes is seen.
   {
-    const walkPage = await browser.newPage();
-    await walkPage.route("**/smoke-views.js", (route) => route.fulfill({ contentType: "text/javascript", body:
-      readFileSync(new URL("../../crates/corten/js/dist/view.js", import.meta.url), "utf8") + "\nexport { view, rows };\n",
-    }));
-    await walkPage.goto(page.url());
-    const walking = walkPage.evaluate(async (names) => {
+    await driverStep("views row walk: open the fixture page", walkPage.goto(url, { timeout: 10_000 }), 10_000);
+    const walked = await driverStep("views row walk: read rows", walkPage.evaluate(async (names) => {
       const { rows } = await import("/smoke-views.js");
       const controls = names.map((name) => `<input type="hidden" name="${name}" value="x" disabled>`).join("");
       class Row {
@@ -196,10 +214,7 @@ export async function viewHelpers(page, browser) {
         parent.remove();
         frame.remove();
       }
-    }, [...shadowing, "parentNode", "nextSibling"]);
-    const walked = await Promise.race([walking, new Promise((resolve) => setTimeout(() => resolve("timed out after 5 s"), 5000))]);
-    await walkPage.close().catch(() => {});
-    walking.catch(() => {});
+    }, [...shadowing, "parentNode", "nextSibling"]));
     check("rows() finds a form row from inside it, swaps form rows and sees a changed key, with controls named parentNode and nextSibling", walked === "true;true;b,a,c;a,b,c;true", String(walked));
   }
 }

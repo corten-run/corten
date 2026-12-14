@@ -1,5 +1,10 @@
 # Native marketplace lifetime
 
+The native record JSON read consumes even an upstream error body before mapping its status.
+A fully framed 404 is still a missing record; a truncated 404 is a transport failure.
+This uses the existing request deadline and cancellation signal. Razor pages and forms
+keep their existing status handling.
+
 The marketplace Razor page and record JSON endpoint use ASP.NET Core's ten-second
 request timeout and propagate RequestAborted to source reads. Before MVC's
 antiforgery authorization filter runs, middleware reads the native URL-encoded

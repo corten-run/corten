@@ -20,7 +20,7 @@ const require = createRequire(join(root, "bench/browser/package.json"));
 test("official Solid 2 compiler bundles the real adapter from the shared browser install", { timeout: 10000 }, async () => {
   const { build } = require("esbuild"), options = buildOptions("solid", root);
   const { plugin, receipt } = solidBuildPlugin(options.entryPoints[0]);
-  assert.equal(receipt.version, "2.0.2");
+  assert.equal(receipt.version, "2.0.3");
   const { metafile, outputFiles } = await build({ ...options, plugins: [plugin] });
   const inputs = new Map(await Promise.all(Object.keys(metafile.inputs).map(async (path) =>
     [path, { sha256: sha256(await readFile(join(root, path))) }])));
@@ -103,11 +103,53 @@ test("renderer witness leaves time for smoke cleanup near the deadline", () => {
   assert.throws(() => rendererWitnessBudget(120000, 110000), /before cleanup/);
 });
 
+test("a swapped framework and an unlocked transitive package fail the build", { timeout: 60000 }, async (t) => {
+  const out = await mkdtemp(join(tmpdir(), "client-wrong-input-"));
+  const scheduler = join(root, "bench/browser/node_modules/scheduler/package.json");
+  const read = fs.readFileSync;
+  const mocked = t.mock.method(fs, "readFileSync", (path, ...args) => path === scheduler
+    ? JSON.stringify({ name: "scheduler", version: "0.0.0" }) : read(path, ...args));
+  const esbuild = require("esbuild"), cached = require.cache[require.resolve("esbuild")];
+  // Exercise the bundle check even when the substituted entry never loads Vue's compiler.
+  require("vue/compiler-sfc");
+  require("svelte/compiler");
+  const svelte = require.cache[require.resolve("svelte/compiler")];
+  const shadow = { filename: join(root, "bench/browser/node_modules/svelte/node_modules/other/compiler.js"), children: [] };
+  svelte.children.push(shadow);
+  try {
+    syncBuiltinESMExports();
+    cached.exports = { ...esbuild, build: (opts) => esbuild.build(opts.entryPoints[0].endsWith("vue.js")
+      ? buildOptions("remix", root) : opts) };
+    const { workload } = options(["remote", "--profile", "client-heavy-comparison-v1", "--out", out]);
+    const dir = join(out, "native"), evidence = new Evidence(root, out);
+    evidence.tool = () => { throw new Error("skip Rust"); };
+    const builds = await buildApps(workload, dir, "cargo", evidence);
+    assert.equal(builds.react.outcome, "failed");
+    assert.match(await readFile(join(dir, "react/failure.log"), "utf8"), /installed-package-differs-from-lock/);
+    assert.equal(builds.svelte.outcome, "failed");
+    assert.match(await readFile(join(dir, "svelte/failure.log"), "utf8"), /unexpected-native-compiler-input/);
+    assert.equal(builds.vue.outcome, "failed");
+    assert.match(await readFile(join(dir, "vue/failure.log"), "utf8"), /unexpected-native-framework-input/);
+    cached.exports = { ...esbuild, version: "0.27.2" };
+    const swapped = await buildApps(workload, dir, "cargo", evidence);
+    assert.equal(swapped.corten.outcome, "failed");
+    assert.match(await readFile(join(dir, "corten/failure.log"), "utf8"), /esbuild-version-differs-from-lock/);
+  } finally {
+    svelte.children.splice(svelte.children.indexOf(shadow), 1);
+    cached.exports = esbuild;
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+    const path = relative(tmpdir(), out);
+    assert.ok(path && !isAbsolute(path) && !path.startsWith(".."));
+    await rm(out, { recursive: true });
+  }
+});
+
 test("the locked JavaScript builds still pass the client-heavy browser oracle", { timeout: smokeTimeoutMs }, async (t) => {
   const smokeDeadline = performance.now() + smokeTimeoutMs;
   const out = await mkdtemp(join(tmpdir(), "client-dependency-smoke-"));
   try {
-    const { workload, settings, timeoutMs } = options(["dependency-smoke"]);
+    const { workload, settings, timeoutMs } = options(["remote", "--profile", "client-heavy-comparison-v1", "--out", out]);
     const directory = join(out, "native"), evidence = new Evidence(root, out);
     // Do not start the Rust build. This test is only about the npm clients.
     const cargoSkipped = new Error("dependency smoke does not build Corten");

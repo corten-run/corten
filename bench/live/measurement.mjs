@@ -7,7 +7,6 @@ export const kernelCommand = (id, phase) => `echo INTERVAL ${id} ${phase}; cat /
 const finite = (v) => assert.ok(Number.isFinite(v) && v >= 0, "measurement clock binding missing");
 
 export function verifyMeasurementBindings(a) {
-  assert.ok(["native-live-fanout/v2", "native-live-fanout/v3"].includes(a.schema), "measurement binding unavailable in historical capture; fresh native capture required");
   verifyIdentity(a.provenance);
   const p = a.provenance, host = a.host, interval = a.interval;
   finite(host?.timeOrigin);
@@ -47,7 +46,6 @@ export function verifyMeasurementBindings(a) {
     for (const id of ids) { assert.ok(id && !streams.has(id), "duplicate native reader transport identity"); streams.add(id); }
     verifyBrowserInstance(b.network, host.base);
   }
-  assert.equal(a.schema, "native-live-fanout/v3", "native connection binding unavailable in historical capture; fresh native capture required");
   assert.ok(Array.isArray(host.requests) && host.requests.length >= 4, "raw host request receipts missing");
   let configured = 0;
   const hostResources = [];

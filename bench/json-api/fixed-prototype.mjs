@@ -1,30 +1,12 @@
-// Stock-k6 instrumentation experiment, deliberately NOT a matrix/native qualification.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { closeSync, createReadStream, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { commands } from "./process.mjs";
-import { k6Version } from "../load-tool.mjs";
-import { prototypeSchema, readFixedStream, streamLimits, verifyStreamReceipt } from "./fixed-stream.mjs";
-import { fixedPrototypeArgv, verifyExperimentIdentity } from "./fixed-identity.mjs";
+import { prototypeSchema, streamLimits } from "./fixed-stream.mjs";
 
 export const prototypeLimits = Object.freeze({ ...streamLimits, logBytes: 4 * 2 ** 20, summaryBytes: 2 * 2 ** 20, clockBytes: 2 * 2 ** 20 });
 const count = (n) => Number.isSafeInteger(n) && n >= 0;
 const metric = (s, key) => s.metrics?.[key]?.values ?? s.metrics?.[key];
 const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
 const close = (a, b, message) => assert.ok(Number.isFinite(a) && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-9), message);
-const readBounded = (file, cap) => {
-  const fd = openSync(file, "r");
-  try {
-    const info = fstatSync(fd); assert.ok(info.isFile() && info.size <= cap, "artifact over cap/not a file");
-    const buffer = Buffer.alloc(info.size + 1); let length = 0, n;
-    while (length < buffer.length && (n = readSync(fd, buffer, length, buffer.length - length, null))) length += n;
-    assert.equal(length, info.size, "artifact changed during bounded read"); return buffer.subarray(0, length);
-  } finally { closeSync(fd); }
-};
-const json = (file, cap) => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(readBounded(file, cap)));
 function isRequestTimeout(error) {
   if (error === "request timeout") return true;
   if (typeof error !== "string") return false;
@@ -164,98 +146,4 @@ export function joinFixedPrototype({ summary, clock, command, config, logs }, st
       lastStartMinusNominalUpperNs: lastStartUpperNs - config.seconds * 1e9, endpointEligible: null, qualified: false },
     blockers: ["stock-output-does-not-observe-monotonic-last-drop-or-scheduler-stop", "prototype-generator-io-not-native-headroom-qualified",
       "matrix-runtime-resource-source-functional-cleanup-joins-not-established"] };
-}
-
-export async function verifyFixedPrototype(folder, expectedIdentity) {
-  folder = realpathSync(folder);
-  for (const name of ["capture.json", "events.jsonl", "summary.json", "clock.json", "stderr.jsonl"]) {
-    const rel = relative(folder, realpathSync(join(folder, name)));
-    assert.ok(rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel), "artifact escapes prototype folder");
-  }
-  const capture = json(join(folder, "capture.json"), prototypeLimits.summaryBytes);
-  assert.equal(capture.schema, prototypeSchema); same(capture.errors, [], "capture apparatus failure");
-  verifyExperimentIdentity(capture, expectedIdentity);
-  same(capture.limits, prototypeLimits, "capture safeguards changed");
-  same(capture.instrumentation, { output: "stock-json-stdout", script: "fixed-prototype-load.js", changedGeneratorIO: true, gzip: false, nativeQualified: false }, "prototype I/O provenance differs");
-  same(Object.keys(capture.files ?? {}).sort(), ["clock.json", "stderr.jsonl", "summary.json"], "artifact inventory differs");
-  for (const [name, cap] of [["summary.json", prototypeLimits.summaryBytes], ["clock.json", prototypeLimits.clockBytes], ["stderr.jsonl", prototypeLimits.logBytes]]) {
-    assert.ok(statSync(join(folder, name)).size <= cap, "artifact over cap");
-    same(capture.files?.[name], { bytes: statSync(join(folder, name)).size, sha256: await digest(join(folder, name), cap) }, "artifact length/hash differs");
-  }
-  verifyStreamReceipt(capture.raw);
-  const stream = await readFixedStream(join(folder, "events.jsonl"), capture.raw);
-  assert.equal(capture.command?.stdoutBytes, stream.receipt.bytes, "stdout/retained raw byte counts differ");
-  assert.equal(capture.command?.stderrBytes, capture.files["stderr.jsonl"].bytes, "stderr/retained log byte counts differ");
-  const summary = json(join(folder, "summary.json"), prototypeLimits.summaryBytes), clock = json(join(folder, "clock.json"), prototypeLimits.clockBytes);
-  const logFile = join(folder, "stderr.jsonl"); assert.ok(statSync(logFile).size <= prototypeLimits.logBytes);
-  return joinFixedPrototype({ summary, clock, command: capture.command, config: capture.config,
-    logs: new TextDecoder("utf-8", { fatal: true }).decode(readBounded(logFile, prototypeLimits.logBytes)) }, stream);
-}
-
-async function digest(file, cap = 256 * 2 ** 20) {
-  let length = 0; const hash = createHash("sha256");
-  for await (const bytes of createReadStream(file, { highWaterMark: streamLimits.chunkBytes })) {
-    length += bytes.length; assert.ok(length <= cap, "digest input over cap"); hash.update(bytes);
-  }
-  return hash.digest("hex");
-}
-
-// Parent-operated local probe only. Does not provision, download or launch Docker.
-export async function captureFixedPrototype({ binary, folder, base, payload = "catalog-v1", seconds = 60, rate = 150 }) {
-  assert.ok(isAbsolute(binary) && statSync(binary).isFile(), "explicit local k6 binary required");
-  const url = new URL(base);
-  assert.ok(url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
-    && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash, "probe needs a loopback HTTP fixture");
-  assert.ok(["catalog-v1", "marketplace-v2"].includes(payload));
-  assert.ok(Number.isSafeInteger(seconds) && seconds >= 1 && seconds <= 300 && Number.isSafeInteger(rate) && rate >= 1 && rate <= 10000);
-  const output = resolve(folder); mkdirSync(output); // Never overwrite a capture.
-  const free = statfsSync(output); assert.ok(free.bavail * free.bsize >= streamLimits.bytes + 16 * 2 ** 20, "insufficient bounded capture disk reserve");
-  const cwd = dirname(fileURLToPath(import.meta.url));
-  const capture = { schema: prototypeSchema, config: { phase: "fixed", seconds, rate, payload, base: url.origin }, limits: prototypeLimits,
-    instrumentation: { output: "stock-json-stdout", script: "fixed-prototype-load.js", changedGeneratorIO: true, gzip: false, nativeQualified: false },
-    executable: { path: realpathSync(binary), sha256: await digest(binary), version: null }, errors: [], command: null, raw: null };
-  const io = commands(cwd);
-  try {
-    capture.sources = Object.fromEntries(["fixed-prototype-load.js", "load.js", "load-outcome.js"].map((name) => [name, createHash("sha256").update(readFileSync(join(cwd, name))).digest("hex")]));
-    const version = await io.command(binary, ["version"], { timeout: 10000, maxStdoutBytes: streamLimits.lineBytes, maxStderrBytes: streamLimits.lineBytes });
-    assert.match(version, new RegExp(`^k6 v${k6Version.replaceAll(".", "\\.")}(?:\\s|$)`)); capture.executable.version = version;
-    for (const path of ["events.jsonl", "stderr.jsonl"]) writeFileSync(join(output, path), "", { flag: "wx" });
-    const args = fixedPrototypeArgv(capture.config, join(output, "summary.json"), join(cwd, "fixed-prototype-load.js"), output);
-    capture.argv = args;
-    try {
-      capture.command = await io.command(binary, args, { observeExit: true, timeout: (seconds + 25) * 1000,
-        stdoutFile: join(output, "events.jsonl"), stderrFile: join(output, "stderr.jsonl"), maxStdoutBytes: streamLimits.bytes, maxStderrBytes: prototypeLimits.logBytes });
-    } catch (error) { capture.command = { exit: error.exit ?? null, clock: error.clock ?? null, ioErrors: error.ioErrors ?? [error.message] }; throw error; }
-    capture.raw = (await readFixedStream(join(output, "events.jsonl"))).receipt;
-    capture.files = {};
-    for (const [name, cap] of [["summary.json", prototypeLimits.summaryBytes], ["clock.json", prototypeLimits.clockBytes], ["stderr.jsonl", prototypeLimits.logBytes]])
-      capture.files[name] = { bytes: statSync(join(output, name)).size, sha256: await digest(join(output, name), cap) };
-    writeFileSync(join(output, "capture.json"), JSON.stringify(capture, null, 2), { flag: "wx" });
-    const replay = await verifyFixedPrototype(output);
-    writeFileSync(join(output, "replay.json"), JSON.stringify(replay, null, 2), { flag: "wx" }); return replay;
-  } catch (error) {
-    capture.errors.push(error.message); capture.retained = {};
-    for (const [name, cap] of [["events.jsonl", streamLimits.bytes], ["stderr.jsonl", prototypeLimits.logBytes], ["summary.json", prototypeLimits.summaryBytes], ["clock.json", prototypeLimits.clockBytes]]) {
-      const file = join(output, name);
-      if (existsSync(file)) {
-        const bytes = statSync(file).size;
-        capture.retained[name] = { bytes, sha256: bytes <= cap ? await digest(file, cap) : null, complete: false };
-      }
-    }
-    writeFileSync(join(output, "capture.json"), JSON.stringify(capture, null, 2)); throw error;
-  } finally { io.dispose(); }
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try {
-    const [mode, ...args] = process.argv.slice(2);
-    let replay;
-    if (mode === "verify") { assert.equal(args.length, 1); replay = await verifyFixedPrototype(resolve(args[0])); }
-    else {
-      assert.equal(mode, "capture", "use capture K6_BINARY NEW_FOLDER LOOPBACK_BASE [SECONDS RATE], or verify FOLDER");
-      assert.ok(args.length === 3 || args.length === 5);
-      replay = await captureFixedPrototype({ binary: args[0], folder: args[1], base: args[2], ...(args.length === 5 ? { seconds: Number(args[3]), rate: Number(args[4]) } : {}) });
-    }
-    console.log(JSON.stringify(replay));
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

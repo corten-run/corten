@@ -1360,6 +1360,8 @@ mod tests {
             r#"<ul class="badge-list__list badge-list__hot"><li class="badge-list__badge x&lt;y">a</li><li class="badge-list__badge x&lt;y">b</li></ul><p>none</p>"#
         );
         assert_eq!(BadgeCount { n: 2 }.to_html(), r#"<span class="badge-list__badge">2</span>"#);
+        let look = html! { <BadgeLook hot={false} /> };
+        assert_eq!(html! { <i class={look}></i> }.to_html(), r#"<i class="badge-list__badge"></i>"#);
         let style = BadgeList.style.expect("own stylesheet");
         assert_eq!((style.name, style.file), ("badge-list", "badge_list.css"));
         assert!(BadgeList.script.is_none());

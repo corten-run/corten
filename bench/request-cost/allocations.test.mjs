@@ -1,7 +1,57 @@
 // node --test bench/request-cost/allocations.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { allocatorCalls, instructions } from "./allocations.mjs";
+import { allocatorCalls, instructions, requestedPerRequest, requestedSnapshot } from "./allocations.mjs";
+
+test("byte snapshots require both native size counters, safe integers and a clean hook", () => {
+  const snapshot = (...words) => requestedSnapshot(Buffer.from(new BigUint64Array(words.map(BigInt)).buffer));
+  assert.deepEqual(snapshot(7, 31, 56, 2, 9, 16, 0), [7, 31, 56, 2, 9, 16]);
+  assert.equal(snapshot(7, 31, 56, 2, 9, 16, 1), null);
+  assert.equal(snapshot(7, 2n ** 53n, 56, 2, 9, 16, 0), null);
+  assert.equal(snapshot(7, 31, 2n ** 53n, 2, 9, 16, 0), null);
+  assert.equal(snapshot(7, 31, 2, 9, 0), null);
+  assert.equal(snapshot(7, 31), null);
+});
+
+test("impossible cumulative counters cannot cancel out across a byte window", () => {
+  const final = [19840, 119040, 158720, 0, 0, 0];
+  const row = { requests: 1000, allocations: 16000 };
+  for (const warm of [[3840, 63040, 30720, 0, 0, 0], [3840, 0, 3839, 0, 0, 0], [3840, 0, 30720, 0, 0, 1],
+    [3840, 0, 30720, 1, 17, 16]]) {
+    const window = { ...row, requestedBytes: [warm, warm, final, final] };
+    assert.equal(requestedPerRequest(window, false), "missing or invalid byte counters");
+    assert.equal(requestedSnapshot(Buffer.from(BigUint64Array.from([...warm, 0], BigInt).buffer)), null);
+  }
+  const zero = [3840, 0, 30720, 0, 0, 0], end = [19840, 0, 158720, 0, 0, 0];
+  assert.deepEqual(requestedPerRequest({ ...row, requestedBytes: [zero, zero, end, end] }, false), { requested: 0, usable: 128 });
+});
+
+test("requested and usable bytes use the same threads and two quiet dump boundaries", () => {
+  const before = [41, 531, 808, 6, 79, 96], after = [61, 861, 1208, 16, 129, 176];
+  const row = { requests: 10, allocations: 20, serving: { allocations: 20 }, others: { allocations: 10 },
+    requestedBytes: [before, before, after, after] };
+  assert.deepEqual(requestedPerRequest(row, false), { requested: 33, usable: 40 });
+  assert.deepEqual(requestedPerRequest({ ...row, allocations: 30 }, true), { requested: 38, usable: 48 });
+  for (const [last, why] of [
+    [[61, 862, 1208, 16, 129, 176], "bytes not a whole multiple"],
+    [[61, 861, 1209, 16, 129, 176], "bytes not a whole multiple"],
+    [[60, 861, 1208, 16, 129, 176], "observer and profile call totals differ"],
+    [[61, 530, 1208, 16, 129, 176], "counters went backwards"],
+    [[61, 761, 798, 16, 129, 176], "counters went backwards"],
+    [[61, 861, 798, 16, 129, 176], "missing or invalid byte counters"],
+    [[61, 861, 1128, 16, 129, 176], "invalid usable size"],
+  ]) assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, last, last] }, false), why);
+  for (const last of [[62, 870, 1208, 16, 129, 176], [61, 861, 1216, 16, 129, 176]]) {
+    assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, after, last] }, false), "counters moved during a dump");
+  }
+  for (const cuts of [undefined, [null, null, null, null], [before, before, after], [before, before, [], []]]) {
+    assert.equal(requestedPerRequest({ ...row, requestedBytes: cuts }, false), "missing or invalid byte counters");
+  }
+  const zero = [61, 531, 968, 6, 79, 96];
+  assert.deepEqual(requestedPerRequest({ ...row, requestedBytes: [before, before, zero, zero] }, false), { requested: 0, usable: 16 });
+  const missing = [61, 531, 808, 6, 79, 96];
+  assert.equal(requestedPerRequest({ ...row, requestedBytes: [before, before, missing, missing] }, false), "invalid usable size");
+});
 
 // The shape of a callgrind profile written with --compress-strings=no: a caller's object and
 // function, then for each function it calls the callee's object, its name, and the calls.
@@ -54,7 +104,23 @@ totals: 18971934
 test("a profile's instructions are its totals line, read whole", () => {
   assert.equal(instructions(profile), 18_971_934);
   assert.equal(instructions("events: Ir\nsummary: 7\n\ntotals: 221809112\n"), 221_809_112);
+  assert.equal(instructions("totals: 0\n"), 0);
+  assert.equal(instructions("events: Ir\r\n\r\ntotals: 9007199254740991\r\n"), Number.MAX_SAFE_INTEGER);
   assert.throws(() => instructions("events: Ir\nsummary: 7\nsubtotals: 9\n"), /without a totals line/);
+});
+
+test("instructions refuse counts from incomplete, duplicated or nonterminal totals", () => {
+  for (const saved of [
+    "totals: 21",
+    "totals: 21\nfn=still writing\n",
+    "totals: 21\npart: 2\ntotals: 99\n",
+    "totals: x\ntotals: 99\n",
+    "totals: 21 99\n",
+  ]) assert.throws(() => instructions(saved), /one complete terminal totals line/);
+});
+
+test("instructions refuse a total that would be rounded", () => {
+  assert.throws(() => instructions("totals: 9007199254740993\n"), /outside the safe integer range/);
 });
 
 test("calls into the allocator are counted by function, and jemalloc's calls to itself are not", () => {

@@ -7,6 +7,7 @@ fn every_command_prints_its_usage_without_running() {
         &["dev"],
         &["build"],
         &["fmt"],
+        &["stub"],
         &["check"],
         &["ui"],
         &["ui", "init"],

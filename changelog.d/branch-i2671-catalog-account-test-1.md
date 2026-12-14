@@ -1,1 +1,0 @@
-- The cloud-account settlement test and its fixture no longer rebuild Catalog adapters in CI. The workload test and benchmark evidence checks still run. See [#2671 Keep cloud-account settlement test changes out of Catalog parity](https://github.com/corten-run/corten/issues/2671).

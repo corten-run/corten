@@ -1,36 +1,42 @@
-# The trend: `main` against the last release
+# The trend: `main` against the last release and the previous head
 
-One row a run, the newest first. A run reads `main` against the last release across placements,
-so that costs that each passed do not add up unseen
+One row a run, the newest first. A run reads `main` across placements against the last release
+and, when different, the newest previous row's exact head, so earlier savings cannot hide a
+new cost
 ([CONTRIBUTING.md](../../../CONTRIBUTING.md#pull-requests), Pull requests, item 2.1, Trend;
 [design Choice 76](../../../docs/design.md#choice-counted-or-measured)). It is made with the
 [placement kit](../README.md#the-trend) from the one plan in [`plan.json`](plan.json), by one
 command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table with no row
 means no run's row has been published here, not that nobody has made a run.
 
-A row gates nothing: no pull request waits on it and no release is refused by it. It reads
-every change since the release together and attributes a cost to none of them.
+A row gates no pull request. A release from `main` uses the row for its candidate;
+[Release readiness](../../../RELEASING.md#readiness-checkpoints) says which candidate it reads
+and when an unread or flagged row goes to the maintainer for a decision.
+For a workload it reads, the row compares the two trees it names, every difference between them
+together, and attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
+2026-12-03 row's head, so that row's difference need not be only what `main` merged after the
+release.
 
 | Column | What it is |
 | --- | --- |
 | run | The date the run started, in UTC. One run a date: each workload's seed is that date and the workload's place in the plan, and the command refuses a date that is not later than the table's newest row, as the run's checkout has the table. |
 | base | The last release: the highest tag `vX.Y.Z` when the run started, and its commit, linked by its full id. |
-| head | The commit `main` was at when the run started, linked by its full id. |
-| workloads | For each workload of the plan, the change in user plus kernel cycles a request, `main` against the release, across K placements: the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which the run's own pilot sized. "A/A resolved" says the release against itself read under +1% both ways in the same run, which is what lets the run be read. "answers differ as recorded" is explained under the table of columns. |
-| reading | `pass: no rise of` the threshold `shown`: every workload was read and none has its lower bound at or above the threshold. That is all a pass says. It does not say the cost is under the threshold: a workload whose lower bound is +1.9% and whose bound is +5% is a pass. `past` the threshold, with the workloads: the lower bound is at or above it, so the run shows `main` costs at least that much more. `not read`, with the workloads: nothing is known of them from this run, and the workloads cell says why (a probe that does not build at the release, a step of a part that failed, a pilot that sized no K, a part that did not complete, a report that is not this run's or cannot be read, a placement that answered with another body, an A/A that did not resolve). A run with a workload not read is never a pass. |
+| head | The commit the run's checkout has as `origin/main` when the run starts, linked by its full id. It can trail the remote: the run of 2026-12-10 kept the commit chosen before its host was prepared, though `main` had moved on by the start, as its evidence tag records. |
+| workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which that pair's own pilot sized. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. |
+| reading | `Release`: `pass` means every release comparison was read and no lower bound reached +2%; `past` names workloads whose lower bounds met or exceeded it. A +1.9% lower bound and +5% upper bound pass against the release, but do not establish that the cost is below +2%. `Previous head`: a lower bound strictly above +0.5% is a release-readiness flag. `not read` names unread workloads for either pair; the workloads cell says why. A pass against the release does not clear an unread or flagged comparison with the previous head. |
 
-"answers differ as recorded" says the release and `main` answer the workload's request
+"answers differ as recorded" applies only to the release pair: its base and `main` answer the workload's request
 differently, so part of the change may be what the answer now holds and not the path to it.
 Nobody reviewed that difference. The run found it before any turn, by starting each side once,
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
-recorded like any other. A pilot's or an A/A's placement has the release on both sides, which
-must answer alike. A placement of the change, the release against `main`, is held to what was
+recorded like any other. A pilot's or an A/A's placement has the pair's base on both sides, which
+must answer alike. A placement of the change, the base against `main`, is held to what was
 recorded:
 
 1. The status line and every header line but `Date`, after the plan's mask (the plan masks no
    header): the lines that differ, with both sides' values, are the ones recorded and no others.
-2. The two bodies' lengths in bytes and their SHA-256s, the release's and `main`'s, or the one
-   body's when the two are the same. A pilot's or an A/A's placement must show the release's on
+2. The two bodies' lengths in bytes and their SHA-256s, the base's and `main`'s, or the one
+   body's when the two are the same. A pilot's or an A/A's placement must show the base's on
    both sides.
 
 The kit's `turns.sh` holds a placement of the change to both before its turns: the recorded
@@ -41,8 +47,8 @@ hexadecimal digits of each SHA-256, which `turns.sh` keeps for each placement. A
 fails any of them makes its workload "not read". The run's directory keeps the difference
 (`expect-<workload>.txt`) and the digests (`bodies-<workload>.txt`) for whoever reads the row.
 
-The threshold is the plan's, +2% on the lower bound. It was a proposal until 2026-11-27, when
-the maintainer settled it at that figure, given the first row below
+The release-relative threshold is the plan's, +2% on the lower bound. It was a proposal until 2026-11-27, when
+the maintainer settled it at that figure, given the 2026-11-26 row below
 ([design Choice 76](../../../docs/design.md#choice-counted-or-measured) records the ruling). It
 rests on two things. In the first run, of 2026-11-26, both A/As resolved: each A/A's bound, as
 recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60 and +0.47% and
@@ -50,18 +56,42 @@ recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60
 what that run read between two builds that are the same. And 2% is the figure the maintainer
 accepted on 2026-11-25, as a proposal, for what a release may carry over the one before it,
 there of the request-cost kit's counts of instructions in a case and not of cycles. Those are
-one run's bounds, not a limit on what a run of this plan can show, and one run does not show
-what rise a release can carry: the threshold is a ruling, not a measured line, and it gates
-nothing. It is read again once four weekly rows are in the table below. The threshold is not
-the +1% a measured change is held to: that is
-read on the bound, and the kit's own page for a gated part still prints that reading (a pilot's
-reads nothing: it sizes K). For a run past the threshold the command drafts an issue with the
-pull requests merged since the row before it, or since the release when the draft says so, and
-opens nothing.
+the first run's bounds, not a limit on what a run of this plan can show. The 2026-12-03 row adds
+a reading for `unstaged` only. No run shows what rise a release can carry: the threshold is a
+ruling, not a measured line. Revisit it once four weekly rows are in the table below. The
+standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
+bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
+bound. For a run past the threshold the command drafts an issue with the pull requests merged
+since the row before it, or since the release when the draft says so, and opens nothing.
+
+The previous-head comparison uses the same workloads, seeds and sizing rule, but its own
+pilot, A/A and receipts under `previous-head/` in the run directory. With no previous row the
+second pair is `not compared`. When the newest row has the same head, the run names that row
+by date and records no previous-head comparison. A missing previous commit, missing K,
+unresolved A/A, unreadable report or difference in the pair's answers leaves the affected
+workload `not read`. Thresholds use the unrounded lower bound.
+
+At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
+previous-head reading from the row after the last `main` release's candidate row, or from the
+first row whose run completed after that release's tag, through the candidate's row. A row's
+date is when its run started: the run's recorded end decides which side of a tag it falls on,
+and a row without one is included. Every required comparison must pass for all workloads, or
+have a recorded maintainer decision for each flag (with a recovery issue) or unread workload
+(with a reason). A later row never clears either, even if it names the same head. A reading
+whose named previous row is not the one directly below it in `origin/main`'s page is unread.
+Where an older row lacks a required comparison, it is unread; subtracting release-relative
+figures does not supply it.
 
 A row's figures are read from the run's directory, each part's `results` as the kit leaves
-them. Whoever makes the run keeps that directory under the tag `evidence/trend-<the run's date>`.
+them. The tag `evidence/trend-<the run's date>` keeps the reports, per-placement summaries,
+plan, row, answer-check results and run logs. Raw captures and per-turn logs go in an archive
+outside Git, in a store the maintainer chooses (currently [corten-evidence](https://github.com/corten-run/corten-evidence)).
+The tag's README records the archive's download location and SHA-256, as
+[Benchmark results](../../../CONTRIBUTING.md#benchmark-results) requires. The tags for
+2026-11-26 and 2026-12-03 predate this archive arrangement.
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
+| 2026-12-10 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f) | `plain` -7.78% to -6.97%, median -7.43%, K = 62, A/A resolved, answers differ as recorded; `unstaged` -8.74% to -8.12%, median -8.38%, K = 37, A/A resolved | pass: no rise of +2.00% shown |
+| 2026-12-03 | v0.3.1 [`907da923b`](https://github.com/corten-run/corten/commit/907da923b9088fde5f433be20d61613e41d91777) | [`380ead3e1`](https://github.com/corten-run/corten/commit/380ead3e1af3b3a5dd54561882cfe887e2ddd688) | `plain` not read: the gated part was not resolved: plain-pilot/results sizes no K for plain: the workload is not read across placements under this plan; `unstaged` -1.67% to -0.78%, median -1.26%, K = 26, A/A resolved | not read: `plain` |
 | 2026-11-26 | v0.2.0 [`a833b4e3e`](https://github.com/corten-run/corten/commit/a833b4e3e55033c5fa179f50cb9291d190aeedfb) | [`056aba61c`](https://github.com/corten-run/corten/commit/056aba61c56cce4b2672b8f299b4961e476654ef) | `plain` -6.53% to -5.77%, median -6.17%, K = 60, A/A resolved, answers differ as recorded; `unstaged` -1.84% to -0.96%, median -1.62%, K = 28, A/A resolved | pass: no rise of +2.00% shown |

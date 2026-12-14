@@ -210,7 +210,7 @@ void routes() {
     auto response = drogon::HttpResponse::newHttpJsonResponse(*found->second);
     response->addHeader("Cache-Control", "no-store"); return callback(response);
    }
-   record_http::get(request, "/marketplace/records/", id,
+   record_http::getJson(request, "/marketplace/records/", id,
     [id, callback = std::move(callback)](record_http::Result result, const drogon::HttpResponsePtr &response) {
      if (result == record_http::Result::Aborted) return;
      if (result == record_http::Result::Timeout) return callback(record_http::problem(drogon::k504GatewayTimeout));

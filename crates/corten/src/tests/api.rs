@@ -1,5 +1,577 @@
 use super::*;
 
+/// Declining the JSON plan can still leave policy fields for the ordinary native writer.
+#[cfg(feature = "json")]
+fn staged_head(router: &Router, res: &crate::http::Response, head: bool, http11: bool) -> Vec<u8> {
+    use crate::h1::head::{write, Asked};
+    let crate::body::Framing::Ordinary(known, policy) = res.body().framing() else { panic!("unexpected planned JSON") };
+    let policy = policy.map(|index| router.wire_policy(index));
+    let mut out = Vec::new();
+    let asked = Asked { head, http11, keep_alive: true };
+    write(&mut out, res.status(), res.version(), &mut res.headers().clone(), known, asked, policy).unwrap();
+    super::h1::undated(&out)
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_fields_reach_only_the_native_writer() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+    };
+    let request = |method: &'static str| Request::builder().method(method).uri("/api/slow").header("host", "localhost");
+    let public = app().router();
+    let router = app().build_router(true);
+    // Inspect the returned bodies themselves: a public router must never defer fields. The plan
+    // answers a request with credentials with the same fields as one without: a buffered answer
+    // with no `Cache` mark goes out alike to every caller and to none.
+    let credentials: &[&[(&str, &str)]] =
+        &[&[], &[("cookie", "a=b")], &[("authorization", "Bearer abc")], &[("cookie", "a=b"), ("authorization", "Bearer abc")]];
+    let mut anonymous = None;
+    for (method, credential) in ["GET", "HEAD"].into_iter().flat_map(|method| credentials.iter().map(move |sent| (method, *sent)))
+    {
+        let make = || {
+            let mut req = request(method);
+            for (name, value) in credential {
+                req = req.header(*name, *value);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let eager = public.clone().oneshot(make()).await.unwrap();
+        assert!(eager.body().read_fields().is_none());
+        let mut expected = Vec::new();
+        for (name, value) in eager.headers().iter().filter(|(name, _)| *name != http::header::CONTENT_LENGTH) {
+            expected.extend_from_slice(name.as_str().as_bytes());
+            expected.extend_from_slice(b": ");
+            expected.extend_from_slice(value.as_bytes());
+            expected.extend_from_slice(b"\r\n");
+        }
+        if credential.is_empty() {
+            anonymous = Some(expected.clone());
+        }
+        assert_eq!(Some(&expected), anonymous.as_ref(), "{credential:?}: the stages answer every caller alike");
+        let native = router.clone().oneshot(make()).await.unwrap();
+        assert_eq!(native.body().read_fields().expect("planned").bytes(), expected, "{method} {credential:?}");
+        assert_eq!(native.headers().get(http::header::CONTENT_LENGTH), eager.headers().get(http::header::CONTENT_LENGTH));
+        assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
+    }
+    let eager_map = |res: &crate::http::Response| {
+        assert!(res.body().read_fields().is_none());
+        assert!(res.headers().contains_key(http::header::X_CONTENT_TYPE_OPTIONS));
+        assert!(res.headers().contains_key(http::header::CACHE_CONTROL));
+    };
+    // The proxy's credentials, origin, conditions and range every plan declines. A request given
+    // to the router itself has no note from a connection, so the plan reads its names and
+    // declines each. Without compression a coding offer declines it too; with it, the plan
+    // answers the offer.
+    let date = "Wed, 11 Dec 2024 00:00:00 GMT";
+    #[cfg_attr(feature = "compress-rust", allow(unused_mut))]
+    let mut declined = vec![
+        ("proxy-authorization", "Basic YTpi"),
+        ("x-api-key", "probe"),
+        ("origin", "http://localhost"),
+        ("if-match", "*"),
+        ("if-none-match", "*"),
+        ("if-modified-since", date),
+        ("if-unmodified-since", date),
+        ("if-range", "\"x\""),
+        ("range", "bytes=0-0"),
+    ];
+    #[cfg(not(feature = "compress-rust"))]
+    declined.push(("accept-encoding", "gzip"));
+    for (name, value) in declined {
+        let req = || request("GET").header(name, value).body(Body::empty()).unwrap();
+        let got = router.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
+    }
+    // With compression the plan answers a coding offer, so a declined read that offers one needs
+    // a field the plan declines. It takes the ordinary stages, which defer the policy of the same
+    // read without the offer and must not defer it with one.
+    #[cfg(feature = "compress-rust")]
+    {
+        let req = |offer: Option<&'static str>| {
+            let mut req = request("GET").header("x-api-key", "probe");
+            if let Some(offer) = offer {
+                req = req.header("accept-encoding", offer);
+            }
+            req.body(Body::empty()).unwrap()
+        };
+        let plain = router.clone().oneshot(req(None)).await.unwrap();
+        assert!(plain.body().policy().is_some(), "a declined read without an offer defers its policy");
+        let got = router.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "the key declines the plan");
+        assert!(got.body().policy().is_none(), "a declined read that offers a coding does not defer its policy");
+        let expected = public.clone().oneshot(req(Some("gzip"))).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&router, &got, false, true), staged_head(&public, &expected, false, true));
+    }
+    for method in ["GET", "HEAD", "POST"] {
+        let req = || request(method).version(http::Version::HTTP_10).body(Body::empty()).unwrap();
+        let got = router.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        if method == "GET" {
+            assert!(got.body().policy().is_some(), "an HTTP/1.0 GET can defer policy without a JSON plan");
+        }
+        assert_eq!(staged_head(&router, &got, method == "HEAD", false), staged_head(&public, &expected, method == "HEAD", false));
+    }
+    let wrong_host = || request("GET").header("host", "other.example").body(Body::empty()).unwrap();
+    let refused = router.clone().oneshot(wrong_host()).await.unwrap();
+    let expected = public.clone().oneshot(wrong_host()).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    eager_map(&expected);
+    assert_eq!(staged_head(&router, &refused, false, true), staged_head(&public, &expected, false, true));
+    let layered = app()
+        .layer(OuterFn(|req, inner: crate::Router| async move {
+            let res = inner.oneshot(req).await.unwrap();
+            assert!(res.headers().contains_key(http::header::CONTENT_SECURITY_POLICY));
+            res
+        }))
+        .build_router(true);
+    for router in [layered, app().access_log(true).build_router(true)] {
+        eager_map(&router.oneshot(request("GET").body(Body::empty()).unwrap()).await.unwrap());
+    }
+    fn twins<M: crate::Middleware>(app: impl Fn() -> App<M>) -> (crate::Router, crate::Router) {
+        (app().dev(false).build_router(true), app().dev(false).router())
+    }
+    for (case, (native, public)) in [
+        ("app middleware", twins(|| app().middleware(Step("app", false)))),
+        // Page routes may be tagged. A body reader needs the scope's body and deadline stages.
+        (
+            "page route",
+            twins(|| {
+                App::new(Routes::from(Table::new().route("/api/slow", crate::route::get(|| async { crate::Json(1_i64) }).0)))
+            }),
+        ),
+        (
+            "body reader",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.route::<ApiSlow>(crate::route::get(|_: crate::http::Bytes| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "CORS",
+            twins(|| {
+                App::new(Routes::new()).api::<ApiRoot>(|api| {
+                    api.allow_origin("https://example.test").route::<ApiSlow>(crate::route::get(|| async { crate::Json(1_i64) }))
+                })
+            }),
+        ),
+        (
+            "signal",
+            twins(|| {
+                App::new(Routes::new())
+                    .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|_: Signal| async { crate::Json(1_i64) })))
+            }),
+        ),
+    ] {
+        let req = || request("GET").body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = public.clone().oneshot(req()).await.unwrap();
+        eager_map(&expected);
+        assert_eq!(staged_head(&native, &got, false, true), staged_head(&public, &expected, false, true), "{case}");
+    }
+}
+
+/// The connection decodes its next request in the answer's map, so a planned answer gives back
+/// the request's map only up to a staged answer's starting room.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_gives_back_at_most_a_staged_answer_s_header_room() {
+    let router = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+        .build_router(true);
+    let wide = [
+        "user-agent",
+        "accept-language",
+        "cache-control",
+        "pragma",
+        "referer",
+        "priority",
+        "sec-fetch-dest",
+        "sec-fetch-mode",
+        "sec-fetch-site",
+        "sec-fetch-user",
+        "sec-ch-ua",
+        "sec-ch-ua-mobile",
+        "sec-ch-ua-platform",
+        "x-forwarded-for",
+    ];
+    // With `Host`, eleven names fill the twelve slots exactly and twelve need a larger map.
+    for (names, kept) in [(&wide[..2], true), (&wide[..11], true), (&wide[..12], false), (&wide[..], false)] {
+        let mut req = Request::builder().uri("/api/slow").header(header::HOST, "localhost");
+        for name in names {
+            req = req.header(*name, "1");
+        }
+        let req = req.body(Body::empty()).unwrap();
+        let room = req.headers().capacity();
+        assert_eq!(room <= crate::response::APP_HEADERS, kept, "{room} slots");
+        let got = router.clone().oneshot(req).await.unwrap();
+        assert!(got.body().read_fields().is_some(), "{} fields", names.len() + 1);
+        assert!(got.headers().is_empty());
+        if kept {
+            assert_eq!(got.headers().capacity(), room, "the request's map is reused");
+        } else {
+            assert_eq!(got.headers().capacity(), 0, "a map with {room} slots went with the request");
+        }
+    }
+}
+
+/// The stages negotiate a repeated offer once, across every line, and the plan answers with
+/// the coding the ordinary stages would have chosen.
+#[cfg(all(feature = "json", feature = "compress-rust"))]
+#[tokio::test]
+async fn planned_json_answers_repeated_coding_offers_with_the_negotiated_coding() {
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json("data".repeat(1024)) })))
+    };
+    let native = app().build_router(true);
+    let staged = app().router();
+    for (first, second) in [("gzip", "identity"), ("identity", "gzip"), ("br;q=0.5", "gzip")] {
+        let req = || {
+            Request::builder()
+                .uri("/api/slow")
+                .header(header::HOST, "localhost")
+                .header(header::ACCEPT_ENCODING, first)
+                .header(header::ACCEPT_ENCODING, second)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = staged.clone().oneshot(req()).await.unwrap();
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        assert_eq!(expected.headers()[header::CONTENT_ENCODING], "gzip", "{first}, {second}");
+        let mut fields = Vec::new();
+        for (name, value) in expected.headers() {
+            if name != header::CONTENT_LENGTH && name != header::CONTENT_ENCODING {
+                fields.extend_from_slice(name.as_str().as_bytes());
+                fields.extend_from_slice(b": ");
+                fields.extend_from_slice(value.as_bytes());
+                fields.extend_from_slice(b"\r\n");
+            }
+        }
+        assert_eq!(got.body().read_fields().expect("the plan admits the offer").bytes(), fields, "{first}, {second}");
+        assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_leaves_scoped_middleware_on_the_native_path() {
+    struct Mark(&'static str);
+    impl crate::Middleware for Mark {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("x-ran", ::http::HeaderValue::from_static(self.0));
+            res
+        }
+    }
+    let get = || crate::route::get(|| async { crate::Json(42_i64) });
+    for (app, marker) in [
+        (App::new(Routes::new()).api::<ZoneApi>(|api| api.route::<ZoneApiPing>(get()).middleware(Mark("api"))), "api"),
+        (
+            App::new(Routes::new())
+                .area::<Zone>(|area| area.middleware(Mark("area")))
+                .api::<ZoneApi>(|api| api.route::<ZoneApiPing>(get())),
+            "area",
+        ),
+    ] {
+        let req = Request::builder().uri("/zone/api/ping").header("host", "localhost").body(Body::empty()).unwrap();
+        let res = app.dev(false).build_router(true).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.body().read_fields().is_none());
+        assert_eq!(res.headers()["x-ran"], marker);
+        assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_declines_dev_stored_and_fallible_answers() {
+    async fn fallible() -> crate::JsonResult<i64> {
+        Ok(crate::Json(42))
+    }
+    let base = || App::new(Routes::new()).dev(false);
+    for app in [
+        base().dev(true).api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) }))),
+        base().api::<ApiRoot>(|api| {
+            api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(crate::json::Raw::new("42").unwrap()) }))
+        }),
+        base().api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(fallible))),
+    ] {
+        let req = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        let res = app.build_router(true).oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.body().read_fields().is_none());
+        assert_eq!(res.headers()[header::CONTENT_TYPE], crate::api::JSON);
+        assert_eq!(&res.into_body().collect().await.unwrap().to_bytes()[..], b"42");
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_declines_other_slots_hosts_and_ambiguous_scopes() {
+    #[derive(crate::Route)]
+    #[route("/api/{section}/quote")]
+    struct Quote<'a> {
+        section: &'a str,
+    }
+    let app = || {
+        App::new(Routes::new())
+            .dev(false)
+            .policy(crate::security::Policy::new().host("localhost"))
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(
+                    crate::route::get(|| async { crate::Json(7_i64) })
+                        .__merge(crate::route::post(|| async { crate::Json(8_i64) })),
+                )
+                .route::<Quote>(crate::route::get(|| async { crate::Json(9_i64) }))
+            })
+            .api::<ApiInner>(|api| api)
+    };
+    let (native, eager) = (app().build_router(true), app().router());
+    let get = Request::builder().uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+    assert!(native.clone().oneshot(get).await.unwrap().body().read_fields().is_some());
+    for (method, path, host) in [
+        ("POST", "/api/slow", "localhost"),
+        ("GET", "/api/slow", "elsewhere.test"),
+        ("GET", "/api/outer/quote", "localhost"),
+        ("GET", "/api/inner/quote", "localhost"),
+    ] {
+        let request = || Request::builder().method(method).uri(path).header("host", host).body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(request()).await.unwrap();
+        let expected = eager.clone().oneshot(request()).await.unwrap();
+        assert!(got.body().read_fields().is_none(), "{method} {path} {host}");
+        assert_eq!(got.status(), expected.status());
+        if method == "POST" {
+            assert!(got.body().policy().is_some(), "POST can defer policy without a JSON plan");
+        }
+        if host == "elsewhere.test" {
+            assert_eq!(got.status(), StatusCode::MISDIRECTED_REQUEST);
+        }
+        assert_eq!(
+            staged_head(&native, &got, false, true),
+            staged_head(&eager, &expected, false, true),
+            "{method} {path} {host}"
+        );
+        assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_classifies_an_explicit_head_separately() {
+    for (head, planned) in [
+        (crate::route::head(|| async { crate::Json(1234_i64) }), true),
+        (crate::route::head(|_: Signal| async { crate::Json(1234_i64) }), false),
+    ] {
+        let router = App::new(Routes::new())
+            .dev(false)
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) }).__merge(head)))
+            .build_router(true);
+        let req =
+            |method| Request::builder().method(method).uri("/api/slow").header("host", "localhost").body(Body::empty()).unwrap();
+        assert!(router.clone().oneshot(req("GET")).await.unwrap().body().read_fields().is_some());
+        let res = router.oneshot(req("HEAD")).await.unwrap();
+        assert_eq!(res.body().read_fields().is_some(), planned);
+        assert_eq!(res.headers()[http::header::CONTENT_LENGTH], "4");
+        assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_readers_share_the_match_and_the_ordinary_refusals() {
+    #[derive(crate::Route)]
+    #[route("/api/show/{name}/{id}.txt")]
+    struct Show<'a> {
+        name: &'a str,
+        id: i32,
+        page: u16,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/files/{a}/{b}/{c}/{d}/{*rest}")]
+    struct Files<'a> {
+        a: u8,
+        b: u8,
+        c: u8,
+        d: u8,
+        rest: &'a str,
+    }
+    async fn show(a: Params<Show<'_>>, b: Params<Show<'_>>) -> String {
+        format!("{}:{}:{}", a.name, b.id, b.page)
+    }
+    async fn head(Params(at): Params<Show<'_>>) -> String {
+        at.name
+    }
+    async fn files(at: Params<Files<'_>>) -> String {
+        format!("{}:{}:{}:{}:{}", at.a, at.b, at.c, at.d, at.rest)
+    }
+    let app = || {
+        App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+            api.route::<Show>(crate::route::get(show).__merge(crate::route::head(head))).route::<Files>(crate::route::get(files))
+        })
+    };
+    let (native, ordinary) = (app().build_router(true), app().router());
+    for (method, uri, status, body) in [
+        ("GET", "/api/show/a%2Fb/%2D7.txt?page=%32", 200, "a/b:-7:2"),
+        ("HEAD", "/api/show/a%2Fb/%2D7.txt?page=2", 200, ""),
+        ("GET", "/api/files/1/2/3/4/a//b%2Fc", 200, "1:2:3:4:a//b/c"),
+        ("GET", "/api/files/1/2/3/4/", 404, ""),
+        ("GET", "/api/show/a/7.xml?page=2", 404, ""),
+        ("GET", "/api/show/a/.txt?page=2", 404, ""),
+        ("GET", "/api/show/a/no.txt?page=2", 400, ""),
+        ("GET", "/api/show/%FF/7.txt?page=2", 400, ""),
+        ("GET", "/api/show/x/7.txt?page=bad", 400, ""),
+        ("GET", "/api/show/x/7.txt", 400, ""),
+    ] {
+        let req = || Request::builder().method(method).uri(uri).header("host", "localhost").body(Body::empty()).unwrap();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let expected = ordinary.clone().oneshot(req()).await.unwrap();
+        assert_eq!(got.status(), status, "{uri}");
+        assert_eq!(got.status(), expected.status());
+        assert_eq!(got.body().read_fields().is_some(), status == 200, "{uri}");
+        if method == "HEAD" {
+            assert_eq!(got.headers()[http::header::CONTENT_LENGTH], "3");
+        }
+        let bytes = got.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, expected.into_body().collect().await.unwrap().to_bytes(), "{uri}");
+        if status == 200 {
+            assert_eq!(bytes, body, "{uri}");
+        } else {
+            assert!(!bytes.is_empty(), "{uri}");
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn an_app_reader_still_sees_the_match_and_can_change_the_query() {
+    #[derive(crate::Route)]
+    #[route("/api/seen/{id}")]
+    struct Seen {
+        id: u32,
+        page: u32,
+    }
+    struct Edit;
+    impl crate::extract::FromRequestParts<()> for Edit {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(parts: &mut http::request::Parts, _: &()) -> Result<Self, Self::Rejection> {
+            let matched = parts.extensions.get::<crate::middleware::MatchedPath>().unwrap();
+            assert_eq!(matched.as_str(), "/api/seen/{id}");
+            parts.uri = "/api/seen/99?page=2".parse().unwrap();
+            Ok(Edit)
+        }
+    }
+    let router = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| {
+            api.route::<Seen>(crate::route::get(|_: Edit, at: Params<Seen>| async move { crate::Json(at.id + at.page) }))
+        })
+        .build_router(true);
+    let req = Request::builder().uri("/api/seen/7?page=1").header("host", "localhost").body(Body::empty()).unwrap();
+    let got = router.oneshot(req).await.unwrap();
+    assert!(got.body().read_fields().is_none());
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "9");
+}
+
+#[cfg(feature = "json")]
+pub(super) fn planned_read_app() -> App {
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}")]
+    struct Read {
+        id: u32,
+    }
+    App::new(Routes::new()).dev(false).api::<ApiRoot>(|api| {
+        api.deadline(Duration::ZERO).route::<Read>(crate::route::get(|crate::Params(at): crate::Params<Read>| async move {
+            match at.id {
+                0 => std::future::pending().await,
+                1 => panic!("read failed"),
+                id => crate::Json(id),
+            }
+        }))
+    })
+}
+
+/// A planned read, with an argument or none, and a planned write give their request's extension
+/// map back for the next request read on the thread, as a route whose last argument reads only
+/// the parts does.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_planned_read_and_a_planned_write_give_their_extension_map_back() {
+    use crate::h1::head::KEPT_EXTENSIONS;
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let kept = || KEPT_EXTENSIONS.with(std::cell::Cell::get);
+    let read = Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let before = kept();
+    let got = planned_read_app().build_router(true).oneshot(read).await.unwrap();
+    assert!(got.body().read_fields().is_some(), "the read was planned");
+    assert_eq!(kept(), before + 1, "a planned read gives its map back");
+    let bare = App::new(Routes::new())
+        .dev(false)
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::route::get(|| async { crate::Json(42_i64) })))
+        .build_router(true);
+    let read = Request::builder().uri(ApiSlow::PATH).header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let got = bare.oneshot(read).await.unwrap();
+    assert!(got.body().read_fields().is_some(), "the read with no argument was planned");
+    assert_eq!(kept(), before + 2, "a planned read with no argument gives its map back");
+    let runs = Arc::new(AtomicUsize::new(0));
+    let router = planned_write_app(runs, crate::security::Policy::new().host("localhost")).build_router(true);
+    let write = Request::builder()
+        .method("POST")
+        .uri("/api/write/7")
+        .header(header::HOST, "localhost")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("20"))
+        .unwrap();
+    let plans = crate::app::PLANNED_WRITE_RUNS.get();
+    let got = router.oneshot(write).await.unwrap();
+    assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 1, "the write was planned");
+    assert_eq!(got.into_body().collect().await.unwrap().to_bytes(), "27");
+    assert_eq!(kept(), before + 3, "a planned write gives its map back");
+}
+
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_failures_match_the_stages() {
+    let router = planned_read_app().build_router(true);
+    let public = planned_read_app().router();
+    let success = || Request::builder().uri("/api/read/7").header("host", "localhost").body(Body::empty()).unwrap();
+    let native = router.clone().oneshot(success()).await.unwrap();
+    assert!(native.body().read_fields().is_some(), "the successful Params route really was planned");
+    let eager = public.clone().oneshot(success()).await.unwrap();
+    assert!(eager.body().read_fields().is_none());
+    assert_eq!(native.status(), eager.status());
+    let bytes = native.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"7");
+    assert_eq!(bytes, eager.into_body().collect().await.unwrap().to_bytes());
+    for (path, expected) in [
+        ("/api/read/0", StatusCode::SERVICE_UNAVAILABLE),
+        ("/api/read/1", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/api/read/x", StatusCode::BAD_REQUEST),
+    ] {
+        let req = || Request::builder().uri(path).header("host", "localhost").body(Body::empty()).unwrap();
+        let eager = public.clone().oneshot(req()).await.unwrap();
+        let native = router.clone().oneshot(req()).await.unwrap();
+        assert_eq!(native.status(), expected);
+        assert_eq!(eager.status(), expected);
+        assert!(native.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(native.body().read_fields().is_none());
+        assert_eq!(native.headers(), eager.headers());
+        assert_eq!(native.into_body().collect().await.unwrap().to_bytes(), eager.into_body().collect().await.unwrap().to_bytes());
+    }
+}
+
 /// An area or an API with a deadline of its own: its routes get it, and every other page keeps
 /// the app's. In nested areas the innermost that sets one decides; one that sets none takes its
 /// parent's.
@@ -616,6 +1188,455 @@ async fn api_routes_answer_every_failure_as_json_whatever_the_client_accepts() {
 }
 
 #[tokio::test]
+async fn api_failure_media_type_uses_the_whole_type_without_case() {
+    for (content_type, converted) in [("Text/Plain; charset=utf-8", true), ("text/plainx", false)] {
+        let router = App::new(Routes::new())
+            .api::<ApiRoot>(|api| {
+                api.route::<ApiSlow>(crate::Methods::reads(get(move || async move {
+                    Response::builder()
+                        .status(StatusCode::BAD_REQUEST)
+                        .header("content-type", content_type)
+                        .body(Body::from("bad input"))
+                        .unwrap()
+                })))
+            })
+            .router();
+        let (status, headers, body) = call_with(router, "GET", "/api/slow", None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        if converted {
+            assert_eq!(headers["content-type"], "application/problem+json");
+            assert_eq!(body, r#"{"title":"Bad Request","status":400,"detail":"bad input"}"#);
+        } else {
+            assert_eq!(headers["content-type"], content_type);
+            assert_eq!(body, "bad input");
+        }
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_only_shows_detail_it_can_decode() {
+    let utf8 = "café".as_bytes();
+    let legacy = b"caf\xe9";
+    for (content_type, bytes, detail) in [
+        ("Text/Plain; charset=iso-8859-1", legacy.as_slice(), None),
+        ("text/plain; charset=iso-8859-1", utf8, None),
+        ("text/plain; charset=us-ascii", utf8, None),
+        ("text/plain; charset=us-ascii", b"bad input".as_slice(), Some("bad input")),
+        ("text/plain", legacy.as_slice(), None),
+        ("text/plain", utf8, Some("café")),
+        ("text/plain; note=\"x;charset=iso-8859-1\"; CHARSET=\"UTF-8\"", utf8, Some("café")),
+        ("text/plain; charset=\"UTF-\\8\"", utf8, Some("café")),
+        ("text/plain; charset=utf-8; charset=iso-8859-1", utf8, None),
+        ("text/plain; charset=utf-8; charset=utf-8", utf8, None),
+        ("text/plain; charset", utf8, None),
+        ("text/plain; charset=\"utf-8", utf8, None),
+        ("text/plain; note=\"unterminated; charset=iso-8859-1", utf8, None),
+        ("text/plain; charset=\" utf-8 \"", utf8, None),
+    ] {
+        for (status, dev) in [
+            (StatusCode::BAD_REQUEST, true),
+            (StatusCode::BAD_REQUEST, false),
+            (StatusCode::INTERNAL_SERVER_ERROR, true),
+            (StatusCode::INTERNAL_SERVER_ERROR, false),
+        ] {
+            let failure = move || async move {
+                Response::builder().status(status).header("content-type", content_type).body(Body::from(bytes)).unwrap()
+            };
+            let routes = Table::new().route("/failure", get(failure));
+            let router = App::new(Routes::from(routes))
+                .dev(dev)
+                .error_page(test_error_page, ())
+                .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+                .router();
+            let (actual, headers, body) = call_with(router.clone(), "GET", "/api/slow", None, Some("text/html")).await;
+            assert_eq!(actual, status);
+            assert_eq!(headers["content-type"], "application/problem+json");
+            assert_eq!(
+                body,
+                crate::api::problem(status, detail.filter(|_| status.is_client_error() || dev).unwrap_or(""), ""),
+                "API: {content_type} {status} dev={dev}"
+            );
+            let (actual, headers, body) = call_with(router, "GET", "/failure", None, Some("text/html")).await;
+            assert_eq!(actual, status);
+            assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+            match detail.filter(|_| dev) {
+                Some(text) => assert!(body.contains(&format!("<pre>{text}</pre>")), "{content_type}: {body}"),
+                None => assert!(!body.contains("<pre>"), "{content_type}: {body}"),
+            }
+        }
+    }
+}
+
+async fn failure_with_repeated_content_type(uri: &str) -> (http::HeaderMap, String) {
+    let failure = || async {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "text/plain; charset=utf-8")
+            .header("content-type", "text/plain; charset=iso-8859-1")
+            .body(Body::from("bad input"))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .dev(true)
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    let (status, headers, body) = call_with(router, "GET", uri, None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(headers.get_all("content-type").iter().count(), 1);
+    (headers, body)
+}
+
+#[tokio::test]
+async fn api_failure_media_type_omits_detail_with_repeated_content_type() {
+    let (headers, body) = failure_with_repeated_content_type("/api/slow").await;
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert_eq!(body, crate::api::problem(StatusCode::BAD_REQUEST, "", ""));
+}
+
+#[tokio::test]
+async fn page_failure_media_type_omits_detail_with_repeated_content_type() {
+    let (headers, body) = failure_with_repeated_content_type("/failure").await;
+    assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+    assert!(body.contains("<h1>Something went wrong</h1>"));
+    assert!(!body.contains("<pre>"), "{body}");
+}
+
+#[tokio::test]
+async fn head_failure_media_type_advertises_the_replacement_get_length() {
+    let failure = || async {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .header("content-length", "9")
+            .body(Body::from("bad input"))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .dev(true)
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for (uri, content_type) in [("/api/slow", "application/problem+json"), ("/failure", "text/html; charset=utf-8")] {
+        let (status, headers, get) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(headers["content-type"], content_type, "{uri}");
+        assert_ne!(get.len(), "bad input".len(), "{uri}");
+        let (status, headers, head) = call_with(router.clone(), "HEAD", uri, None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(headers["content-type"], content_type, "{uri}");
+        assert_eq!(headers["content-length"], get.len().to_string(), "{uri}");
+        assert!(head.is_empty(), "{uri}");
+    }
+}
+
+#[cfg(feature = "compress-rust")]
+async fn digest_responses_keep_their_bytes(status: StatusCode, content_type: &'static str) {
+    const ORIGINAL: &[u8] = &[b'x'; 2048];
+    const DIGEST: &str = "sha-256=:HRgB91PM2fpXlmxG82BYXK+DM3o5Sl8jjU5OfWAFeI0=:";
+    for digests in [&[][..], &["content-digest"], &["repr-digest"], &["content-digest", "repr-digest"]] {
+        let reply = move || async move {
+            let mut builder = Response::builder().status(status).header("content-type", content_type);
+            for &name in digests {
+                builder = builder.header(name, DIGEST);
+            }
+            builder.body(Body::from(ORIGINAL)).unwrap()
+        };
+        let routes = Table::new().route("/reply", get(reply));
+        let router = App::new(Routes::from(routes))
+            .error_page(test_error_page, ())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(reply))))
+            .router();
+        for uri in ["/api/slow", "/reply"] {
+            let req =
+                Request::get(uri).header("accept", "text/html").header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+            let res = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(res.headers()["content-type"], content_type);
+            for name in ["content-digest", "repr-digest"] {
+                assert_eq!(res.headers().get(name).and_then(|v| v.to_str().ok()), digests.contains(&name).then_some(DIGEST));
+            }
+            let (parts, body) = res.into_parts();
+            let bytes = body.collect().await.unwrap().to_bytes();
+            if digests.is_empty() {
+                assert_eq!(parts.headers["content-encoding"], "gzip", "{uri}: gzip control");
+                let mut decoded = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut decoded).unwrap();
+                assert_eq!(decoded, ORIGINAL);
+            } else {
+                assert!(!parts.headers.contains_key("content-encoding"), "{uri}: {digests:?}");
+                assert_eq!(bytes, ORIGINAL, "{uri}: {digests:?}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn passed_through_failure_media_type_keeps_digest_bytes() {
+    digest_responses_keep_their_bytes(StatusCode::BAD_REQUEST, "text/plainx").await;
+}
+
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn successful_response_keeps_digest_bytes() {
+    digest_responses_keep_their_bytes(StatusCode::OK, "text/plain").await;
+}
+
+#[cfg(feature = "compress-rust")]
+#[tokio::test]
+async fn event_stream_response_keeps_digest_bytes() {
+    digest_responses_keep_their_bytes(StatusCode::OK, "text/event-stream").await;
+}
+
+// gzip("bad input").
+const GZIP_BAD_INPUT: &[u8] =
+    &[31, 139, 8, 0, 0, 0, 0, 0, 0, 10, 75, 74, 76, 81, 200, 204, 43, 40, 45, 1, 0, 163, 181, 130, 238, 9, 0, 0, 0];
+
+#[tokio::test]
+async fn encoded_plain_text_failure_media_type_keeps_the_encoded_bytes() {
+    let failure = || async {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "text/plain")
+            .header("content-encoding", "gzip")
+            .body(Body::from(GZIP_BAD_INPUT))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        let req = Request::get(uri).header("accept", "text/html").header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(res.headers()["content-type"], "text/plain", "{uri}");
+        assert_eq!(res.headers()["content-encoding"], "gzip", "{uri}");
+        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), GZIP_BAD_INPUT, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_respects_transfer_coding_on_http1() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    #[derive(crate::Route)]
+    #[route("/api/empty")]
+    struct EmptyApiFailure;
+
+    let failure = |body| {
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "text/plain")
+            .header("transfer-encoding", "gzip, chunked")
+            .header("trailer", "x-status")
+            .body(body)
+            .unwrap()
+    };
+    // Concatenated gzip members are valid, and this body is large enough to exercise
+    // the app's compression stage rather than passing only because it is too small.
+    let encoded = http::Bytes::from(GZIP_BAD_INPUT.repeat(80));
+    #[cfg(feature = "compress-rust")]
+    assert!(encoded.len() as u64 >= crate::compress::MIN_SIZE);
+    let empty = move || async move { failure(Body::empty()) };
+    let coded = {
+        let encoded = encoded.clone();
+        move || {
+            let body = Body::from(encoded.clone());
+            async move { failure(body) }
+        }
+    };
+    let routes = Table::new().route("/failure", get(coded.clone())).route("/empty", get(empty));
+    let app = App::new(Routes::from(routes)).error_page(test_error_page, ()).api::<ApiRoot>(|api| {
+        api.route::<ApiSlow>(crate::Methods::reads(get(coded))).route::<EmptyApiFailure>(crate::Methods::reads(get(empty)))
+    });
+    let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
+    let addr = listeners[0].local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
+        let _ = stopped.await;
+    }));
+    for (uri, expected_type, coded) in [
+        ("/api/slow", "text/plain", true),
+        ("/failure", "text/plain", true),
+        ("/api/empty", "application/problem+json", false),
+        ("/empty", "text/html", false),
+    ] {
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET {uri} HTTP/1.1\r\nHost: {addr}\r\nAccept: text/html\r\nAccept-Encoding: gzip\r\nTE: gzip, trailers\r\nConnection: close, TE\r\n\r\n"
+        );
+        socket.write_all(req.as_bytes()).await.unwrap();
+        let mut wire = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), socket.read_to_end(&mut wire)).await.unwrap().unwrap();
+        let end = wire.windows(4).position(|part| part == b"\r\n\r\n").expect("complete response head");
+        let head = String::from_utf8_lossy(&wire[..end]).to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 400 "), "{uri}: {head}");
+        assert!(head.contains(&format!("content-type: {expected_type}")), "{uri}: {head}");
+        if coded {
+            assert!(head.contains("transfer-encoding: gzip, chunked"), "{uri}: {head}");
+            assert!(!head.contains("content-encoding:"), "{uri}: {head}");
+            assert!(wire[end + 4..].windows(encoded.len()).any(|part| part == encoded.as_ref()), "{uri}");
+        } else {
+            assert!(!head.contains("transfer-encoding:") && !head.contains("trailer:"), "{uri}: {head}");
+        }
+    }
+    let _ = stop.send(());
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn streamed_failure_media_type_does_not_wait_for_the_body() {
+    let failure = || async {
+        let stream = futures_util::stream::pending::<Result<http::Bytes, std::io::Error>>();
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "text/plain")
+            .body(Body::from_stream(stream))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        for method in ["GET", "HEAD"] {
+            let req = Request::builder().method(method).uri(uri).header("accept", "text/html").body(Body::empty()).unwrap();
+            let res = tokio::time::timeout(Duration::from_secs(1), router.clone().oneshot(req))
+                .await
+                .unwrap_or_else(|_| panic!("{method} {uri} waited for a streaming error body"))
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            assert_eq!(res.headers()["content-type"], "text/plain", "{method} {uri}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn failure_media_type_keeps_representation_headers_only_for_their_representation() {
+    const DIGEST: &str = "sha-256=:uDAh9aX76lRsJpfXzJZlX5dhr0EDhy9loCftZhrSx/0=:";
+    const MODIFIED: &str = "Tue, 01 Dec 2026 12:00:00 GMT";
+    for (status, content_type, replaced) in [
+        (StatusCode::BAD_REQUEST, "Text/Plain", true),
+        (StatusCode::BAD_REQUEST, "text/plainx", false),
+        (StatusCode::RANGE_NOT_SATISFIABLE, "Text/Plain", true),
+    ] {
+        let failure = move || async move {
+            Response::builder()
+                .status(status)
+                .header("content-type", content_type)
+                .header("content-digest", DIGEST)
+                .header("content-disposition", "attachment")
+                .header("content-language", "fr")
+                .header("content-location", "/original")
+                .header("content-range", "bytes */42")
+                .header("repr-digest", DIGEST)
+                .header("etag", "\"original\"")
+                .header("last-modified", MODIFIED)
+                .header("x-request-id", "original")
+                .body(Body::from("bad input"))
+                .unwrap()
+        };
+        let routes = Table::new().route("/failure", get(failure));
+        let router = App::new(Routes::from(routes))
+            .error_page(test_error_page, ())
+            .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+            .router();
+        for uri in ["/api/slow", "/failure"] {
+            let (_, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+            let expected = (!replaced).then_some(DIGEST);
+            for (name, value) in
+                [("content-disposition", "attachment"), ("content-language", "fr"), ("content-location", "/original")]
+            {
+                assert_eq!(headers.get(name).and_then(|v| v.to_str().ok()), (!replaced).then_some(value), "{uri}: {name}");
+            }
+            assert_eq!(
+                headers.get("content-range").and_then(|v| v.to_str().ok()),
+                (!replaced || status == StatusCode::RANGE_NOT_SATISFIABLE).then_some("bytes */42"),
+                "{uri}"
+            );
+            assert_eq!(headers.get("content-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(headers.get("repr-digest").and_then(|v| v.to_str().ok()), expected, "{uri}");
+            assert_eq!(headers.get("etag").and_then(|v| v.to_str().ok()), (!replaced).then_some("\"original\""), "{uri}");
+            assert_eq!(headers.get("last-modified").and_then(|v| v.to_str().ok()), (!replaced).then_some(MODIFIED), "{uri}");
+            assert_eq!(headers["x-request-id"], "original", "{uri}");
+            assert_eq!(body == "bad input", !replaced, "{uri}");
+        }
+    }
+}
+
+#[cfg(feature = "log")]
+#[tokio::test]
+async fn api_logs_undecodable_failure_detail_without_sending_the_log_note() {
+    let lines = Lines(Default::default());
+    let _guard = log_to(&lines);
+    let res = Response::builder()
+        .status(StatusCode::INTERNAL_SERVER_ERROR)
+        .header("content-type", "text/plain")
+        .body(Body::from(vec![0xff]))
+        .unwrap();
+    let res = crate::api::json_failure(res, true, None);
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), r#"{"title":"Internal Server Error","status":500}"#);
+    assert!(std::str::from_utf8(&lines.0.lock().unwrap()).unwrap().contains("request failed: no usable detail"));
+}
+
+#[tokio::test]
+async fn a_zero_data_failure_media_type_can_still_have_trailers() {
+    use http_body::{Frame, SizeHint};
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct Trailers(Option<http::HeaderMap>);
+
+    impl http_body::Body for Trailers {
+        type Data = http::Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.take().map(|trailers| Ok(Frame::trailers(trailers))))
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_none()
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(0)
+        }
+    }
+
+    let failure = || async {
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("x-status", http::HeaderValue::from_static("original"));
+        Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "Text/Plain")
+            .body(Body::new(Trailers(Some(trailers))))
+            .unwrap()
+    };
+    let routes = Table::new().route("/failure", get(failure));
+    let router = App::new(Routes::from(routes))
+        .error_page(test_error_page, ())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(failure))))
+        .router();
+    for uri in ["/api/slow", "/failure"] {
+        let req = Request::get(uri).header("accept", "text/html").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(res.headers()["content-type"], "Text/Plain", "{uri}");
+        let body = res.into_body().collect().await.unwrap();
+        assert_eq!(body.trailers().expect("the streamed response has trailers")["x-status"], "original", "{uri}");
+        assert!(body.to_bytes().is_empty(), "{uri}");
+    }
+}
+
+#[tokio::test]
 async fn api_routes_have_their_own_csp_and_pages_get_a_nonce_only_when_they_use_one() {
     let router = api_app(|api| api);
     let (_, headers, _) = call_with(router.clone(), "GET", "/api/items/1", None, None).await;
@@ -910,4 +1931,334 @@ paths! { ApiAdmin = "/api/admin" }
 #[should_panic(expected = "the area \"/api/admin\" is under App::api(\"/api\")")]
 fn an_area_under_an_api_prefix_fails_at_startup() {
     let _ = App::new(Routes::new()).api::<ApiRoot>(|api| api).area::<ApiAdmin>(|admin| admin).router();
+}
+
+/// A JSON write whose handler counts each run before anything else: the side effect a refused
+/// write must never reach. `0` then waits past the deadline and `1` panics.
+#[cfg(feature = "json")]
+pub(super) fn planned_write_app(runs: std::sync::Arc<std::sync::atomic::AtomicUsize>, policy: crate::security::Policy) -> App {
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    App::new(Routes::new()).dev(false).policy(policy).api::<ApiRoot>(|api| {
+        api.deadline(Duration::from_millis(300)).body_limit(16).route::<Write>(crate::route::post(
+            move |crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match at.id {
+                    0 => std::future::pending().await,
+                    1 => panic!("write failed"),
+                    id => crate::Json(i64::from(id) + n),
+                }
+            },
+        ))
+    })
+}
+
+/// The write plan admits a write only past the stages' host and same-origin checks. A write either
+/// refuses never reaches the handler, on any target form or policy, and gets the stages' answer:
+/// from the stages for a refused host, and from the plan, with the stages' bytes, for a refused
+/// origin. An admitted one runs the handler once, as the stages do.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_never_runs_its_handler_for_a_refused_write() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let policy = |hsts: bool| {
+        let policy =
+            crate::security::Policy::new().host("localhost").host("shop.example").allow_origin("https://partner.example");
+        if hsts {
+            policy.hsts()
+        } else {
+            policy
+        }
+    };
+    let local = "/api/write/7";
+    let absolute = "http://localhost/api/write/7";
+    // Target, Host, fields, whether each policy admits it (without and with `hsts`).
+    type Case<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], [bool; 2]);
+    let cases: &[Case] = &[
+        (local, "localhost", &[], [true; 2]),
+        (absolute, "localhost", &[], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost")], [true; 2]),
+        (absolute, "localhost", &[("origin", "http://localhost")], [true; 2]),
+        (local, "localhost", &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin")], [true; 2]),
+        (local, "localhost", &[("sec-fetch-site", "none")], [true; 2]),
+        (local, "localhost", &[("origin", "https://partner.example")], [true; 2]),
+        (local, "localhost", &[("origin", "https://partner.example"), ("sec-fetch-site", "cross-site")], [true; 2]),
+        // A plain-http page on the app's own name writes only when the app is not HTTPS only.
+        ("/api/write/7", "shop.example", &[("origin", "http://shop.example")], [true, false]),
+        ("/api/write/7", "shop.example", &[("origin", "https://shop.example")], [true; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test")], [false; 2]),
+        (absolute, "localhost", &[("origin", "https://elsewhere.test")], [false; 2]),
+        (local, "localhost", &[("origin", "null")], [false; 2]),
+        (local, "localhost", &[("origin", "http://localhost:8080")], [false; 2]),
+        (local, "localhost", &[("origin", "capacitor://localhost")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "cross-site")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "same-site"), ("origin", "http://localhost")], [false; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        (local, "localhost", &[("origin", "https://elsewhere.test"), ("authorization", "Bearer t")], [false; 2]),
+        (local, "localhost", &[("sec-fetch-site", "cross-site"), ("cookie", "session=1")], [false; 2]),
+        (
+            local,
+            "localhost",
+            &[("sec-fetch-site", "same-site"), ("origin", "http://localhost"), ("cookie", "session=1")],
+            [false; 2],
+        ),
+        (local, "localhost", &[("origin", "null"), ("cookie", "session=1"), ("authorization", "Bearer t")], [false; 2]),
+        (absolute, "localhost", &[("origin", "https://elsewhere.test"), ("cookie", "session=1")], [false; 2]),
+        // Credentials change no check: a write that passes both carries them to the handler's plan.
+        (local, "localhost", &[("cookie", "session=1")], [true; 2]),
+        (local, "localhost", &[("authorization", "Bearer t")], [true; 2]),
+        (
+            local,
+            "localhost",
+            &[("origin", "http://localhost"), ("sec-fetch-site", "same-origin"), ("cookie", "session=1")],
+            [true; 2],
+        ),
+        // An origin the app's policy allows writes with cookies on both paths, as before.
+        (local, "localhost", &[("origin", "https://partner.example"), ("cookie", "session=1")], [true; 2]),
+        (local, "elsewhere.test", &[("cookie", "session=1")], [false; 2]),
+        // The target's authority is the one both checks read, not the Host line.
+        ("http://elsewhere.test/api/write/7", "localhost", &[], [false; 2]),
+        ("http://localhost/api/write/7", "elsewhere.test", &[("origin", "http://elsewhere.test")], [false; 2]),
+        (local, "elsewhere.test", &[], [false; 2]),
+    ];
+    for hsts in [false, true] {
+        let (planned, staged) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let native = planned_write_app(planned.clone(), policy(hsts)).build_router(true);
+        let public = planned_write_app(staged.clone(), policy(hsts)).router();
+        for (target, host, fields, admitted) in cases {
+            let admitted = admitted[usize::from(hsts)];
+            let label = format!("hsts {hsts}: {target} for {host} with {fields:?}");
+            let request = || {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri(*target)
+                    .header(header::HOST, *host)
+                    .header(header::CONTENT_TYPE, "application/json");
+                for (name, value) in *fields {
+                    req = req.header(*name, *value);
+                }
+                req.body(Body::from("20")).unwrap()
+            };
+            let before = (planned.load(SeqCst), staged.load(SeqCst));
+            let (plans, refusals) = (crate::app::PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+            let got = native.clone().oneshot(request()).await.unwrap();
+            let plans = crate::app::PLANNED_WRITE_RUNS.get() - plans;
+            let refusals = crate::app::PLANNED_REFUSALS.get() - refusals;
+            let expected = public.clone().oneshot(request()).await.unwrap();
+            let ran = (planned.load(SeqCst) - before.0, staged.load(SeqCst) - before.1);
+            assert_eq!(got.status(), expected.status(), "{label}");
+            assert_eq!(got.body().read_fields().is_some(), admitted, "{label}");
+            assert_eq!(plans, usize::from(admitted), "{label}: a refused write reached the plan's handler");
+            // A host the app does not answer to is the stages' refusal; an origin the same-origin
+            // check refuses, past that, is the plan's, with the stages' bytes (below).
+            // The host check reads an absolute target's authority, and the Host line otherwise.
+            let host_refused = if target.starts_with("http") { target.contains("elsewhere") } else { *host == "elsewhere.test" };
+            assert_eq!(refusals, usize::from(!admitted && !host_refused), "{label}: planned refusals");
+            if admitted {
+                assert_eq!(got.status(), StatusCode::OK, "{label}");
+                assert_eq!(ran, (1, 1), "{label}");
+            } else {
+                assert!(got.status().is_client_error(), "{label}: {}", got.status());
+                assert_eq!(ran, (0, 0), "{label}: the handler ran for a refused write");
+                assert_eq!(got.headers(), expected.headers(), "{label}");
+            }
+            if fields.iter().any(|(name, value)| *name == "origin" && value.contains("elsewhere")) && host == &"localhost" {
+                assert_eq!(got.status(), StatusCode::FORBIDDEN, "{label}");
+            }
+            let (got, expected) =
+                (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+            assert_eq!(got, expected, "{label}");
+            if admitted {
+                assert_eq!(&got[..], b"27", "{label}");
+            }
+        }
+    }
+}
+
+/// A bound write the plan admits is written with the plan's compiled fields; one it declines
+/// takes the ordinary stages, which still defer the scope's fixed API policy on the native
+/// router where their gate allows (docs/design.md#choice-fixed-stages), with the public
+/// router's head and body.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_or_its_stages_write_the_scope_s_policy() {
+    use std::sync::{atomic::AtomicUsize, Arc};
+    let policy = || crate::security::Policy::new().host("localhost");
+    let native = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).build_router(true);
+    let public = planned_write_app(Arc::new(AtomicUsize::new(0)), policy()).router();
+    // Fields, whether the write plan admits it, and whether the stages it declines to defer the
+    // scope's fixed API policy (docs/design.md#choice-fixed-stages): a write the plan declines is
+    // the stages' and keeps their deferral; a coding offer is outside that gate, as for any answer.
+    type Case<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+    let cases: &[Case] = &[
+        (&[], true, false),
+        (&[("cookie", "session=1")], true, false),
+        (&[("authorization", "Bearer t")], true, false),
+        (&[("x-api-key", "probe")], false, true),
+        (&[("cookie", "session=1"), ("x-api-key", "probe")], false, true),
+        (&[("accept-encoding", "gzip")], false, false),
+    ];
+    for (fields, planned, deferred) in cases {
+        let label = format!("{fields:?}");
+        let request = || {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/api/write/7")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json");
+            for (name, value) in *fields {
+                req = req.header(*name, *value);
+            }
+            req.body(Body::from("20")).unwrap()
+        };
+        let got = native.clone().oneshot(request()).await.unwrap();
+        let expected = public.clone().oneshot(request()).await.unwrap();
+        assert_eq!(got.status(), StatusCode::OK, "{label}");
+        assert_eq!(got.body().read_fields().is_some(), *planned, "{label}");
+        assert!(expected.body().policy().is_none() && expected.body().read_fields().is_none(), "{label}");
+        if !planned {
+            assert_eq!(got.body().policy().is_some(), *deferred, "{label}");
+            assert_eq!(staged_head(&native, &got, false, true), staged_head(&public, &expected, false, true), "{label}");
+        }
+        let (got, expected) =
+            (got.into_body().collect().await.unwrap().to_bytes(), expected.into_body().collect().await.unwrap().to_bytes());
+        assert_eq!(got, expected, "{label}");
+    }
+}
+
+/// The plan admits a write's credentials, so a cross-site write that carries them (a page on
+/// another site posting with the visitor's session cookie, or a token) is the CSRF case the
+/// same-origin check exists for: it is refused with the stages' 403 before any of the app's code,
+/// and its handler never runs, with or without HTTPS only.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_refuses_a_cross_site_credentialed_write_before_its_handler() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    let credentials: &[&[(&str, &str)]] = &[
+        &[("cookie", "session=1")],
+        &[("authorization", "Bearer t")],
+        &[("cookie", "session=1"), ("authorization", "Bearer t")],
+        &[("cookie", "corten-zone=America/Chicago; session=1"), ("cookie", "b=2")],
+    ];
+    let sites: &[&[(&str, &str)]] = &[
+        &[("origin", "https://elsewhere.test")],
+        &[("origin", "https://elsewhere.test"), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "cors")],
+        &[("sec-fetch-site", "cross-site")],
+        &[("sec-fetch-site", "same-site"), ("origin", "https://shop.localhost")],
+        &[("origin", "null")],
+    ];
+    for hsts in [false, true] {
+        let policy = crate::security::Policy::new().host("localhost");
+        let policy = if hsts { policy.hsts() } else { policy };
+        let runs = Arc::new(AtomicUsize::new(0));
+        let native = planned_write_app(runs.clone(), policy).build_router(true);
+        for credential in credentials {
+            for site in sites {
+                let label = format!("hsts {hsts}: {credential:?} from {site:?}");
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/write/7")
+                    .header(header::HOST, "localhost")
+                    .header(header::CONTENT_TYPE, "application/json");
+                for (name, value) in credential.iter().chain(site.iter()) {
+                    req = req.header(*name, *value);
+                }
+                let (plans, refusals) = (crate::app::PLANNED_WRITE_RUNS.get(), crate::app::PLANNED_REFUSALS.get());
+                let res = native.clone().oneshot(req.body(Body::from("20")).unwrap()).await.unwrap();
+                assert_eq!(res.status(), StatusCode::FORBIDDEN, "{label}");
+                assert_eq!(crate::app::PLANNED_REFUSALS.get() - refusals, 1, "{label}: the plan's refusal");
+                assert_eq!(crate::app::PLANNED_WRITE_RUNS.get() - plans, 0, "{label}: the plan's handler");
+                assert!(!res.headers().contains_key(header::SET_COOKIE), "{label}");
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                assert!(std::str::from_utf8(&body).unwrap().contains("Cross-site request refused."), "{label}");
+            }
+        }
+        assert_eq!(runs.load(SeqCst), 0, "hsts {hsts}: the handler ran for a cross-site write");
+    }
+}
+
+/// Only a `POST` whose last reader is Corten's own `Json<T>` and whose others read the URL alone
+/// takes the write plan, and only in a scope the read plan could serve, in an app that counts no
+/// writes against kept answers.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn planned_json_write_declines_other_readers_and_scopes() {
+    #[derive(crate::Route)]
+    #[route("/api/write/{id}")]
+    struct Write {
+        id: u32,
+    }
+    // A route that may keep its answer makes the app count writes against kept answers.
+    async fn kept_answer() -> Public<&'static str> {
+        Public::new(Duration::from_secs(60), "text")
+    }
+    let kept = || Table::new().route("/kept", crate::route::get(kept_answer).0);
+    assert!(kept().keeps(), "the control keeps answers");
+    let post = || {
+        crate::route::post(|crate::Params(at): crate::Params<Write>, crate::Json(n): crate::Json<i64>| async move {
+            crate::Json(i64::from(at.id) + n)
+        })
+    };
+    let base = || App::new(Routes::new()).dev(false);
+    let planned = base().api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true);
+    let request = || {
+        Request::builder()
+            .method("POST")
+            .uri("/api/write/7")
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("20"))
+            .unwrap()
+    };
+    assert!(planned.oneshot(request()).await.unwrap().body().read_fields().is_some(), "the positive control");
+    let routers = [
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(
+                    |_: Signal, crate::Json(n): crate::Json<i64>| async move { crate::Json(n) },
+                ))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|_: crate::http::HeaderMap, crate::Json(n): crate::Json<i64>| async move {
+                    crate::Json(n)
+                }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|r: Result<crate::Json<i64>, crate::extract::BodyRejection>| async move {
+                    crate::Json(r.map_or(0, |crate::Json(n)| n))
+                }))
+            })
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| api.route::<Write>(crate::route::post(|_: crate::http::Bytes| async { crate::Json(27_i64) })))
+            .build_router(true),
+        base()
+            .api::<ApiRoot>(|api| {
+                api.route::<Write>(crate::route::post(|crate::Json(n): crate::Json<i64>| async move {
+                    Ok::<_, crate::Error>(crate::Json(n))
+                }))
+            })
+            .build_router(true),
+        base().api::<ApiRoot>(|api| api.route::<Write>(post()).middleware(Step("api", false))).build_router(true),
+        base().api::<ApiRoot>(|api| api.allow_origin("https://partner.example").route::<Write>(post())).build_router(true),
+        base().dev(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        base().access_log(true).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        // Only the stages count a write.
+        App::new(Routes::from(kept())).dev(false).api::<ApiRoot>(|api| api.route::<Write>(post())).build_router(true),
+        base().api::<ApiRoot>(|api| api.route::<Write>(post())).router(),
+    ];
+    for (at, router) in routers.into_iter().enumerate() {
+        let res = router.oneshot(request()).await.unwrap();
+        assert!(res.status().is_success(), "router {at}: {}", res.status());
+        assert!(res.body().read_fields().is_none(), "router {at} took the write plan");
+    }
 }

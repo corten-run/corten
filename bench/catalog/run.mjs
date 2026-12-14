@@ -1,20 +1,21 @@
-// Independent catalog-v1 baseline. Never invokes fullstack runners, trend, nightly, or cleanup.
-// node bench/catalog/run.mjs c1 [--apps corten,nextjs] [--build] [--check-only] [--passes 3]
+// Catalog Page producer for remote.mjs and the CI parity checks.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, platform, release } from "node:os";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, cpus as hostCpus, hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { sampleStats } from "./stats.mjs";
-import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
+import { commandRunner, containerSetupTimeoutMs, failureReceipt, ownedContainer } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
-import { collectTimedPhase, verifyTimedPhase } from "./timed.mjs";
-import { apparatus, digest, runtimeAware, runtimeRawSchema, runtimeReceiptFile, sourceProof, workerCommand, workerRawSchema } from "./apparatus.mjs";
-import { admission, preflightArtifacts, preflightBinding, preflightCases, preflightSchema, requiredRoundArtifacts } from "./preflight.mjs";
-import { collectRuntimeReceipt, observeRuntime } from "./runtime-version.mjs";
+import { collectTimedPhase, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
+import { apparatus, verifyControl, workerCommand } from "./apparatus.mjs";
+import { admission, preflightCases } from "./preflight.mjs";
+import { observeRuntime } from "./runtime-version.mjs";
+import { verifyAttemptWindow } from "./record-attempt.mjs";
+import { completeChecks, inspectCatalog } from "./report.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
@@ -33,17 +34,22 @@ try {
   observations = await import("./raw.mjs");
 }
 finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
-const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanProfile, parseArgs, phases, readLoad, sources, targets,
+const { aggregate, cpuSettings, imageBuildTimeoutMs, probeCpu, leanApps, leanProfile, parseArgs, phases, sources,
   validateCatalog, verifyDocumentHeaderChecks, workload } = contract;
 const { groupDescriptor, groupResultSchema, qualificationIdentity, timingPlan } = grouping;
-const { containerEvidence, rawSchema, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
+const { containerEvidence, loggedReceipt, verifyFailedCheck, verifyCheckBoundary, checkBoundaryEvidence, imageCommandEvidence } = observations;
 const options = parseArgs(process.argv.slice(2), inventory, catalogPeers);
 const group = options.group === undefined ? null : groupDescriptor(options.group);
 const effectiveLeanApps = contract.recordedLeanApps({ group, options });
-const plan = timingPlan(options, sources, targets);
+assert.ok(options.checkOnly || group, "measurement requires --group catalog-page");
+assert.ok(options.checkOnly || options.build, "measurement requires --build");
+const plan = options.checkOnly ? [] : timingPlan(options);
 const loadLayout = process.env.CATALOG_LOAD_LAYOUT;
 if (loadLayout !== undefined) assert.equal(options.group, "catalog-page", "generator qualification requires the catalog-page group");
-const cpus = cpuSettings(process.env, loadLayout);
+// Docker uses the host's online CPUs, not the runner's possibly narrower affinity.
+const cpus = cpuSettings(process.env, loadLayout, {
+  hostCpus: hostCpus().length || availableParallelism(), workers: group ? apparatus.workers : 1,
+});
 const probeCpus = probeCpu({ cpus, loadLayout });
 const runId = `catalog-${options.round}-${randomBytes(5).toString("hex")}`;
 const network = `${runId}-net`;
@@ -87,7 +93,7 @@ const fail = (app, source, stage, error) => {
 };
 const owned = async (args, name, opts) => {
   active.add(name);
-  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
+  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], { timeout: containerSetupTimeoutMs, ...opts });
   return name;
 };
 const ownedByRun = (labels) => labels?.[label] === runId;
@@ -282,7 +288,7 @@ const apiBase = `http://${upstreamName}:8080`;
 let upstreamBase;
 async function upstreamControl(value) {
   const response = await fetch(`${upstreamBase}/__catalog/${value?.observation ? "observe" : "control"}`, { method: value === undefined ? "GET" : "POST",
-    ...(value === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) }), signal: AbortSignal.timeout(5000) });
+    ...(value === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) }), signal: AbortSignal.timeout(workerControlTimeoutMs) });
   assert.equal(response.status, 200, "upstream worker administration failed");
   return response.json();
 }
@@ -311,7 +317,7 @@ async function ready(base) {
 async function coldStart(name, source, target, image, raw) {
   await owned(["create", ...appArgs(name, source, image)], name);
   const probe = `${name}-probe`;
-  const path = `${target === "json" ? "/api" : ""}/catalog/record_1`;
+  const path = "/catalog/record_1";
   try {
     await owned(["run", "-d", "--network", network, ...probeCpus.args, "--memory", "256m", ...mount, nodeImage, "node", "/bench/catalog/cold.mjs", `http://${name}:8080`, path, String(options.startupTimeout)], probe);
     const deadline = Date.now() + 10000;
@@ -319,18 +325,31 @@ async function coldStart(name, source, target, image, raw) {
       if (Date.now() > deadline) throw new Error("cold sidecar did not become ready");
       await sleep(50);
     }
-    await docker(["start", name]);
+    await docker(["start", name], { timeout: containerSetupTimeoutMs });
     const exit = await docker(["wait", probe], { timeout: (options.startupTimeout + 5) * 1000 });
     const output = await docker(["logs", probe]);
     writeFileSync(join(raw, "cold.log"), output);
     assert.equal(exit, "0", `cold probe: ${output}`);
     const result = JSON.parse(output.split("\n").findLast((line) => line.startsWith("{")));
     const info = await inspect(name);
-    if (loadLayout === "c16-generator-v1") {
+    if (contract.wideLayout(loadLayout)) {
       const observed = await inspect(probe);
-      writeFileSync(join(raw, "cold-probe.json"), JSON.stringify({ ...containerEvidence(observed),
-        name: observed.Name, command: observed.Config.Cmd, finishedAt: observed.State.FinishedAt }, null, 2));
+      const client = containerEvidence(observed);
+      assert.match(client.id, /^[a-f0-9]{64}$/);
+      assert.ok(!timedIds.has(client.id), "cold probe container reused");
+      timedIds.add(client.id);
+      assert.equal(client.runId, runId);
+      assert.equal(observed.Name, `/${probe}`);
+      assert.equal(client.imageId, summary.tools.upstream.imageId);
+      assert.deepEqual(observed.Config.Cmd, ["node", "/bench/catalog/cold.mjs", `http://${name}:8080`, path, String(options.startupTimeout)]);
+      assert.equal(client.quotaNanoCpus, probeCpus.quota * 1e9, "cold probe quota differs");
+      assert.equal(client.cpuset, probeCpus.cpuset, "cold probe affinity differs");
+      assert.equal(client.memoryBytes, 256 * 2 ** 20);
+      assert.ok(Date.parse(client.startedAt) <= Date.parse(info.State.StartedAt)
+        && Date.parse(observed.State.FinishedAt) >= Date.parse(result.first200At), "cold probe lifetime differs");
     }
+    assert.equal(result.path, path);
+    assert.ok(Date.parse(info.State.StartedAt) >= previous.finishedAt, "cold app started before the previous phase finished");
     const ms = Date.parse(result.first200At) - Date.parse(info.State.StartedAt);
     assert.ok(ms >= 0 && ms <= options.startupTimeout * 1000, "invalid Docker-host cold clock");
     const cold = { ...result, first200MsFromContainerStart: ms, containerStartedAt: info.State.StartedAt, clock: "Docker host wall clock; container start, not process exec; polling interval 10ms", measuredBeforeReadinessOrWarmup: true };
@@ -343,56 +362,21 @@ async function cpu(containers) {
   const usage = JSON.parse(await docker(["exec", cpuName, "node", "/bench/catalog/cgroup.mjs", ...ids.map(([, id]) => id)], { timeout: 15000 }));
   return { ids: Object.fromEntries(ids), values: Object.fromEntries(ids.map(([name, id]) => { assert.ok(Number.isSafeInteger(usage[id]), "missing CPU counter"); return [name, usage[id]]; })) };
 }
-async function load(name, target, phase, seconds, raw) {
-  if (group) return collectTimedPhase({ summary, raw, docker, owned, inspect, remove, cpu, sampleStats, cpus, mount, k6Image, upstreamControl }, {
-    app: name.slice(`${runId}-`.length), source: summary.currentSource, target, phase, seconds,
-    instance: JSON.parse(readFileSync(join(raw, "container.json"), "utf8")),
-  });
-  const container = `${runId}-k6`;
-  const output = join(raw, `${phase}.json`);
-  const env = ["-e", `BASE=http://${name}:8080`, "-e", `TARGET=${target}`, "-e", `DURATION=${seconds}s`, "-e", `MODE=${phase === "fixed" ? "fixed" : "closed"}`,
-    "-e", `RATE=${options.rate}`, "-e", `VUS=${phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64}`];
-  const samples = phase === "warmup" ? [] : [name, ...(summary.currentSource === "api" ? [upstreamName] : [])];
-  let before = {};
-  let after = {};
-  let sampler;
-  let runError;
-  let stats;
-  let identities = {};
-  let startedAt, finishedAt;
-  try {
-    await owned(["create", "--network", network, ...cpus.load.args, "--memory", "2g", "--sysctl", "net.ipv4.ip_local_port_range=1024 65535", "--sysctl", "net.ipv4.tcp_tw_reuse=1", ...mount, ...env,
-      k6Image, "run", "--quiet", "--summary-export", "/tmp/catalog-summary.json", "/bench/catalog/load.js"], container);
-    if (samples.length) { startedAt = Date.now(); const observed = await cpu(samples); before = observed.values; identities = observed.ids; }
-    sampler = samples.length ? sampleStats(samples, join(raw, `${phase}-stats.log`), seconds + 35) : null;
-    await docker(["start", "-a", container], { timeout: (seconds + 25) * 1000, file: join(raw, `${phase}.log`) });
-  } catch (e) { runError = e; }
-  finally {
-    try { if (sampler) stats = await sampler.stop(); } catch (e) { runError ??= e; }
+const timedIds = new Set(), participants = [];
+let previous = {}, lastCheck;
+async function load(subject, raw) {
+  const observed = await collectTimedPhase({ summary, raw, docker, owned, inspect, remove, cpu, sampleStats, cpus, mount,
+    k6Image, upstreamControl, previous }, subject);
+  assert.equal(observed.upstreamId, lastCheck.upstream.Id, "upstream replaced after checks");
+  if (!previous.workerEvidence) {
+    assert.deepEqual(verifyControl(lastCheck.workerAfter), verifyControl(observed.workerEvidence.before), "worker identity changed after correctness");
+    assert.equal(observed.workerEvidence.before.epoch, lastCheck.workerAfter.epoch + 1, "preflight reset epoch missing");
   }
-  try { if (samples.length && Object.keys(before).length) {
-    const observed = await cpu(samples);
-    assert.deepEqual(observed.ids, identities, "CPU counter container identity changed");
-    after = observed.values;
-    finishedAt = Date.now();
-  } }
-  catch (e) { runError ??= e; }
-  try {
-    // Preserve failed k6 summaries as well as stderr. An absent summary never passes.
-    try { await docker(["cp", `${container}:/tmp/catalog-summary.json`, output]); }
-    catch (e) { runError ??= e; }
-    const counters = Object.fromEntries(samples.filter((n) => before[n] !== undefined && after[n] !== undefined).map((n) => { assert.ok(after[n] >= before[n], "CPU counter moved backwards"); return [n, { usec: after[n] - before[n] }]; }));
-    writeFileSync(join(raw, `${phase}-cpu.json`), JSON.stringify(counters, null, 2));
-    if (samples.length) writeFileSync(join(raw, `${phase}-cpu-counters.json`), JSON.stringify({ ids: identities, before, after, startedAt, finishedAt }, null, 2));
-    if (runError) throw runError;
-    const metrics = readLoad(JSON.parse(readFileSync(output, "utf8")));
-    if (samples.length) {
-      assert.ok(counters[name].usec > 0, "phase used no CPU");
-      Object.assign(metrics, stats[name], { cpuUsec: counters[name].usec, perCpuSecond: metrics.requests / (counters[name].usec / 1e6), upstream: counters[upstreamName] ? { ...stats[upstreamName], cpuUsec: counters[upstreamName].usec,
-        highCpu: stats[upstreamName].cpuAvgPct >= 80, interpretation: "single-process upstream; a busy API may be the throughput limit, not the app" } : null });
-    }
-    return metrics;
-  } finally { await remove(container); }
+  assert.ok(!timedIds.has(observed.loadId), "load container reused");
+  timedIds.add(observed.loadId);
+  participants.push(...observed.participants);
+  previous = observed;
+  return observed;
 }
 
 let suiteStage = "suite";
@@ -407,12 +391,6 @@ try {
   const generated = (await import("./fixtures.mjs")).records();
   assert.deepEqual(catalog, generated, "generated fixture is stale: run node bench/catalog/fixtures.mjs");
   summary.fixtureSha256 = createHash("sha256").update(fixture).digest("hex");
-  summary.savedEvidence = { schema: group ? (options.checkOnly ? workerRawSchema : runtimeRawSchema) : rawSchema, fixtureSha256: summary.fixtureSha256 };
-  if (group) {
-    const proof = JSON.stringify(sourceProof(summary.commit, summary.savedEvidence.schema), null, 2);
-    writeFileSync(join(folder, "apparatus-source.json"), proof);
-    summary.savedEvidence.apparatusSourceSha256 = digest(proof);
-  }
   if (group) summary.targetFailures = [];
   writeFileSync(join(folder, "fixture.json"), fixture);
   for (const app of options.apps) {
@@ -426,6 +404,8 @@ try {
         await docker(["build", "-t", entry.image, "-f", dockerfile, ...(app === "corten" ? ["--build-arg", "CATALOG_LEAN=1"] : []), context], { timeout: imageBuildTimeoutMs, file: join(folder, `build-${app}.log`) });
       }
       const image = JSON.parse(await docker(["image", "inspect", entry.image]))[0];
+      assert.match(image.Id, /^sha256:[0-9a-f]{64}$/);
+      assert.ok(Number.isSafeInteger(image.Size) && image.Size > 0, "missing app image size");
       entry.imageId = image.Id;
       entry.imageBytes = image.Size;
       entry.imageExecution = imageCommandEvidence(image);
@@ -441,7 +421,7 @@ try {
     "-v", `${fixtureDir}:/fixtures:ro`, nodeImage, ...(group ? workerCommand : ["node", "/bench/catalog/upstream.mjs"])], upstreamName,
     { timeout: 10 * 60 * 1000, file: join(folder, "prepare-upstream.log"), capture: false });
   suiteStage = "upstream startup";
-  await docker(["start", upstreamName]);
+  await docker(["start", upstreamName], { timeout: containerSetupTimeoutMs });
   const upstreamImageId = (await inspect(upstreamName)).Image;
   const upstreamImageInfo = JSON.parse(await docker(["image", "inspect", upstreamImageId]))[0];
   assert.equal(upstreamImageInfo.Id, upstreamImageId);
@@ -504,11 +484,25 @@ try {
         if (checkerFailure) {
           checked = readFailedCheck(join(out, "checks.json.failure.json"), checkerFailure, (failure) => {
             verifyFailedCheck(failure, source); verifyCheckBoundary(boundary, summary, app, source, true);
+            verifyAttemptWindow(failure, { startedAt: Date.parse(boundary.checker.State.StartedAt), finishedAt: Date.parse(boundary.checker.State.FinishedAt) });
           });
           writeFileSync(join(out, "checks.json"), JSON.stringify(checked, null, 2));
         } else checked = JSON.parse(readFileSync(join(out, "checks.json"), "utf8"));
         if (!checked.failure && leanApps.includes(app)) verifyDocumentHeaderChecks(checked.documentHeaders, catalog, source);
         if (group) {
+          if (!checked.failure) {
+            verifyCheckBoundary(boundary, summary, app, source, false);
+            assert.ok(completeChecks(checked, source), "incomplete functional checks");
+            assert.deepEqual(loggedReceipt(readFileSync(join(out, "checks.log"), "utf8")), checked, "checker stdout receipt differs");
+          }
+          if (lastCheck) {
+            assert.equal(lastCheck.upstream.Id, boundary.upstream.Id, "upstream replaced between checks");
+            assert.deepEqual(verifyControl(lastCheck.workerAfter), verifyControl(workerBefore), "worker changed between checks");
+            assert.equal(workerBefore.epoch, lastCheck.workerAfter.epoch, "worker check epoch changed between checkers");
+          }
+          lastCheck = boundary;
+          previous.finishedAt = Date.parse(boundary.checker.State.FinishedAt);
+          participants.push({ id: boundary.upstream.Id, lifetime: { restarts: boundary.upstream.RestartCount, state: boundary.upstream.State } });
           checked.qualification = qualificationIdentity(group, app, source, entry.imageId);
           writeFileSync(join(out, "qualification.json"), JSON.stringify(checked, null, 2));
         }
@@ -536,39 +530,31 @@ try {
   if (summary.failures.length) throw new Error("parity failed; no app will be load-tested");
   if (summary.checksPassed && !options.checkOnly) {
     summary.tools.k6 = await describeK6(docker, ["--label", `${label}=${runId}`], { pullLog: join(folder, "pull-k6.log") });
-    if (group) summary.tools.k6Execution = imageCommandEvidence(JSON.parse(await docker(["image", "inspect", summary.tools.k6.imageId]))[0]);
+    summary.tools.k6Execution = imageCommandEvidence(JSON.parse(await docker(["image", "inspect", summary.tools.k6.imageId]))[0]);
     writeFileSync(join(folder, "tools.json"), JSON.stringify(summary.tools, null, 2));
     await owned(["run", "-d", "--network", "none", "--cpus", "1", ...(probeCpus.cpuset ? ["--cpuset-cpus", probeCpus.cpuset] : []), "--memory", "128m", "--cgroupns=host", "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount,
       nodeImage, "node", "-e", "setInterval(() => {}, 1000)"], cpuName);
-    if (group) {
-      const receipt = { schema: preflightSchema, binding: preflightBinding(summary), passed: false, hashes: {}, cleanup: null };
+    for (const subject of preflightCases) {
+      checkInterrupted();
+      const name = `${runId}-corten`, raw = join(folder, "preflight", subject.source);
+      mkdirSync(raw, { recursive: true });
       try {
-        for (const subject of preflightCases) {
-          checkInterrupted();
-          const name = `${runId}-corten`, raw = join(folder, "preflight", subject.source);
-          mkdirSync(raw, { recursive: true });
-          try {
-            await startApp(appArgs(name, subject.source, summary.apps.corten.imageId), name, join(raw, "app-start.failure.json"));
-            await ready(await portOf(name));
-            const instance = containerEvidence(await inspect(name));
-            writeFileSync(join(raw, "container.json"), JSON.stringify(instance, null, 2));
-            for (const phase of ["warmup", "sat256"]) {
-              const timedSubject = { ...subject, phase, seconds: phase === "warmup" ? options.warmup : options.duration, instance };
-              log(`apparatus preflight corten ${subject.source} ${phase}`);
-              await collectTimedPhase({ summary, raw, docker, owned, inspect, remove, cpu, sampleStats, cpus, mount, k6Image, upstreamControl }, timedSubject);
-              admission(summary, verifyTimedPhase(summary, timedSubject, {
-                readJson: (key) => JSON.parse(readFileSync(join(raw, key), "utf8")), readText: (key) => readFileSync(join(raw, key), "utf8"),
-              }));
-            }
-          } finally { await remove(name); }
+        await startApp(appArgs(name, subject.source, summary.apps.corten.imageId), name, join(raw, "app-start.failure.json"));
+        await ready(await portOf(name));
+        const instance = containerEvidence(await inspect(name));
+        assert.ok(!timedIds.has(instance.id), "preflight app reused");
+        timedIds.add(instance.id);
+        writeFileSync(join(raw, "container.json"), JSON.stringify(instance, null, 2));
+        for (const phase of ["warmup", "sat256"]) {
+          const timedSubject = { ...subject, phase, seconds: phase === "warmup" ? options.warmup : options.duration, instance };
+          log(`apparatus preflight corten ${subject.source} ${phase}`);
+          admission(summary, await load(timedSubject, raw));
         }
-        const containers = (await docker(["ps", "-a", "--filter", `name=^/${runId}-corten$`, "--format", "{{.ID}}"])).split("\n").filter(Boolean);
-        receipt.cleanup = { containers }; assert.equal(containers.length, 0, "preflight app remains");
-        for (const key of preflightArtifacts()) receipt.hashes[key] = digest(readFileSync(join(folder, key)));
-        receipt.passed = true;
-      } catch (e) { receipt.error = e.message; throw e; }
-      finally { writeFileSync(join(folder, "preflight.json"), JSON.stringify(receipt, null, 2)); }
+      } finally { await remove(name); }
     }
+    const containers = (await docker(["ps", "-a", "--filter", `name=^/${runId}-corten$`, "--format", "{{.ID}}"])).split("\n").filter(Boolean);
+    assert.equal(containers.length, 0, "preflight app remains");
+    summary.apparatusPreflight = "passed";
     for (const { app, pass, source, target, ...profile } of plan) {
       const entry = summary.apps[app];
       const name = `${runId}-${app}`;
@@ -576,24 +562,28 @@ try {
       const raw = join(folder, source, app, `p${pass}-${target}`);
       mkdirSync(raw);
       const run = { pass, complete: false, phases: {} };
-      if (group) run.evidence = { app, ...profile, source, target, imageId: entry.imageId };
+      run.evidence = { app, ...profile, source, target, imageId: entry.imageId };
       (entry.runs[key] ??= []).push(run);
-      summary.currentSource = source;
       try {
         log(`cold ${app} ${source} ${target} pass ${pass}`);
         run.cold = await coldStart(name, source, target, entry.imageId, raw);
-        writeFileSync(join(raw, "container.json"), JSON.stringify(containerEvidence(await inspect(name)), null, 2));
+        previous.finishedAt = Date.parse(run.cold.first200At);
+        const instance = containerEvidence(await inspect(name));
+        assert.equal(instance.startedAt, run.cold.containerStartedAt);
+        assert.ok(!timedIds.has(instance.id), "timed app reused across runs");
+        timedIds.add(instance.id);
+        writeFileSync(join(raw, "container.json"), JSON.stringify(instance, null, 2));
         log(`warmup ${app} ${source} ${target} pass ${pass}`);
-        run.warmup = await load(name, target, "warmup", options.warmup, raw);
+        run.warmup = (await load({ app, source, target, phase: "warmup", seconds: options.warmup, instance }, raw)).metrics;
         for (const phase of phases) {
           log(`${app} ${source} ${target} ${phase} pass ${pass}`);
-          run.phases[phase] = await load(name, target, phase, options.duration, raw);
-          if (group && run.phases[phase].outcome === "failed") summary.targetFailures.push({ app, source, target, pass, phase,
+          run.phases[phase] = (await load({ app, source, target, phase, seconds: options.duration, instance }, raw)).metrics;
+          if (run.phases[phase].outcome === "failed") summary.targetFailures.push({ app, source, target, pass, phase,
             failed: run.phases[phase].failed, timeouts: run.phases[phase].timeouts, httpErrors: run.phases[phase].httpErrors, dropped: run.phases[phase].dropped });
           save();
         }
         run.complete = true;
-        if (group) run.outcome = phases.some((phase) => run.phases[phase].outcome === "failed") ? "failed" : "passed";
+        run.outcome = phases.some((phase) => run.phases[phase].outcome === "failed") ? "failed" : "passed";
       } catch (e) { run.failed = e.message; fail(app, source, `load ${target} pass ${pass}`, e); }
       finally {
         try { await collectLogs(name, join(raw, "app.log"), "app logs"); } catch (e) { fail(app, source, "app logs", e); }
@@ -605,16 +595,11 @@ try {
       }
       save();
     }
-  }
-  if (runtimeAware(summary) && summary.failures.length === 0) {
-    suiteStage = "runtime observations";
-    const receipt = await collectRuntimeReceipt(summary, (app, probe) =>
-      probeRuntimeImage(`${runId}-${app}-version`, join(folder, ".runtime-version.cid"), probe));
-    writeFileSync(join(folder, runtimeReceiptFile), JSON.stringify(receipt, null, 2));
+    verifyTimedContinuity(participants);
   }
   summary.complete = summary.checksPassed && summary.failures.length === 0 && !(summary.targetFailures?.length);
-  if (group && summary.checksPassed && !options.checkOnly) summary.attemptComplete = summary.failures.length === 0
-    && Object.values(summary.apps).every((entry) => Object.values(entry.runs).every((runs) => runs.length === options.passes && runs.every((r) => r.complete)));
+  if (group && !options.checkOnly) summary.attemptComplete = summary.failures.length === 0
+    && (targetFailed || Object.values(summary.apps).every((entry) => Object.values(entry.runs).every((runs) => runs.length === options.passes && runs.every((r) => r.complete))));
 } catch (e) { fail(null, null, suiteStage, e); }
 finally {
   if (group && summary.tools?.upstream) {
@@ -655,16 +640,12 @@ finally {
       assert.equal(summary.dirty, false, "tree dirty before catalog group run");
     } catch (e) { summary.complete = false; fail(null, null, "tree provenance", e); }
   }
-  delete summary.currentSource;
   summary.finishedAt = new Date().toISOString();
   summary.complete &&= !interrupted && summary.cleanupFailures.length === 0;
   if (summary.attemptComplete !== undefined) summary.attemptComplete &&= !interrupted && summary.cleanupFailures.length === 0 && summary.failures.length === 0;
-  if (group && summary.failures.length === 0 && !options.checkOnly) {
-    try {
-      const index = JSON.stringify({ schema: "catalog-artifact-index/v1", commit: summary.commit, sourceSha256: summary.savedEvidence.apparatusSourceSha256,
-        hashes: Object.fromEntries(requiredRoundArtifacts(summary).map((key) => [key, digest(readFileSync(join(folder, key)))])) }, null, 2);
-      writeFileSync(join(folder, "evidence-index.json"), index); summary.savedEvidence.artifactsSha256 = digest(index);
-    } catch (e) { summary.complete = false; summary.attemptComplete = false; fail(null, null, "artifact index", e); }
+  if (summary.attemptComplete) {
+    try { assert.ok(inspectCatalog(summary, summary.commit).attemptComplete, "incomplete Catalog Page summary"); }
+    catch (e) { summary.complete = false; summary.attemptComplete = false; fail(null, null, "summary", e); }
   }
   save();
 }

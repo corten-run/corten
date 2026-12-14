@@ -1,1 +1,0 @@
-- Browser benchmark cleanup can wait within its existing deadline for the new document's HTML root, without treating missing resources as zero. [#2534 Fullstack Browser can sample a new document before its HTML root exists](https://github.com/corten-run/corten/issues/2534).

@@ -1,6 +1,6 @@
 //! A download whose client reads it slowly but steadily is not cut by the header timeout, which
-//! bounds only what comes before a request (#1746). hyper takes a whole body at once, long before
-//! its bytes are sent, so the idle time starts once they have gone to the socket, not then. After
+//! bounds only what comes before a request (#1746). The idle time starts after Corten flushes
+//! the complete answer, not when it takes the body for writing. After
 //! the download the connection still answers the next request, and once idle it is closed by the
 //! header timeout.
 
@@ -42,8 +42,8 @@ async fn small() -> &'static str {
     "small"
 }
 
-/// A listener whose connections have a small send buffer, so most of the answer waits in hyper's
-/// buffer after it has taken the body.
+/// A listener whose connections have a small send buffer, so most of the answer waits in the
+/// server's buffer after it has taken the body.
 fn listener() -> tokio::net::TcpListener {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.set_send_buffer_size(16 * 1024).unwrap();
@@ -153,8 +153,8 @@ async fn then_another(addr: std::net::SocketAddr, what: &str) {
 }
 
 /// Each `send_timeout`, with a download on one connection left idle and one followed by another
-/// request, all at once. The send timeout is long enough that a busy machine's pauses between the
-/// reader's reads do not trip it.
+/// request, all at once. The send timeout is long enough that a busy machine's pauses between the reader's reads do not
+/// trip it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_steady_download_outlasts_the_header_timeout_and_the_connection_then_goes_idle() {
     let case = |send: Option<Duration>| async move {

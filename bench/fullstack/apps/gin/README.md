@@ -11,10 +11,18 @@ The catalog generator likewise explicitly sets readable modes on its synthetic f
 and mount directory; neither change opens private results or campaign state.
 
 Both record sources use request-context-aware Go HTTP clients with redirects
-disabled and a ten-second whole-response timeout. The native JSON routes do not
-reuse upstream connections, avoiding Go's automatic retry on a reused GET.
-They require one complete JSON record and the end of the response body before
-returning success. Existing page and form reads keep their pooled client.
+disabled and a ten-second whole-response timeout. Each native JSON fetch uses
+one Go HTTP/1.1 connection and sends at most one GET. The source keeps up to
+1,000 idle connections, discarding connections that have been idle for four
+seconds at checkout. The active read owns the connection until the complete
+body is consumed and closed. Only HTTP/1.1 responses without `Connection: close`
+or trailers can return to the pool. Failed sends are never replayed; a timeout,
+cancellation before handoff or abandoned body closes the connection instead. A
+successful record needs exactly one typed JSON document and a complete body;
+a missing record or other upstream status needs a complete body too. A framing
+error or read timeout does not count as an ordinary 404. Invalid JSON and
+interrupted exchanges can fail after local close without proving that the
+remote peer finished. Existing page and form reads keep their pooled client.
 The same sources serve their existing native templ pages; templates, localization,
 forms and legacy item transport are not replaced. Native timeout errors return
 504, cancellation errors 408, and other source failures 502. Record-page source
@@ -33,9 +41,13 @@ go vet ./...
 ```
 
 The focused socket tests cover fixture/API reads, JSON methods and errors,
-headers/body stalls, caller disconnects, partial responses, and a lost upstream
-response that must not trigger another fetch. They are
-functional checks, not independent serialization-audit receipts or a load baseline.
+headers/body stalls, caller disconnects, partial responses, reuse and checkout
+expiry. They also verify that losing a reused connection after the source
+receives the GET, or failing to write any bytes to it, does not trigger another
+fetch. The terminal exchange controls distinguish returning a completed
+connection from closing a failed one, and check that a canceled dial returns
+before the handler responds. These are functional checks, not independent
+serialization-audit receipts or a load baseline.
 
 ## Marketplace request traces
 
@@ -136,6 +148,24 @@ a minute before the navigation to the failure, on the same clock. Chromium abort
 flight with `ERR_NETWORK_CHANGED` when the host's network interfaces change, so these are
 evidence for telling whether a container change preceded a failure, not a record of its cause.
 No URL, page text, console text, container name, image, label or ID is kept.
+
+On hosted Linux, a passive listener in Chromium's network namespace also records link,
+address and route notifications. When a failed request or navigation reports
+`ERR_NETWORK_CHANGED`, the receipt shows only the notification kinds and listener
+receive times around that error, when the snapshot was published, and any known losses.
+It keeps no interface names, addresses or route destinations. The publication time is
+not proof the listener read every queued notification. A notification read after the
+cutoff is outside the window even if it was already queued. An empty or missing
+snapshot cannot rule out a change, and a matching notification does not establish the
+cause. The check can reread a stale snapshot within the existing diagnostic deadline
+without moving the cutoff. It keeps up to 128 eligible notifications from those reads,
+even if the listener ring evicts them before the next snapshot. The drop count still
+includes listener ring evictions. A kernel overrun sets the overflow flag, not a drop
+count, because the kernel does not say how many notifications were lost. The listener
+and Node use Linux's monotonic clock,
+so wall-clock corrections do not move notifications into the window. If they do not
+share a time namespace, the host correlation is unavailable. The namespace identity
+is not published. This evidence never changes the readiness verdict.
 
 The Docker events are host-wide: each keeps its type, an allowlisted action, its time and
 whether the container is one of the driver's own. To decide that, the read-only

@@ -6,8 +6,9 @@ import "../components.css";
 interface Props {
   title: string;
   lang?: string;
+  clientNavigation?: boolean;
 }
-const { title, lang = "en" } = Astro.props;
+const { title, lang = "en", clientNavigation = true } = Astro.props;
 ---
 <!doctype html>
 <html lang={lang}>
@@ -15,11 +16,11 @@ const { title, lang = "en" } = Astro.props;
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
-    <ClientRouter />
+    {clientNavigation && <ClientRouter />}
     <slot name="head" />
   </head>
   <body>
-    <header class="site-header__bar"><a href="/">Card Market</a></header>
+    <header class="site-header__bar"><a href="/" data-astro-reload>Card Market</a></header>
     <main><slot /></main>
     <script>
       // The browser benchmark reads this mark: the page's scripts (and the client router) run.

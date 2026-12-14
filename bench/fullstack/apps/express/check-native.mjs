@@ -38,7 +38,7 @@ export async function checkNative(app, image, { quick = false, regressionsOnly =
   const cases = { catalog: { payload: "catalog-v1", records: catalogRecords(), id: "record_1" },
     marketplace: { payload: "marketplace-v2", records: marketplaceRecords(), id: "item_1" } };
   for (const [kind, value] of Object.entries(cases)) writeFileSync(join(output, `${kind}.json`), JSON.stringify(value.records));
-  const sources = app === "express" ? ["server.mjs", "lib/catalog.mjs", "lib/marketplace.mjs", "lib/record-json.mjs"]
+  const sources = app === "express" ? ["server.mjs", "lib/catalog.mjs", "lib/marketplace.mjs", "lib/record-json.mjs", "lib/native-record.mjs"]
     : ["app/main.py", "app/catalog.py", "app/marketplace.py", "app/record_json.py"];
   const sourceSnapshot = () => sources.flatMap((path) => {
     try { return [{ path: `bench/fullstack/apps/${app}/${path}`, sha256: createHash("sha256").update(readFileSync(join(adapter, path))).digest("hex") }]; }
@@ -76,6 +76,12 @@ export async function checkNative(app, image, { quick = false, regressionsOnly =
     else if (control === "incomplete") { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); }
     else if (control === "redirect") { res.writeHead(302, { Location: "/target" }); res.end(); }
     else if (control === "error") { res.writeHead(503); res.end("private upstream error"); }
+    else if (control === "complete-miss") { res.writeHead(404, { "Content-Length": 4 }); res.end("miss"); }
+    else if (control === "truncated-miss") {
+      const socket = res.socket;
+      res.writeHead(404, { "Content-Length": 8, Connection: "close" });
+      res.write("miss", () => socket.end());
+    }
     else if (control === "body") {
       res.writeHead(200, { "Content-Type": "application/json" }); res.write("{\"id\":");
       timer = setInterval(() => res.write(" "), 100);
@@ -146,6 +152,18 @@ export async function checkNative(app, image, { quick = false, regressionsOnly =
             const healthy = await read(base, path);
             assert.equal(healthy.status, 200); assert.deepEqual(JSON.parse(healthy.body), value.records[value.id]);
           });
+          if (app === "express" && source === "api") {
+            for (const [mode, status] of [["complete-miss", 404], ["truncated-miss", 502]]) {
+              await test(`${profile || "default"}/${kind}/${mode}`, async () => {
+                control = mode;
+                try {
+                  const before = calls.length;
+                  jsonError(await read(base, path), status);
+                  assert.equal(calls.length, before + 1, "exactly one upstream read");
+                } finally { control = null; }
+              });
+            }
+          }
           if (regressionsOnly) continue;
           await test(`${profile || "default"}/${source}/${kind}/missing`, async () => jsonError(await read(base, `/api/${kind}/missing`), 404));
           await test(`${profile || "default"}/${source}/${kind}/method`, async () => {

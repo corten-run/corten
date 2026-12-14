@@ -1,0 +1,4 @@
+**
+!bench/fullstack/apps/aspnet-aot/apt-update.sh
+!scripts/benchmark-evidence-git.sh
+!git-install.tar.gz

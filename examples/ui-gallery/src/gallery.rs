@@ -893,7 +893,7 @@ pub fn RenameDialog<'a>(here: url::Home, name: &'a str, errors: &'a Errors) -> i
             id={RenameId}
             open={!errors.is_empty()}
             aria-label="Rename the draft"
-            on:connect={dialog::modal(target)}
+            on:connect={dialog::modal(target, signal)}
             on:corten:error={dialog::failed(event, target, said)}
         >
             <h2>"Rename the draft"</h2>

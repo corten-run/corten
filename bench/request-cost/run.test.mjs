@@ -7,18 +7,25 @@
 // /proc, so these run on Linux with sh and are skipped elsewhere; the refusals of an option run
 // anywhere.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as compare from "./compare.mjs";
+import { WARM } from "./figures.mjs";
 import { counted } from "./probe.mjs";
-import { cases, unexpected } from "./requests.mjs";
+import { REFUSAL } from "./own-http1.mjs";
+import { cases, postReadBounds, unexpected } from "./requests.mjs";
+import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
+import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
+import { closingDrainPlan } from "./closing-drain.mjs";
+import { resetPlan } from "./body-reset.mjs";
 import { answer } from "./test-answer.mjs";
 
 const kit = dirname(fileURLToPath(import.meta.url));
@@ -133,11 +140,119 @@ async function running(script, args, asked = {}, { preload = true, capability, i
     const connections = existsSync(noted) ? /** @type {string[][]} */ (JSON.parse(readFileSync(noted, "utf8"))) : null;
     const started = existsSync(join(stand.directory, "started.json"));
     const startup = started ? stand.notes("started.json") : null;
-    return { ...run, port, started, observer: startup?.PROBE_IDLE_MEMORY ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
+    return { ...run, port, started, mallocConf: startup?.MALLOC_CONF, observer: startup?.PROBE_IDLE_MEMORY ?? null, byteObserver: startup?.byteObserver ?? null, own: startup?.PROBE_OWN_HTTP1 ?? null, accessLog: startup?.PROBE_ACCESS_LOG ?? null, connections };
   } finally {
     stand.remove();
   }
 }
+
+test("the historical release oracle cannot be used for strict pipelining", () => {
+  const result = spawnSync(process.execPath, [join(kit, "count.mjs"), "unused-probe", "--strict-pipelining",
+    "--historical-v031", "get-own", "--json"], { encoding: "utf8", timeout: 5_000 });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /--historical-v031 cannot be combined with --strict-pipelining/);
+  assert.equal(result.stdout, "");
+});
+
+test("release turnover capture and counting require the selected historical answer", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-historical-turnover-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = "connect-tunnel";
+  const caseArgs = ["--cases", name];
+  const historical = ["--historical-v031", name];
+  const capture = ["--answers", directory, "--answer-digests", "capture"];
+  const reading = ["--reps", "1", "--json"];
+  const old = { STAND_IN_CONNECT: "old" };
+  const current = { STAND_IN_CONNECT: "current" };
+  const path = join(directory, `${name}.http`);
+
+  const captured = await running("count.mjs", [...caseArgs, ...historical, ...capture], old);
+  assert.equal(captured.status, 0, captured.stderr);
+  const bytes = readFileSync(path);
+  assert.match(bytes.latin1Slice(), /^HTTP\/1\.1 404 Not Found/);
+  assert.equal(captured.stdout, `capture ${name}.http ${createHash("sha256").update(bytes).digest("hex")}\n`);
+  assert.deepEqual(captured.connections?.map((rows) => rows.length), [1, 1, 1]);
+
+  const wrongCapture = await running("count.mjs", [...caseArgs, ...historical, ...capture], current);
+  assert.equal(wrongCapture.status, 1, wrongCapture.stderr);
+  assert.equal(wrongCapture.stdout, "");
+  assert.equal(existsSync(path), false);
+  for (const { options, fixture } of [{ options: historical, fixture: current }, { options: [], fixture: old }]) {
+    const wrongCount = await running("count.mjs", [...caseArgs, ...options, ...reading], fixture);
+    assert.equal(wrongCount.status, 1, wrongCount.stderr);
+    assert.equal(wrongCount.stdout, "");
+  }
+  for (const mode of ["historical", "native"]) {
+    const native = mode === "native";
+    const counted = await running("count.mjs", [...caseArgs, ...historical, ...reading],
+      { ...old, REQUEST_COST_NATIVE: native ? "1" : "0" }, { capability: native ? "native" : "without" });
+    assert.equal(counted.status, 0, counted.stderr);
+    assert.equal(counted.own, native ? "1" : null);
+    const receipt = JSON.parse(counted.stdout);
+    assert.equal(receipt.case, name);
+    assert.equal(receipt.connection, mode);
+  }
+  const stock = await running("count.mjs", [...caseArgs, ...capture], current);
+  assert.equal(stock.status, 0, stock.stderr);
+  assert.match(readFileSync(path, "latin1"), /^HTTP\/1\.1 501 Not Implemented/);
+});
+
+test("strict pipelining readings are distinct and require the probe to acknowledge the setting", { skip }, async () => {
+  const options = ["--strict-pipelining", "--cases", "pipeline-own", "--depth", "16", "--json"];
+  const measured = await running("count.mjs", options);
+  assert.equal(measured.status, 0, measured.stderr);
+  assert.equal(measured.own, "1");
+  assert.equal(JSON.parse(measured.stdout).case, "pipeline-own-strict");
+  const refused = await running("count.mjs", options, { STAND_IN_IGNORE_STRICT: "1" });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /did not acknowledge own_http1=on strict_pipelining=on/);
+  assert.equal(refused.stdout, "");
+});
+
+test("strict count refusals name the mode in text for both kinds of count", { skip }, async () => {
+  const options = ["--strict-pipelining", "--cases", "get-own"];
+  for (const args of [options, [...options, "--allocations"]]) {
+    const run = await running("count.mjs", args, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^get-own \(strict\) +not run: NO own_http1:/m);
+  }
+});
+
+test("strict captures and digests do not replace stock answers or refusals", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const at = (/** @type {string} */ file) => join(directory, file);
+  const options = ["--answers", directory, "--cases", "pipeline-own", "--answer-digests", "capture"];
+  const stock = await running("count.mjs", options);
+  assert.equal(stock.status, 0, stock.stderr);
+  const answer = readFileSync(at("pipeline-own.http"));
+  const digest = createHash("sha256").update(answer).digest("hex");
+  assert.equal(stock.stdout, `capture pipeline-own.http ${digest}\n`);
+  writeFileSync(at("pipeline-own.unsupported"), "stock refusal\n");
+  writeFileSync(at("pipeline-own-strict.unsupported"), "old strict refusal\n");
+  const strictOptions = [...options, "--strict-pipelining"];
+  const strict = await running("count.mjs", strictOptions);
+  assert.equal(strict.status, 0, strict.stderr);
+  assert.equal(strict.stdout, `capture pipeline-own-strict.http ${digest}\n`);
+  assert.deepEqual(readFileSync(at("pipeline-own-strict.http")), answer);
+  assert.equal(existsSync(at("pipeline-own-strict.unsupported")), false);
+
+  const refused = await running("count.mjs", strictOptions, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(refused.status, 0, refused.stderr);
+  const refusal = readFileSync(at("pipeline-own-strict.unsupported"), "utf8");
+  assert.match(refusal, /^NO own_http1:/);
+  assert.equal(refused.stdout, `capture pipeline-own-strict.unsupported ${createHash("sha256").update(refusal).digest("hex")}\n`);
+  assert.equal(existsSync(at("pipeline-own-strict.http")), false);
+  assert.deepEqual(readFileSync(at("pipeline-own.http")), answer);
+  assert.equal(readFileSync(at("pipeline-own.unsupported"), "utf8"), "stock refusal\n");
+});
+
+test("count.mjs emits no reset figure if the first counted connection has no reset read", { skip }, async () => {
+  const run = await running("count.mjs", ["--cases", "reset-own", "--json", "--reps", "1"], { STAND_IN_MISSING_RESET: String(WARM + 1) });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, new RegExp(`trace does not prove a reset after the complete request on connection ${WARM + 1}\\b`));
+  assert.equal(run.stdout, "");
+});
 
 test("reusing an answers directory cannot keep selected captures after a failed screen document control", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
@@ -187,6 +302,39 @@ test("OPTIONS captures reject old answers and bytes after the final 204 without 
   assert.equal(unexpected("get", readFileSync(join(directory, "get.http"))), null);
 });
 
+test("cookie captures require the exact path for the measured source", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "cookie-path"];
+  const merge = "56ace22c0f66a7cddbd0d1943eb67ae388fde2d7";
+  const earlier = spawnSync("git", ["rev-parse", merge + "^1"], { cwd: kit, encoding: "utf8" });
+  assert.equal(earlier.status, 0, earlier.stderr);
+  const file = join(directory, "cookie-path.http");
+  const raw = { REQUEST_COST_SOURCE_COMMIT: earlier.stdout.trim(), STAND_IN_COOKIE_PATH: "raw" };
+  const old = await running("count.mjs", options, raw);
+  assert.equal(old.status, 0, old.stderr);
+  assert.ok(readFileSync(file).includes(Buffer.from("/caf\u00e9")));
+  const wrong = await running("count.mjs", options, { ...raw, REQUEST_COST_SOURCE_COMMIT: merge });
+  assert.equal(wrong.status, 1, wrong.stderr);
+  assert.match(wrong.stderr, /cookie-path: wrong or duplicate Set-Cookie/);
+  assert.equal(existsSync(file), false);
+  const current = await running("count.mjs", options, { REQUEST_COST_SOURCE_COMMIT: merge });
+  assert.equal(current.status, 0, current.stderr);
+  assert.ok(readFileSync(file).includes(Buffer.from("/caf%C3%A9")));
+});
+
+test("a kept count prints no figure if the server sends extra bytes after the client's FIN", { skip }, async () => {
+  const args = ["--cases", "options-star", "--reps", "1", "--json"];
+  const sound = await running("count.mjs", args, { STAND_IN_OPTIONS: "valid" });
+  assert.equal(sound.status, 0, sound.stderr);
+  assert.equal(JSON.parse(sound.stdout).case, "options-star");
+
+  const extra = await running("count.mjs", args, { STAND_IN_OPTIONS: "trailing" });
+  assert.equal(extra.status, 1, extra.stderr);
+  assert.equal(extra.stdout, "");
+  assert.match(extra.stderr, /bytes after the last answer/);
+});
+
 test("an OPTIONS capture that stalls after the client's FIN expires without skipping a kept case", { skip }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -221,7 +369,7 @@ test("a failed turnover capture leaves fresh kept captures and switch-on refusal
     assert.equal(readFileSync(at(`${name}.unsupported`), "utf8"),
       "NO own_http1: this probe was built without the own-http1 feature, as against a Corten that has no App::own_http1\n");
   }
-  assert.deepEqual(readdirSync(directory).sort(), ["get-own.unsupported", "get.http", "switch-own.unsupported"]);
+  assert.deepEqual(readdirSync(directory).sort(), ["get-own.unsupported", "get.http", "get.http.connection", "switch-own.unsupported"]);
 });
 
 test("the answer batch captures kept cases first and bounds all four stalled turnover captures", { skip }, async (t) => {
@@ -244,7 +392,7 @@ test("the answer batch captures kept cases first and bounds all four stalled tur
     assert.equal(run.status, 1, run.stderr);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["api off", "api on", "switch off", "switch off", "switch on", "switch on"], stall);
     for (const name of turnover) assert.ok(run.stderr.includes(`${name}: capture did not finish within 10 s`), `${stall}: ${run.stderr}`);
-    assert.deepEqual(readdirSync(answers).sort(), ["get-handed-own.http", "get.http"], stall);
+    assert.deepEqual(readdirSync(answers).sort(), ["get-handed-own.http", "get-handed-own.http.connection", "get.http", "get.http.connection"], stall);
     for (const name of ["get", "get-handed-own"]) assert.equal(unexpected(name, readFileSync(join(answers, `${name}.http`))), null);
   }
 });
@@ -308,6 +456,41 @@ test("a count is the first thread's dump of the 1,000 requests after the 240, on
   assert.equal(started.configuration, "api");
   assert.equal(started.PROBE_IDLE_MEMORY, null);
   assert.deepEqual([started.LD_PRELOAD, started.MALLOC_CONF, started.PROBE_ALLOCATOR], ["libjemalloc.so.2", "background_thread:false,tcache_max:524288", "jemalloc"]);
+});
+
+test("only counted body-reset probes disable page decay", { skip }, async (t) => {
+  const out = mkdtempSync(join(tmpdir(), "reset-answer-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const normal = "background_thread:false,tcache_max:524288";
+  for (const [name, options, expected] of [
+    ["body-reset-own", ["--reps", "1"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["body-reset-own", ["--allocations"], normal + ",dirty_decay_ms:-1,muzzy_decay_ms:-1"],
+    ["body-reset-own", ["--answers", out], normal], ["reset-own", ["--allocations"], normal],
+  ]) {
+    const run = await running("count.mjs", ["--cases", name, ...options], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.mallocConf, expected);
+  }
+});
+
+test("a gated body-reset dump disables page decay without inheriting the byte hook", { skip }, async () => {
+  for (const options of [["--reps", "1"], ["--allocations"]]) {
+    const run = await running("count.mjs", ["--cases", "body-reset-own", "--json", ...options], {
+      STAND_IN_BODY_RESET: "1", STAND_IN_REFUSE_BYTE_PROBE: "1", PROBE_REQUESTED_BYTES: "must-not-be-inherited",
+    }, { capability: "with", timeout: 35_000 });
+    assert.ifError(run.error);
+    assert.equal(run.byteObserver, false);
+    assert.equal(run.mallocConf, "background_thread:false,tcache_max:524288,dirty_decay_ms:-1,muzzy_decay_ms:-1");
+    assert.equal(run.status, 0, run.stderr);
+    const receipt = JSON.parse(run.stdout);
+    const window = options[0] === "--allocations" ? receipt : receipt.windows[0];
+    assert.equal(receipt.case, "body-reset-own");
+    assert.equal(receipt.requests, 1000);
+    assert.deepEqual(window.resetReads, { case: "body-reset-own", port: run.port,
+      ...resetPlan(run.port), connections: WARM + receipt.requests });
+    assert.deepEqual(window.watchFrees, { warm: WARM, counted: receipt.requests });
+    assert.ok(!Object.hasOwn(window, "requestedBytes"));
+  }
 });
 
 test("turnover counts one opened and closed connection per request and keeps warm-up outside the window", { skip }, async () => {
@@ -375,6 +558,535 @@ test("manual counters continue after turnover failures and report them after the
   }
 });
 
+test("the kit lists Python for both the byte diagnostic and its Linux tests", () => {
+  const guide = readFileSync(join(kit, "README.md"), "utf8").replaceAll("\r\n", "\n");
+  for (const section of [guide.split("## Which tool")[0], guide.split("## Tests\n")[1]]) {
+    assert.match(section.replace(/\s+/g, " "), /(?:byte|allocator)[^.]*Python 3|Python 3[^.]*byte/i);
+  }
+});
+
+test("incomplete byte results refuse both comparisons without losing later windows", { skip }, async t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  const head = join(stand.directory, "head");
+  writeFileSync(head, "different");
+  for (const binary of [stand.probe, head]) writeFileSync(`${binary}.own-http1`, "with\n");
+  const answer = "a".repeat(64);
+  const bytes = { requested: 96, usable: 128 };
+  const results = {
+    get: { bytes: { requested: 96 } },
+    post: { bytes: { requested: 96, usable: 64 }, answer },
+    "get-browser": { bytes },
+    "post-absolute": { bytes, answer: "z".repeat(64) },
+    "get-10-own": { bytes: { ...bytes, requested: -1 }, answer },
+    json: { bytes: { ...bytes, usable: 128.5 }, answer },
+  };
+  writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+case "\${12}" in
+${Object.entries(results).map(([name, result]) => `  ${name}) echo '${JSON.stringify(result)}' ;;`).join("\n")}
+  static-range) echo '{"bytes":' ;;
+  static-stale-range) echo '${JSON.stringify({ bytes, answer })}' ;;
+esac
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, head, "3"], { env: stand.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.match(/no comparable figures/g)?.length, 14, run.stdout);
+  assert.equal(run.stdout.match(/unavailable:/g)?.length, 28);
+  assert.match(run.stdout, /\| `static-stale-range` \| 96 \| 96 \| 0 \| 128 \| 128 \| 0 \|/);
+});
+
+test("byte comparisons require canonical integers and unique fields before rounding or key loss", { skip }, t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  const head = join(stand.directory, "head");
+  writeFileSync(head, "different");
+  for (const binary of [stand.probe, head]) writeFileSync(`${binary}.own-http1`, "with\n");
+  const answer = "a".repeat(64);
+  writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+case "\${12}" in
+  get) bytes='"requested":1e-400,"usable":128' ;;
+  post) bytes='"requested":96.0000000000000001,"usable":128' ;;
+  get-browser) bytes='"requested":-1,"requested":96,"usable":128' ;;
+  post-absolute) bytes='"requested":96,"usable":1.28e2' ;;
+  get-10-own) bytes='"requested":96,"usable":0,"usable":128' ;;
+  json) bytes='"requested":-0,"usable":128' ;;
+  static-range) bytes='"requested":96,"usable":128.0000000000000001' ;;
+  static-stale-range) bytes='"requested":0,"usable":128' ;;
+esac
+echo '{"bytes":{'"$bytes"'},"answer":"${answer}"}'
+`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, head, "3"], { env: stand.env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout.match(/no comparable figures/g)?.length, 14, run.stdout);
+  assert.equal(run.stdout.match(/unavailable: invalid window result/g)?.length, 28);
+  assert.match(run.stdout, /\| `static-stale-range` \| 0 \| 0 \| 0 \| 128 \| 128 \| 0 \|/);
+});
+
+test("separate byte windows read the probe's counter file; their failure leaves gated output and status alone", { skip }, async t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  const base = stand.probe, head = join(stand.directory, "head");
+  writeFileSync(head, readFileSync(base, "utf8") + "# distinct build\n", { mode: 0o755 });
+  for (const probe of [base, head]) writeFileSync(`${probe}.own-http1`, "with\n");
+  const port = String(await free());
+  const report = (/** @type {Record<string, string>} */ env) => spawnSync(process.execPath,
+    [join(kit, "bytes.mjs"), base, head, "3", port], { env: { ...stand.env, ...env }, encoding: "utf8" });
+  const positive = report({});
+  assert.equal(positive.status, 0, positive.stderr);
+  const names = ["get", "post", "get-browser", "post-absolute", "get-10-own", "json", "static-range", "static-stale-range"];
+  for (const name of names) {
+    const cells = name.startsWith("static-") ? "112 | 112 | 0 | 160 | 160 | 0" : "96 | 96 | 0 | 128 | 128 | 0";
+    assert.ok(positive.stdout.includes(`| \`${name}\` | ${cells} |`), positive.stdout);
+  }
+  const mismatch = report({ STAND_IN_OTHER_MALLOCS: "2000" });
+  assert.equal(mismatch.status, 0, mismatch.stderr);
+  assert.equal(mismatch.stdout.match(/unavailable: observer and profile call totals differ/g)?.length, 8, mismatch.stdout);
+  assert.equal(mismatch.stdout.match(/no comparable figures/g)?.length, 4);
+  const fault = { STAND_IN_REFUSE_BYTE_PROBE: "1", PROBE_REQUESTED_BYTES: "must-not-be-inherited" };
+  const failed = report(fault);
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.equal(failed.stdout.match(/no comparable figures/g)?.length, names.length * 2);
+  assert.doesNotMatch(failed.stdout, /\| 0 \|/);
+  // A stand-in that refuses whenever the hook is requested must still produce the exact
+  // ordinary JSON, or the original gated refusal when its allocation profile is bad.
+  for (const bad of [false, true]) {
+    const options = ["--allocations", "--json", "--cases", "get"];
+    const env = bad ? { STAND_IN_FEWER_MALLOCS: "1" } : {};
+    const plain = await running("count.mjs", options, env);
+    const checked = await running("count.mjs", options, { ...env, ...fault });
+    assert.equal(plain.status, bad ? 1 : 0, plain.stderr);
+    assert.equal(checked.byteObserver, false, "the allocation window requested the byte hook");
+    assert.deepEqual([checked.status, checked.stdout, checked.stderr], [plain.status, plain.stdout, plain.stderr]);
+    if (!bad) assert.doesNotMatch(checked.stdout, /requestedBytes|usableBytes/);
+  }
+  const instruction = await running("count.mjs", ["--reps", "1", "--json", "--cases", "get"], fault);
+  assert.equal(instruction.byteObserver, false, "the instruction window requested the byte hook");
+  assert.equal(instruction.status, 0, instruction.stderr);
+  assert.equal(instruction.stderr, "");
+  const { kind, counts, windows: [{ seconds, ...window }] } = JSON.parse(instruction.stdout);
+  assert.equal(kind, "instructions");
+  assert.deepEqual(counts, [1001]);
+  assert.deepEqual(window, { instructions: 1_000_600, others: 243, threads: 1 });
+  assert.ok(seconds > 0);
+});
+
+/** @param {import("node:test").TestContext} t */
+function stalledByteWindow(t) {
+  const stand = standIns();
+  t.after(stand.remove);
+  writeFileSync(`${stand.probe}.own-http1`, "with\n");
+  // Stall only the first window. The helper ignores TERM, but has its own bound if the test fails.
+  writeFileSync(join(stand.directory, "taskset"), `#!/bin/sh
+if [ ! -e "$STAND_IN/first" ]; then
+  : > "$STAND_IN/first"
+  exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
+fi
+shift 2
+exec "$@"
+`);
+  writeFileSync(join(stand.directory, "term-resistant.mjs"), `
+import { writeFileSync } from "node:fs";
+process.on("SIGTERM", () => {});
+setTimeout(() => process.exit(0), 30_000);
+writeFileSync(process.env.STAND_IN + "/helper-pid", String(process.pid));
+`);
+  return { ...stand, env: { ...stand.env, FIXTURE_NODE: process.execPath }, helperPid: join(stand.directory, "helper-pid") };
+}
+
+/** @param {string} file */
+async function waitForPid(file, limit = performance.now() + 5000) {
+  // The helper creates the file before writing its PID.
+  while (performance.now() < limit) {
+    if (existsSync(file)) {
+      const pid = readFileSync(file, "utf8").trim();
+      if (/^[1-9]\d*$/.test(pid)) return pid;
+    }
+    await sleep(10);
+  }
+  assert.fail("the byte helper did not publish a valid PID before the deadline");
+}
+
+/** @param {string} file */
+function assertHelperStopped(file) {
+  const pid = readFileSync(file, "utf8");
+  assert.match(pid, /^[1-9]\d*$/);
+  assert.throws(() => readFileSync(`/proc/${pid}/stat`), { code: "ENOENT" });
+}
+
+test("the byte deadline kills a TERM-resistant helper when its window stalls", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  const run = spawnSync(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+    env: stand.env, encoding: "utf8", timeout: 25_000,
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /\| `get` \| unavailable: window failed or timed out \| unavailable: window failed or timed out \|/);
+  assert.match(run.stdout, /\| `post` \| 96 \| 128 \|/);
+  assertHelperStopped(stand.helperPid);
+});
+
+// Only the first supervisor watches the cue. It runs the real window on its
+// main thread and signals itself, never a PID looked up by the test.
+/** @param {ReturnType<typeof standIns>} stand @param {string} action @param {string} [report] */
+async function controlledWindow(stand, action, report = "bytes.mjs") {
+  const fixture = join(stand.directory, "supervisor.py");
+  writeFileSync(fixture, `
+import os, runpy, signal, sys, threading, time
+
+def on_cue():
+    while not os.path.exists(os.path.join(os.environ["STAND_IN"], "cue")):
+        time.sleep(0.01)
+    action = os.environ["SUPERVISOR_ACTION"]
+    if action == "exit":
+        os._exit(0)
+    signal.raise_signal(getattr(signal, action))
+
+threading.Thread(target=on_cue, daemon=True).start()
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+`);
+  // Observe the actual exit in the supervisor's parent. A refused
+  // window alone cannot distinguish the requested death from a timeout.
+  const observer = join(stand.directory, "observe.mjs");
+  writeFileSync(observer, `
+import commands from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const start = performance.now();
+const spawn = commands.spawn;
+commands.spawn = (command, args, options) => {
+  commands.spawn = spawn;
+  syncBuiltinESMExports();
+  // The syscall report starts Python through taskset.
+  args.splice(args.indexOf("-I") + 1, 0, ${JSON.stringify(fixture)});
+  const child = spawn(command, args, options);
+  child.once("exit", (code, signal) => {
+    const elapsed = performance.now() - start;
+    // Renamed into place, so the test never reads a partly written record.
+    writeFileSync(process.env.STAND_IN + "/exit.part", JSON.stringify({ pid: child.pid, code, signal, elapsed, at: Date.now() }));
+    renameSync(process.env.STAND_IN + "/exit.part", process.env.STAND_IN + "/exit.json");
+  });
+  return child;
+};
+syncBuiltinESMExports();
+`);
+  return spawn(process.execPath, ["--import", pathToFileURL(observer).href, join(kit, report), stand.probe, stand.probe, "3", String(await free())], {
+    env: { ...stand.env, SUPERVISOR_ACTION: action }, stdio: ["ignore", "pipe", "inherit"],
+  });
+}
+
+/** @param {string} pid @returns {string | undefined} the state of a process that is still running */
+function liveState(pid) {
+  // An outer subreaper can retain a dead orphan until it calls wait().
+  let stat;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch (error) {
+    if (["ENOENT", "ESRCH"].includes(/** @type {NodeJS.ErrnoException} */ (error).code ?? "")) return undefined;
+    throw error;
+  }
+  const state = stat[stat.lastIndexOf(")") + 2];
+  return state === "Z" || state === "X" ? undefined : state;
+}
+
+// Supervisor death must stop its window promptly. The grace runs from the
+// supervisor's recorded exit and ends long before the stalled helper's own
+// 30-second exit. Termination counts only when it is seen before the grace ends,
+// so a late poll cannot accept a window that merely outlived the supervisor.
+/** @param {string[]} pids @param {number} died wall-clock exit time @param {number} grace */
+async function assertTerminatedWithin(pids, died, grace) {
+  const limit = died + grace;
+  for (;;) {
+    const alive = pids.map(pid => [pid, liveState(pid)]).filter(([, state]) => state);
+    const seen = Date.now();
+    assert.ok(seen <= limit, `${alive.length ? `surviving ${alive.map(([pid, state]) => `PID ${pid} (state ${state})`).join(", ")}` : "termination not seen"} ${grace} ms after the supervisor died`);
+    if (!alive.length) return;
+    await sleep(10);
+  }
+}
+
+/** @param {string} pid */
+const parentPid = pid => readFileSync(`/proc/${pid}/status`, "utf8").match(/^PPid:\s+(\d+)$/m)?.[1] ?? "";
+
+/** @param {ReturnType<typeof standIns>} stand @param {string} owner @param {string} death @param {string[]} children */
+async function checkSupervisorDeath(stand, owner, death, children) {
+  writeFileSync(join(stand.directory, "cue"), "");
+  const exit = join(stand.directory, "exit.json");
+  const observed = performance.now() + 10_000;
+  while (!existsSync(exit) && performance.now() < observed) await sleep(10);
+  const { pid, code, signal, elapsed, at } = stand.notes("exit.json");
+  assert.equal(pid, Number(owner));
+  assert.deepEqual([code, signal], death === "exit" ? [0, null] : [null, death]);
+  assert.ok(elapsed < 10_000, `supervisor exited after ${elapsed} ms, too close to the window deadline`);
+  await assertTerminatedWithin(children, at, 5000);
+}
+
+/** @param {import("node:test").TestContext} t */
+function stalledTrace(t) {
+  const stand = standIns();
+  t.after(stand.remove);
+  writeFileSync(`${stand.probe}.own-http1`, "with\n");
+  // Hold only the first real trace, well beyond the observation grace.
+  writeFileSync(stand.probe, `#!/usr/bin/env python3
+import json, os, signal
+signal.alarm(30)
+if not os.path.exists(__file__ + ".ids"):
+    tracer = next(line.split()[1] for line in open("/proc/self/status") if line.startswith("TracerPid:"))
+    with open(__file__ + ".tmp", "w") as out:
+        json.dump([str(os.getpid()), tracer], out)
+    os.rename(__file__ + ".tmp", __file__ + ".ids")
+    signal.pause()
+`);
+  return { ...stand, env: { ...stand.env, TMPDIR: stand.directory } };
+}
+
+/** @param {ReturnType<typeof standIns>} stand @param {number | undefined} driver */
+async function traceProcesses(stand, driver) {
+  const limit = performance.now() + 5000;
+  while (!existsSync(stand.probe + ".ids") && performance.now() < limit) await sleep(10);
+  const [probe, tracer] = stand.notes("probe.ids");
+  assert.ok(Number(tracer) > 1);
+  const owner = parentPid(tracer);
+  assert.equal(parentPid(owner), String(driver));
+  return { owner, tracer, probe };
+}
+
+test("syscall supervisor death before attach stops the stopped child and closes stderr", { skip }, t => {
+  const stand = standIns();
+  t.after(stand.remove);
+  // Hold strace between the initial child stop and attaching with EXITKILL.
+  writeFileSync(join(stand.directory, "strace"), `#!/usr/bin/env python3
+import os, signal, sys
+child = os.fork()
+if not child:
+    os.kill(os.getpid(), signal.SIGSTOP)
+    os._exit(1)
+_, status = os.waitpid(child, os.WUNTRACED)
+assert os.WSTOPSIG(status) == signal.SIGSTOP
+print(os.getpid(), child, file=sys.stderr, flush=True)
+signal.pause()
+`, { mode: 0o755 });
+  // An outer subreaper can clean up even a permanently stopped orphan on
+  // failure. Only signal direct children, never IDs from the fixture's output.
+  const result = spawnSync("python3", ["-I", "-c", `
+import ctypes, os, select, signal, subprocess, sys
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
+owner = subprocess.Popen([sys.executable, "-I", sys.argv[1], "unused", "probe"],
+                         stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+try:
+    assert select.select([owner.stderr], [], [], 5)[0]
+    tracer, child = map(int, owner.stderr.readline().split())
+    assert "TracerPid:\\t0\\n" in open(f"/proc/{child}/status").read()
+    owner.kill()
+    assert owner.wait(timeout=5) == -signal.SIGKILL
+    # Node's close event also needs EOF, not just the supervisor's exit.
+    assert select.select([owner.stderr], [], [], 5)[0], "orphan still holds stderr"
+    assert not owner.stderr.read(1)
+    assert os.waitpid(tracer, 0)[1] == signal.SIGKILL
+    assert os.waitpid(child, 0)[1] == signal.SIGKILL
+finally:
+    while True:
+        children = open("/proc/thread-self/children").read().split()
+        if not children:
+            break
+        for pid in children:
+            os.kill(int(pid), signal.SIGKILL)
+        os.wait()
+`, join(kit, "trace-probe.py")], { env: stand.env, encoding: "utf8", timeout: 20_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("the syscall guard signals only a group it leads, on a Unix socket", { skip }, async () => {
+  // A harness in its own session stands for whoever might run the guard
+  // directly: refusals must leave it alive, and only its own group is at risk.
+  const run = spawn("python3", ["-I", "-c", `
+import os, signal, socket, subprocess, sys
+def pair():
+    held, peer = socket.socketpair()
+    held.settimeout(5)
+    return held, peer
+def guard(stdin, own):
+    return subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=stdin,
+                            start_new_session=own).wait(timeout=5)
+assert os.getpgrp() == os.getpid()
+for own in (False, True):
+    assert guard(subprocess.DEVNULL, own) == 1
+    with socket.socket() as foreign:
+        assert guard(foreign, own) == 1
+# Inherited group, end of the run: an unchecked guard kills this harness.
+held, peer = pair()
+with peer:
+    proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer)
+assert held.recv(1) == b""
+held.close()
+assert proc.wait(timeout=5) == 1
+held, peer = pair()
+with held:
+    with peer:
+        proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer,
+                                start_new_session=True)
+    assert held.recv(1) == b"r"
+    held.sendall(b"d")
+    assert proc.wait(timeout=5) == 0
+held, peer = pair()
+with peer:
+    proc = subprocess.Popen([sys.executable, "-I", sys.argv[1], "--guard"], stdin=peer,
+                            start_new_session=True)
+assert held.recv(1) == b"r"
+held.close()
+assert proc.wait(timeout=5) == -signal.SIGKILL
+print("alive")
+`, join(kit, "trace-probe.py")], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  run.stdout.setEncoding("utf8").on("data", text => { out += text; });
+  run.stderr.setEncoding("utf8").on("data", text => { out += text; });
+  const [status, signal] = await once(run, "close");
+  assert.deepEqual([status, signal], [0, null], out);
+  assert.equal(out, "alive\n");
+});
+
+const skipTrace = skip || spawnSync("strace", ["-f", "-q", "--kill-on-exit", "-o", "/dev/null", "true"]).status !== 0;
+for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM"])) {
+  test(`syscall Node driver ${death} stops the supervisor, tracer and probe`, { skip: skipTrace }, async t => {
+    const stand = stalledTrace(t);
+    const run = spawn(process.execPath, [join(kit, "syscalls.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+      env: stand.env, stdio: "ignore",
+    });
+    const ended = once(run, "exit").then(status => ({ status, at: Date.now() }));
+    try {
+      const { owner, tracer, probe } = await traceProcesses(stand, run.pid);
+      const sent = Date.now();
+      assert.ok(run.kill(death)); // Our direct child, not a sampled PID.
+      const { status, at } = await ended;
+      assert.deepEqual(status, death === "SIGTERM" ? [143, null] : [null, death]);
+      assert.ok(at - sent < 5000);
+      await assertTerminatedWithin([owner, tracer, probe], at, 5000);
+    } finally {
+      if (run.exitCode === null && run.signalCode === null) run.kill("SIGKILL");
+      await ended;
+    }
+  });
+}
+
+for (const death of /** @type {const} */ (["SIGKILL", "SIGTERM", "exit"])) {
+  test(`syscall supervisor ${death} leaves neither tracer nor probe alive and refuses the window`, { skip: skipTrace }, async t => {
+    const stand = stalledTrace(t);
+    const run = await controlledWindow(stand, death, "syscalls.mjs");
+    const ended = once(run, "close");
+    let stdout = "";
+    run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+    try {
+      const { owner, tracer, probe } = await traceProcesses(stand, run.pid);
+      await checkSupervisorDeath(stand, owner, death, [tracer, probe]);
+      assert.deepEqual(await ended, [0, null]);
+      assert.match(stdout, /\| observed \| `get` \| unavailable /);
+      assert.match(stdout, /\| observed \| `post` \|/);
+    } finally {
+      if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+      await ended;
+    }
+  });
+
+  test(`byte supervisor ${death} leaves neither driver nor probe alive and refuses the window`, { skip }, async t => {
+    const stand = stalledByteWindow(t);
+    const run = await controlledWindow(stand, death);
+    const ended = once(run, "close");
+    let stdout = "";
+    run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+    try {
+      const probe = await waitForPid(stand.helperPid);
+      const driver = parentPid(probe);
+      const owner = parentPid(driver);
+      assert.equal(parentPid(owner), String(run.pid));
+      await checkSupervisorDeath(stand, owner, death, [driver, probe]);
+      assert.deepEqual(await ended, [0, null]);
+      assert.match(stdout, /\| `get` \| unavailable: [a-z ]+ \| unavailable: [a-z ]+ \|/);
+      assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
+    } finally {
+      if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+      await ended;
+    }
+  });
+}
+
+test("the byte deadline also bounds a stopped Python supervisor and reaps the window before continuing", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  const run = await controlledWindow(stand, "SIGSTOP");
+  const ended = once(run, "close");
+  let stdout = "";
+  run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+  const children = (/** @type {number|string} */ pid) => readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim();
+  try {
+    const started = performance.now();
+    const probe = await waitForPid(stand.helperPid, started + 5000);
+    const supervisor = children(run.pid);
+    assert.match(supervisor, /^[1-9]\d*$/);
+    const driver = children(supervisor);
+    assert.match(driver, /^[1-9]\d*$/);
+    assert.equal(children(driver), probe);
+    writeFileSync(join(stand.directory, "cue"), "");
+    const stopped = () => /^State:\s+T /m.test(readFileSync(`/proc/${supervisor}/status`, "utf8"));
+    while (!stopped() && performance.now() - started < 10_000) await sleep(10);
+    assert.ok(stopped(), "supervisor did not stop before the deadline");
+    while (!stdout.includes("| `get` |") && performance.now() - started < 17_500) await sleep(50);
+    assert.match(stdout, /\| `get` \| unavailable: window failed or timed out/);
+    for (const pid of [supervisor, driver]) assert.ok(!existsSync(`/proc/${pid}`));
+    assertHelperStopped(stand.helperPid);
+    assert.deepEqual(await ended, [0, null]);
+    assert.match(stdout, /\| `post` \| 96 \| 128 \|/);
+  } finally {
+    if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+    await ended;
+  }
+});
+
+test("an unresponsive supervisor cannot ignore byte report interruption", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  writeFileSync(join(stand.directory, "python3"), `#!/bin/sh
+exec "$FIXTURE_NODE" "$STAND_IN/term-resistant.mjs"
+`, { mode: 0o755 });
+  const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3"], {
+    env: stand.env, stdio: "ignore",
+  });
+  const ended = once(run, "close");
+  try {
+    await waitForPid(stand.helperPid);
+    const start = performance.now();
+    assert.ok(run.kill("SIGTERM"));
+    assert.deepEqual(await ended, [143, null]);
+    assert.ok(performance.now() - start < 3000);
+    assertHelperStopped(stand.helperPid);
+  } finally {
+    if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+    await ended;
+  }
+});
+
+test("interrupting the byte report kills the active group without starting another window", { skip }, async t => {
+  const stand = stalledByteWindow(t);
+  const python = spawnSync("python3", ["-I", "-c", "import sys; print(sys.executable)"], { encoding: "utf8" });
+  assert.equal(python.status, 0, python.stderr);
+  symlinkSync(python.stdout.trim(), join(stand.directory, "python3"));
+  const run = spawn(process.execPath, [join(kit, "bytes.mjs"), stand.probe, stand.probe, "3", String(await free())], {
+    env: { ...stand.env, PATH: stand.directory, TMPDIR: stand.directory }, stdio: ["ignore", "pipe", "inherit"], timeout: 25_000,
+  });
+  const ended = once(run, "close");
+  let stdout = "";
+  run.stdout.setEncoding("utf8").on("data", text => { stdout += text; });
+  try {
+    await waitForPid(stand.helperPid);
+    assert.ok(run.kill("SIGTERM"));
+    assert.deepEqual(await ended, [143, null]);
+    assert.doesNotMatch(stdout, /\| `(?:get|post)` \|/);
+    assertHelperStopped(stand.helperPid);
+    assert.ok(!readdirSync(stand.directory).some(name => name.startsWith("request-cost-bytes-")));
+  } finally {
+    if (run.exitCode === null && run.signalCode === null) run.kill("SIGTERM");
+    await ended;
+  }
+});
+
 test("turnover figures include the other threads' instructions, allocations and frees", { skip }, async () => {
   const asked = { STAND_IN_THIRD: "50000" };
   const run = await running("count.mjs", ["--cases", "close", "--json", "--reps", "1"], asked);
@@ -387,7 +1099,7 @@ test("turnover figures include the other threads' instructions, allocations and 
   const calls = await running("count.mjs", ["--cases", "close", "--json", "--allocations"], { ...asked, STAND_IN_REQUIRE_PACE: "160" });
   assert.equal(calls.status, 0, calls.stderr);
   assert.deepEqual(JSON.parse(calls.stdout), {
-    kind: "allocations", case: "close", depth: 1, requests: 1000, allocations: 17_000, frees: 1000,
+    kind: "allocations", case: "close", depth: 1, requests: 1000, connection: "historical", allocations: 17_000, frees: 1000,
     calls: { malloc: 17_000, free: 1000 }, serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 1000, frees: 1000 },
     watchFrees: { warm: 240, counted: 1000 },
     watchProfiles: {
@@ -439,6 +1151,24 @@ test("the batch pause is absent from turnover warm-up and instructions and from 
   }
 });
 
+test("a produced static allocation reading requires whole multiples on the serving and all threads", { skip }, async () => {
+  const args = ["--cases", "static-range", "--json", "--allocations"];
+  const whole = await running("count.mjs", args, { STAND_IN_OTHER_MALLOCS: "1000" });
+  assert.equal(whole.status, 0, whole.stderr);
+  const reading = JSON.parse(whole.stdout);
+  assert.deepEqual(reading.calls, { malloc: 17_000 });
+  assert.deepEqual(reading.serving.calls, { malloc: 16_000 });
+  for (const [env, refusal] of [
+    [{ STAND_IN_OTHER_MALLOCS: "1" }, /all threads malloc: 16001 calls in 1000 requests/],
+    [{ STAND_IN_GROWS: "probe" }, /serving thread realloc: 1 calls in 1000 requests/],
+  ]) {
+    const uneven = await running("count.mjs", args, env);
+    assert.equal(uneven.status, 1, uneven.stderr || uneven.stdout);
+    assert.equal(uneven.stdout, "");
+    assert.match(uneven.stderr, refusal);
+  }
+});
+
 test("a produced turnover allocation reading requires whole multiples on all threads", { skip }, async () => {
   const args = ["--cases", "close", "--json", "--allocations"];
   const options = { imports: [paceClock] };
@@ -458,22 +1188,70 @@ test("a produced turnover allocation reading requires whole multiples on all thr
  * @param {string} at */
 function seedReadings(at) {
   mkdirSync(join(at, "answers"));
-  for (const name of Object.keys(cases)) writeFileSync(join(at, "answers", `${name}.http`), answer(name));
+  for (const name of Object.keys(cases)) {
+    const file = join(at, "answers", `${name}.http`);
+    const bytes = answer(name);
+    writeFileSync(file, bytes);
+    writeFileSync(`${file}.connection`, `historical ${createHash("sha256").update(bytes).digest("hex")}\n`);
+  }
   const sweep = { watchFrees: { warm: 240, counted: 1000 }, watchProfiles: {
     warm: [{ thread: 2, instructions: 24_243, free: 240, watch: 240 }], counted: [{ thread: 2, instructions: 100_243, free: 1000, watch: 1000 }],
   } };
   for (const { file, expect } of compare.readings()) {
-    const turnover = cases[expect.case]?.turnover;
+    const scenario = cases[expect.case];
+    const turnover = scenario?.turnover;
     const frees = turnover ? 1000 : 0;
     const instructions = 1000 * expect.requests;
-    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...(turnover && {
-      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees }, ...sweep, pace: { batch: 160, pauseMs: 1250 },
-    }) } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
-      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: instructions - 100_243, ...sweep }),
+    const port = 8080;
+    const { head, end } = scenario?.afterPost ? postReadBounds(scenario.request(port)) : { head: 0, end: 0 };
+    const post = scenario?.afterPost ? { postReads: {
+      case: expect.case, port, head, end, starts: Array(WARM + expect.requests).fill(0),
+      ...(scenario.own && { close: POST_CLOSE_SEQUENCE, drained: WARM + expect.requests }),
+    } } : {};
+    const bound = (/** @type {number} */ n) => ({ armed: n, fired: scenario?.quiet ? n : 0 });
+    const fin = scenario?.quiet || scenario?.replyAfterFin ? { finReply: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, connections: WARM + expect.requests,
+      bound: { warm: bound(WARM), counted: bound(expect.requests) },
+    } } : {};
+    const task = (n) => ({ instructions, serving: instructions + 100_000, polls: 6 * n, armed: n, fired: n });
+    const discard = scenario?.discardUpload ? { discardReads: {
+      case: expect.case, port, ...discardPlan(port), connections: WARM + expect.requests,
+      ...(expect.kind === "instructions" && { sequence: DISCARD_SEQUENCE, warm: task(WARM), counted: task(expect.requests) }),
+    } } : {};
+    const drain = scenario?.closingDrain ? { drainReads: {
+      case: expect.case, port, ...closingDrainPlan(port), connections: WARM + expect.requests,
+    } } : {};
+    const reset = turnover === "reset" ? { resetReads: WARM + expect.requests } : scenario?.bodyReset ? { resetReads: {
+      case: expect.case, port, ...resetPlan(port), connections: WARM + expect.requests,
+    } } : {};
+    const offer = scenario?.stalledOffer ? { offerReads: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, replies: 16,
+      connections: WARM + expect.requests, offers: { warm: WARM, counted: expect.requests },
+    } } : {};
+    const feed = scenario?.configuration === "idle-feed" ? { feedClose: {
+      case: expect.case, port, requestBytes: scenario.request(port).length, sequence: FEED_CLOSE_SEQUENCE,
+      connections: WARM + expect.requests, released: { warm: WARM, counted: expect.requests },
+    } } : {};
+    const refusal = scenario?.parkedFin ? { refusalClose: {
+      case: expect.case, port, end: scenario.request(port).length, close: REFUSAL_CLOSE_SEQUENCE, drained: WARM + expect.requests,
+    } } : {};
+    const witnesses = { ...post, ...refusal, ...feed, ...fin, ...discard, ...drain, ...reset, ...offer };
+    const receipt = expect.kind === "allocations" ? { allocations: 16_000, frees, calls: { malloc: 16_000, free: frees }, ...((turnover || expect.case.startsWith("static-")) && {
+      serving: { allocations: 16_000, frees: 0, calls: { malloc: 16_000 } }, others: { allocations: 0, frees },
+    }), ...(turnover && { ...sweep, pace: { batch: 160, pauseMs: 1250 } }), ...witnesses } : expect.kind === "instructions" ? { counts: [1000, 1000, 1000], median: 1000, windows: Array(3).fill({
+      instructions, seconds: 1, others: turnover ? 100_243 : 243, threads: 1, ...(turnover && { serving: scenario?.discardUpload ? task(expect.requests).serving : instructions - 100_243, ...sweep }), ...witnesses,
     }) } : { page: 4096, before: 4096, after: 8192, grown: 4096, bytes: 1, allocator: { live: 4096, threadNet: 0, active: 4096 }, sweepNanos: [1, 2] };
     writeFileSync(join(at, file), JSON.stringify({ ...expect, ...receipt }));
   }
 }
+
+test("the seeded retry baseline passes the comparison before a reading is lost", (t) => {
+  const at = mkdtempSync(join(tmpdir(), "request-cost-seed-"));
+  t.after(() => rmSync(at, { recursive: true, force: true }));
+  seedReadings(at);
+  const control = compare.compare(at, at, { description: "Request path: counted" });
+  assert.deepEqual([control.status, control.holds], [0, true], control.markdown);
+});
 
 for (const [growing, exhaust] of /** @type {const} */ ([["base", false], ["head", false], ["head", true]])) {
   test(`job.sh ${exhaust ? "exhausts the retry for" : "retries"} a produced turnover reading with one extra realloc on ${growing}`, { skip }, async (t) => {
@@ -700,7 +1478,7 @@ test("a probe built without the switch runs no case with own_http1 on, which eac
   try {
     const run = await running("count.mjs", ["--cases", "pipeline-own,pipeline", "--answers", answers], asked, record);
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(readdirSync(answers).sort(), ["pipeline-own.unsupported", "pipeline.http"]);
+    assert.deepEqual(readdirSync(answers).sort(), ["pipeline-own.unsupported", "pipeline.http", "pipeline.http.connection"]);
     assert.equal(readFileSync(join(answers, "pipeline-own.unsupported"), "utf8"), `${word}\n`);
   } finally {
     rmSync(answers, { recursive: true, force: true });
@@ -727,21 +1505,65 @@ test("an unexpected refusal line, status, switch request or build record fails t
   assert.match(ready.stderr, /said READY.*build record says without/);
 });
 
-test("a repeated answer capture clears both artifacts of selected cases before any probe starts", { skip }, async (t) => {
+test("a build without own HTTP/1 refuses the switch even for a feature-gated probe mode", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const name = "half-close-reply-own";
+  const args = ["--cases", name, "--answers", directory];
+  const asked = { STAND_IN_NO_OWN: "1" };
+  const artifact = join(directory, `${name}.unsupported`);
+  const refusal = await running("count.mjs", args, asked, { capability: "without" });
+  assert.equal(refusal.status, 0, refusal.stderr);
+  assert.equal(readFileSync(artifact, "utf8"), `${REFUSAL}\n`);
+  for (const invalid of [
+    { ...asked, STAND_IN_REFUSAL: "NO own_http1: different text" },
+    { ...asked, STAND_IN_EXIT: "2" },
+    {},
+  ]) {
+    const run = await running("count.mjs", args, invalid, { capability: "without" });
+    assert.equal(run.status, 1, run.stdout);
+    assert.equal(existsSync(artifact), false);
+  }
+});
+
+test("answer digest output is opt-in and covers both the captured bytes and the exact switch refusal", { skip }, async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const options = ["--answers", directory, "--cases", "get,get-own"];
+  const plain = await running("count.mjs", options, { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.equal(plain.stdout, "");
+  const binding = join(directory, "get.http.connection");
+  const sha = () => createHash("sha256").update(readFileSync(join(directory, "get.http"))).digest("hex");
+  assert.equal(readFileSync(binding, "utf8"), `historical ${sha()}\n`);
+  const native = await running("count.mjs", ["--answers", directory, "--cases", "get"], { REQUEST_COST_NATIVE: "1" });
+  assert.equal(native.status, 0, native.stderr);
+  assert.equal(native.own, "1");
+  assert.equal(readFileSync(binding, "utf8"), `native ${sha()}\n`);
+  const collectionId = "11111111-1111-4111-8111-111111111111";
+  const recorded = await running("count.mjs", [...options, "--answer-digests", collectionId], { STAND_IN_NO_OWN: "1" }, { capability: "without" });
+  assert.equal(recorded.status, 0, recorded.stderr);
+  const expected = ["get.http", "get-own.unsupported"].map((file) =>
+    `${collectionId} ${file} ${createHash("sha256").update(readFileSync(join(directory, file))).digest("hex")}\n`).join("");
+  assert.equal(recorded.stdout, expected);
+  assert.equal(existsSync(binding), false);
+});
+
+test("a repeated answer capture clears all artifacts of selected cases before any probe starts", { skip }, async (t) => {
   const answers = mkdtempSync(join(tmpdir(), "request-cost-answers-"));
   t.after(() => rmSync(answers, { recursive: true, force: true }));
   const capture = (/** @type {string} */ names, /** @type {Record<string, string>} */ environment = {}, /** @type {string} */ capability = "with") =>
     running("count.mjs", ["--cases", names, "--answers", answers], environment, { capability });
   const files = () => readdirSync(answers).sort();
   assert.equal((await capture("get,pipeline-own,get-own")).status, 0);
-  assert.deepEqual(files(), ["get-own.http", "get.http", "pipeline-own.http"]);
+  assert.deepEqual(files(), ["get-own.http", "get-own.http.connection", "get.http", "get.http.connection", "pipeline-own.http", "pipeline-own.http.connection"]);
   assert.equal((await capture("pipeline-own,get-own", { STAND_IN_NO_OWN: "1" }, "without")).status, 0);
-  assert.deepEqual(files(), ["get-own.unsupported", "get.http", "pipeline-own.unsupported"]);
+  assert.deepEqual(files(), ["get-own.unsupported", "get.http", "get.http.connection", "pipeline-own.unsupported"]);
   assert.equal((await capture("pipeline-own")).status, 0);
-  assert.deepEqual(files(), ["get-own.unsupported", "get.http", "pipeline-own.http"]);
+  assert.deepEqual(files(), ["get-own.unsupported", "get.http", "get.http.connection", "pipeline-own.http", "pipeline-own.http.connection"]);
   // A failure at the first selected case does not leave a later case's old artifact behind.
   assert.equal((await capture("pipeline-own,get-own", { STAND_IN_NO_OWN: "1" })).status, 1);
-  assert.deepEqual(files(), ["get.http"]);
+  assert.deepEqual(files(), ["get.http", "get.http.connection"]);
 });
 
 test("count.mjs widens the case's column for a name longer than it, and keeps it 14 for the rest", { skip }, async () => {
@@ -939,6 +1761,7 @@ test("an option that would give a figure of something else is refused before any
   refused("count.mjs", ["--answers", "answers", "--reps", "2"], /--reps is for instruction counts/);
   refused("count.mjs", ["--answers", "answers", "--depth", "2"], /--answers sends its requests one at a time/);
   refused("count.mjs", ["--answers", "answers", "--json"], /--json is of a count/);
+  refused("count.mjs", ["--answer-digests", "11111111-1111-4111-8111-111111111111"], /--answer-digests requires --answers/);
   refused("count.mjs", ["--cases", "get,pages"], /no case "pages"/);
   for (const name of ["switch", "close"]) {
     refused("idle.mjs", ["--case", name], new RegExp(`${name} closes after one request; it cannot measure an idle connection`));

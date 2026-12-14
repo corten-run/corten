@@ -51,7 +51,7 @@ function apparatus({ loseCreationAck = false, foreignCollision = false, disappea
 
 test("creation intent is durable first; start, removal and absence use the observed ID", async () => {
   const { recorder, calls, folder } = apparatus(); await recorder.owned(name, ["create", "node"]);
-  await recorder.docker(["start", "-a", name]); await recorder.remove(name); recorder.seal();
+  await recorder.docker(["start", "-a", name]); await recorder.remove(name);
   const record = JSON.parse(readFileSync(join(folder, "owned-containers/00000000.json")));
   assert.doesNotThrow(() => verifyContainerCommands(record, runId)); assert.equal(recorder.active.size, 0);
   assert.deepEqual(calls.filter((c) => c[0] === "rm"), [["rm", "-f", "-v", id]]);

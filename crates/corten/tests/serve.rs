@@ -61,8 +61,15 @@ async fn get_text(addr: SocketAddr, path: &str) -> TcpStream {
     stream
 }
 
-#[tokio::test]
-async fn shutdown_ends_live_streams_then_every_listener() {
+/// An app served on two listeners of its own type, and a live stream open on its second listener
+/// once each listener has answered.
+struct Served {
+    addrs: Vec<SocketAddr>,
+    live: TcpStream,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+async fn served() -> Served {
     let accepted = Arc::new(AtomicUsize::new(0));
     let mut listeners = Vec::new();
     for _ in 0..2 {
@@ -85,21 +92,30 @@ async fn shutdown_ends_live_streams_then_every_listener() {
     let mut head = [0u8; 15];
     live.read_exact(&mut head).await.unwrap();
     assert_eq!(&head, b"HTTP/1.1 200 OK");
+    Served { addrs, live, server }
+}
+
+/// The one `SIGTERM` the process can take ends the live stream, then every listener.
+#[tokio::test]
+async fn shutdown_ends_live_streams_then_every_listener() {
+    let Served { addrs, mut live, server } = served().await;
 
     let killed = std::process::Command::new("kill").args(["-TERM", &std::process::id().to_string()]).status().unwrap();
     assert!(killed.success());
 
-    let mut rest = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), live.read_to_end(&mut rest))
-        .await
-        .expect("shutdown did not end the live stream")
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), server)
-        .await
-        .expect("serve_on did not return after the live stream ended")
-        .unwrap()
-        .unwrap();
-    for addr in &addrs {
-        assert!(TcpStream::connect(addr).await.is_err(), "{addr} still accepts after shutdown");
+    {
+        let mut rest = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), live.read_to_end(&mut rest))
+            .await
+            .unwrap_or_else(|_| panic!("shutdown did not end the live stream"))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap_or_else(|_| panic!("serve_on did not return after the live stream ended"))
+            .unwrap()
+            .unwrap();
+        for addr in addrs.iter() {
+            assert!(TcpStream::connect(addr).await.is_err(), "{addr} still accepts after shutdown");
+        }
     }
 }

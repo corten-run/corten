@@ -1,11 +1,65 @@
 # Node runtime refresh
 
-This focused release starts from fetched main `5696f124e5c2db21dbb7b3b78d9bf7d7ec1fb954`.
-It imports only the 22 authorized production pin, test and note paths from the
-frozen author lane, plus the two explicitly authorized Node recipe pins in
-`bench/fullstack/builds.mjs`. The separate parent companion patch is not imported.
-It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
-historical results, htmx, root tooling or CI. Integration and independent review are pending.
+## Fullstack Browser, 2026-12-13
+
+Astro, Next.js, Nuxt, React Router, both SvelteKit recipes, TanStack Start,
+the standalone Node build tools and Browser's numeric API now use the
+Node 26.15.0 trixie-slim index in the 2026-12-11 table below. Laravel's
+Livewire asset stage needs Git and keeps the full trixie variant:
+
+| Previous image | New image |
+|---|---|
+| `node:26.13.1-trixie@sha256:f8e5d4bb28fa55c74f1345166a082a10b7c68f22304350c1ce0d18358ae94996` | `node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff` |
+
+The [Browser journeys](../fullstack-browser/README.md) check the rendered
+pages and interactions rather than matching emitted assets by digest.
+These are new build and runtime inputs, not a requalification of past rounds.
+
+## Node 26.15.0 refresh, 2026-12-11
+
+This partial refresh for [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684)
+moves `.node-version`, the Fullstack and Live Express images, the Live Laravel
+asset stage, and non-Browser tools, upstreams, and probes to Node 26.15.0.
+It skips the original 26.14.0 target because
+[Node 26.15.0 is a security release](https://github.com/nodejs/node/releases/tag/v26.15.0),
+also marked `security: true` in the [official release index](https://nodejs.org/dist/index.json).
+Playwright is outside this refresh.
+
+| Previous image | Previous index digest | New image | Verified new index digest |
+|---|---|---|---|
+| `node:26.13.1-trixie-slim` | `sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067` | `node:26.15.0-trixie-slim` | `sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818` |
+| `node:26.13.1-alpine` (3.24) | `sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5` | `node:26.15.0-alpine3.25` | `sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e` |
+
+Checked the official `library/node` repository via the Docker Hub Registry v2 API.
+For each new tag, the SHA-256 of the returned index matched `Docker-Content-Digest`.
+The linux/amd64 manifest and config bytes matched their descriptors, and both
+configs declared `NODE_VERSION=26.15.0`. Their manifest digests are
+`sha256:162e49f454d1aae9f0eaf79a79b81d26bb1adc3f0a8d696c1edeee2247bd5ca3`
+(trixie-slim) and
+`sha256:1901ffc4729c63a7d7da13cd16ed929906263dae22d7f6dad02bdbb0dd4ecad8`
+(alpine3.25). This verifies registry metadata, not a container or app build.
+
+The standalone Fullstack Browser driver also moves from Node 26.13.1 to 26.15.0.
+The [remote launcher](../remote.mjs) reads `.node-version` from the selected commit.
+Rendering the job without launching selected `node-v26.15.0-linux-x64.tar.xz` (previously
+`node-v26.13.1-linux-x64.tar.xz`) for `node bench/fullstack-browser/run.mjs w1 --build`.
+Comparisons across this boundary must name the driver version, even when
+the app and upstream pins are unchanged.
+
+Fullstack Browser builds Astro, Next.js, Nuxt, React Router, SvelteKit Marketplace,
+TanStack Start, and Laravel from their shared Fullstack app recipes. Those Dockerfiles,
+the companion SvelteKit Dockerfile, their standalone build toolchains, and Browser's
+upstream stayed on 26.13.1 in this first step. The driver update did not change
+the app asset inputs. The rendered job at that point pulled
+`node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067`
+for the upstream.
+Check future recipe changes with the [Browser journeys](../fullstack-browser/README.md).
+
+**Comparison note.** New builds and runs using the refreshed inputs have a different
+Node runtime and base layers. The Alpine probes also move to Alpine 3.25, changing
+their musl and OS package inputs. Verify new app images and run the affected suites'
+conformance and correctness checks before new measurements. No performance change
+is inferred. Existing evidence stays bound to its measured checkout and image.
 
 ## Debian 13 refresh, 2026-11-24
 
@@ -31,24 +85,24 @@ What moved:
 1. Every use of `node:26.13.1-bookworm-slim` by digest becomes `node:26.13.1-trixie-slim`
    by digest: the seven fullstack JS apps' Dockerfiles and SvelteKit's
    `Dockerfile.marketplace`, the live Express and Laravel Dockerfiles, the Express/Bun
-   deployment pin, both `builds.mjs` recipes, and the helper images of catalog, JSON API,
-   marketplace, hardening, mixed production, the native browser group, `conform.mjs`,
-   `harden.mjs`, `run-all.mjs`, `bench/live/run.mjs` and the Django qualifier.
+   deployment pin, both [builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs) recipes, and the helper images of catalog, JSON API,
+   marketplace, hardening, mixed production, the native browser group, [conform](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/conform.mjs),
+   [harden](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/harden.mjs), [run-all](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/run-all.mjs), `bench/live/run.mjs` and the Django qualifier.
 2. The script-started `node:24-bookworm-slim` images (the browser suite's item API in
-   `droplet.mjs` and the listings-feed failover client) and the `node:24-bookworm` default
+   the former launcher and the listings-feed failover client) and the `node:24-bookworm` default
    of `fixture-publication.test.mjs` take the same slim image. That test's container runs
    only `sh`, `mkdir`, `cp` and `node`, which the slim image has; nothing in it needed
    the full image.
-3. The Gin item-page app's runtime and `cold-start.mjs`'s probe move from unpinned
+3. The Gin item-page app's runtime and [cold-start](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/cold-start.mjs)'s probe move from unpinned
    `debian:bookworm-slim` to `debian:trixie-20261104-slim` by digest. Gin's binary is
    built with `CGO_ENABLED=0` on Alpine, so it does not depend on the runtime's glibc; the
    probe still has bash's `/dev/tcp` and GNU `date +%s%N`.
 4. A new cloud reservation saves `trixieUpstream: true` and its job pulls the Debian 13
    image; a reservation saved before keeps the job bytes it uploaded, which pull the
-   Debian 12 one ([CLOUD.md](../workloads/CLOUD.md#public-source-permissions)).
+   Debian 12 one (the former cloud guide).
 
 The two old pins that [Scope and integration](#scope-and-integration) left to other owners
-are resolved: `droplet.mjs` moves here, and the Django qualifier, which already ran
+are resolved: the former launcher moves here, and the Django qualifier, which already ran
 Node 26.13.1 by digest (that table's `node:24-bookworm-slim` was stale), moves here too.
 
 **Comparison note (2026-11-24).** These base images are comparison inputs that changed at
@@ -56,7 +110,7 @@ this commit. Groups measured from it record the Debian 13 images; earlier rounds
 images they recorded. Debian 13 brings a different glibc (2.41 against 2.36) and OS
 packages. No speedup or slowdown is measured or implied.
 
-Not changed: historical results, saved evidence (`bench/live/evidence/`), recorded job
+Not changed: historical results, [archived Live evidence](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/live/evidence), recorded job
 fixtures (`bench/workloads/test-fixtures/`), and the lines in `CHANGELOG.0.2.0.md`,
 `docs/design.md`, `docs/guide/deploy.md` and `bench/http2/README.md` that record where an
 earlier measurement was taken.
@@ -82,7 +136,7 @@ only; no arm64 image was built. These are build and correctness checks, not timi
 3. The unchanged `bench/marketplace/check.mjs` oracle passed against the rebuilt Express
    image with the fixture source: 500 records, 264 pages, 12 of 12 profiles. No other
    app/source pair was run.
-4. The Debian 13 Gin container answered the `cold-start.mjs` probe's bash `/dev/tcp`
+4. The Debian 13 Gin container answered the [cold-start](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/cold-start.mjs) probe's bash `/dev/tcp`
    request with 200, and GNU `date +%s%N` ran in the probe image. `go test ./...` in
    Gin's Alpine build stage, which this refresh does not change, failed
    `TestNativeProductionBoundsAndFollowup` five times of five with a connection reset by
@@ -96,7 +150,7 @@ only; no arm64 image was built. These are build and correctness checks, not timi
    1 skipped; 134) and `check:client-heavy` (117). The skips are opt-in Linux or Docker
    tests. The first `evidence:core` run failed 31 tests because a diagnostic report
    file had been left in the checkout; with the checkout clean it passed.
-   `check:marketplace` passed 267 and failed 1: its `droplet.test.mjs` systemd unit
+   `check:marketplace` passed 267 and failed 1: its former droplet launcher's systemd unit
    check, which spawns `systemd-analyze`, absent from the container; neither that test
    nor its contract changes here.
 6. `native-controls.test.mjs` failed both tests in that container. Its Docker ledger test
@@ -107,6 +161,15 @@ only; no arm64 image was built. These are build and correctness checks, not timi
 7. The opt-in Docker test of `fixture-publication.test.mjs` passed 1 of 1 with the
    slim default: Gin's uid 65534 and Rails's uid 1000 read the published fixtures, and
    private evidence stayed unreadable.
+
+## Historical Node 26.13.1 release scope
+
+This focused release starts from fetched main `5696f124e5c2db21dbb7b3b78d9bf7d7ec1fb954`.
+It imports only the 22 authorized production pin, test and note paths from the
+frozen author lane, plus the two explicitly authorized Node recipe pins in
+[builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs). The separate parent companion patch is not imported.
+It changes benchmark Node runtime inputs, not framework APIs, benchmark workloads,
+historical results, htmx, root tooling or CI. Integration and independent review are pending.
 
 ## Current official metadata
 
@@ -198,16 +261,16 @@ Both are resolved by the Debian 13 refresh above:
 
 | File | Existing input | Owner boundary | Resolution |
 |---|---|---|---|
-| `bench/fullstack/droplet.mjs` | `node:24-bookworm-slim` for the browser item API | Cloud owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
+| `the former Fullstack cloud launcher` | `node:24-bookworm-slim` for the browser item API | Cloud owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
 | `bench/fullstack/apps/django/qualify-production.mjs` | `node:24-bookworm-slim` for upstream (already `node:26.13.1-bookworm-slim` by digest; this entry was stale) | Server owner | `node:26.13.1-trixie-slim` by digest, 2026-11-24 |
 
-The search also covered `bench/workloads/cloud-*.mjs`, `droplet.mjs` and
-`isolated/**`; no additional literal Node image pins were found there at the base.
+The search also covered the removed cloud controller, the former launcher and
+the former isolated controller tree; no additional literal Node image pins were found there at the base.
 Those paths and all other server/.NET/Rust application subtrees remain untouched.
 Historical result files are not refresh targets. The descriptive Node 24 references
 in the fullstack and JSON API READMEs remain an integration documentation follow-up.
 
-The two shared `builds.mjs` recipe pins now use the same exact Bookworm reference.
+The two shared [builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs) recipe pins now use the same exact Bookworm reference.
 Only those two string values change in that file. No Rust recipe, dependency/build
 command, htmx input, registry, root package or CI configuration changes here.
 
@@ -392,7 +455,7 @@ Fresh checks against this focused release's exact inputs used Node 26.13.1:
    marketplace tests. Expected native timeout diagnostics were emitted by those
    lifetime tests; the complete suites exited successfully.
 4. Scope/content audit: exactly 23 changed paths, the 22 authorized imports plus
-   `builds.mjs`; that file differs only by two exact Node image strings. All seven
+   [builds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs); that file differs only by two exact Node image strings. All seven
    application trees, the browser directory and the three oracle/source blobs
    match the retained author inputs. The source/image identity table was checked
    against the original results, not inferred from matching version labels.

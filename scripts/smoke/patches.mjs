@@ -295,7 +295,7 @@ export async function retainedPatchState(page, browser, errors) {
   // A dialog the page drew closed, which a data-patch form outside it asks for: the answer draws it
   // open, and it opens again after the user closed it, since the press is newer than their close
   // (#1371). It opens as drawn, not modal: an app makes it modal with
-  // on:connect={corten_ui::dialog::modal(target)}. A press inside it, and a live fragment, keep
+  // on:connect={corten_ui::dialog::modal(target, signal)}. A press inside it, and a live fragment, keep
   // what the user did (#84).
   {
     const sheet = await browser.newPage();

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spread } from "../fullstack/passes.mjs";
 import { catalogPeers } from "../fullstack/inventory.mjs";
-import { groupDescriptor, originalCatalogApps } from "./group.mjs";
+import { groupDescriptor } from "./group.mjs";
 
 export const workload = "catalog-v1";
 export const sources = ["fixture", "api"];
@@ -10,41 +10,56 @@ export const phases = ["fixed", "sat64", "sat256"];
 export const leanProfile = "catalog-lean";
 export const leanApps = Object.freeze(groupDescriptor("catalog-page").apps);
 export function recordedLeanApps(summary) {
-  if (summary.group) return groupDescriptor("catalog-page", { savedHash: summary.group.contractSha256 }).apps;
-  const selected = summary.options?.apps;
-  const peers = summary.options?.checkOnly === true && Array.isArray(selected)
-    ? leanApps.filter((app) => Object.hasOwn(catalogPeers, app) && selected.includes(app)) : [];
-  return peers.length ? [...originalCatalogApps, ...peers] : originalCatalogApps;
+  if (summary.group) return leanApps;
+  return leanApps.filter(app => !Object.hasOwn(catalogPeers, app) || summary.options.apps.includes(app));
 }
 // The longest run.mjs gives one app's image build.
 export const imageBuildTimeoutMs = 60 * 60 * 1000;
 // The wider placement is for k6 only. Probes/checkers run on the original client cores.
+// Dedicated-host generator layouts: k6 alone gets these CPUs at this quota. Corten's
+// fixture page saturates a 12-CPU k6 on one app CPU, so a 32-vCPU host doubles it.
+export const loadLayouts = Object.freeze({
+  "c16-generator-v1": Object.freeze({ cpus: "4-15", quota: 12 }),
+  "c32-generator-v1": Object.freeze({ cpus: "4-27", quota: 24 }),
+});
+export const wideLayout = (loadLayout) => typeof loadLayout === "string" && Object.hasOwn(loadLayouts, loadLayout);
 export function probeCpu(measurement) {
-  return measurement.loadLayout === "c16-generator-v1"
+  return wideLayout(measurement.loadLayout)
     ? cpuSettings({ CATALOG_LOAD_CPUS: "4-7" }).load : measurement.cpus.load;
 }
-export function cpuSettings(env, loadLayout) {
+// Only the runner supplies the host. Replay must not check saved pins against the reader's CPUs.
+export function cpuSettings(env, loadLayout, runner) {
   if (loadLayout !== undefined) {
-    assert.equal(loadLayout, "c16-generator-v1", "unknown catalog generator layout");
-    for (const [role, pins] of [["APP", "1"], ["API", "2-3"], ["LOAD", "4-15"]]) {
-      assert.equal(env[`CATALOG_${role}_CPUS`], pins, `c16 generator layout requires ${role} on ${pins}`);
+    assert.ok(wideLayout(loadLayout), "unknown catalog generator layout");
+    for (const [role, pins] of [["APP", "1"], ["API", "2-3"], ["LOAD", loadLayouts[loadLayout].cpus]]) {
+      assert.equal(env[`CATALOG_${role}_CPUS`], pins, `${loadLayout} requires ${role} on ${pins}`);
     }
   }
-  const quotas = { app: 1, load: loadLayout === undefined ? 4 : 12, api: 2 };
+  const quotas = { app: 1, load: loadLayout === undefined ? 4 : loadLayouts[loadLayout].quota, api: 2 };
   const used = new Map();
   return Object.fromEntries(Object.entries(quotas).map(([role, quota]) => {
     const key = `CATALOG_${role.toUpperCase()}_CPUS`;
     const value = env[key] || null;
+    let pinned = 0;
     if (value) {
       assert.match(value, /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, `${key}: expected CPU indices/ranges`);
       for (const part of value.split(",")) {
         const [start, end = start] = part.split("-").map(Number);
         assert.ok(Number.isSafeInteger(start) && start >= 0 && end >= start && end <= 4095, `${key}: invalid CPU range`);
+        if (runner) assert.ok(end < runner.hostCpus,
+          `${key}=${value} names a CPU this host does not have; it has ${runner.hostCpus} logical CPUs`);
+        pinned += end - start + 1;
         for (let index = start; index <= end; index++) {
           assert.ok(!used.has(index), `${key}: CPU ${index} already pinned by ${used.get(index)}`);
           used.set(index, key);
         }
       }
+    }
+    if (runner && role === "api") {
+      const { hostCpus, workers } = runner;
+      // Two workers sharing a saturated CPU can each pass the per-process headroom check.
+      if (value) assert.ok(pinned >= workers, `${key} must name at least ${workers} logical CPUs, one per upstream worker`);
+      else assert.ok(hostCpus >= workers, `the ${workers} upstream workers need at least ${workers} logical CPUs; this host has ${hostCpus}`);
     }
     return [role, { quota, cpuset: value, placement: value ? "explicit logical CPU pinning plus quota" : "not pinned; CPU quota only", args: ["--cpus", String(quota), ...(value ? ["--cpuset-cpus", value] : [])] }];
   }));

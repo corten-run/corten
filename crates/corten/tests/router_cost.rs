@@ -27,6 +27,7 @@
 use std::time::Duration;
 
 use corten::{prelude::*, App, Params, Public};
+use http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
@@ -98,6 +99,47 @@ async fn few() -> Public<&'static str> {
     Public::new(Duration::from_secs(60), "words")
 }
 
+#[cfg(feature = "json")]
+#[corten::routes]
+mod data {
+    #[route("/items", get = crate::items)]
+    pub struct Items;
+}
+
+#[cfg(feature = "json")]
+async fn items() -> Public<Json<String>> {
+    Public::new(Duration::from_secs(60), Json("record".repeat(256)))
+}
+
+/// An identity data-client request on a kept body route outside an API mount.
+#[cfg(feature = "json")]
+#[test]
+#[ignore]
+fn kept_data_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    let router = App::new(data::router()).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = || {
+            let req =
+                Request::get("/items").header(header::ACCEPT, "application/json").body(corten::http::Body::empty()).unwrap();
+            router.clone().oneshot(req)
+        };
+        for hit in [false, true] {
+            let answer = ask().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            assert_eq!(answer.headers().contains_key(header::AGE), hit);
+            assert!(!answer.headers().contains_key(header::ETAG));
+            assert!(answer.into_body().collect().await.unwrap().to_bytes().len() >= 1024);
+        }
+        for _ in 0..requests {
+            let answer = ask().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            std::hint::black_box(answer.into_body().collect().await.unwrap());
+        }
+    });
+}
+
 async fn home(req: Req) -> Public<HtmlResult> {
     let page = html! {
         <html lang="en">
@@ -111,6 +153,71 @@ async fn home(req: Req) -> Public<HtmlResult> {
         </html>
     };
     Public::new(Duration::from_secs(60), req.page(page))
+}
+
+/// A stable GET/HEAD pair after a GET primes the page store. Count at 200 and 1,200 as above.
+/// `ROUTER_METHOD=HEAD` selects HEAD; `ROUTER_EXPECT_KEPT=0` checks the pre-fix HEAD baseline.
+/// Set `ROUTER_ENCODING=gzip` for the negotiated path (build with `--features compress`).
+#[test]
+#[ignore]
+fn kept_method_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").unwrap().parse().unwrap();
+    let method = std::env::var("ROUTER_METHOD").ok().map(|method| method.parse().unwrap()).unwrap_or(Method::GET);
+    let offer = std::env::var("ROUTER_ENCODING").unwrap_or_else(|_| "identity".into());
+    let expect_kept = std::env::var("ROUTER_EXPECT_KEPT").as_deref() != Ok("0");
+    let router = App::new(paged::router()).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = |method: Method| {
+            let req = Request::builder()
+                .method(method)
+                .uri("/home")
+                .header(header::ACCEPT_ENCODING, &offer)
+                .body(corten::http::Body::empty())
+                .unwrap();
+            router.clone().oneshot(req)
+        };
+        ask(Method::GET).await.unwrap().into_body().collect().await.unwrap();
+        let answer = ask(method.clone()).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(answer.headers().contains_key(header::AGE), expect_kept);
+        assert_eq!(answer.into_body().collect().await.unwrap().to_bytes().is_empty(), method == Method::HEAD);
+        for _ in 0..requests {
+            let answer = ask(method.clone()).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            std::hint::black_box(answer.into_body().collect().await.unwrap());
+        }
+    });
+}
+
+/// An OPTIONS request to a matched, staged GET-only route, including the default HTML error page.
+#[test]
+#[ignore]
+fn rendered_method_refusal_cost() {
+    let requests: usize = std::env::var("ROUTER_REQUESTS").ok().map(|n| n.parse().unwrap()).unwrap_or(200);
+    let router = App::new(url::router()).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let ask = || {
+            let req = Request::builder().method(Method::OPTIONS).uri("/items/7/edit").body(corten::http::Body::empty()).unwrap();
+            router.clone().oneshot(req)
+        };
+        // Verify the response bytes once. This fixed cost cancels in the two-size count.
+        let response = ask().await.unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let mut allow = response.headers().get_all(header::ALLOW).iter();
+        assert_eq!(allow.next().unwrap(), "GET,HEAD");
+        assert!(allow.next().is_none());
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.starts_with(b"<!DOCTYPE html>"));
+
+        for _ in 0..requests {
+            let response = ask().await.unwrap();
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            response.into_body().collect().await.unwrap();
+        }
+    });
 }
 
 #[test]

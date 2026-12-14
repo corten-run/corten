@@ -1,5 +1,12 @@
 # Server runtime refresh
 
+**Base images, 2026-12-05.** See the [Python, Ruby and Spring base image re-pin](server-refresh.md#base-image-re-pin-2026-12-05). Earlier rows here retain the original build inputs.
+
+**Phoenix security update, 2026-12-10.** Both Phoenix Dockerfiles now build on
+Elixir 1.20.5 with [OTP 29.2](https://github.com/erlang/otp/releases/tag/OTP-29.2)
+by digest; see the [Phoenix and OTP security refresh](server-refresh.md#phoenix-and-otp-security-refresh-2026-12-10).
+The release runtime stays on Debian 13.8. Earlier rows here retain their original build inputs.
+
 **Phoenix update, 2026-11-28.** The Fullstack and Live Dockerfiles now build on
 Elixir 1.20.5 with [OTP 29.1.3](https://github.com/erlang/otp/releases/tag/OTP-29.1.3)
 and run the release on Debian 13.8 (`trixie-20261123-slim`), both by digest.
@@ -175,27 +182,8 @@ registration and the separate Laravel live port do not belong to this patch.
 
 ### Shared recipe companion
 
-The parent-owned `bench/fullstack/builds.mjs` needs exactly these server `tools`
-values to match the frozen Dockerfiles; no Node, .NET or htmx line is part of
-this companion:
-
-| Recipe | Required `tools` value |
-| --- | --- |
-| `spring` | `maven:3.10-eclipse-temurin-27@sha256:3175c44b207d6698aecb9bbb5bf285b5b4efcf7f567d6f65d88cd218276a6ab2` |
-| `django`, `fastapi` | `python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928` |
-
-Keep Rails `tools: "bb-tools-rails"` / `stage: "bench/fullstack/apps/rails"`,
-Laravel `tools: "bb-tools-laravel"` / `stage: "bench/fullstack/apps/laravel"`,
-and Phoenix `tools: "bb-tools-phoenix"` / `stage: "bench/fullstack/apps/phoenix"`.
-The builder builds each named Dockerfile's `tools` target, so those three recipes
-already inherit the pinned Ruby 4.0.9, PHP 8.5.12 and Elixir 1.20.5/OTP 29.1.2
-inputs when the runtime slices are imported. Their labels are local stage-image
-names, not external runtime tags. Spring's owned `pom.xml` also sets
-`java.version` to 27; Rails' owned `.ruby-version` is `ruby-4.0.9`.
-No dependency/build command, environment, worker policy, edit target or htmx ADD
-needs changing for this runtime companion. The direct production-build proof
-above does not establish build-benchmark recipe parity until the parent applies
-and checks these three `tools` replacements on the combined source.
+The [original companion notes](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/server-runtime-refresh.md#shared-recipe-companion)
+describe the [retired build recipes](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs).
 
 ## FastAPI review correction
 

@@ -87,6 +87,24 @@ pub enum Format {
     note = "return `HtmlResult` (a page, a patch, a redirect), `JsonResult<T>`, or `Public<..>` of one; `Response` and `impl IntoResponse` hide what the route answers"
 )]
 pub trait Answer: IntoResponse + Sized {
+    /// An unwrapped, buffered answer with a fixed type and no response fields of its own.
+    ///
+    /// ```compile_fail,E0603
+    /// use corten::{Answer, answer::{AnyAnswer, AnyInputs, Format, NotAFeed}, http::{IntoResponse, Response}};
+    /// struct Mine;
+    /// impl IntoResponse for Mine {
+    ///     fn into_response(self) -> Response { "ordinary".into_response() }
+    /// }
+    /// impl Answer for Mine {
+    ///     const READ: corten::answer::sealed::Read = <String as Answer>::READ;
+    ///     const FORMAT: Format = Format::Html;
+    ///     type Inputs = AnyInputs;
+    ///     type Rows = NotAFeed;
+    ///     type Kind = AnyAnswer;
+    /// }
+    /// ```
+    #[doc(hidden)]
+    const READ: sealed::Read = sealed::Read::Ordinary;
     /// How the route's failures are answered.
     const FORMAT: Format;
     /// What the handler may read: [`AnyInputs`], or [`AnonymousInputs`] for an answer that is
@@ -736,6 +754,15 @@ pub(crate) mod sealed {
     /// say yes.
     pub struct Whole(pub(crate) bool);
 
+    /// Fixed wire types for a native read. No app can promise this of its own answer.
+    #[derive(Clone, Copy)]
+    pub enum Read {
+        Ordinary,
+        #[cfg(feature = "json")]
+        Json,
+        Text,
+    }
+
     /// What `IntoResponse::may_share` says. Only Corten can name it, so only Corten's own types
     /// say no.
     pub struct MayShare(pub(crate) bool);
@@ -743,6 +770,7 @@ pub(crate) mod sealed {
     /// What `ToJson::__into_response` gives, the response `Json` sends. Only Corten can name it,
     /// so a `ToJson` of the app's own writes its value and no more: no whole response of its own
     /// (a `Public` one it converted) from a `Json<T>` route, whose handler is not watched.
+    #[cfg(feature = "json")]
     pub struct JsonBody(pub(crate) crate::response::Response);
 
     impl MayShare {
@@ -1431,6 +1459,7 @@ impl<A: Answer> Answer for std::result::Result<A, JsonError> {
 
 #[cfg(feature = "json")]
 impl<T: crate::json::ToJson> Answer for crate::Json<T> {
+    const READ: sealed::Read = if T::__KEPT.0 { sealed::Read::Json } else { sealed::Read::Ordinary };
     const FORMAT: Format = Format::Json;
     const WHOLE: sealed::Whole = T::__KEPT;
     type Inputs = AnyInputs;
@@ -1448,6 +1477,7 @@ impl<A: Answer> Answer for Result<A, Error> {
 }
 
 impl Answer for &'static str {
+    const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -1456,6 +1486,7 @@ impl Answer for &'static str {
 }
 
 impl Answer for String {
+    const READ: sealed::Read = sealed::Read::Text;
     const FORMAT: Format = Format::Html;
     const WHOLE: sealed::Whole = sealed::Whole(true);
     type Inputs = AnyInputs;
@@ -2049,7 +2080,7 @@ impl<T> IntoResponse for corten_feed::FeedResponse<T> {
     }
 
     fn into_response(self) -> Response {
-        self.into_http().map(Body::new)
+        self.into_http().map(|body| Body::wrap_feed(body, std::convert::identity))
     }
 }
 
@@ -2115,7 +2146,7 @@ impl<A: Shareable> Public<A> {
     /// A public answer may be a patch, and `Public::new` finds its type around `action.patch` and
     /// `req.patch_or` as around `req.page`, with no turbofish, for a `Public<HtmlResult>` and for
     /// the `Public<HtmlResult<Patches>>` of a route that says `patches`
-    /// ([`Patches`](crate::Patches)):
+    /// ([`Patches`]):
     ///
     /// ```
     /// use std::time::Duration;
@@ -2581,6 +2612,9 @@ pub trait Anonymous {
     ///
     /// Corten's own inputs are keyed only as Corten fills them: a `Form` of a type its extractor
     /// cannot read, which only an extractor of the app's own could fill, is not one at all.
+    /// `State<T>` is keyed for any `T`, as this cannot see the router's state; a page whose
+    /// `State<T>` an extractor of the app's own fills for that state is not kept all the same,
+    /// since the router asks which implementation fills each argument when the route is built.
     ///
     /// ```
     /// fn input<T: corten::answer::Anonymous>() {}
@@ -2878,8 +2912,13 @@ where
     S: Send + 'static,
     T: 'static,
 {
+    type Output = Response;
+
     const ACTION_PATCHES: bool = <O::Kind as AnswerKind>::PATCHES;
+    const READ: sealed::Read = if H::URL_ONLY { O::READ } else { sealed::Read::Ordinary };
+    const WRITE: sealed::Read = if H::PLANNED_BODY { O::READ } else { sealed::Read::Ordinary };
     const DISCARDS_BARE_REQUEST: bool = H::DISCARDS_BARE_REQUEST;
+    const FILLED_BY_CORTEN: bool = H::FILLED_BY_CORTEN;
 
     fn keeps(&self) -> Option<crate::kept::Shape> {
         self.public()?.ok()
@@ -2890,7 +2929,7 @@ where
         if !self.shared {
             return None;
         }
-        Some(if !self.keyed {
+        Some(if !self.keyed || !H::FILLED_BY_CORTEN {
             Err(Verdict::Unkeyed)
         } else if O::PAGE {
             Ok(Shape::Page)
@@ -2899,6 +2938,22 @@ where
         } else {
             Err(Verdict::NotWhole)
         })
+    }
+
+    #[inline]
+    fn read(self, req: Request, state: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.read(req, state, fields))
+    }
+
+    #[inline]
+    fn write(
+        self,
+        req: Request,
+        state: S,
+        fields: crate::app::ReadFields,
+        limit: usize,
+    ) -> impl Future<Output = Response> + Send + 'static {
+        Made::<_, O>::new(self.handler.write(req, state, fields, limit))
     }
 
     #[inline]

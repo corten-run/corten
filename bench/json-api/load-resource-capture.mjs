@@ -16,7 +16,7 @@ function stateOf(info, id) {
 
 // Only the initial observation uses Docker. During the window, acquisition
 // brackets the PID and cgroup identities; exact terminal replay settles the edge.
-export function startLoadResourceCapture({ id, inspect, acquire = acquireLoadResources,
+export function startLoadResourceCapture({ id, inspect, acquire = (args, previous) => acquireLoadResources({ ...args, previous }),
   now = Date.now, monotonic = () => performance.now(), wait = delay }) {
   assert.ok(typeof id === "string" && /^[a-f0-9]{64}$/.test(id), "load resource capture requires an exact container ID");
   const controller = new AbortController(), { signal } = controller;
@@ -46,7 +46,7 @@ export function startLoadResourceCapture({ id, inspect, acquire = acquireLoadRes
       assert.ok(sequence < maxRows, "excess scheduled load acquisition");
       if (now() >= slot + loadResourcePeriodMs)
         return { capture, missed: { sequence, error: new Error("missing scheduled load acquisition") } };
-      try { capture.rows.push(acquire({ id, pid: capture.live.pid, sequence })); }
+      try { capture.rows.push(acquire({ id, pid: capture.live.pid, sequence }, capture.rows.at(-1))); }
       catch (error) {
         if (error instanceof LoadProcessExitedBeforeCounters) {
           const prior = capture.rows.at(-1)?.after;

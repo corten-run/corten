@@ -156,7 +156,7 @@ stronger than today's watch, not a prerequisite for matching HTTP/1.1. A send-wa
 must cover DATA still queued after the body ends, not just credit awaited before the handoff.
 An opt-in `serve` design must preserve both connection bounds together without a second parser.
 
-[limits.mjs](limits.mjs) is the acceptance client. It prints each case and its timing,
+The [archived limits client](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/limits.mjs) was the acceptance client. It prints each case and its timing,
 and exits nonzero if any case in the selected suite fails. The tag's older client is only a
 historical observation: it succeeds when the zero-window stall reproduces.
 
@@ -191,7 +191,7 @@ reset flood and resource checks, shutdown with open streams, decoded-head bounds
 h2 Upgrade refusal/HTTP/1 WebSocket fallback, and measure the enabled path against HTTP/1.1.
 Shipping Corten is unchanged.
 
-### Running the Follow-up
+### Follow-up Method
 
 The [standalone probe](probe/Cargo.toml) uses the retained prototype's hyper, h2 and TLS
 versions and Corten's `Body` and `live`, not the shipping connection loop. It retains
@@ -200,66 +200,13 @@ separate Cargo workspace; no feature or dependency is added to Corten.
 
 The probe links the current checkout's Corten. Its registry pins are kept out of
 general dependency refreshes; release version bumps synchronize only the local
-package entries. For a historical run, use the source and lockfile from that
-run's commit rather than using the current probe to attest to past results.
+package entries. Update a registry pin here if the linked Corten raises its
+minimum, as it did for the yanked `pin-project-lite` release. For a historical
+run, use the source and lockfile from that run's commit rather than using the
+current probe to attest to past results.
 
-```sh
-cargo build --release --locked --manifest-path bench/http2/probe/Cargo.toml
-scratch=$(mktemp -d)
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/key.pem" -out "$scratch/cert.pem" -days 1 -subj /CN=localhost
-export TLS_CERT="$scratch/cert.pem" TLS_KEY="$scratch/key.pem" TIMEOUT_MS=100
-probe="${CARGO_TARGET_DIR:-bench/http2/probe/target}/release/http2-limit-probe"
-"$probe" h2-idle
-# With the probe listening, in another shell:
-node bench/http2/limits.mjs idle
-```
-
-Stop the probe between modes. Run `idle` for `service-idle` (count the service future
-and body) and `h2-idle` (direct h2 active count), and `send` for `off` (negative
-control), `body` (next body poll/drop) and `buffer` (observed byte consumption and
-buffer drop). The probe defaults to loopback port 18590; on another loopback port, set
-`BIND` for the probe and `HTTP2_PORT` for the client. Delete the scratch certificate and
-key when done.
-
-For all three watches together, run the direct h2 probe and the client in one Linux
-network namespace, here one `node:24-bookworm` container, with the same TLS setup. The
-probe runs inside the container, so it must be a Linux release build whose glibc is no
-newer than the image's (Debian bookworm, 2.36), for example built in `rust:1-bookworm`.
-The host build above serves only on such a host. Copy that build into `$scratch` beside
-the certificate and key, and wait for the probe to listen before starting the client:
-
-```sh
-cp "$probe" "$scratch/http2-limit-probe"
-docker run --rm -d --name http2-combined --sysctl net.ipv4.tcp_rmem="4096 131072 131072" -v "$scratch:/probe" -v "$PWD/bench/http2:/bench:ro" node:24-bookworm sleep infinity
-docker exec -d -e TLS_CERT=/probe/cert.pem -e TLS_KEY=/probe/key.pem -e TIMEOUT_MS=100 -e SOCKET_SEND_BUFFER=16384 http2-combined sh -c '/probe/http2-limit-probe combined > /probe/probe.log 2>&1'
-docker exec http2-combined timeout 10 sh -c 'until grep -qs "listening on" /probe/probe.log; do sleep 0.1; done'
-docker exec http2-combined node /bench/limits.mjs combined
-docker rm -f http2-combined
-```
-
-The smaller send buffer and the 128 KiB receive-buffer cap are fixture setup, not new send
-bounds; the client fails both socket cases unless it sees the cap. Without it, Linux grew a
-sampled paused reader's receive buffer to 632,943 bytes (about 618 KiB), and in some runs
-no socket timeout came within the 500 ms window ([Combined Results](#combined-results)).
-Run client and server on the same loopback interface, without a forwarding proxy that
-can read on the client's behalf. The socket fixture grants enough stream and connection
-credit for its whole response. It queues one batch of short DATA chunks at a time and
-stops producing when the TLS writer blocks. h2 copies the batch into its encoder before
-polling TLS. At socket timeout the probe records the operation, outstanding DATA buffer count,
-wait duration and time from the fixture request on a separate connection; the client
-reads this before it resumes the stalled socket. Run one acceptance client at a time.
-
-For overhead, use a fresh process for each 200 and 1,200 count, `TIMEOUT_MS=30000`,
-and the same Callgrind procedure as [Transport Counts](#transport-counts), below. Run
-`node bench/http2/load.mjs h2 <count> page` for `off` versus `service-idle` and
-`h2-off` versus `h2-idle`; use `events` for `off`, `body` and `buffer`. Each
-comparison is within one transport, not against shipping HTTP/1.1. The hyper `off`
-mode still uses the same body and buffer wrapper types but records no progress or timestamps.
-For the combined comparison, run both loads with `h2-off` and `combined` on the same
-release binary, without `SOCKET_SEND_BUFFER` or the receive-buffer cap. `node:24-bookworm`
-has no Valgrind: start the container without the `--sysctl` option and install Debian's
-package in it first (`apt-get update && apt-get install -y valgrind`, 3.19.0 on bookworm),
-or use another bookworm image with Valgrind and Node 24.
+The JavaScript drivers are retired. See the [archived follow-up procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/README.md#running-the-follow-up)
+for the modes, TLS setup, socket buffers and Callgrind controls.
 
 ### Follow-up Results
 
@@ -531,153 +478,6 @@ the enabled path's cost against HTTP/1.1.
 
 ## Reproduction
 
-The following is a reconstruction of the measured procedure for a POSIX shell, Docker and
-Node 22 or newer. The measurements used the `rust:1-bookworm` image, Rust 1.99.1 and Debian
-Valgrind 3.19.0; the commands pin the compiler and print tool versions. A mutable image or
-package archive may now supply other tools: record that difference rather than treating new
-numbers as the saved run. The expanded commands below were not rerun for this documentation
-correction. The load and tabs clients are the tag's clients; the historical limits client
-is run from the archived tag, not from the decision checkout.
-
-### Sources and Container
-
-From the decision checkout, keep all scratch writes outside the tracked benchmark directories.
-The prototype server, TLS watchlist entry point, item test and separate probe lockfile are in
-the tag, not in this directory. `70e523f3b` reaches `1a8adcb5f` and baseline `ecbef5eb`.
-
-```sh
-git fetch origin refs/tags/evidence/http2-prototype:refs/tags/evidence/http2-prototype
-scratch=$(mktemp -d)
-mkdir -p "$scratch/prototype" "$scratch/baseline" "$scratch/results"
-git archive evidence/http2-prototype | tar -x -C "$scratch/prototype"
-git archive ecbef5eb | tar -x -C "$scratch/baseline"
-git diff ecbef5eb evidence/http2-prototype -- examples/card-market/src/app.rs > "$scratch/item.patch"
-patch -d "$scratch/baseline" -p1 < "$scratch/item.patch"
-docker run --rm -d --name http2-measure -p 127.0.0.1:18590:8080 -v "$scratch:/src" -v "$PWD:/record:ro" -e CARGO_TARGET_DIR=/target -w /src/prototype rust:1-bookworm sleep infinity
-docker exec http2-measure sh -ec 'apt-get update; apt-get install -y valgrind binutils openssl jq; rustup toolchain install 1.99.1 --profile minimal; rustup default 1.99.1; rustc --version; valgrind --version'
-docker exec http2-measure openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/http2-key.pem -out /tmp/http2-cert.pem -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1
-npm ci --no-audit --no-fund
-npx playwright install chromium firefox webkit
-```
-
-The patch contains only the ignored `http2_request_cost` test. It adds the same
-`oneshot`/body-collection loop to baseline as the prototype, not the HTTP/2 feature.
-Inspect `item.patch` before applying it. The container has no target or certificate volume:
-`/target` and the test-only private key disappear when it is removed. The clients disable
-certificate validation solely for this self-signed local test. Port 18590 is bound to loopback.
-
-### Item Cost and Feature Off
-
-Build each copy without enabling `http2`. Separate target directories prevent artifacts from
-one source copy being mistaken for another's. The JSON build messages identify the test
-executables; run them directly so Cargo is not counted. Both builds use the tag's release
-profile (thin LTO, one codegen unit).
-
-```sh
-docker exec -w /src/baseline -e CARGO_TARGET_DIR=/target/baseline http2-measure sh -ec 'cargo test --release --locked -p card-market --no-run --message-format=json > /tmp/baseline-build.jsonl'
-docker exec -w /src/prototype -e CARGO_TARGET_DIR=/target/off http2-measure sh -ec 'cargo test --release --locked -p card-market --no-run --message-format=json > /tmp/off-build.jsonl'
-docker exec http2-measure sh -ec '
-  for variant in baseline off; do
-    jq -r '"'"'select(.reason == "compiler-artifact" and .target.name == "card-market" and .profile.test and .executable != null) | .executable'"'"' /tmp/$variant-build.jsonl > /tmp/$variant-test
-    test "$(wc -l < /tmp/$variant-test)" -eq 1
-    objcopy --dump-section .text=/tmp/$variant.text "$(cat /tmp/$variant-test)"
-  done
-  sha256sum /tmp/baseline.text /tmp/off.text
-  cmp /tmp/baseline.text /tmp/off.text
-  for round in 1 2 3; do
-    for variant in baseline off; do
-      for count in 200 1200; do
-        REQUESTS=$count valgrind --tool=callgrind --callgrind-out-file=/src/results/item-$variant-$round-$count.callgrind "$(cat /tmp/$variant-test)" --ignored --exact app::tests::http2_request_cost --nocapture
-      done
-    done
-  done'
-```
-
-The test asserts status 200 for `/items/item_5` and consumes its entire body. No
-`CORTEN_FIXTURE` variable is needed: the harness embeds `fixtures/smoke.json`. The first
-attempt's missing `item_1` assertion failure is not part of the results.
-
-For the dependency count, generate a template from each source using that copy's CLI, then
-count unique normal/build package-version entries excluding the template root:
-
-```sh
-docker exec -w /src/baseline http2-measure cargo run -q -p corten-cli -- new /tmp/template-base --corten-path /src/baseline/crates/corten
-docker exec -w /src/prototype http2-measure cargo run -q -p corten-cli -- new /tmp/template-off --corten-path /src/prototype/crates/corten
-docker exec -w /tmp/template-base http2-measure cargo tree --edges normal,build --prefix none --format '{p}'
-docker exec -w /tmp/template-off http2-measure cargo tree --edges normal,build --prefix none --format '{p}'
-docker exec -w /tmp/template-off http2-measure cargo tree --edges normal,build --prefix none --format '{p}' --features corten/http2
-```
-
-Deduplicate by package/version, not the rendered path or `(*)` repeated-node marker. Normalize
-the source-copy path before comparing trees. The saved counts were 59, 59 and 67; a newly
-resolved template lockfile can differ if the registry changes. The eight additions and
-measurement versions are listed above; the probe's lockfile is retained in the tag.
-
-### Direct TLS Tabs and Limits
-
-Only one server may own port 8080 at a time. Start the watchlist, run each engine separately,
-then stop it before starting the probe:
-
-```sh
-docker exec http2-measure cargo build --release --locked -p watchlist --features http2-prototype
-docker exec -d -e HOST=0.0.0.0 -e PORT=8080 http2-measure sh -c 'echo $$ > /tmp/server.pid; exec /target/release/watchlist'
-node bench/http2/tabs.mjs chromium
-node bench/http2/tabs.mjs firefox
-node bench/http2/tabs.mjs webkit
-docker exec http2-measure sh -ec 'kill -TERM "$(cat /tmp/server.pid)"; while kill -0 "$(cat /tmp/server.pid)" 2>/dev/null; do sleep 0.1; done'
-docker exec http2-measure cargo build --release --locked --manifest-path work/http2/probe/Cargo.toml
-docker exec -d -e HOST=0.0.0.0 -e PORT=8080 -e TIMEOUT_MS=100 http2-measure sh -c 'echo $$ > /tmp/server.pid; exec /target/release/http2-probe'
-node "$scratch/prototype/work/http2/limits.mjs"
-docker exec http2-measure sh -ec 'kill -TERM "$(cat /tmp/server.pid)"; while kill -0 "$(cat /tmp/server.pid)" 2>/dev/null; do sleep 0.1; done'
-```
-
-Wait for the server to listen before invoking a client. The historical limits client expects
-the send stall and the busy-header control described above; [Follow-up Acceptance](#follow-up-acceptance)
-tests the bounds instead.
-
-### Transport Counts
-
-Use the probe's normal 30-second timeout, not `TIMEOUT_MS=100`. For each round, alternate
-HTTP/1.1 and HTTP/2 through the same feature-on auto-builder binary, with a fresh process for
-each 200/1,200 count. Callgrind counts only the server; the Node client runs on the host.
-Stop with SIGTERM and wait for exit so callgrind writes its final summary.
-
-```sh
-for round in 1 2 3; do
-  for kind in page events; do
-    for protocol in h1 h2; do
-      for count in 200 1200; do
-        name=$kind-$protocol-$round-$count
-        docker exec -d -e HOST=0.0.0.0 -e PORT=8080 -e NAME="$name" http2-measure sh -c 'echo $$ > /tmp/server.pid; exec valgrind --tool=callgrind --callgrind-out-file=/src/results/$NAME.callgrind --log-file=/src/results/$NAME.log /target/release/http2-probe'
-        sleep 3
-        node bench/http2/load.mjs "$protocol" "$count" "$kind"
-        docker exec http2-measure sh -ec 'kill -TERM "$(cat /tmp/server.pid)"; while kill -0 "$(cat /tmp/server.pid)" 2>/dev/null; do sleep 0.1; done'
-      done
-    done
-  done
-done
-```
-
-For each file, check its `events:` line: this run collected only `Ir`. Read the numeric
-`summary:` value, not a sum of the per-function rows (which can double-count calls).
-For example, after verifying `events: Ir`:
-
-```sh
-grep '^events:' "$scratch/results/page-h2-1-200.callgrind"
-awk '/^summary:/ { print $2 }' "$scratch/results/page-h2-1-200.callgrind"
-awk '/^summary:/ { print $2 }' "$scratch/results/page-h2-1-1200.callgrind"
-```
-
-Subtract the 200 total from the corresponding 1,200 total and divide by 1,000, then report
-the median and range of the three rounds. This removes startup and one TLS handshake per
-run. For `events`, each load is one response containing 200 or 1,200 events, not that many
-requests. [results/counts.csv](results/counts.csv) keeps the saved paired totals and quotients;
-the original full callgrind files were temporary and are not retained.
-
-Finally remove the container (including the test key) and the two scratch source copies and
-generated results when no longer needed. Keep only deliberately retained measurement output.
-
-```sh
-docker rm -f -v http2-measure
-rm -rf "$scratch"
-```
+The [original procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/README.md#reproduction) records the historical
+[tab client](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/tabs.mjs) and [load client](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/http2/load.mjs),
+the compiler and the container setup. The archive locates those files, not a new measurement.

@@ -22,5 +22,7 @@ using Callback = std::function<void(Result, const drogon::HttpResponsePtr &)>;
 // Legacy item and catalog pages retain their existing source/transport behavior.
 void get(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
          const trace_context::Context &trace = {});
+void getJson(const drogon::HttpRequestPtr &caller, const std::string &prefix, const std::string &id, Callback done,
+             const trace_context::Context &trace = {});
 drogon::HttpResponsePtr problem(drogon::HttpStatusCode status);
 }  // namespace record_http

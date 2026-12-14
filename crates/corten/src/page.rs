@@ -2,13 +2,12 @@
 
 use std::{
     cell::Cell,
-    convert::Infallible,
     future::Future,
     hash::{Hash, Hasher},
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc, LazyLock,
+        Arc,
     },
 };
 
@@ -166,7 +165,8 @@ impl Mode {
         matches!(self, Mode::Navigation | Mode::Action)
     }
 
-    /// The mode a request's headers ask for, as [`Req::mode`] reads it: for code that runs before
+    /// The mode a request's headers ask for, without considering its method. [`Req::mode`]
+    /// ignores these headers on CONNECT. Use this header decoder for code that runs before
     /// the handler has its `Req`, an extractor or a [`crate::Middleware`] that starts a read only
     /// a full load needs (see [`crate::Ahead`]). A handler reads `req.mode`.
     pub fn of(headers: &HeaderMap) -> Mode {
@@ -214,9 +214,32 @@ impl Mode {
         ((mode, false), accept)
     }
 
+    /// CONNECT is not a browser fetch: a successful navigation instruction would accept a tunnel.
+    /// The selected endpoint stays a tunnel route if middleware changes the method before admission.
+    /// For other requests the stages omit the headers under an API, where they format errors as JSON.
+    fn for_request(
+        method: &http::Method,
+        extensions: &Extensions,
+        headers: Option<&HeaderMap>,
+        check_html: bool,
+    ) -> ((Mode, bool), bool) {
+        const DOCUMENT: ((Mode, bool), bool) = ((Mode::Document, false), false);
+        if *method == http::Method::CONNECT {
+            return DOCUMENT;
+        }
+        // Only the stages of a mounted API omit the headers. The tunnel endpoint is app-scoped.
+        let Some(headers) = headers else { return ((Mode::Data, false), false) };
+        let asked = Self::read(headers, check_html);
+        if asked != DOCUMENT && extensions.get::<crate::upgrade::TunnelRoute>().is_some() {
+            DOCUMENT
+        } else {
+            asked
+        }
+    }
+
     /// [`Mode::said`] of the request's two headers, and whether a document was asked for by an
-    /// `Accept` that names HTML. Nothing of the mode is decided here: `crate::kept` decides
-    /// whether a kept page can answer without this function.
+    /// `Accept` that names HTML. A directly dispatched kept route can reuse this reading;
+    /// after middleware it must decide from the headers its handler actually receives.
     fn read(headers: &HeaderMap, check_html: bool) -> ((Mode, bool), bool) {
         let (asked, accept) = Mode::said(headers.get(MODE_HEADER), || headers.get(header::ACCEPT));
         // A browser's navigation names HTML first, so the start is looked at before the line is
@@ -662,20 +685,19 @@ impl<'a> NavTo<'a> {
     }
 }
 
-/// A nav's links, from [`Req::nav_of`], each with its item, with the deepest entries that hold
-/// the page marked current. Each URL is written once, at the call.
+/// A nav's links, from [`Req::nav_of`], each with its item, with only the winning entry marked
+/// current. Each URL is written once, at the call.
 pub struct NavLinks<T> {
     /// The URLs one after another, not escaped.
     urls: String,
-    /// Where each entry's URL ends, whether it is a section, how deep it is when it holds the
-    /// page, its item, and whether the runtime may prefetch it.
-    entries: Vec<(usize, bool, Option<usize>, T, bool)>,
-    /// The deepest of them: the entries that deep are current.
-    deepest: Option<usize>,
+    /// Where each URL ends, whether it is a section, its item, and whether it may be prefetched.
+    entries: Vec<(usize, bool, T, bool)>,
+    /// The index of the winner, if any.
+    winner: Option<usize>,
     /// The group the runtime ranks these links in (`data-nav-group`): 32 bits of a hash of the
     /// entries, so a patch's nav does not join another of the page's, and two equal navs agree
-    /// anyway. Navs made to collide only mark the wrong link after a navigation. A nav with other
-    /// addresses writes its group, followed by a `+`, from [`Also`] ([`Also::write_text`]).
+    /// anyway. Navs made to collide only mark the wrong link in the browser. A trailing `+` marks
+    /// a group with other addresses. Keep both parts stable across runtime and server rollouts.
     group: [u8; 8],
     /// The entries' other addresses ([`NavTo::also`]), when one has some; none, and the nav is drawn
     /// as it was before they existed.
@@ -696,12 +718,8 @@ struct Also {
 }
 
 impl Also {
-    /// Writes after the paths, escaped, what each link writes as its `data-nav-group` value: first
-    /// the group and its `+`, for a link without other addresses, then for each entry of `ends` the
-    /// group, its `+`, the quote that closes the attribute, and ` data-nav-also="` with the entry's
-    /// paths, which the link's own closing quote ends. So a link carries its other addresses in the
-    /// text it already writes, and is no larger than a link of a nav without them; and the text
-    /// shares the paths' allocation.
+    /// Writes the group and its `+`, then for each entry in `ends` the escaped `data-nav-also`
+    /// text after that same prefix.
     #[cold]
     #[inline(never)]
     fn write_text(&mut self, group: &[u8; 8]) {
@@ -751,7 +769,7 @@ impl<T> NavLinks<T> {
         let mut start = 0;
         let plain = std::str::from_utf8(&self.group).expect("hex digits");
         let also = self.also.as_deref();
-        self.entries.iter().map(move |(end, section, depth, item, prefetch)| {
+        self.entries.iter().enumerate().map(move |(index, (end, section, item, prefetch))| {
             let url = &self.urls[start..*end];
             start = *end;
             let group = match also {
@@ -761,10 +779,11 @@ impl<T> NavLinks<T> {
             (
                 NavLink {
                     url,
-                    section: *section,
-                    current: depth.is_some() && *depth == self.deepest,
                     group,
-                    prefetch: *prefetch,
+                    order_and_flags: (index << 3)
+                        | usize::from(*section)
+                        | (usize::from(self.winner == Some(index)) << 1)
+                        | (usize::from(*prefetch) << 2),
                 },
                 item,
             )
@@ -772,52 +791,81 @@ impl<T> NavLinks<T> {
     }
 }
 
-/// One link of a [`NavLinks`]: `href`, `data-nav`, `data-nav-group`, for an entry with other
+/// One link of a [`NavLinks`]: `href`, `data-nav`, `data-nav-group`, `data-nav-order`, for an entry with other
 /// addresses `data-nav-also` ([`NavTo::also`]), when current `aria-current="page"`, and
 /// `data-no-prefetch` for a URL its route says a hover may not fetch ([`crate::Route::may_prefetch`]).
 pub struct NavLink<'a> {
     url: &'a str,
-    section: bool,
-    current: bool,
     /// The group, and for a link with other addresses its `data-nav-also` after it
     /// ([`Also::write_text`]).
     group: &'a str,
-    prefetch: bool,
+    /// The entry index, with section, current and prefetch in the low three bits. The entries'
+    /// allocation bounds the index (each entry takes more than eight bytes).
+    order_and_flags: usize,
 }
 
 impl NavLink<'_> {
     /// Whether this link writes `aria-current="page"` for this request.
     pub fn is_current(&self) -> bool {
-        self.current
+        self.order_and_flags & 2 != 0
     }
 }
 
 impl crate::view::__private::Writes for NavLink<'_> {
     type Static = NavLink<'static>;
     const WRITES: &'static [&'static str] =
-        &["href", "data-nav", "data-nav-group", "data-nav-also", "aria-current", "data-no-prefetch"];
+        &["href", "data-nav", "data-nav-group", "data-nav-order", "data-nav-also", "aria-current", "data-no-prefetch"];
 }
 
 impl crate::view::Attrs for NavLink<'_> {
     fn render_attrs(&self, out: &mut String) {
         out.push_str(r#" href=""#);
         crate::view::escape_into(self.url, out);
-        out.push('"');
-        out.push_str(if self.section { r#" data-nav="section""# } else { " data-nav" });
-        out.push_str(r#" data-nav-group=""#);
+        out.push_str(if self.order_and_flags & 1 != 0 {
+            r#"" data-nav="section" data-nav-group=""#
+        } else {
+            r#"" data-nav data-nav-group=""#
+        });
         out.push_str(self.group);
+        out.push_str(r#"" data-nav-order=""#);
+        let order = self.order_and_flags >> 3;
+        if order < NAV_DIGITS.len() {
+            out.push(NAV_DIGITS[order] as char);
+        } else {
+            write_nav_order(order, out);
+        }
         out.push('"');
-        if self.current {
+        if self.is_current() {
             out.push_str(r#" aria-current="page""#);
         }
-        crate::route::no_prefetch(" href", self.prefetch, out);
+        crate::route::no_prefetch(" href", self.order_and_flags & 4 != 0, out);
     }
+}
+
+// Attribute-safe digits in ASCII order, so entry numbers compare by length then by text.
+const NAV_DIGITS: &[u8; 64] = b"-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz";
+
+#[cold]
+fn write_nav_order(order: usize, out: &mut String) {
+    let rest = order >> 6;
+    if rest != 0 {
+        write_nav_order(rest, out);
+    }
+    out.push(NAV_DIGITS[order & 63] as char);
 }
 
 /// How deep an entry is, by its path without the query, fragment or trailing `/`, when it holds
 /// `path`; the runtime's rule for the links of one `data-nav-group` (`markCurrent` in `corten.js`).
 fn holds(path: &str, url: &str, section: bool) -> Option<usize> {
-    is_current(path, url, section).then(|| url.split(['?', '#']).next().unwrap_or(url).trim_end_matches('/').len())
+    if !section {
+        // An exact page can only match at the end of its path, before any query or fragment.
+        let suffix = url.strip_prefix(path)?;
+        return (matches!(suffix.as_bytes().first(), None | Some(b'?' | b'#')) && is_path(path))
+            .then(|| path.trim_end_matches('/').len());
+    }
+    let end = url.bytes().position(|b| matches!(b, b'?' | b'#')).unwrap_or(url.len());
+    let href = &url[..end];
+    holds_path(path, href, true).filter(|_| is_path(href))
 }
 
 /// [`holds`] for `href`, a path without a query or fragment, such as a comparison key, which it
@@ -945,26 +993,25 @@ fn key(path: &str) -> std::borrow::Cow<'_, str> {
 /// path's ([`key`]) with each entry's own URL's and each of its other addresses' ([`pathname`]), as
 /// the runtime does in a group named with a trailing `+`, so the server and the runtime mark the
 /// same entry whether an engine asks for and shows a `|` or an escape's hex digits in one case or
-/// another. An entry whose URL is its own key ([`own_key`]) on a page whose path is its own keeps
-/// the depth it was ranked with as written, which is the same; one whose URL is not a path on this
+/// another. An entry whose URL is its own key ([`own_key`]) compares its path as written;
+/// one whose URL is not a path on this
 /// site ([`is_path`]) holds no page and has no other addresses. An entry's own URL is keyed as the
 /// runtime reads it from the `href` the server wrote, where the HTML parser has made each NUL
 /// U+FFFD, so the link goes to `/a%EF%BF%BD` rather than `/a%00`. Out of line, so a nav without
-/// them is ranked as it was before they existed, by the request path as written.
+/// them is ranked by the request path as written.
 #[cold]
 #[inline(never)]
-fn rank_by_keys<T>(path: &str, urls: &str, entries: &mut [(usize, bool, Option<usize>, T, bool)], also: &Also) {
+fn rank_by_keys<T>(path: &str, urls: &str, entries: &[(usize, bool, T, bool)], also: &Also) -> Option<usize> {
     let page = key(path);
-    let as_written = matches!(page, std::borrow::Cow::Borrowed(_));
     let (mut start, mut from, mut own) = (0, 0, String::new());
     let mut ends = also.ends.iter();
     let mut next = ends.next();
-    for entry in entries {
+    let (mut best, mut winner) = (None, None);
+    for (index, entry) in entries.iter().enumerate() {
         let url = &urls[start..entry.0];
         start = entry.0;
-        let mut depth = match own_key(url) {
+        let depth = match own_key(url) {
             _ if !is_path(url) => None,
-            Some(_) if as_written => entry.2,
             Some(end) => holds_path(&page, &url[..end], entry.1),
             None => {
                 own.clear();
@@ -977,21 +1024,27 @@ fn rank_by_keys<T>(path: &str, urls: &str, entries: &mut [(usize, bool, Option<u
                 holds_path(&page, &own, entry.1)
             }
         };
+        // At the same depth, the primary URL ranks above an alias.
+        let mut rank = depth.map(|depth| (depth, true));
         if let Some(&(_, end, _)) = next.filter(|&&(url_end, ..)| url_end == entry.0) {
             for other in also.paths[from..end].split(' ') {
-                depth = depth.max(holds_path(&page, other, entry.1));
+                rank = rank.max(holds_path(&page, other, entry.1).map(|depth| (depth, false)));
             }
             from = end;
             next = ends.next();
         }
-        entry.2 = depth;
+        if rank > best {
+            best = rank;
+            winner = Some(index);
+        }
     }
+    winner
 }
 
 /// [`Req::nav_of`] at `path`.
 pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (NavTo<'a>, T)>) -> NavLinks<T> {
     let (mut urls, mut also) = (String::new(), None);
-    let mut entries: Vec<_> = entries
+    let entries: Vec<_> = entries
         .into_iter()
         .map(|(entry, item)| {
             let start = urls.len();
@@ -1000,24 +1053,32 @@ pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (Na
             if let Some(others) = entry.also.as_deref().filter(|_| is_path(&urls[start..])) {
                 other_addresses(others, urls.len(), &mut also);
             }
-            (urls.len(), entry.section, holds(path, &urls[start..], entry.section), item, entry.to.prefetch())
+            (urls.len(), entry.section, item, entry.to.prefetch())
         })
         .collect();
-    if let Some(also) = &also {
-        rank_by_keys(path, &urls, &mut entries, also);
-    }
-    let deepest = entries.iter().filter_map(|entry| entry.2).max();
     // The URLs, which are sections and any other addresses name the group; its 32 low bits, as
-    // hex. A nav with no other addresses hashes as it did before they existed, with the low 16 bits
+    // hex. A nav with no other addresses still hashes the low 16 bits
     // of where each URL ends. One with them hashes where each URL ends in full, which entry each
     // other address belongs to (where its URL ends) and where its paths end, so no two layouts of
     // the same text share a group: the runtime would clear the mark of one of them.
     let text = crate::fnv::extend(crate::fnv::OFFSET, urls.as_bytes());
+    let mut winner = None;
     let hash = match &also {
-        None => entries
-            .iter()
-            .fold(text, |hash, entry| crate::fnv::extend(hash, &[entry.1 as u8, (entry.0 >> 8) as u8, entry.0 as u8])),
+        None => {
+            let mut best = None;
+            let mut start = 0;
+            entries.iter().enumerate().fold(text, |hash, (index, entry)| {
+                let depth = holds(path, &urls[start..entry.0], entry.1);
+                start = entry.0;
+                if depth > best {
+                    best = depth;
+                    winner = Some(index);
+                }
+                crate::fnv::extend(hash, &[entry.1 as u8, (entry.0 >> 8) as u8, entry.0 as u8])
+            })
+        }
         Some(also) => {
+            winner = rank_by_keys(path, &urls, &entries, also);
             let hash = entries.iter().fold(text, |hash, entry| {
                 crate::fnv::extend(crate::fnv::extend(hash, &[entry.1 as u8]), &(entry.0 as u64).to_le_bytes())
             });
@@ -1033,7 +1094,7 @@ pub(crate) fn nav_links<'a, T>(path: &str, entries: impl IntoIterator<Item = (Na
     if let Some(also) = &mut also {
         also.write_text(&group);
     }
-    NavLinks { urls, entries, deepest, group, also }
+    NavLinks { urls, entries, winner, group, also }
 }
 
 #[cfg(test)]
@@ -1056,13 +1117,11 @@ pub enum Failure {
     WrongMethod,
     /// A route has this URL, and no route in the app has a handler for this method (`PROPFIND`,
     /// `QUERY`, or `PUT` in an app that routes none), nor takes every method (`any`): the router's
-    /// 501, with no `Allow` (RFC 9110 9.1). Only the router's is this, and only while its body is
-    /// still empty with a size known to be zero and a middleware has not turned it into another
-    /// status. A middleware's body that is not plain text is kept as written; a plain-text one is
-    /// [`Failure::Rejected`] with status 501, as a handler's plain-text `501` is; an empty body
-    /// of unknown size (a wrapping or streaming middleware) is sent as a bare 501 with no error
-    /// page. A `501` a handler or a middleware answers (`Error::status(NOT_IMPLEMENTED)`, or the
-    /// bare status) is [`Failure::Failed`].
+    /// 501, with no `Allow` (RFC 9110 9.1). Only the router's is this, and only while the body has
+    /// ended with a size known to be zero and a middleware has not changed the status. Unencoded
+    /// plain text held in memory is [`Failure::Rejected`] with status 501; other bodies, including
+    /// streams whose size is unknown or that have not ended, are kept as written. An otherwise
+    /// empty `501` a handler or middleware answers is [`Failure::Failed`].
     UnknownMethod,
     /// A write another site sent (403), refused before anything else ran.
     CrossSite,
@@ -1362,20 +1421,28 @@ where
     H: ErrorPageFn<T, S>,
     S: Clone + Send + Sync + 'static,
 {
-    Box::new(move |failure: Failure, parts: Parts| Box::pin(page.clone().answer(failure, parts, state.clone())))
+    Box::new(move |failure: Failure, parts: Parts| {
+        // Its extractors and handler run in custody of the request's signal, as a route's do, so
+        // a key drawn or a caller read through a signal one of them replaced or took away still
+        // reaches the answer's caching (#3106).
+        let stages = crate::Signal::staged(&parts.extensions).cloned();
+        Box::pin(crate::signal::InCustody::new(page.clone().answer(failure, parts, state.clone()), stages))
+    })
 }
 
 /// The app's error page for `failure`, sent with its status.
-pub(crate) async fn error_page(shared: &Shared, asked: Asked, failure: Failure) -> Response {
+pub(crate) async fn error_page(shared: &Shared, asked: Asked<'_>, failure: Failure) -> Response {
     let status = failure.status();
-    let waits = failure.request_at_fault();
     let mut parts = asked.parts();
     // In a debug build, what the failure says is kept for the plain text below: an unlisted
     // component in the layout fails the page and its error page alike.
     let detail = if cfg!(debug_assertions) { failure.detail().map(str::to_owned) } else { None };
-    // Started before the page is called, so they run beside its own reads.
-    if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
-        here.at_error_page(&mut parts, waits);
+    // Asked::new kept no starter if the app has no layout reads. Otherwise start them before
+    // calling the page, so they run beside its own reads.
+    if !shared.layout_reads.is_empty() {
+        if let Some(here) = parts.extensions.get::<crate::layout::StartHere>().cloned() {
+            here.at_error_page(&mut parts, failure.request_at_fault());
+        }
     }
     // The replacement page runs outside the route handler's submit-key watch.
     let mut render = (shared.error_page)(failure, parts);
@@ -1412,30 +1479,46 @@ pub(crate) struct Credentials {
     pub authorization: Option<HeaderValue>,
 }
 
+/// Saved before dispatch for the panic/deadline log, error page and dev cache warning.
+pub(crate) struct RequestTarget {
+    method: http::Method,
+    pub uri: Uri,
+}
+
+impl RequestTarget {
+    pub(crate) fn of(req: &Request) -> Self {
+        Self { method: req.method().clone(), uri: req.uri().clone() }
+    }
+}
+
 /// What the stages know about the page before dispatch. A handler or its extractors see the
 /// actual, possibly changed request, not this snapshot.
 pub(crate) struct RequestPage {
-    /// The request's mode where it is under no API. Under one it is `(Mode::Data, false)` and
-    /// `accepts_html` is `false` whatever the request said ([`RequestPage::read`]), so a stage
+    /// The request's mode where it is under no API. Under one a non-CONNECT request is
+    /// `(Mode::Data, false)` and `accepts_html` is `false` whatever it said ([`RequestPage::read`]), so a stage
     /// that reads either for a request under an API reads the request's headers instead.
     pub mode: (Mode, bool),
     pub accepts_html: bool,
     pub credentials: Credentials,
+    pub target: RequestTarget,
+    pub nonce: Option<NonceSlot>,
     #[cfg(debug_assertions)]
     pub form_check: Option<crate::security::FormCheck>,
 }
 
 impl RequestPage {
-    /// `is_page`: the request is under no API. Under one, the stages ask nothing of the mode
+    /// A page has a nonce slot; under an API the stages ask nothing of the mode
     /// (every failure there is JSON, no answer a document the runtime swaps in, and a handler's
     /// `Req` reads the request itself), so neither header is looked up and the mode is set to a
-    /// data client's, whatever the request said.
-    pub(crate) fn read(headers: &HeaderMap, is_page: bool) -> Self {
-        let (mode, accepts_html) = if is_page { Mode::read(headers, true) } else { ((Mode::Data, false), false) };
+    /// data client's (except on CONNECT), whatever the headers said.
+    pub(crate) fn read(req: &Request, nonce: Option<NonceSlot>) -> Self {
+        let (mode, accepts_html) = Mode::for_request(req.method(), req.extensions(), nonce.as_ref().map(|_| req.headers()), true);
         RequestPage {
             mode,
             accepts_html,
             credentials: Credentials::default(),
+            target: RequestTarget::of(req),
+            nonce,
             #[cfg(debug_assertions)]
             form_check: None,
         }
@@ -1450,68 +1533,57 @@ impl RequestPage {
 
 /// What the error page's extractors see of a request, kept before the handler took it: what
 /// [`Req`] reads and the credentials a caller is found by.
-pub(crate) struct Asked {
-    uri: Uri,
+pub(crate) struct Asked<'a> {
+    target: &'a RequestTarget,
     mode: Mode,
     /// The runtime sent it ([`Mode::asked`]), which the error page's request says again.
     fetched: bool,
     accept_language: Option<HeaderValue>,
-    nonce: Option<NonceSlot>,
-    signal: crate::Signal,
+    nonce: Option<&'a NonceSlot>,
+    signal: &'a crate::Signal,
     credentials: Credentials,
-    /// A `HEAD` request, which leaves a redirect's notice for the `GET`.
-    head: bool,
     /// The request's layout reads, which the error page draws too.
     here: Option<crate::layout::StartHere>,
 }
 
-impl Asked {
+impl<'a> Asked<'a> {
     /// What the error page's request needs, and no more: the error page's own `Req` reads the
     /// notice and the rest, so a request that answers without one builds no `Req` here.
-    pub(crate) fn new(
-        req: &Request,
-        shared: &Shared,
-        page: &mut RequestPage,
-        nonce: Option<&NonceSlot>,
-        signal: &crate::Signal,
-    ) -> Self {
+    pub(crate) fn new(req: &Request, shared: &Shared, page: &'a mut RequestPage, signal: &'a crate::Signal) -> Self {
         let (mode, fetched) = page.mode;
-        let head = req.method() == http::Method::HEAD;
         let here =
             if shared.layout_reads.is_empty() { None } else { req.extensions().get::<crate::layout::StartHere>().cloned() };
         Asked {
-            uri: req.uri().clone(),
+            target: &page.target,
             mode,
             fetched,
-            accept_language: req.headers().get(header::ACCEPT_LANGUAGE).cloned(),
-            nonce: nonce.cloned(),
-            signal: signal.clone(),
+            accept_language: if shared.error_page_language { req.headers().get(header::ACCEPT_LANGUAGE).cloned() } else { None },
+            nonce: page.nonce.as_ref(),
+            signal,
             credentials: std::mem::take(&mut page.credentials),
-            head,
             here,
         }
     }
 
     fn path(&self) -> &str {
-        self.uri.path()
+        self.target.uri.path()
     }
 
     /// The request again, for the error page's extractors.
     pub(crate) fn parts(self) -> Parts {
         let Asked {
-            uri,
+            target,
             mode,
             fetched,
             accept_language,
             nonce,
             signal,
             credentials: Credentials { cookie, authorization },
-            head,
             here,
         } = self;
         let (mut parts, ()) = Request::new(()).into_parts();
-        parts.uri = uri;
-        if head {
+        parts.uri = target.uri.clone();
+        if target.method == http::Method::HEAD {
             parts.method = http::Method::HEAD;
         }
         let mode = match mode {
@@ -1520,25 +1592,30 @@ impl Asked {
             Mode::Document if fetched => Some(HeaderValue::from_static("page")),
             Mode::Document | Mode::Data => None,
         };
-        let kept = [
-            (MODE_HEADER, mode),
-            (header::ACCEPT_LANGUAGE, accept_language),
-            (header::COOKIE, cookie),
-            (header::AUTHORIZATION, authorization),
-        ];
-        parts.headers.reserve(kept.iter().filter(|(_, value)| value.is_some()).count());
-        for (name, value) in kept {
-            if let Some(value) = value {
-                parts.headers.insert(name, value);
-            }
+        let count = mode.is_some() as usize
+            + accept_language.is_some() as usize
+            + cookie.is_some() as usize
+            + authorization.is_some() as usize;
+        parts.headers.reserve(count);
+        if let Some(value) = mode {
+            parts.headers.insert(MODE_HEADER, value);
+        }
+        if let Some(value) = accept_language {
+            parts.headers.insert(header::ACCEPT_LANGUAGE, value);
+        }
+        if let Some(value) = cookie {
+            parts.headers.insert(header::COOKIE, value);
+        }
+        if let Some(value) = authorization {
+            parts.headers.insert(header::AUTHORIZATION, value);
         }
         if let Some(nonce) = nonce {
-            parts.extensions.insert(nonce);
+            parts.extensions.insert(nonce.clone());
         }
         // An optional caller that cannot be looked up is none there, so the page is drawn signed
         // out rather than not at all.
         signal.mark_error_page();
-        parts.extensions.insert(signal);
+        parts.extensions.insert(signal.clone());
         if let Some(here) = here {
             parts.extensions.insert(here);
         }
@@ -1549,6 +1626,8 @@ impl Asked {
 /// Everything a request needs from the app: the error page, where scripts live.
 pub(crate) struct Shared {
     pub error_page: Box<ErrorPage>,
+    /// A custom error page, a layout read or the app's locales can use the original language.
+    pub error_page_language: bool,
     pub assets: Option<Arc<Assets>>,
     pub scripts_dir: String,
     /// The import map's JSON: the runtime, the app's typed events and views.
@@ -1556,8 +1635,7 @@ pub(crate) struct Shared {
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
-    /// Hash of what the page around `<main>` shows that a navigation cannot update: runtime and
-    /// asset versions.
+    /// The application build and the client code, assets and head shared by its pages.
     pub key_base: u64,
     /// The PWA's offline page path; Corten answers it when the app has no route for it.
     pub offline: Option<String>,
@@ -1605,8 +1683,58 @@ pub(crate) struct Shared {
     pub kept: Option<crate::kept::Answers>,
 }
 
+// A Rust-only layout change need not move the document or change any asset.
+// Read the running image once, not once per App or on the navigation path.
+fn application_build() -> Option<u64> {
+    static BUILD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let build = executable_hash();
+        if build.is_none() {
+            // Stderr, not tracing: a router built without serve need not install a subscriber.
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "corten: warning: cannot read the application executable; Rust-only releases will not reload open pages on this host until the executable is readable at startup"
+            );
+        }
+        build
+    })
+}
+
+fn executable_hash() -> Option<u64> {
+    // On Linux the link still opens this process's image after a replacement.
+    #[cfg(target_os = "linux")]
+    let file = std::fs::File::open("/proc/self/exe").ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    let len = file.metadata().ok()?.len();
+    hash_executable(file, len)
+}
+
+pub(crate) fn hash_executable(mut reader: impl std::io::Read, mut remaining: u64) -> Option<u64> {
+    let mut bytes = [0; 16 * 1024];
+    let mut hash = std::hash::DefaultHasher::new();
+    // Give the hasher identical writes even when the OS returns short reads.
+    while remaining != 0 {
+        let n = remaining.min(bytes.len() as u64) as usize;
+        reader.read_exact(&mut bytes[..n]).ok()?;
+        hash.write(&bytes[..n]);
+        remaining -= n as u64;
+    }
+    Some(hash.finish())
+}
+
 impl Shared {
     pub(crate) fn new(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String) -> Self {
+        Self::with_build(error_page, assets, head_extra, application_build())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_build(build: Option<u64>) -> Self {
+        Self::with_build(error_page_fn(default_error_page, ()), None, String::new(), build)
+    }
+
+    fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<u64>) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
         let import_map = crate::import_map(
             assets.as_ref().and_then(|a| a.events()).as_deref(),
@@ -1614,12 +1742,18 @@ impl Shared {
             &assets.as_ref().map(|a| a.imported()).unwrap_or_default(),
         );
         let mut hasher = std::hash::DefaultHasher::new();
+        // No discriminator or substitute value: replicas that cannot read
+        // their executable must still agree on the pre-build key.
+        if let Some(build) = build {
+            build.hash(&mut hasher);
+        }
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
         import_map.hash(&mut hasher);
         head_extra.hash(&mut hasher);
         Shared {
             error_page,
+            error_page_language: true,
             finishing: Arc::default(),
             assets,
             scripts_dir,
@@ -1646,10 +1780,6 @@ impl Shared {
         }
     }
 }
-
-/// Used by handlers that run without an [`crate::App`] (unit tests of a bare router).
-static DEFAULT: LazyLock<Arc<Shared>> =
-    LazyLock::new(|| Arc::new(Shared::new(error_page_fn(default_error_page, ()), None, String::new())));
 
 /// A patch builder borrowed from a request checked by [`Req::action`].
 /// It consumes itself to answer once, just as [`FormPatch`] draws once. It has no public
@@ -2052,10 +2182,19 @@ impl PartialEq for Notice {
 }
 
 impl<St: Send + Sync> FromRequestParts<St> for Req {
-    type Rejection = Infallible;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &St) -> std::result::Result<Self, Self::Rejection> {
-        let shared = parts.extensions.get::<crate::Signal>().and_then(crate::Signal::shared).unwrap_or(&DEFAULT).clone();
+        let context = parts
+            .extensions
+            .get::<crate::Signal>()
+            .and_then(|signal| signal.shared().map(|shared| (signal.clone(), shared.clone())));
+        let Some((signal, shared)) = context else {
+            return Err(
+                Error::corten("corten::Req: missing the page context carried by the deadline stage's signal").into_response()
+            );
+        };
         // A page route started the layout's reads as it was called; a route of Corten's own
         // starts them here, after the middleware, beside the handler's own reads.
         if !shared.layout_reads.is_empty() {
@@ -2065,8 +2204,10 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
         }
         // A HEAD request (a link checker, a preview) gets no body, so it leaves the notice for the
         // page's GET.
-        let mut req =
-            Req::new(&parts.headers, &parts.extensions, &parts.uri, shared, &parts.method, parts.method != http::Method::HEAD);
+        let mut req = Req::new(parts, signal, shared);
+        // In a staged route's poll, one with another signal than the stages' is tied to theirs, so
+        // work the handler moves it to still marks the answer (#2205).
+        crate::signal::taken(&req.signal);
         // Middleware or a raw route can draw a page from the head it took, including after a
         // typed route answered a forwarded request. The typed endpoint handles its own head.
         if req.fills && req.write && req.signal.accepts_early_heads() && !crate::layout::LateWrite::reached(&parts.extensions) {
@@ -2076,40 +2217,22 @@ impl<St: Send + Sync> FromRequestParts<St> for Req {
     }
 }
 
-/// The signal of a request a middleware passed on without one ([`crate::signal::Detached`]),
-/// shared by every `Req` of it and read as its answer comes back, or a signal of the `Req`'s own
-/// where there is none (a bare router in a test).
-#[cold]
-#[inline(never)]
-fn detached(extensions: &Extensions) -> crate::Signal {
-    extensions.get::<crate::signal::Detached>().map_or_else(crate::Signal::default, |detached| detached.0.clone())
-}
-
 impl Req {
-    /// `notice`: read the request's notice (its answer then removes it). Only a write's `Origin`
+    /// Read the request's notice (its answer then removes it). Only a write's `Origin`
     /// is looked at for the plain cookie; a `GET` looks up one header more, the notice a page
     /// reading itself again sends back.
-    pub(crate) fn new(
-        headers: &HeaderMap,
-        extensions: &Extensions,
-        uri: &Uri,
-        shared: Arc<Shared>,
-        method: &http::Method,
-        notice: bool,
-    ) -> Self {
+    fn new(parts: &Parts, signal: crate::Signal, shared: Arc<Shared>) -> Self {
+        let Parts { headers, extensions, uri, method, .. } = parts;
         // Middleware and earlier extractors may have changed either header since the stages.
-        let (mode, fetched) = Mode::asked(headers);
-        let signal = extensions.get::<crate::Signal>();
+        let (mode, fetched) = Mode::for_request(method, extensions, Some(headers), false).0;
         let write = !matches!(*method, http::Method::GET | http::Method::HEAD);
-        let whole_action =
-            mode == Mode::Action && write && signal.map_or_else(|| prefers_whole(headers), |signal| signal.draws_whole(headers));
-        let signal = signal.cloned().unwrap_or_else(|| detached(extensions));
+        let whole_action = mode == Mode::Action && write && signal.draws_whole(headers);
         Req {
             mode,
             nonce: extensions.get::<NonceSlot>().cloned(),
             uri: uri.clone(),
             accept_language: headers.get(header::ACCEPT_LANGUAGE).cloned(),
-            notice: if notice {
+            notice: if *method != http::Method::HEAD {
                 Notice::of(headers, uri.path(), &signal, !shared.https_only, *method == http::Method::GET)
             } else {
                 None
@@ -2516,7 +2639,8 @@ impl Req {
     }
 
     /// A whole nav's links, for a nav whose entries nest (a section and a page under it) or come
-    /// from data: of the entries that hold this page, only the deepest is current. Seller Desk
+    /// from data: of the entries that hold this page, only the deepest is current. At equal depth
+    /// a match at the entry's own URL wins over an alias, then the first entry wins. Seller Desk
     /// (`/account/desk`, a section) is current on `/account/desk/repricing`, and only Money
     /// (`/account/desk/money`) on its own page. An entry is a typed route or a [`crate::Local`]
     /// read from data, each with its item (a label, or the row it came from), which
@@ -2558,12 +2682,18 @@ impl Req {
     /// let _ = corten::NavTo::page(&"/account/desk");
     /// ```
     ///
-    /// Nor can a link join a group by hand, which the server did not rank:
+    /// Nor can a link join a group or set its order by hand, which the server did not rank:
     ///
     /// ```compile_fail
     /// use corten::prelude::*;
     ///
     /// let link = html! { <a data-nav-group="a">"News"</a> };
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use corten::prelude::*;
+    ///
+    /// let link = html! { <a data-nav-order="0">"News"</a> };
     /// ```
     pub fn nav_of<'a, T>(&self, entries: impl IntoIterator<Item = (NavTo<'a>, T)>) -> NavLinks<T> {
         nav_links(self.uri.path(), entries)
@@ -2583,7 +2713,9 @@ impl Req {
         rendered
     }
 
-    /// This request's CSP nonce, for the layout's own inline scripts. Empty without a policy.
+    /// This request's CSP nonce, for the layout's own inline scripts. Empty if the request has
+    /// no nonce slot: an `App::api` route, or a request whose middleware or an earlier extractor
+    /// discarded the slot.
     ///
     /// Asking for it makes one and puts it in the CSP, so the page is different bytes on every
     /// request and is never cached for other users (see [`crate::App`], caching). Prefer a
@@ -4079,7 +4211,7 @@ pub(crate) struct AsIs;
 /// has no route for it. A [`Mode::Data`] request, every request on an `api` route and every
 /// failure of a JSON route ([`crate::JsonResult`]) gets the failure as JSON instead
 /// ([`crate::api`]). A request a [`crate::Caller`] sent to sign in is redirected there.
-pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps>(
+pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const PLANNED: bool>(
     shared: &'s Arc<Shared>,
     mut pending: Inbound<'r>,
     next: Next<'n, S>,
@@ -4087,7 +4219,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps>(
     signal: &'g crate::Signal,
     api: Option<&'m crate::api::Mount>,
     page: &'p mut RequestPage,
-) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S> {
+) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S, PLANNED> {
     let req = pending.get();
     let (mode, _) = page.mode;
     let mut late = false;
@@ -4107,11 +4239,12 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps>(
         late = !shared.layout_reads.is_empty();
         signal.mark_whole(late);
     }
-    errors_rendered(shared, pending, next, deadline, signal, api, page, late)
+    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late)
 }
 
+// Like the enclosing security future, keep a single caller per specialization for inlining.
 #[allow(clippy::too_many_arguments)]
-async fn errors_rendered<S: crate::app::Steps>(
+async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     shared: &Arc<Shared>,
     mut pending: Inbound<'_>,
     next: Next<'_, S>,
@@ -4128,15 +4261,20 @@ async fn errors_rendered<S: crate::app::Steps>(
         let _release = ReleasesEarlyHeads(signal);
         let answer: std::pin::Pin<Box<dyn Future<Output = Response> + Send + '_>> = Box::pin(async move {
             crate::layout::LateWrite::stage(pending.get(), deadline);
-            let dispatch = |pending| within_late(pending, next, deadline, signal);
+            let dispatch = |pending| within_late::<S, PLANNED>(pending, next, deadline, signal);
             page_or_error(shared, pending, dispatch, deadline, signal, page).await
         });
         return answer.await;
     }
-    let dispatch = |pending| within_deadline(pending, next, deadline);
+    let dispatch = |pending| within_deadline::<S, PLANNED>(pending, next, deadline);
     if json {
-        let shape = api.and_then(|mount| mount.errors.as_ref());
-        return crate::api::json_failure(run(pending, dispatch, deadline, signal).await, shared.dev, shape).await;
+        let res = run(pending, dispatch, deadline, Some(signal), &page.target).await;
+        let status = res.status();
+        return if status.is_client_error() || status.is_server_error() {
+            crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()))
+        } else {
+            res
+        };
     }
     if shared.layout_reads.is_empty() || mode.swaps() {
         return page_or_error(shared, pending, dispatch, deadline, signal, page).await;
@@ -4179,20 +4317,19 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     signal: &crate::Signal,
     page: &mut RequestPage,
 ) -> Response {
-    use http_body::Body as HttpBody;
     let req = pending.get();
     let offline = req.method() == http::Method::GET && shared.offline.as_deref() == Some(req.uri().path());
     // A browser: the runtime (whose whole-page fetch asks for `*/*`), or a document request that
     // asks for HTML (a health probe or a webhook sender does not).
     let browser = page.mode.1 || page.accepts_html;
-    let asked = Asked::new(req, shared, page, req.extensions().get::<NonceSlot>(), signal);
     #[cfg(debug_assertions)]
     let check = page.form_check.take();
     // A browser's plain request (a link, a reload, a form without JavaScript), which shows what
     // answers it as the whole document at the address it asked; its method, for what it is told.
     #[cfg(debug_assertions)]
     let plain = (page.accepts_html && !page.mode.1 && top_level(req.headers())).then(|| req.method().clone());
-    let res = run(pending, dispatch, deadline, signal).await;
+    let asked = Asked::new(req, shared, page, signal);
+    let res = run(pending, dispatch, deadline, Some(signal), asked.target).await;
     #[cfg(debug_assertions)]
     let res = refresh_header_is_an_error(res, shared.dev);
     #[cfg(debug_assertions)]
@@ -4222,9 +4359,8 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     }
     // A JSON route answers every failure as JSON, a path that did not parse included.
     if res.extensions().get::<crate::answer::Answered>().is_some() {
-        // Not kept across the await, so the request's future stays as small as it was.
         drop(asked);
-        return crate::api::json_failure(res, shared.dev, None).await;
+        return crate::api::render_json_failure(res, shared.dev, None);
     }
     // A `NoStore` answer: the page that replaces it is one too; and one that is no handler's own (a
     // refusal, the router's own failure, a panic, the deadline), which the page in its place is too.
@@ -4249,16 +4385,14 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
         let failure = if shared.dev { failure } else { failure.without_detail() };
         return carried(kept, marks, error_page(shared, asked, failure).await);
     }
-    let mut failed = res.extensions().get::<crate::Failed>().cloned();
-    // Read here, before the answer's body is taken; not in a release build, where it would be one
-    // more value every request's future holds across the await below.
+    let failed = res.extensions().get::<crate::Failed>().cloned();
     #[cfg(debug_assertions)]
     let keeps_detail = res.extensions().get::<KeepsDetail>().is_some();
-    let empty_error = res.body().size_hint().exact() == Some(0);
+    let empty_error = res.body().is_known_empty();
     // The router's mark counts only while its empty `501` is still the answer: a middleware that
     // turned it into another status, or wrote a body of its own, answered it itself, and that
-    // answer is kept as on the JSON path (a plain-text body as a rejection, below; an empty one of
-    // unknown size as it is).
+    // answer is kept as on the JSON path (plain text held in memory as a rejection, below;
+    // a body not known to be empty as it is).
     let cause = res
         .extensions()
         .get::<Cause>()
@@ -4267,36 +4401,39 @@ async fn page_or_error<'r, F: Future<Output = Result<Response, Late>>>(
     // An extractor's rejection (a form field missing, a path segment that does not parse) is
     // plain text written for a developer. A browser gets the error page instead, with the text
     // under it in dev mode; any other client (probes, webhooks) still gets the text.
-    let rejection = failed.is_none() && cause.is_none() && browser && crate::api::is_plain_text(res.headers());
-    if failed.is_none() && cause.is_none() && !empty_error && !rejection {
+    let rejection = if failed.is_none() && cause.is_none() && browser { crate::api::plain_failure_text(&res) } else { None };
+    if failed.is_none() && cause.is_none() && !empty_error && rejection.is_none() {
         // A failure sent as it is: to a client that does not ask for HTML, or with a body that is
-        // not plain text. Its marks go out with it.
+        // streamed, encoded or not plain text. Its marks go out with it.
         return res;
+    }
+    let rejected = rejection.is_some();
+    let detail = if let Some(text) = rejection.filter(|text| !text.is_empty()) {
+        tracing::debug!(status = status.as_u16(), "corten: request rejected: {text}");
+        Some(Arc::from(text))
+    } else {
+        failed.map(|crate::Failed(message)| message)
+    };
+    if rejected {
+        // Only the extensions need to survive the error page's reads.
+        *res.body_mut() = Body::empty();
     }
     // What the handler and the app's middleware said besides the body (a request id,
     // `Retry-After`, `WWW-Authenticate`, `Allow`) goes out with the error page.
     let kept = std::mem::take(res.headers_mut());
-    if rejection {
-        // The body alone: the answer's extensions are read again once the page is drawn.
-        let text = crate::body::to_bytes(std::mem::take(res.body_mut()), 16 * 1024).await.unwrap_or_default();
-        let text = String::from_utf8_lossy(&text);
-        tracing::debug!(status = status.as_u16(), "corten: request rejected: {text}");
-        failed = Some(crate::Failed(Arc::from(text.trim())));
-    }
     if offline && status == StatusCode::NOT_FOUND {
         // The PWA's offline page, which the service worker keeps: a 200. It is the app's error page
         // in place of the router's `404`, so it is settled as one too; the worker's own cache keeps
         // it whatever its `Cache-Control` says.
         return carried_from(kept, marks, error_page(shared, asked, Failure::Offline).await, res.extensions_mut());
     }
-    let detail = failed.map(|crate::Failed(message)| message);
     let failure = match cause {
         Some(Cause::Panicked) => Failure::Panicked { detail },
         Some(Cause::TimedOut) => Failure::TimedOut,
         Some(Cause::Refused) => Failure::Refused { status },
         Some(Cause::Unidentified) => Failure::Unidentified { detail },
         Some(Cause::UnknownMethod) => Failure::UnknownMethod,
-        None if rejection => Failure::Rejected { status, detail },
+        None if rejected => Failure::Rejected { status, detail },
         // Nothing is here, whether no route has the URL or the handler found nothing.
         None if status == StatusCode::NOT_FOUND => Failure::NotFound,
         None if detail.is_some() => Failure::Failed { status, detail },
@@ -4351,17 +4488,18 @@ fn no_assets(path: &'static str) -> crate::assets::AssetUrl<'static> {
 /// handler's own (a refusal, a failure no handler answered) is never shared, by the app's cache
 /// rule or another app's that relays it inline. A plain-text failure a browser gets the error page
 /// for (an extractor's rejection is marked where it was made) is only that: a handler's own is
-/// its answer.
+/// its answer. A 416's `Content-Range` describes the selected representation, not the error body.
 fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Response {
     marks.put(&mut res);
     if kept.is_empty() {
         return res;
     }
     use http::header::Entry;
+    let range_refusal = res.status() == StatusCode::RANGE_NOT_SATISFIABLE;
     let headers = res.headers_mut();
     if !marks.no_store && kept.get_all(header::CACHE_CONTROL).iter().any(|line| crate::cache::mentions_no_store(line.as_bytes()))
     {
-        headers.insert(header::CACHE_CONTROL, crate::cache::NO_STORE);
+        crate::cache::enforce_no_store(headers);
     }
     // Allocates only for a failure that varied on something.
     let vary: Vec<HeaderValue> = kept.get_all(header::VARY).iter().cloned().collect();
@@ -4376,14 +4514,17 @@ fn carried(kept: HeaderMap, marks: crate::cache::Marks, mut res: Response) -> Re
                     | header::CONTENT_LENGTH
                     | header::CONTENT_ENCODING
                     | header::CONTENT_LANGUAGE
+                    | header::CONTENT_LOCATION
                     | header::CONTENT_DISPOSITION
-                    | header::CONTENT_RANGE
                     | header::TRANSFER_ENCODING
+                    | header::TRAILER
                     | header::ETAG
                     | header::LAST_MODIFIED
                     | header::CACHE_CONTROL
                     | header::VARY
-            ) || key.as_str().starts_with("corten-");
+            ) || (key == header::CONTENT_RANGE && !range_refusal)
+                || matches!(key.as_str(), "content-digest" | "repr-digest")
+                || key.as_str().starts_with("corten-");
             if !replaced {
                 if let Entry::Vacant(entry) = headers.entry(key) {
                     kept_name = Some(entry.insert_entry(value));
@@ -4434,16 +4575,15 @@ fn sign_in_loops(path: &str, to: &HeaderValue) -> Option<String> {
 
 /// The handler's response, its deadline failure or, if it panics, a 500 whose message only
 /// `corten dev` shows.
-async fn run<'r, F: Future<Output = Result<Response, Late>>>(
-    mut pending: Inbound<'r>,
+pub(crate) async fn run<'r, F: Future<Output = Result<Response, Late>>>(
+    pending: Inbound<'r>,
     dispatch: impl FnOnce(Inbound<'r>) -> F,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
+    target: &RequestTarget,
 ) -> Response {
     use std::{panic::AssertUnwindSafe, pin::pin, task::Poll};
-    // For the log only: a method and a URI clone without allocating.
-    let req = pending.get();
-    let (method, uri) = (req.method().clone(), req.uri().clone());
+    let RequestTarget { method, uri } = target;
     // Both dispatchers only construct a future here. Polling it, including taking the request
     // and answering a timeout, stays inside the panic catch.
     let mut fut = pin!(dispatch(pending));
@@ -4451,7 +4591,7 @@ async fn run<'r, F: Future<Output = Result<Response, Late>>>(
         match std::panic::catch_unwind(AssertUnwindSafe(|| {
             fut.as_mut()
                 .poll(cx)
-                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, signal, (&method, &uri))))
+                .map(|result| result.unwrap_or_else(|late| deadline_failure(late, deadline, signal, (method, uri))))
         })) {
             Ok(Poll::Ready(res)) => Poll::Ready(Ok(res)),
             Ok(Poll::Pending) => Poll::Pending,
@@ -4478,9 +4618,12 @@ async fn run<'r, F: Future<Output = Result<Response, Late>>>(
 fn deadline_failure(
     Late(waited): Late,
     deadline: Option<std::time::Duration>,
-    signal: &crate::Signal,
+    signal: Option<&crate::Signal>,
     (method, uri): (&http::Method, &Uri),
 ) -> Response {
+    if let Some(signal) = signal {
+        signal.abort(crate::Abort::Deadline);
+    }
     match waited {
         // The handler was waiting for the client to send the rest of the body: the request had
         // not arrived whole in time, which is the client's 408 (a stalled upload with the
@@ -4488,13 +4631,11 @@ fn deadline_failure(
         // warned of, as the 503 is: a large upload still being sent says the deadline is short.
         Waited::Body => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline waiting for the request's body", uri.path());
             Error::corten("the request's body did not arrive in time").with_status(StatusCode::REQUEST_TIMEOUT).into_response()
         }
         // A body over its limit, read past so the client reads the 413: still the 413.
         Waited::PastLimit(over) => {
-            signal.abort(crate::Abort::Deadline);
             // Corten's own errors ([`Error::corten`]).
             match over {
                 Over::Body(limit) => Error::from(crate::extract::BodyError::TooLarge { limit }),
@@ -4504,7 +4645,6 @@ fn deadline_failure(
         }
         Waited::Nothing => {
             let limit = deadline.expect("timed out");
-            signal.abort(crate::Abort::Deadline);
             tracing::warn!("corten: {method} {} passed its {limit:?} deadline", uri.path());
             let mut res = crate::cache::unshared(StatusCode::SERVICE_UNAVAILABLE.into_response());
             res.extensions_mut().insert(Cause::TimedOut);
@@ -4513,45 +4653,52 @@ fn deadline_failure(
     }
 }
 
-/// Dispatch the ordinary request with only the state its deadline can need.
-async fn within_deadline<S: crate::app::Steps>(
+/// Dispatch the ordinary request with only the state its deadline can need: its answer, or
+/// [`Late`] once it has waited `deadline`. The timer starts the first time the dispatch is not
+/// ready, so a handler that answers at once (a page rendered from memory) never registers one:
+/// about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where the
+/// connection keeps one ([`crate::deadline`]). With a deadline, each poll starts with no wait for
+/// the body marked, so the mark read when the timer fires is that poll's; without one the dispatch
+/// is polled as it is.
+macro_rules! until_deadline {
+    ($dispatch:expr, $deadline:expr) => {{
+        use std::{pin::pin, task::Poll};
+        let mut fut = pin!($dispatch);
+        let mut timer = pin!(crate::deadline::Timer::Unset);
+        std::future::poll_fn(|cx| {
+            let Some(limit) = $deadline else { return fut.as_mut().poll(cx).map(Ok) };
+            // The mark at timeout belongs to this poll. A ready answer never registers a timer.
+            crate::extract::forget_wait();
+            if let Poll::Ready(out) = fut.as_mut().poll(cx) {
+                return Poll::Ready(Ok(out));
+            }
+            waited_until(timer.as_mut(), limit, cx)
+        })
+        .await
+    }};
+}
+
+async fn within_deadline<S: crate::app::Steps, const PLANNED: bool>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     deadline: Option<std::time::Duration>,
 ) -> Result<Response, Late> {
-    let req = pending.take();
-    if let Some(limit) = deadline {
-        within(limit, next.run(req)).await
-    } else {
-        Ok(next.run(req).await)
-    }
+    until_deadline!(next.run(pending.take()), deadline)
 }
 
-/// [`within`] waited its limit, and what the future's last poll waited for of the request body
+pub(crate) async fn within<F: Future<Output = Response>>(
+    dispatch: impl FnOnce() -> F,
+    deadline: Option<std::time::Duration>,
+) -> Result<Response, Late> {
+    until_deadline!(dispatch(), deadline)
+}
+
+/// The deadline expired, and what the future's last poll waited for of the request body
 /// ([`crate::extract::Arriving`]).
-struct Late(Waited);
+pub(crate) struct Late(Waited);
 
-/// `fut`'s output, or [`Late`] once it has waited `limit`. The timer starts the first time `fut`
-/// is not ready, so a handler that answers at once (a page rendered from memory) never registers
-/// one: about 600 ns a request measured with `tokio::time::timeout`. It is the connection's where
-/// the connection keeps one ([`crate::deadline`]). Each poll of `fut` starts
-/// with no wait for the body marked, so the mark read when the timer fires is that poll's.
-async fn within<F: Future>(limit: std::time::Duration, fut: F) -> Result<F::Output, Late> {
-    use std::{pin::pin, task::Poll};
-    let mut fut = pin!(fut);
-    let mut timer = pin!(crate::deadline::Timer::Unset);
-    std::future::poll_fn(|cx| {
-        crate::extract::forget_wait();
-        if let Poll::Ready(out) = fut.as_mut().poll(cx) {
-            return Poll::Ready(Ok(out));
-        }
-        waited_until(timer.as_mut(), limit, cx)
-    })
-    .await
-}
-
-/// Like `within`, with one more possible stage: filling a page that no typed route has filled.
-async fn within_late<S: crate::app::Steps>(
+/// Like `within_deadline`, with one more possible stage: filling a page that no typed route has filled.
+async fn within_late<S: crate::app::Steps, const PLANNED: bool>(
     pending: Inbound<'_>,
     next: Next<'_, S>,
     limit: Option<std::time::Duration>,
@@ -5140,6 +5287,14 @@ mod carried_tests {
             let read = Mode::read(&headers, check_html);
             assert_eq!(Mode::asked(&headers), read.0);
             assert_eq!(Mode::of(&headers), read.0 .0);
+            let mut extensions = Extensions::new();
+            let plain = ((Mode::Document, false), false);
+            assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), read);
+            assert_eq!(Mode::for_request(&http::Method::CONNECT, &extensions, Some(&headers), check_html), plain);
+            for route in [crate::upgrade::TunnelRoute::Selected, crate::upgrade::TunnelRoute::Admitted] {
+                extensions.insert(route);
+                assert_eq!(Mode::for_request(&http::Method::GET, &extensions, Some(&headers), check_html), plain);
+            }
             read
         };
         // The mode, whether the runtime sent the request, and whether a document was asked for by

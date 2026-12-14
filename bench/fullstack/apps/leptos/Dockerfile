@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # The toolchain alone, which bench/fullstack/build.mjs builds the app with.
-FROM rust:1.100.0-trixie@sha256:e19840879045c951c905d0eaa9887f3439c62000e429963371b376bac8d38c31 AS tools
+FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS tools
 RUN rustup target add wasm32-unknown-unknown
 RUN --mount=type=cache,target=/var/cache/cargo \
     CARGO_HOME=/var/cache/cargo cargo install cargo-leptos --version =0.3.12 --locked --root /usr/local/cargo

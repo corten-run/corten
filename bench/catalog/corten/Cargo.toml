@@ -12,8 +12,11 @@ compression = ["corten/compress"]
 
 [dependencies]
 corten = { package = "corten-run", path = "../../../crates/corten", features = ["json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 

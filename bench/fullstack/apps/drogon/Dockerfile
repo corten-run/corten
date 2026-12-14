@@ -8,10 +8,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 FROM tools AS build
-# Drogon from its tagged release (trantor at the commit the release pins), a Release build.
-RUN git clone --quiet --depth 1 --branch v1.9.14 --recurse-submodules --shallow-submodules \
-        https://github.com/drogonframework/drogon /drogon \
-    && test "$(git -C /drogon rev-parse HEAD)" = 3aae769cc405cf5abb9d477675c6430924f02c7c \
+# Drogon at the upstream commit that fixes HTTP response framing (drogonframework/drogon#2665,
+# after v1.9.14; no release carries it yet), with trantor at the commit it pins, a Release build.
+RUN git init --quiet /drogon \
+    && git -C /drogon fetch --quiet --depth 1 https://github.com/drogonframework/drogon \
+        571161281fb14bc583a33d84b527985cb7b084cf \
+    && git -C /drogon checkout --quiet FETCH_HEAD \
+    && git -C /drogon submodule update --quiet --init --depth 1 \
+    && test "$(git -C /drogon rev-parse HEAD)" = 571161281fb14bc583a33d84b527985cb7b084cf \
+    && test "$(git -C /drogon/trantor rev-parse HEAD)" = 350875b76576466a50383d379178c90001179a76 \
     && cmake -S /drogon -B /drogon/build -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_EXAMPLES=OFF -DBUILD_ORM=OFF -DBUILD_TESTING=OFF \
     && cmake --build /drogon/build -j"$(nproc)" && cmake --install /drogon/build \

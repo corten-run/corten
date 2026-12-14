@@ -109,7 +109,8 @@ impl<C> Keeps<C> {
         Keeps { conn, mine: Mine { id: UNNAMED, timer: None } }
     }
 
-    /// The connection itself, for what is not a poll (its graceful shutdown).
+    /// The reference connection itself, for its graceful shutdown.
+    #[cfg(test)]
     pub(crate) fn conn(self: Pin<&mut Self>) -> Pin<&mut C> {
         self.project().conn
     }
