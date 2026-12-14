@@ -165,12 +165,12 @@ for (const group of ["live-delivery", "recoverable-live"]) test(`publish ${group
     const { data } = JSON.parse(await readFile(file));
     assert.equal(data.readyForLoad, false);
     const row = data.rows.find(r => r.app === app);
+    assert.equal(row.disconnectMs, undefined);
     if (failed) {
       assert.equal(row.parity, "failed");
       assert.equal(row.journeys, "5/6");
       assert.equal(row.measurement, "not-run");
       assert.ok(row.levels.every(level => level.outcome === "not recorded"));
-      assert.equal(row.disconnectMs, undefined);
       assert.equal(existsSync(join(results, "aspnet-measurements.json")), false);
       continue;
     }
@@ -185,7 +185,6 @@ for (const group of ["live-delivery", "recoverable-live"]) test(`publish ${group
       assert.equal(l.serverCpuUs, 3049);
       assert.equal(l.serverMemoryCurrentBytes, 1048576);
     }
-    if (group === "recoverable-live") assert.deepEqual(row.disconnectMs, (await readArtifact(results, "aspnet-disconnect.json.gz")).summary.recoveryMs);
     const level = join(results, "aspnet-fanout-4.json.gz");
     const wrong = await readArtifact(results, "aspnet-fanout-4.json.gz");
     wrong.app = "express";

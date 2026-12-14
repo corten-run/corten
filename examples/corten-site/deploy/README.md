@@ -335,7 +335,8 @@ visited; serve the site from a name whose subdomains are all HTTPS, or from a su
 
 ## Every change
 
-A push to `main` that touches the site, the crates or the lockfile runs the workflow. It runs
+A push to `main` that touches the site, the crates, the workspace's manifests or the changelog
+runs the workflow. It runs
 the site's tests, builds the release with the commit's name in it and copies it to a directory
 of its own, `/opt/corten-site/releases/<commit>-<run>-<attempt>`, where the machine checks it
 against the build's SHA-256. Nothing the site is served from has changed up to there. Then it

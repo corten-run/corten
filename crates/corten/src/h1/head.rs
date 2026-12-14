@@ -47,8 +47,11 @@
 //! The answer's head is written as hyper 1.12 writes it (`proto/h1/role.rs`, `Server::encode`,
 //! and `proto/h1/conn.rs`, `enforce_version`): names in lower case in the order the map gives
 //! them, `connection`, `content-length`, `transfer-encoding` and `date` chosen the same way.
-//! Two things hyper writes are not: a `Trailer` line, since the trailers it announces are not
-//! sent, and a reason phrase other than the status's own (`hyper::ext::ReasonPhrase`).
+//! What hyper writes and this does not: a `Trailer` line, since the trailers it announces are
+//! not sent; a reason phrase other than the status's own (`hyper::ext::ReasonPhrase`); where no
+//! content follows, a `Content-Length` that is not a decimal number, or a second length
+//! ([`Unsendable`]); and an HTTP/1.1 `500` in place of an interim answer without
+//! `connection: close` ([`final_status`]).
 
 use std::{
     cell::RefCell,
@@ -619,6 +622,10 @@ pub(crate) struct Asked {
 pub(crate) struct OwnHttp10;
 
 /// The final status when an HTTP/1 encoder has to substitute an empty `500` for an interim answer.
+///
+/// `write` sends that `500` with none of the answer's headers and closes the connection after
+/// it; on HTTP/1.1 it says so with `connection: close` (RFC 9112 9.6), which hyper's leaves
+/// out, so a client that pipelined a request behind it knows that request was not taken.
 pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
     if status.is_informational() && !(sends_101 && status == StatusCode::SWITCHING_PROTOCOLS) {
         return StatusCode::INTERNAL_SERVER_ERROR;
@@ -631,10 +638,15 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
 /// On either version: where content is sent, a `Content-Length` that is not the size of an
 /// exactly sized body (hyper's release build writes it, and its debug build asserts).
 ///
-/// On HTTP/1.1, the rest is what hyper's encoder refuses, as `write` meets it: a framing field
-/// (`Content-Length` or `Transfer-Encoding`) after another framing line was written, and on a
-/// body of unknown length a `Content-Length` that is not a number or disagrees with the first.
-/// A `204`'s lengths are dropped, not checked.
+/// On HTTP/1.1 it is decided as `write` meets the fields. hyper's encoder refuses two of these
+/// too: a framing field of the other kind (`Content-Length` or `Transfer-Encoding`) after one
+/// was written, and on a body of unknown length a `Content-Length` that is not a number or
+/// disagrees with the first. The third hyper does not refuse: where a length is written and no
+/// content follows (the answer to a `HEAD`, a `304`), one that is not a decimal number or that
+/// disagrees with the first. hyper writes such a value as given, which a strict client rejects
+/// with the connection, and on a `HEAD` refuses any second length, where equal ones are written
+/// here once. A `204`'s lengths, and those of any other answer with an empty body that is not to
+/// `HEAD` (a `304` with no body among them), are dropped, not checked.
 ///
 /// On HTTP/1.0 it is decided before any of the head is written, whatever the order of the
 /// fields: a `Content-Length` that is not a number, and, where a length is written (the answer
@@ -860,7 +872,8 @@ pub(crate) fn write(
         // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
-    let mut policy = policy.filter(|_| sent == status);
+    let replaced = sent != status;
+    let mut policy = policy.filter(|_| !replaced);
     let status = sent;
     out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
@@ -872,6 +885,11 @@ pub(crate) fn write(
         out.extend_from_slice(status.canonical_reason().unwrap_or("<none>").as_bytes());
         out.extend_from_slice(b"\r\n");
     }
+    // The `500` in place of an interim answer ends the connection, and on HTTP/1.1 says so
+    // (`final_status`). Its headers were cleared, so this is its only `Connection`.
+    if replaced && version != Version::HTTP_10 {
+        out.extend_from_slice(b"connection: close\r\n");
+    }
     let content = can_chunk(status, asked);
     let chunks = version != Version::HTTP_10 && content;
     let mut coding = Coding::Length(0);
@@ -880,6 +898,8 @@ pub(crate) fn write(
     let mut joined = None;
     let mut adds_chunked = false;
     let mut first_length = None;
+    // The first length written where no content follows, as its bytes.
+    let mut first_said: Option<&[u8]> = None;
     macro_rules! end_joined {
         () => {
             out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
@@ -908,31 +928,27 @@ pub(crate) fn write(
             // A `204` cannot say a length (RFC 9110 8.6); hyper writes one it is given.
             header::CONTENT_LENGTH if status == StatusCode::NO_CONTENT => continue,
             header::CONTENT_LENGTH => {
+                // Every length written joins the line it begins, and a name's values come
+                // together: only a `Transfer-Encoding` can have been written before.
                 if wrote_len && joined.is_none() {
                     headers.clear();
                     out.truncate(start);
-                    return Err(if matches!(coding, Coding::Chunked) {
-                        unsendable!("conflicting response framing fields")
-                    } else {
-                        unsendable!("more than one Content-Length")
-                    });
+                    return Err(unsendable!("conflicting response framing fields"));
                 }
                 match body {
-                    Known::Exactly(known) => {
+                    Known::Exactly(known) if content => {
                         // Where the body is sent, every length has to be its size, or the bytes
                         // after it would be read as the next answer. hyper's release build
                         // trusts the header here; its debug build asserts that they agree.
-                        if content {
-                            let length = digits(value.as_bytes());
-                            if length != Some(known) {
-                                headers.clear();
-                                out.truncate(start);
-                                return Err(if length.is_some() {
-                                    unsendable!("Content-Length does not match the response body size")
-                                } else {
-                                    unsendable!("invalid Content-Length")
-                                });
-                            }
+                        let length = digits(value.as_bytes());
+                        if length != Some(known) {
+                            headers.clear();
+                            out.truncate(start);
+                            return Err(if length.is_some() {
+                                unsendable!("Content-Length does not match the response body size")
+                            } else {
+                                unsendable!("invalid Content-Length")
+                            });
                         }
                         if joined.is_none() {
                             coding = Coding::Length(known);
@@ -969,10 +985,36 @@ pub(crate) fn write(
                     }
                     // No body: the header stands only on the answer to a `HEAD`.
                     Known::Nothing if !asked.head => continue,
-                    Known::Nothing => {}
+                    // No content follows (a `HEAD`, a `304`): the length says the representation's
+                    // size, not this body's, but it is still a length, so it is held to what one
+                    // is on HTTP/1.0: decimal, of any size, and the same number as the others.
+                    // Equal ones are written once, as the first. hyper writes the first as given
+                    // and on a `HEAD` refuses a second (`Unsendable`).
+                    Known::Exactly(_) | Known::Nothing => {
+                        let length = value.as_bytes();
+                        if length.is_empty() || !length.iter().all(u8::is_ascii_digit) {
+                            headers.clear();
+                            out.truncate(start);
+                            return Err(unsendable!("invalid Content-Length"));
+                        }
+                        match first_said {
+                            Some(first) if significant(first) != significant(length) => {
+                                headers.clear();
+                                out.truncate(start);
+                                return Err(unsendable!("conflicting Content-Length values"));
+                            }
+                            Some(_) => {}
+                            None => {
+                                out.extend_from_slice(b"content-length: ");
+                                out.extend_from_slice(length);
+                                wrote_len = true;
+                                joined = Some(name);
+                                first_said = Some(length);
+                            }
+                        }
+                        continue;
+                    }
                 }
-                wrote_len = true;
-                b"content-length: "
             }
             header::TRANSFER_ENCODING => {
                 if wrote_len && joined.is_none() {

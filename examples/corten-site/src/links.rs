@@ -65,16 +65,6 @@ pub fn report(workload: Workload) -> Uri {
     })
 }
 
-/// The fix that the JSON API's latest verified run predates.
-pub fn json_upstream_cost() -> Uri {
-    Uri::from_static("https://github.com/corten-run/corten/issues/3130")
-}
-
-/// Why the JSON API's run after it could not verify its HTTP-upstream timing.
-pub fn json_upstream_unverified() -> Uri {
-    Uri::from_static("https://github.com/corten-run/corten/issues/3253")
-}
-
 pub fn changelog() -> Uri {
     Uri::from_static("https://github.com/corten-run/corten/blob/main/CHANGELOG.md")
 }

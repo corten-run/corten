@@ -13,7 +13,9 @@ effects and resource bounds. Recovery must finish within 10 seconds.
 Only apps that pass all six journeys advance to 1, 2 and 4 simultaneous readers.
 The driver writes `coverage.json`, journey files (including
 `<app>-disconnect.json.gz`) and fan-out measurements under
-`bench/recoverable-live/results/remote`. The published recovery time comes from
-the disconnect journey, not an average across faults.
+`bench/recoverable-live/results/remote`. The report publishes how many journeys
+each app passed, not how long recovery took: the apps reconnect by different
+mechanisms (Corten's runtime retries on its own, the other clients reopen when
+the driver reconnects them), so those times are not comparable.
 
 See the [port contract](../live/PORTS.md) and [validation rules](../live/VALIDATION.md).

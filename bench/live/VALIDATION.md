@@ -19,9 +19,9 @@ or rearranging files. Publication does not repeat these integrity checks.
 
 `coverage.json` lists parity and measurement separately for every selected app.
 Only a complete group can set `readyForLoad`. This is not a throughput ranking.
-[Publication](../results/publish.mjs) reads the completed measurements and,
-for recovery, the disconnect journey. Missing files named by the manifest
-are errors; unattempted levels have no measurements.
+[Publication](../results/publish.mjs) reads `coverage.json` and the completed
+fan-out measurements. Missing files named by the manifest are errors;
+unattempted levels have no measurements.
 
 The Live tests generate native traces and corrupt individual observations to
 exercise the checks. The browser lifetime tests also exercise a real Chromium
