@@ -830,12 +830,12 @@ fn SharedRefsPage<'a>(req: &'a Req, instance: u32, replaced: bool) -> impl Rende
     let factory = || scope_button!("Check closure handler scope");
     let save = refs();
     let detached = req.rendered(html! {
+        <button type="button" ref={save} disabled>"Owner save"</button>
         <button type="button" on:click={js::mark_save(save, scope)}>"Check detached save"</button>
     });
     html! {
         <section>
             <output ref={out}></output>
-            <button type="button" ref={save} disabled>"Owner save"</button>
             <button type="button" on:click={js::show_part(part, out)}>"Read part"</button>
             <form method="get" action={url::ReplaceSharedRefPart { instance }} data-patch><button>"Replace part"</button></form>
             if instance == 2 {

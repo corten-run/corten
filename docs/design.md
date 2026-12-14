@@ -14492,15 +14492,15 @@ rules something out.
 
     Write the short address only under the destination in the same output string. A
     different buffer can be placed under another root. Naming the destination there
-    uses the same browser lookup as a detached patch. For a document, mix its declared
-    root and each retained tag's boundary fingerprint into the shell key at compile
-    time. Each component combines its own declaration with those of the tags in its
-    final markup, transitively, including both arms of a conditional. A navigation
-    must not draw the header to learn its boundary ([Choice 10](#choice-app-owns-document)).
-    The key cannot see through an opaque Rust expression, a view factory, an
-    `&dyn Render` prop or markup supplied only by another macro. Use named tags
-    for retained structure. A recursive tag graph cannot form a finite constant;
-    put the recursive step in a Rust expression.
+    uses the same browser lookup as a detached patch. Ref declarations follow
+    the same rule, or a child can take a detached ref meant for its parent.
+    The document's own declared root contributes to its shell key. A change to
+    nested Rust markup changes the application build ([Choice 10](#choice-app-owns-document)),
+    invalidating retained shells across builds. Do not scan arbitrary macro tokens
+    for tags, require metadata on props structs or move nested items out of their
+    lexical scope. A navigation does not draw a skipped header to learn its shape.
+    Within a build, request-dependent changes to that header must travel with
+    the page rather than depend on the key detecting a different runtime branch.
 
     Stands on: reasoned (a token scan sees a quoted
     call and misses a macro expansion. The same erased view type can carry either
@@ -14513,7 +14513,8 @@ rules something out.
     how views are passed, or an app needs one-hop delegation and the child's rooted
     identity can be proved without evaluating the child or guessing from its spelling.
 
-    Last checked: 2026-12-13 at `808e6001eb`, the paired programs in
+    Last checked: 2026-12-14 at `edbf1c3e0c`, detached refs and nested helper resolution;
+    2026-12-13 at `808e6001eb`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
 ## Rules

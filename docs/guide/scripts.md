@@ -455,9 +455,17 @@ can choose an address again. The short address `$c` means the nearest root
 in the same output buffer. Rendering a button into a separate string while
 building `First` writes `$c/first`, as does rendering it under `Pane`. A
 replacement made with `patch_or` outside its owner also names that owner.
-Ref and `closest()` arguments also name their root across output buffers.
+A ref declaration and the ref and `closest()` arguments that use it also name
+their root across buffers. A detached `ref={save}` belonging to `First` writes
+`data-ref="first/save"`, even if another component has its own `save`.
 Keep the destination inside the named root. The compiler checks declarations,
 not where you later put the HTML.
+
+The [document key](requests-and-forms.md) includes the document's own declared
+root. A different application build invalidates the retained layout, including
+changes to nested roots in Rust-only markup. A navigation within one build
+does not inspect or render skipped components. Do not vary their roots by
+request under the same layout key; send the changing part with the page instead.
 
 ## Handlers as props
 
