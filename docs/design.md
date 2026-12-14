@@ -2600,24 +2600,32 @@ rules something out.
     the ordinary host check with `Host` present. Each additional field is on a closed list:
     `User-Agent`, `Accept-Language`, `Cache-Control`, `Pragma`, `Referer`, `Priority`,
     `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Sec-Fetch-User`, `Sec-CH-UA`,
-    `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Accept` of `*/*` or
-    `application/json` (for a text read too, since the staged API path does not read `Accept`),
+    `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`, `X-Forwarded-For`, `Cookie`,
+    `Authorization`, `Accept` of `*/*` or `application/json` (for a text read too, since the
+    staged API path does not read `Accept`),
     `Connection` of `keep-alive` or a single `Connection: close`, and `Accept-Encoding`: any
     offer with `compress`, `identity` alone without it. Every occurrence must pass. The API does
     not choose a page mode, language, or kept answer, it has no allowed origins, the same-origin
     check is for writes, and nothing reads the request's cache directives or client hints here.
     Only `ClientIp` reads `X-Forwarded-For`, and the handler cannot take it. The native parser has
     already decided persistence and framing, and the planned writer honors its decision to close.
-    Credentials, `Origin`, validators, ranges, framing fields, upgrades and unknown fields go
-    through the ordinary stages, as do encoding offers other than `identity` without `compress`.
+    Credentials do not make a planned read's answer personal, for the reasons given for a write
+    below: `Params` cannot read them, and no stage answers a buffered answer with no `Cache` mark
+    differently for them, so the plan's fixed fields hold no decision about who asks and are the
+    stages' for every caller and for none. Each request still runs the handler: nothing one caller
+    is given is kept for another, and an answer that does depend on who asks comes from a handler
+    that reads a `Caller`, which takes the stages. A proxy's credentials, `Origin`, validators,
+    ranges, framing fields, upgrades and unknown fields (an `X-Api-Key` among them, which only an
+    app's own caller reads) go through the ordinary stages, as do encoding offers other than
+    `identity` without `compress`.
 
     The matched `POST` method can bind a handler whose readers are Corten's `Params` (or none)
     followed by Corten's own `Json<T>`, answered with buffered `Json<T>`, in the same scopes, in an
     app with no kept answers (only the stages count a write against them). Admission adds
-    `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
-    `Authorization` to the read's list, and takes `Accept-Encoding` only as `identity`: a write
-    that offers a coding the stages can apply goes to them before its fields are read, so the
-    plan never compresses; the parser has already checked the framing. Credentials
+    `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin` to the read's list, which
+    has `Cookie` and `Authorization` already, and takes `Accept-Encoding` only as
+    `identity`: a write that offers a coding the stages can apply goes to them before its fields
+    are read, so the plan never compresses; the parser has already checked the framing. Credentials
     do not make this answer personal, as they would a page's or a `Cache` answer's: neither reader
     can read them, and no stage answers this shape differently for them. With no CORS origins the
     same-origin check does not read `Cookie` (only an API's own allowed origins refuse a write
@@ -2658,7 +2666,8 @@ rules something out.
     followed by `X-Api-Key`, which the scan declines on its last name, stayed at 18,063, and a
     browser's fetch, which declines on its coding offer before the scan, went from 25,781 to
     25,692 (-89). The reads the plan declines on a trailing credential, which take the same
-    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163). Before that shortcut the late
+    stages, went 160 lower each (`json-read-node-auth` 19,323 to 19,163; the read plan has admitted
+    credentials since). Before that shortcut the late
     decline was +156 (+0.87%), over the counted budget. Sending a write-only path's declined
     write through the ordinary stages instance instead, which asks the plan without negotiating a
     coding first, took the late decline to 18,242 and the browser fetch to 26,224 in a local
@@ -2722,8 +2731,9 @@ rules something out.
     Only after every name passes are the values of `Accept` and `Connection` (and, without
     `compress`, `Accept-Encoding`) read, every line of each, so a name outside the list declines
     before any value lookup.
-    In the scan, `Cookie`, `Authorization`, `Origin`, `If-None-Match`, `If-Modified-Since` and
-    `Range` are refused on the standard name's tag without reading its spelling; `If-Match`,
+    In the scan, `Origin`, `If-None-Match`, `If-Modified-Since` and `Range` are refused, and
+    `Cookie` and `Authorization` admitted, on the standard name's tag without reading its
+    spelling; `If-Match`,
     `If-Unmodified-Since`, `If-Range` and other standard names off the list are refused as names
     outside it. The body carries the scope's compiled type,
     security, cache and, where the type can be coded, `Vary` fields to the writer. The plan reuses
@@ -3779,7 +3789,18 @@ rules something out.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, a page document's lines deferred at `8953ae2692` against
+    Last checked: 2026-12-13, planned reads with credentials:
+    `planned_json_read_with_credentials_matches_the_layered_service_for_each_caller` (anonymous
+    traffic and two callers by cookie and by bearer token, with zones and HTTPS only or not, a
+    grant changed between requests, the URL's parse, a panic and the deadline, and a `Caller`,
+    `NoStore` and `Public` route on the stages, comparing `Cache-Control` and bodies), and the
+    Request Cost rows counted locally at `af5680556f` against `1e2b955ad9` (Callgrind 3.24.0,
+    rustc 1.100.1, native HTTP/1.1, three windows of 1,000, two rounds): `json-read-node-auth`
+    19,121 to 15,413, `json-read-browser-cookie` 21,610 to 18,011 and `text-planned-cookie`
+    14,031 to 10,859, each from 12 allocations to 7, and 24 other rows (`get`, `unstaged`,
+    `pipeline`, `json`, every other `json-read` and `json-write` row, `cookie-path`) within 2 of
+    base with their allocations unchanged, all 27 captured answers the same;
+    2026-12-13, a page document's lines deferred at `8953ae2692` against
     `282ab54baa`, the request-cost counts Stands on gives, and
     `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head;
     2026-12-13, an unstaged lane's lines written as one block under `hsts`, at

@@ -4011,6 +4011,10 @@ impl PlannedRead {
     /// revalidate a page, or apply the write's Fetch Metadata check here. Only ClientIp reads
     /// X-Forwarded-For, and a URL-only handler cannot take it. The native parser handles
     /// persistence and framing before dispatch; the planned writer honors its close decision.
+    /// `Cookie` and `Authorization` are admitted as the write's plan admits them: a URL-only
+    /// handler cannot read them, and no stage answers a buffered answer with no `Cache` mark
+    /// differently for them, so the plan's fields, which hold no decision about who asks, are the
+    /// stages' for every caller and for none.
     /// HeaderName classifies standard names already and lowercases the rest. With compression
     /// the stages have already negotiated the offer and the writer applies its winner, so any
     /// offer is admitted unread. Without it, only identity is.
@@ -4022,7 +4026,9 @@ impl PlannedRead {
             | header::ACCEPT_LANGUAGE
             | header::CACHE_CONTROL
             | header::PRAGMA
-            | header::REFERER => 0,
+            | header::REFERER
+            | header::COOKIE
+            | header::AUTHORIZATION => 0,
             #[cfg(feature = "compress-rust")]
             header::ACCEPT_ENCODING => 0,
             #[cfg(not(feature = "compress-rust"))]
@@ -4030,12 +4036,7 @@ impl PlannedRead {
             header::ACCEPT => Self::ACCEPT,
             header::CONNECTION => Self::CONNECTION,
             // The usual refusals, by the standard name's tag without spelling the name.
-            header::COOKIE
-            | header::AUTHORIZATION
-            | header::ORIGIN
-            | header::IF_NONE_MATCH
-            | header::IF_MODIFIED_SINCE
-            | header::RANGE => Self::DECLINES,
+            header::ORIGIN | header::IF_NONE_MATCH | header::IF_MODIFIED_SINCE | header::RANGE => Self::DECLINES,
             _ if Self::accepts_other(name) => 0,
             _ => Self::DECLINES,
         }
@@ -4183,9 +4184,9 @@ impl PlannedWrite {
         (read.failure)(crate::security::cross_site_refusal(), None)
     }
 
-    /// The read's closed list, and the fields a JSON write brings: its type and framing, which
-    /// the native parser has already checked and the body reader reads, `Origin`, which the
-    /// same-origin check reads, and the credentials a browser or a client sends with a write.
+    /// The read's closed list, with the credentials a browser or a client sends, and the fields
+    /// a JSON write brings: its type and framing, which the native parser has already checked and
+    /// the body reader reads, and `Origin`, which the same-origin check reads.
     /// Neither `Params` nor `Json` can read `Cookie` or `Authorization`, and no stage before or
     /// after this handler shape answers differently for them: with no CORS origins the
     /// same-origin check does not read them, a buffered `Json<T>` carries no `Cache` mark, so

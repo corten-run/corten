@@ -174,14 +174,23 @@ async fn planned_text_matches_staged_wire_answers() {
             ("HEAD", "text/x", "localhost", "", 400, 0, Some(&b""[..])),
             ("GET", "text/7", "elsewhere.test", "", 421, 0, None),
             ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
-            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
+            // Credentials are planned: the plan's fields are the stages' for every caller.
+            ("GET", "text/7", "localhost", "Cookie: a=b\r\n", 200, 1, Some(&b"7"[..])),
+            ("HEAD", "text/7", "localhost", "Authorization: Bearer a\r\n", 200, 1, Some(&b""[..])),
+            ("GET", "text/0", "localhost", "Cookie: a=b\r\n", 503, 0, None),
+            ("GET", "text/1", "localhost", "Authorization: Bearer a\r\n", 500, 0, None),
+            ("GET", "text/x", "localhost", "Cookie: a=b\r\nAuthorization: Basic YTpi\r\n", 400, 0, None),
+            ("GET", "no-store", "localhost", "Cookie: a=b\r\n", 200, 0, Some(&b"no store"[..])),
+            // A key in a header of the app's own naming is one only a caller reader reads.
+            ("GET", "text/7", "localhost", "X-Api-Key: probe\r\n", 200, 0, Some(&b"7"[..])),
             // The JSON read's admitted client fields apply to fixed text as well.
             ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept: */*\r\n", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "Accept: application/json\r\nAccept-Encoding: identity\r\n", 200, 1, Some(&b""[..])),
             ("GET", "text/1", "localhost", "X-Forwarded-For: 192.0.2.7\r\n", 500, 0, None),
             ("GET", "text/7", "elsewhere.test", "User-Agent: curl/8.23.0\r\n", 421, 0, None),
             ("GET", "text/7", "localhost", "User-Agent: curl/8.23.0\r\nAccept-Encoding: gzip\r\n", 200, offered, Some(&b"7"[..])),
-            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, 0, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nCookie: a=b\r\n", 200, offered, Some(&b"7"[..])),
+            ("GET", "text/7", "localhost", "Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "text/7", "localhost", "Accept: text/plain\r\n", 200, 0, Some(&b"7"[..])),
             ("GET", "with-body", "localhost", "", 200, 0, Some(&b"body reader"[..])),
             ("GET", "with-state", "localhost", "", 200, 0, Some(&b"app state"[..])),
@@ -387,13 +396,19 @@ async fn planned_json_wire_heads_match_the_layered_service() {
         "Sec-CH-UA: \"Chromium\";v=\"159\"\r\n",
         "Sec-CH-UA-Mobile: ?0\r\n",
         "Sec-CH-UA-Platform: \"Windows\"\r\n",
+        // Credentials: no stage answers this unmarked buffered JSON differently for them.
+        "Cookie: session=test\r\n",
+        "Cookie: session=test\r\nCookie: theme=dark\r\n",
+        "Cookie: corten-zone=America/Chicago; session=test\r\n",
+        "Authorization: Bearer test\r\n",
+        "Authorization: Basic dGVzdA==\r\n",
+        "Cookie: session=test\r\nAuthorization: Bearer test\r\n",
         curl,
         runtime_read,
     ];
     let staged = [
-        "Cookie: session=test\r\n",
-        "Authorization: Bearer test\r\n",
         "Proxy-Authorization: Basic dGVzdA==\r\n",
+        "X-Api-Key: test\r\n",
         "Origin: https://elsewhere.test\r\n",
         "If-Match: *\r\n",
         "If-None-Match: *\r\n",
@@ -462,18 +477,21 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     let next = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\n\r\n";
     // A declined read does not decline the next one on its connection: one with an offer alone
     // (planned with compression), or `Host` alone (planned in both builds).
-    let after_cookie = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
+    let after_key = "GET /api/slow HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n";
+    // Nor does a read with credentials leave them for the next one, which has none.
+    let signed = "Cookie: session=test\r\nAuthorization: Bearer test\r\n";
     let wide = [
         ("wide GET, then another", get, format!("{host}{wide}"), next, 2),
         ("wide HEAD, then a GET", "HEAD /api/slow HTTP/1.1", format!("{wide}{host}"), next, 2),
+        ("wide GET with credentials, then another", get, format!("{host}{wide}{signed}"), next, 2),
         (
-            "Cookie, then an offer alone",
+            "a key, then an offer alone",
             get,
-            format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"),
-            after_cookie,
+            format!("{host}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"),
+            after_key,
             usize::from(cfg!(feature = "compress-rust")),
         ),
-        ("Cookie, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), next, 1),
+        ("a key, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nX-Api-Key: probe\r\n"), next, 1),
     ];
     for (label, line, fields, body, planned) in
         cases.chain(admitted).chain(staged).chain(coded).chain(offers).chain([head, wrong_host]).chain(wide)
@@ -610,7 +628,10 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
         // A tie of gzip and brotli stays one through the failure, settled by its body's length.
         ("GET /api/bytes/0 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, br\r\n\r\n", "503", "gzip"),
         ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n", "500", "gzip"),
-        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "200", "gzip"),
+        // The same failures for a caller with credentials.
+        ("GET /api/bytes/1 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "500", "gzip"),
+        ("GET /api/text/bad HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\nAuthorization: Bearer a\r\n\r\n", "400", "br"),
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nX-Api-Key: probe\r\n\r\n", "200", "gzip"),
     ] {
         let before = PLANNED_WRITES.get();
         let got = half_close_bytes(&native, request).await;
@@ -632,6 +653,12 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
         // The writer adds the coding and the close beside the compiled fields, at the threshold.
         ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
         ("HEAD /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
+        // A caller's credentials, as a signed-in browser sends them with its offer.
+        ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nCookie: a=b\r\n\r\n", "gzip"),
+        (
+            "GET /api/text/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br\r\nAuthorization: Bearer a\r\n\r\n",
+            "br",
+        ),
     ] {
         let before = PLANNED_WRITES.get();
         let got = half_close_bytes(&native, request).await;
@@ -1016,6 +1043,153 @@ async fn planned_json_write_with_credentials_matches_the_layered_service_with_zo
                 replies.push(undated(reply.as_bytes()));
             }
             assert_eq!(replies[0], replies[1], "{label}");
+        }
+        native.stop().await;
+        eager.stop().await;
+    }
+}
+
+/// A planned read with credentials gets the layered service's bytes, and the same bytes as a read
+/// without them: anonymous traffic and two signed-in callers (by cookie and by bearer token), with
+/// the visitor's zone learned and written, the app HTTPS only or not. The handler runs once for
+/// each request on both paths, so a change to what may be seen reaches every caller at once and
+/// nothing one caller was given is given to another. Its failures (the URL's parse, a panic, the
+/// deadline) go out alike and private. A route that reads its caller, one kept out of every cache
+/// and a `Public` one still take the stages, which give each caller its own `Cache-Control`.
+#[cfg(all(feature = "json", feature = "zones"))]
+#[tokio::test]
+async fn planned_json_read_with_credentials_matches_the_layered_service_for_each_caller() {
+    use crate::h1::head::PLANNED_WRITES;
+    #[derive(crate::Route)]
+    #[route("/api/grant/{id}")]
+    struct Grant {
+        id: u32,
+    }
+    paths! {
+        Mine = "/api/mine",
+        Unstored = "/api/unstored",
+        Shared = "/api/shared",
+    }
+    let app = |runs: Arc<AtomicUsize>, level: Arc<AtomicUsize>, hsts: bool| {
+        let policy = crate::security::Policy::new().host("localhost");
+        let policy = if hsts { policy.hsts() } else { policy };
+        App::new(Routes::new()).dev(false).policy(policy).zoned_dates().kept_answers(0).api::<ApiRoot>(move |api| {
+            api.deadline(Duration::ZERO)
+                .route::<Grant>(crate::route::get(move |crate::Params(at): crate::Params<Grant>| {
+                    let (runs, level) = (runs.clone(), level.clone());
+                    async move {
+                        runs.fetch_add(1, SeqCst);
+                        match at.id {
+                            0 => std::future::pending().await,
+                            1 => panic!("planned read failed"),
+                            id => crate::Json(format!("{id}:{}", level.load(SeqCst))),
+                        }
+                    }
+                }))
+                .route::<Mine>(crate::route::get(|crate::Caller(viewer): crate::Caller<Viewer>| async move {
+                    crate::Json(viewer.0.to_owned())
+                }))
+                .route::<Unstored>(crate::route::get(|| async { crate::NoStore::new(crate::Json(String::from("unstored"))) }))
+                .route::<Shared>(crate::route::get(|| async {
+                    crate::Public::new(Duration::from_secs(60), Ok::<_, crate::JsonError>(crate::Json(String::from("shared"))))
+                }))
+        })
+    };
+    const ADA: &str = "Cookie: viewer=ada\r\n";
+    const BOB: &str = "Authorization: Bearer bob\r\n";
+    let callers = [
+        "",
+        ADA,
+        "Cookie: viewer=bob\r\n",
+        "Authorization: Bearer ada\r\n",
+        BOB,
+        "Authorization: Basic YWRhOnB3\r\n",
+        "Cookie: corten-zone=America/Chicago\r\n",
+        "Cookie: corten-zone=Europe/Paris; viewer=ada\r\n",
+        "Cookie: __Host-corten-notice=p=/api/grant/7&m=saved\r\nCookie: corten-notice=p=/api/grant/7&m=saved\r\n",
+        "Cookie: viewer=bob\r\nCookie: viewer=ada\r\n",
+        "Cookie: viewer=ada\r\nAuthorization: Bearer bob\r\nUser-Agent: Firefox\r\nAccept: application/json\r\nAccept-Language: fr\r\nSec-Fetch-Site: same-origin\r\nSec-Fetch-Mode: cors\r\n",
+    ];
+    // Method, target, status, whether the plan writes it, how often the handler runs.
+    let shapes = [
+        ("GET", "/api/grant/7", 200, true, 1),
+        ("HEAD", "/api/grant/7", 200, true, 1),
+        ("GET", "/api/grant/x", 400, false, 0),
+        ("GET", "/api/grant/0", 503, false, 1),
+        ("GET", "/api/grant/1", 500, false, 1),
+    ];
+    // The stages' routes, whose status depends on the caller.
+    let staged = ["/api/mine", "/api/unstored", "/api/shared"];
+    let field = |reply: &str, name: &str| {
+        let head = &reply[..reply.find("\r\n\r\n").unwrap()];
+        head.split("\r\n").find_map(|line| line.strip_prefix(name).map(str::to_owned))
+    };
+    for hsts in [false, true] {
+        let (planned, eager_runs) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let level = Arc::new(AtomicUsize::new(0));
+        let native = Served::start(app(planned.clone(), level.clone(), hsts), true).await;
+        let eager = Served::start(
+            app(eager_runs.clone(), level.clone(), hsts)
+                .layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })),
+            true,
+        )
+        .await;
+        // A grant changed between requests: every caller sees it on the next one.
+        for granted in [0, 3] {
+            level.store(granted, SeqCst);
+            let mut anonymous = std::collections::HashMap::new();
+            for caller in callers {
+                let cases =
+                    shapes.iter().map(|&(method, target, status, writes, runs)| (method, target, Some(status), writes, runs));
+                let cases = cases.chain(staged.iter().map(|&target| ("GET", target, None, false, 0)));
+                for (method, target, status, writes, runs) in cases {
+                    let label = format!("hsts {hsts}, grant {granted}: {method} {target} with {caller:?}");
+                    let request = format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n{caller}\r\n");
+                    let mut replies = Vec::new();
+                    for (server, count, native) in [(&native, &planned, true), (&eager, &eager_runs, false)] {
+                        let (writes_before, before) = (PLANNED_WRITES.get(), count.load(SeqCst));
+                        let mut client = TcpStream::connect(server.addr).await.unwrap();
+                        client.write_all(request.as_bytes()).await.unwrap();
+                        assert_eq!(tokio::time::timeout(SOON, client.peek(&mut [0])).await.unwrap().unwrap(), 1, "{label}");
+                        client.shutdown().await.unwrap();
+                        let (reply, closed) = read(&mut client, SOON).await;
+                        assert!(closed, "{label}: {reply:?}");
+                        if let Some(status) = status {
+                            assert_eq!(statuses(&reply), [status], "{label}: {reply:?}");
+                        }
+                        assert_eq!(PLANNED_WRITES.get() - writes_before, usize::from(native && writes), "{label}: planned");
+                        assert_eq!(count.load(SeqCst) - before, runs, "{label}: handler runs");
+                        assert!(!reply.to_ascii_lowercase().contains("set-cookie"), "{label}: {reply:?}");
+                        replies.push(String::from_utf8(undated(reply.as_bytes())).unwrap());
+                    }
+                    assert_eq!(replies[0], replies[1], "{label}");
+                    let reply = replies.swap_remove(0);
+                    let cache = field(&reply, "cache-control: ");
+                    if status.is_some() {
+                        // The planned route: what a caller sends changes no byte of the answer.
+                        let first = anonymous.entry((method, target)).or_insert_with(|| reply.clone());
+                        assert_eq!(&reply, first, "{label}: the anonymous answer");
+                        assert_eq!(cache.as_deref(), Some("private, no-cache"), "{label}");
+                        if method == "GET" && status == Some(200) {
+                            assert!(reply.ends_with(&format!("\"7:{granted}\"")), "{label}: {reply:?}");
+                        }
+                        continue;
+                    }
+                    let body = &reply[reply.find("\r\n\r\n").unwrap() + 4..];
+                    match (target, caller) {
+                        ("/api/mine", ADA) => assert_eq!(body, "\"ada\"", "{label}"),
+                        ("/api/mine", "Cookie: viewer=bob\r\n") => assert_eq!(body, "\"bob\"", "{label}"),
+                        ("/api/mine", "") => assert_eq!(statuses(&reply), [401], "{label}"),
+                        ("/api/unstored", _) => assert_eq!(cache.as_deref(), Some("private, no-store"), "{label}"),
+                        ("/api/shared", "") => assert_eq!(cache.as_deref(), Some("public, max-age=60"), "{label}"),
+                        ("/api/shared", ADA | BOB) => assert_eq!(cache.as_deref(), Some("private, no-cache"), "{label}"),
+                        _ => {}
+                    }
+                    if target == "/api/mine" && statuses(&reply) == [200] {
+                        assert!(cache.is_some_and(|cache| cache.starts_with("private")), "{label}: {reply:?}");
+                    }
+                }
+            }
         }
         native.stop().await;
         eager.stop().await;
@@ -7864,8 +8038,6 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
         (names, made.parts.headers.keys().fold(PlannedRead::READ, |names, name| names | PlannedRead::names(name)))
     };
     let declined = [
-        "Cookie",
-        "Authorization",
         "Proxy-Authorization",
         "Origin",
         "If-Match",
@@ -7887,7 +8059,18 @@ fn a_head_notes_its_names_as_a_planned_read_classes_them() {
             assert_eq!(names, scanned, "{spelling}");
         }
     }
-    let admitted = ["Sec-Fetch-Mode", "sec-ch-ua-platform", "PRIORITY", "X-Forwarded-For", "Referer", "Pragma"];
+    let admitted = [
+        "Sec-Fetch-Mode",
+        "sec-ch-ua-platform",
+        "PRIORITY",
+        "X-Forwarded-For",
+        "Referer",
+        "Pragma",
+        "Cookie",
+        "COOKIE",
+        "Authorization",
+        "authorization",
+    ];
     let others = ["If-Other", "Ranges", "Origins", "Proxy-Authenticate", "Set-Cookie", "Sec-Fetch-Other"];
     for name in usual_name_spellings().chain(admitted.into_iter().chain(others).map(str::to_owned)) {
         let value = usual_value(&name);

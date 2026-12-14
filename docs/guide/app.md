@@ -1441,13 +1441,18 @@ failure responses still apply.
 
 Alongside `Host`, the plan allows fields such as curl's `User-Agent` and `Accept: */*`,
 `Accept: application/json`, `X-Forwarded-For`, `Connection: keep-alive` and a single
-`Connection: close`. The [deploy guide's nginx recipe](deploy.md#nginx) can forward a curl
+`Connection: close`, and a browser's `Cookie` or a client's `Authorization`. Such a handler
+cannot read the credentials and its answer goes out `private` to every caller alike, so they
+change nothing it sends; each request still runs the handler, and nothing one caller is sent is
+kept for another. A handler whose answer depends on who asks takes a `Caller`, and uses the
+ordinary stages. The [deploy guide's nginx recipe](deploy.md#nginx) can forward a curl
 read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neither
 `Connection` nor `Upgrade` for that read. What reaches Corten counts. An upstream HTTP/1.0
-request or an upgrade uses the ordinary stages, as do requests with credentials, `Origin`,
-conditional fields, ranges, body framing or fields outside the
+request or an upgrade uses the ordinary stages, as do requests with `Origin`, conditional
+fields, ranges, body framing or fields outside the
 [allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
-`X-Forwarded-Host` and `Forwarded`. In a build with `compress` the plan also takes any
+`X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. In a build
+with `compress` the plan also takes any
 `Accept-Encoding`, so browser and Node `fetch` reads with their default compression offers use
 it too: the offer is negotiated once for the request, and the planned answer is compressed with
 the coding, size threshold and `Vary` the ordinary stages would use. Without `compress` the plan
@@ -1466,9 +1471,9 @@ stages; one the same-origin check refuses gets the same 403 the stages send. Its
 runs. The body is read with the scope's limit and deadline, so a body over the limit is still a
 413, one that stops arriving a 408 and one that is not JSON a 415, 400 or 422, answered as on
 the stages. Besides the read's fields the
-plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Origin`, `Cookie` and
-`Authorization`: neither reader can read the credentials, and a cross-site write that carries
-them is refused before the handler like any other. `Expect` and coding offers take the stages.
+plan admits `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Origin`. Neither reader
+can read the credentials, and a cross-site write that carries them is refused before the
+handler like any other. `Expect` and coding offers take the stages.
 An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
 planned.
