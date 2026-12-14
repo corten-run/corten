@@ -134,6 +134,11 @@ jobs:
       - run: node bench/marketplace/fixtures.mjs
         if: matrix.app != 'proa'
         timeout-minutes: 1
+      # As in bench/remote.mjs, avoid IPv6 link-local address changes on Docker's host
+      # interfaces. Chromium on the host network can abort requests about 2 s later.
+      - name: Keep new container interfaces IPv4-only
+        if: contains(fromJSON('["gin","drogon","topcoat","leptos"]'), matrix.app)
+        run: sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1
       - name: Test the standalone Corten app
         if: matrix.app == 'corten'
         run: cargo test --manifest-path bench/catalog/corten/Cargo.toml --locked

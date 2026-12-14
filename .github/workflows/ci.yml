@@ -581,6 +581,11 @@ jobs:
           else
             echo "decision=run" >> "$GITHUB_OUTPUT"
           fi
+      # smoke-dev restarts the app while Chromium is open on the host network.
+      # As in Catalog parity, keep Docker's links from changing the host's IPv6 addresses.
+      - name: Keep new container interfaces IPv4-only
+        if: steps.example-scope.outputs.decision != 'skip' && contains(env.PARTS, ' watchlist-dev ')
+        run: sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1
       - name: Install the browser check dependencies
         env:
           APPARATUS_DECISION: ${{ steps.apparatus-scope.outputs.decision }}
