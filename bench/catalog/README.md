@@ -503,7 +503,10 @@ the app's cgroup counter, memory and sampled utilization from `docker stats`; ra
 image IDs, fixture hash, commit and dirty status are retained. An API stand-in's utilization
 must also be inspected before attributing a throughput ceiling to an app.
 
-The remote runner sets the app, upstream and generator CPU sets. The generator
+The remote runner sets the app, upstream and generator CPU sets. Before creating
+results or containers, Catalog Page checks that every pin names CPUs on the host
+and that `CATALOG_API_CPUS` (or the host when unpinned) provides at least two
+logical CPUs, one per upstream request worker. The generator
 budget is specific to the recorded layout; do not mix layouts in one comparison.
 The runner records the layout and verifies the same strict peak limit (below 80% of
 the generator's quota) in preflight and in every timed phase on wide layouts, including
