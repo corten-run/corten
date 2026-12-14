@@ -250,13 +250,16 @@ jobs:
           name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/request-cost
       - name: Requested and usable allocator bytes (report only)
+        shell: bash
         run: |
           builds=$RUNNER_TEMP/request-cost
           node bench/request-cost/shards.mjs restore "$builds"
           sudo apt-get update && sudo apt-get install -y python3 valgrind libjemalloc2 libzstd1
-          node bench/request-cost/bytes.mjs "$builds/bin/$(cat "$builds/base/commit")" "$builds/bin/$(cat "$builds/head/commit")" "$(($(nproc) - 1))" >> "$GITHUB_STEP_SUMMARY"
+          node bench/request-cost/bytes.mjs "$builds/bin/$(cat "$builds/base/commit")" "$builds/bin/$(cat "$builds/head/commit")" "$(($(nproc) - 1))" | tee "$GITHUB_STEP_SUMMARY"
+          digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
+          echo "Allocator bytes report SHA-256: ${digest%% *}"
       - if: failure()
-        run: echo 'Requested and usable allocator bytes unavailable. The separate diagnostic did not complete.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Requested and usable allocator bytes unavailable. The separate diagnostic did not complete.' | tee "$GITHUB_STEP_SUMMARY"
 
   syscalls:
     needs: [prepare, request-cost]
@@ -277,10 +280,13 @@ jobs:
           name: request-cost-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/request-cost
       - name: Native syscall totals (report only)
+        shell: bash
         run: |
           builds=$RUNNER_TEMP/request-cost
           node bench/request-cost/shards.mjs restore "$builds"
           sudo apt-get update && sudo apt-get install -y strace libjemalloc2 libzstd1
-          node bench/request-cost/syscalls.mjs "$builds/bin/$(cat "$builds/base/commit")" "$builds/bin/$(cat "$builds/head/commit")" "$(($(nproc) - 1))" >> "$GITHUB_STEP_SUMMARY"
+          node bench/request-cost/syscalls.mjs "$builds/bin/$(cat "$builds/base/commit")" "$builds/bin/$(cat "$builds/head/commit")" "$(($(nproc) - 1))" | tee "$GITHUB_STEP_SUMMARY"
+          digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")
+          echo "Syscall report SHA-256: ${digest%% *}"
       - if: failure()
-        run: echo 'Native syscall totals unavailable. The separate diagnostic did not complete.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Native syscall totals unavailable. The separate diagnostic did not complete.' | tee "$GITHUB_STEP_SUMMARY"

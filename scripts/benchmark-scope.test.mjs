@@ -2627,6 +2627,15 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.equal(bytes["continue-on-error"], true);
   assert.equal(bytes["timeout-minutes"], 6);
   assert.match(JSON.stringify(bytes.steps), /bytes\.mjs/);
+  for (const [job, label] of [[syscalls, "Syscall"], [bytes, "Allocator bytes"]]) {
+    const diagnostic = job.steps.at(-2), fallback = job.steps.at(-1);
+    assert.equal(diagnostic.shell, "bash"); // pipefail: tee must not mask a failed report.
+    assert.match(diagnostic.run, /^node bench\/request-cost\/(syscalls|bytes)\.mjs .* \| tee "\$GITHUB_STEP_SUMMARY"$/m);
+    assert.ok(diagnostic.run.endsWith('digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")\n' +
+      'echo "' + label + ' report SHA-256: ${digest%% *}"\n'));
+    assert.equal(fallback.if, "failure()");
+    assert.match(fallback.run, /unavailable\..* \| tee "\$GITHUB_STEP_SUMMARY"$/);
+  }
   for (const name of ["prepare", "read", "request-cost"]) {
     assert.doesNotMatch(JSON.stringify(requestCost.jobs[name]), /bytes\.mjs|requested-bytes|PROBE_REQUESTED_BYTES/);
   }

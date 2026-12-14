@@ -18,6 +18,33 @@ const table = [
 const digest = createHash("sha256").update(table.join("\n") + "\n").digest("hex");
 const step = { name: "The table and the verdict", conclusion: "failure",
   started_at: "2026-11-21T00:00:01Z", completed_at: "2026-11-21T00:00:01Z" };
+const syscalls = [
+  "### Native syscall totals (report only)", "",
+  "| Build | Case | Syscall | Calls in 1,000 requests | Calls/request |", "| --- | --- | --- | ---: | ---: |",
+  "| base | `get` | **Total** | 3000 | 3 |",
+  "| head | `get` | unavailable (probe, wire or trace not verified) | unavailable | unavailable |",
+];
+const bytes = [
+  "### Requested and jemalloc usable (size-class) bytes per request (report only)", "",
+  "| Case | Requested | Usable |", "| --- | ---: | ---: |", "| `get` | 121 | 128 |",
+];
+function reports(change = () => {}) {
+  return reader((r, p) => {
+    if (!p.endsWith("/jobs")) return;
+    for (const [id, name, title, label, rows] of [
+      [13, "syscalls", "Native syscall totals (report only)", "Syscall", syscalls],
+      [14, "requested-bytes", "Requested and usable allocator bytes (report only)", "Allocator bytes", bytes],
+    ]) {
+      r[p].jobs.push({ id, name, status: "completed", conclusion: "success",
+        steps: [{ ...step, name: title, conclusion: "success" }] });
+      const hash = createHash("sha256").update(rows.join("\n") + "\n").digest("hex");
+      r[`actions/jobs/${id}/logs`] = ["install tools", ...rows, label + " report SHA-256: " + hash, "cleanup"]
+        .map(line => "2026-11-21T00:00:01.1000000Z " + line).join("\r\n");
+    }
+    r[p].total_count = r[p].jobs.length;
+    change(r, r[p].jobs);
+  });
+}
 function reader(change = () => {}) {
   const replies = {
     "pulls/1": { head, base },
@@ -29,7 +56,7 @@ function reader(change = () => {}) {
     [`compare/${base.sha}...${head.sha}?per_page=1`]: { merge_base_commit: { sha: ancestor } },
     "actions/runs/4/attempts/1/jobs": { total_count: 1,
       jobs: [{ id: 9, name: "request-cost", status: "completed", steps: [
-        { name: "Run actions/checkout@v7", conclusion: "success", started_at: "2026-11-21T00:00:00Z", completed_at: "2026-11-21T00:00:00Z" }, step] }] },
+        { name: "Run actions/checkout@v7", conclusion: "success", started_at: "2026-11-21T00:00:00Z", completed_at: "2026-11-21T00:00:00Z" }, { ...step }] }] },
     "actions/jobs/9/logs": checkoutLog + "\r\n" + [...table, "Request Cost SHA-256: " + digest]
       .map((line) => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n"),
   };
@@ -42,9 +69,11 @@ function reader(change = () => {}) {
   };
 }
 
-test("retains the whole comparison, including whitespace, missed counts and refusals", () => {
+const missing = "\n### Native syscall totals (report only)\n\nJob missing.\n" +
+  "\n### Requested and jemalloc usable (size-class) bytes per request (report only)\n\nJob missing.\n";
+test("retains the whole comparison, including whitespace, missed counts and refusals, without report jobs", () => {
   const output = record("1", reader());
-  assert.equal(output.slice(output.indexOf("## What")), table.join("\n") + "\n");
+  assert.equal(output.slice(output.indexOf("## What")), table.join("\n") + "\n" + missing);
   assert(output.includes(head.sha) && output.includes(ancestor) && output.includes("/runs/4/job/9"));
 });
 test("uses the checked-out parents even if the PR association names an older base", () => {
@@ -52,7 +81,7 @@ test("uses the checked-out parents even if the PR association names an older bas
     if (p.includes("workflows/")) r[p].workflow_runs[0].pull_requests[0].base = { ...base, sha: "e".repeat(40) };
   }));
   assert(output.includes(ancestor));
-  assert.equal(output.slice(output.indexOf("## What")), table.join("\n") + "\n");
+  assert.equal(output.slice(output.indexOf("## What")), table.join("\n") + "\n" + missing);
 });
 test("retains the same proof from the unique verdict after preparation and two readers", () => {
   const updated = [...table.slice(0, -1), "~~~json", '[{"part":"kept"},{"part":"turnover"}]', "~~~", "",
@@ -66,8 +95,59 @@ test("retains the same proof from the unique verdict after preparation and two r
     if (p.endsWith("/logs")) r[p] = checkoutLog + "\r\n" + [...updated, "Request Cost SHA-256: " + checksum]
       .map(line => "2026-11-21T00:00:01.6200000Z " + line).join("\r\n");
   }));
-  assert.equal(output.slice(output.indexOf("## What")), updated.join("\n") + "\n");
+  assert.equal(output.slice(output.indexOf("## What")), updated.join("\n") + "\n" + missing);
   assert(output.includes("/runs/4/job/9"));
+});
+test("appends both exact reports, including unavailable rows, from the same attempt and step", () => {
+  const output = record("1", reports(r => {
+    r["actions/jobs/13/logs"] += "\r\n2026-11-21T00:00:02.0000000Z " + syscalls[0];
+  }));
+  assert.equal(output.slice(output.indexOf("## What")), [...table, "", ...syscalls, "", ...bytes].join("\n") + "\n");
+});
+test("a failed diagnostic discards partial output without losing the other report", () => {
+  const output = record("1", reports((r, jobs) => {
+    jobs[1].steps[0].conclusion = "failure";
+    r["actions/jobs/13/logs"] = r["actions/jobs/13/logs"].split("Syscall report SHA-256:")[0] +
+      "Native syscall totals unavailable. The separate diagnostic did not complete.";
+  }));
+  assert(output.includes(syscalls[0] + "\n\nReport unavailable."));
+  assert(!output.includes("3000"));
+  assert(output.endsWith(bytes.join("\n") + "\n"));
+});
+test("old logs without report checksums point to the job summaries, never unchecked rows", () => {
+  const output = record("1", reports(r => {
+    r["actions/jobs/13/logs"] = "2026-11-21T00:00:01.0000000Z install tools";
+    r["actions/jobs/14/logs"] = r["actions/jobs/14/logs"].split("Allocator bytes report SHA-256:")[0];
+  }));
+  for (const title of [syscalls[0], bytes[0]]) assert(output.includes(title + "\n\nReport not in the log. See the job summary."));
+  assert(!output.includes("121 | 128"));
+});
+test("a skipped diagnostic needs no log", () => {
+  const output = record("1", reports((r, jobs) => {
+    jobs[2].conclusion = "skipped";
+    delete r["actions/jobs/14/logs"];
+  }));
+  assert(output.includes(bytes[0] + "\n\nJob skipped."));
+});
+test("a successful scope skip has no checkout, verdict table or diagnostics", () => {
+  const output = record("1", reader((r, p) => {
+    if (!p.endsWith("/jobs")) return;
+    const job = r[p].jobs[0];
+    job.conclusion = "success";
+    for (const s of job.steps) s.conclusion = "skipped";
+    job.steps.push({ name: "Check prerequisites", conclusion: "success" },
+      { name: "Require a completed verdict", conclusion: "success" });
+    delete r["actions/jobs/9/logs"];
+  }));
+  assert.match(output, /Not counted.*no syscall or allocator byte reports/);
+});
+test("no record for changed, incomplete or ambiguous diagnostic output", () => {
+  for (const change of [
+    r => { r["actions/jobs/13/logs"] = r["actions/jobs/13/logs"].replace("3000", "3001"); },
+    r => { r["actions/jobs/14/logs"] = r["actions/jobs/14/logs"].replace("121 | 128", "121 | 129"); },
+    r => { r["actions/jobs/13/logs"] = r["actions/jobs/13/logs"].replace("01.1000000Z | base", "02.1000000Z | base"); },
+    r => { r["actions/jobs/14/logs"] += "\r\n2026-11-21T00:00:01.0000000Z " + bytes[0]; },
+  ]) assert.throws(() => record("1", reports(change)), /report/);
 });
 for (const [reason, change] of [
   ["second run", (r, p) => { if (p.includes("workflows/")) r[p].total_count++; }],
