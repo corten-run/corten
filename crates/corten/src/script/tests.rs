@@ -545,6 +545,38 @@ mod deferred_scope {
         html! { <button on:click={shared::run(scope)}></button> }
     }
 
+    #[test]
+    fn ref_qualification_compares_names_not_just_addresses() {
+        use script::__private::{new_ref, scoped_into, RefAttr};
+
+        const BOTH: &str = "xx";
+        const FIRST: &str = BOTH.split_at(1).0;
+        let second: script::Ref = new_ref(BOTH.split_at(1).1, "same");
+        let longer: script::Ref = new_ref(BOTH, "other");
+        scoped_into(&Some(FIRST), &mut String::new(), |out| {
+            second.write_ref(out);
+            longer.write_ref(out);
+            assert_eq!(out, r#" data-ref="same" data-ref="xx/other""#);
+        });
+    }
+
+    #[test]
+    fn unwinding_a_nested_root_restores_the_output_as_well_as_the_owner() {
+        use script::__private::{markup_scope, scoped_into};
+
+        scoped_into(X, &mut String::new(), |outer| {
+            let error = std::panic::catch_unwind(|| {
+                scoped_into(&Some("inner"), &mut String::new(), |_| panic!("inner render"));
+            });
+            assert_eq!(error.unwrap_err().downcast_ref::<&str>(), Some(&"inner render"));
+            assert_eq!(*markup_scope(), Some("x"));
+            button().render(outer);
+            assert!(outer.contains("shared.run($c)"), "{outer}");
+            let detached = button().to_html();
+            assert!(detached.contains("shared.run($c/x)"), "{detached}");
+        });
+    }
+
     fn pair() -> impl Render {
         html! {
             <aside>
