@@ -797,12 +797,18 @@ pub struct Component {
     pub anchor: &'static u8,
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __corten_local_root {
+    () => { true };
+}
+
 /// What most files need: `use corten::prelude::*;`.
 pub mod prelude {
     // Free markup helpers retain the construction owner of their caller. Each
     // component shadows this with its own declaration, including nested items.
     #[doc(hidden)]
-    pub const __CORTEN_LOCAL_ROOT: bool = true;
+    pub use crate::__corten_local_root;
     pub use crate::{
         component,
         extract::State,
