@@ -1,0 +1,2 @@
+- Only the `class` attribute names a component's classes: in `data-class={Title}` (or another attribute whose name ends in `class`), `Title` is whatever Rust finds there, not the stylesheet's class.
+  [#3293 A view cannot bind class to a parameter, so a js-framework-benchmark entry sets the selected row's class by hand and earns the manual-DOM note](https://github.com/corten-run/corten/issues/3293).
