@@ -3841,9 +3841,8 @@ pub mod __private {
         }
         #[cfg(debug_assertions)]
         keys::enter(scope.expect("a component scope has a name"), into);
-        let _restore = SCOPES.with(|s| {
-            Restore(s.rendering.replace(scope), s.into.replace(into.unwrap_or_default()), s.building.replace(scope))
-        });
+        let _restore = SCOPES
+            .with(|s| Restore(s.rendering.replace(scope), s.into.replace(into.unwrap_or_default()), s.building.replace(scope)));
         f()
     }
 
