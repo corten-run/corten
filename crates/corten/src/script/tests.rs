@@ -884,7 +884,7 @@ fn a_document_root_keys_the_shell_without_drawing_the_header() {
     use crate::view::{Part, SHELL};
     use std::cell::Cell;
 
-    // Both variants below expand here from the same file, line and column.
+    // These documents share a source location, but each expansion has its own identity.
     macro_rules! layouts {
         () => {
             #[component]
@@ -961,6 +961,12 @@ fn a_document_root_keys_the_shell_without_drawing_the_header() {
     let plain = SHELL.get();
     Layout {}.to_html();
     assert_ne!(SHELL.get(), plain);
+
+    // Hold the expansion and location fixed to isolate the root's contribution.
+    use crate::view::__private::{shell_id, with_expansion, with_root};
+    struct Site;
+    let location = shell_id(file!(), line!(), column!());
+    assert_ne!(with_expansion::<Site>(location), with_expansion::<Site>(with_root(location, "layout")));
 }
 
 #[test]

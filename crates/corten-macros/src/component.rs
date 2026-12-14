@@ -598,20 +598,30 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         ));
         out.extend([TokenTree::Group(Group::new(Delimiter::Brace, render_part))]);
     }
-    let render = q(
-        "fn render(&self, __corten_component_out: &mut ::std::string::String) {
-            #[allow(unused_imports)]
-            use ::corten::view::__private::{ParamCopy as _, ParamRef as _};
-            __A0
-            __A1
-            __A2
-        }",
-        &[lets, markup.into(), used],
-    );
+    // Expanding a document's body again here would give the full render a different
+    // layout key from a swap. A patch must still go through render_patch's check.
+    let mut render = if returns_doc && !returns_patch {
+        q(
+            "fn render(&self, __corten_component_out: &mut ::std::string::String) {
+                ::corten::view::Document::render_part(self, __corten_component_out, ::corten::view::Part::Full);
+            }",
+            &[],
+        )
+    } else {
+        q(
+            "fn render(&self, __corten_component_out: &mut ::std::string::String) {
+                #[allow(unused_imports)]
+                use ::corten::view::__private::{ParamCopy as _, ParamRef as _};
+                __A0
+                __A1
+                __A2
+            }",
+            &[lets, markup.into(), used],
+        )
+    };
     // A component's own string (`to_html`, which a patch is rendered with) starts at the size this
     // component last rendered to, as an `html!` call site's does: one allocation, not a buffer
     // grown from empty. Never below 256 bytes, as `html!`'s.
-    let mut render = render;
     render.extend(q(
         "fn to_html(&self) -> ::std::string::String {
             static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);

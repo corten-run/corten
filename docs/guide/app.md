@@ -225,8 +225,8 @@ corten::serve(app).await
 The layout around `<main>` renders on full page loads and on a write's own page (a form drawn
 again, [layout reads](views.md#the-document)); a client navigation gets the `<title>`, the page's
 head tags and `<main>`'s children. Every page carries a key hashed from the
-caller its handler read (if any), the deploy and the layout that rendered it (where its `html!`
-document is written), and when a navigation or a form answer arrives with a different key
+caller its handler read (if any), the deploy and the [layout](views.md#the-document) that
+rendered it. When a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
 document.
 

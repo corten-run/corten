@@ -477,7 +477,7 @@ not where you later put the HTML.
 The [document key](requests-and-forms.md) includes the document's own declared
 root. When Corten can read the executable at startup, a different build invalidates
 the retained layout, including changes to nested roots in Rust-only markup.
-Give different layouts distinct [document call sites](views.md#the-document).
+Each [document expansion](views.md#the-document) identifies a separate layout.
 A navigation within one build
 does not inspect or render skipped components. Do not vary their roots by
 request under the same layout key; send the changing part with the page instead.

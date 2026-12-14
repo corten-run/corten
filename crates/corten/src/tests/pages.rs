@@ -880,6 +880,60 @@ async fn a_page_in_another_layout_has_another_shell_key() {
     assert_ne!(nope["corten-shell"], page["corten-shell"], "the default error document is another layout");
 }
 
+#[tokio::test]
+async fn documents_from_one_macro_invocation_have_distinct_shell_keys() {
+    #[derive(crate::Route)]
+    #[route("/account")]
+    struct Account;
+
+    fn account_title() -> String {
+        let mut title = String::new();
+        account("").render_part(&mut title, crate::view::Part::Title);
+        title
+    }
+
+    macro_rules! layouts {
+        ($($name:ident($title:literal) => $heading:expr),*) => {$(
+            fn $name(children: impl Render) -> impl Document {
+                html! {
+                    <html>
+                        <head>
+                            <title>{$title}</title>
+                            <Corten />
+                        </head>
+                        <body>
+                            <header>{$heading}</header>
+                            <main>{children}</main>
+                        </body>
+                    </html>
+                }
+            }
+        )*};
+    }
+    layouts!(
+        shop("Shop") => html! { "Shop" <a href={&Account}>{account_title()}</a> },
+        account("Account") => "Account"
+    );
+    let routes = Table::new()
+        .route("/", get(|req: Req| async move { req.page::<ForOne>(shop("home")) }))
+        .route("/item", get(|req: Req| async move { req.page::<ForOne>(shop(html! { <p>"item"</p> })) }))
+        .route("/account", get(|req: Req| async move { req.page::<ForOne>(account("profile")) }));
+    let router = app(routes, None);
+    let (_, home, body) = call_with(router.clone(), "GET", "/", None, None).await;
+    assert!(body.contains(r#"<header>Shop<a href="/account">Account</a></header>"#), "{body}");
+    assert_eq!(meta_content(&body, "corten-shell"), home["corten-shell"]);
+    let (_, item, body) = call_with(router.clone(), "GET", "/item", Some("nav"), None).await;
+    assert!(body.contains("<p>item</p>") && !body.contains("<header>"));
+    assert_eq!(home["corten-shell"], item["corten-shell"], "the nested title must not replace Shop's key");
+    let (_, other, body) = call_with(router.clone(), "GET", "/account", None, None).await;
+    assert!(body.contains("<header>Account</header>"));
+    let (status, nav, body) = call_with(router, "GET", "/account", Some("nav"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("profile") && !body.contains("<header>"));
+    assert_eq!(other["corten-shell"], nav["corten-shell"]);
+    assert_ne!(home["corten-shell"], nav["corten-shell"], "the old header must not survive");
+}
+
 /// The shell key is written once and carried twice: a whole document's header and its head tag
 /// hold the same 16 lowercase hex digits, a page's and an error page's, Corten's and the app's;
 /// a navigation's header holds the same digits as the document's.
