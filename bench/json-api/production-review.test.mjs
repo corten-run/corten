@@ -92,8 +92,10 @@ test("a FastAPI sat256 timeout with no matching upstream read stays in the headl
   assert.equal(report.apps.fastapi[key].projection.byPhase.sat256.ranges.failed.max, 1);
   assert.equal(report.apps.fastapi[key].projection.byPhase.sat256.countRanges.timeout.max, 1);
   const markdown = renderJson(report);
-  assert.match(markdown, /Verified passes \| Failed requests \(all loads\) \| req\/s/);
-  assert.match(markdown, /^\| fastapi \| marketplace-v2 \/ api \| true \| 1 \| 1 \| \d/m);
+  assert.ok(markdown.includes("| App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % | Failed requests (all loads) |"));
+  const headline = markdown.split("\n").find(line => line.startsWith("| fastapi | marketplace-v2 / api |")).slice(2, -2).split(" | ");
+  assert.equal(parseFloat(headline[4]), report.apps.fastapi[key].rps.median);
+  assert.equal(headline.at(-1), "1");
   assert.doesNotMatch(markdown, /unverified partial|excluded/);
 
   for (const reads of [1, 2.5, 4, 3]) {
@@ -105,6 +107,21 @@ test("a FastAPI sat256 timeout with no matching upstream read stays in the headl
   assert.ok(badSuite.warnings.some((w) => w.startsWith("suite outcome: runner attempt outcome differs")));
   assert.equal(badSuite.status, "INCOMPLETE: not a baseline");
   assert.deepEqual(badSuite.comparisonEligibleApps, []);
+});
+
+test("a sat64 timeout counts once and leaves a clean sat256 phase comparable", async (t) => {
+  const app = "fastapi", key = "marketplace-v2-api-neutral-json";
+  const { summary } = await productionFixture(scratch(t, "json-v2-early-timeout-"), {
+    failure: { app, key, pass: 1, phase: "sat64", responses: ["ok", "timeout", "ok"] },
+  });
+  const report = inspectJson(summary), row = report.apps[app][key];
+  const { sat64, sat256 } = row.projection.cells[0].phases;
+  assert.equal(sat64.state, "failed");
+  assert.equal(sat64.counts.timeout, 1);
+  assert.equal(sat256.state, "passed");
+  assert.equal(row.failed, 1);
+  assert.equal(row.comparisonEligible, true);
+  assert.equal(report.baseline, true, report.warnings.join("\n"));
 });
 
 test("one cell at the k6 headroom bound disqualifies the full roster", async (t) => {
@@ -145,6 +162,7 @@ test("a saved rate inconsistent with the phase aggregate cannot qualify", async 
   const { summary } = f, app = "fastapi", profile = summary.group.cases[0], key = profile.key;
   const run = summary.apps[app].runs[key][0], saved = run.phases.sat64;
   saved.metrics.rps += 100;
+  saved.metrics.successfulRps = saved.metrics.rps;
   const report = inspectJson(summary, { load: f.load });
   assert.equal(summary.attemptComplete, true); assert.equal(summary.complete, true);
   assert.equal(report.attemptComplete, false, report.warnings.join("\n"));

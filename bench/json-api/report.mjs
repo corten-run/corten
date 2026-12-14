@@ -167,6 +167,9 @@ export function inspectJson(summary, { commit } = {}) {
                 && m.observationComplete === (m.incompleteReasons.length === 0)
                 && m.targetOutcome === (m.observationComplete ? m.loadOutcome : null)
                 && (phase !== "warmup" || m.targetOutcome === "passed"), "inconsistent timing outcome");
+              const successfulRps = m.rps * (counts.ok / m.requests);
+              assert.ok(Number.isFinite(m.successfulRps) && Math.abs(m.successfulRps - successfulRps) <= 4 * Number.EPSILON * successfulRps,
+                "successful request rate differs from response counts");
               if (m.observationComplete) assert.ok(!m.dropped && Number.isSafeInteger(m.upstreamReads)
                 && (profile.source === "api" ? m.upstreamReads >= counts.ok && m.upstreamReads <= m.requests
                   : m.upstreamReads === 0), "incomplete responses");
@@ -258,11 +261,11 @@ export function renderJson(report) {
     "Functional checks do not prove native serialization.",
     "Throughput is the median [min, max] of sat64 passes, not a claim of CPU saturation. Unverified partial numbers are not comparisons.",
     `Outcomes: ${report.outcomes.map((o) => `${o.app} ${o.outcome}`).join(", ")}. Comparison-eligible apps: ${report.comparisonEligibleApps.join(", ") || "none"}.`, "",
-    "| App | Payload / source | Functional | Verified passes | Failed requests (all loads) | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"];
+    "| App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % | Failed requests (all loads) |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"];
   for (const [app, rows] of Object.entries(report.apps)) for (const profile of report.group.cases) {
     const r = rows[profile.key], rate = r.rps ? `${r.rps.median} [${r.rps.min}, ${r.rps.max}]${r.rps.unverifiedPartial ? " (unverified partial)" : ""}` : "pending";
     const metric = (key) => r.efficiency?.[key]?.median ?? "pending";
-    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.passes} | ${r.failed ?? "pending"} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
+    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.passes} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} | ${r.failed ?? "pending"} |`);
   }
   if (Object.values(report.apps).some((rows) => Object.values(rows).some((r) => r.projection))) {
     lines.push("", "## Timed Outcomes", "", "Observed request/offer extent is separate from nominal configuration. Null comparisons are not zero baselines.",
