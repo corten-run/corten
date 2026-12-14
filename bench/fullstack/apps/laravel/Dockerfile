@@ -7,7 +7,7 @@ RUN install-php-extensions mbstring pcntl intl zip opcache uv >/dev/null \
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 # Rebuild only the benchmark's Livewire browser assets from the Composer release.
-FROM node:26.13.1-trixie@sha256:f8e5d4bb28fa55c74f1345166a082a10b7c68f22304350c1ce0d18358ae94996 AS livewire-assets
+FROM node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff AS livewire-assets
 WORKDIR /livewire
 RUN git init -q \
   && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git 53f6c77b796cd7eb310300875afa877cfdf86bf5 \
