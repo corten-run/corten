@@ -595,6 +595,11 @@ pub(crate) struct Answers(Arc<Store>);
 /// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`],
 /// then held in route state or captured by a task. It is not taken from the request's extensions.
 /// Holding it does not keep the app's store alive.
+///
+/// A clone writes a count that every worker shares, and `State` clones what a handler takes on
+/// each request. Make the handle its own part of the routes' state (a field of a
+/// `#[derive(Clone, FromRef)]` struct) and take it as `State<KeptAnswers>` only in the handlers
+/// that call [`KeptAnswers::changed`], not inside a whole state that every handler takes.
 #[derive(Clone)]
 pub struct KeptAnswers(Arc<OnceLock<Weak<Store>>>);
 
@@ -607,12 +612,22 @@ impl KeptAnswers {
         assert!(self.0.set(Arc::downgrade(&answers.0)).is_ok(), "corten: the invalidation handle already has an app");
     }
 
-    /// Drop what this process kept at the link's path, for every query, host and language.
+    /// Whether an app's router has given the handle its store.
+    #[cfg(test)]
+    pub(crate) fn bound(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    /// Drop what this process kept at the link's path, for every query and host, and for every
+    /// language a request's `Accept-Language` chose at that path. A page whose path names its
+    /// language (`/{lang}/..`, a `Locale` route field) has one path per language, so name each
+    /// language's link.
     ///
     /// Call once the change is visible to readers, for example after the transaction commits.
     /// An answer being made across the call can still go to its own request but is not kept.
     /// This does not reach other processes, a browser's cache or a CDN. It has no effect when
-    /// the app keeps no answers or its store is gone. As with a write, different paths can share
+    /// the app keeps no answers (`App::kept_answers(0)`, no `Public` route, `corten dev`) or its
+    /// store is gone. As with a write, different paths can share
     /// a count, and a change before the app has per-path counts may also stop other in-flight
     /// fills. The link is typed like any other link; its type does not prove the route is mounted.
     ///
@@ -2321,6 +2336,15 @@ mod tests {
         drop(answers);
         assert!(store.upgrade().is_none(), "a retained handle must not keep the old store alive");
         kept.changed(&link);
+    }
+
+    #[test]
+    #[should_panic(expected = "already has an app")]
+    fn an_invalidation_handle_binds_one_store() {
+        let (first, second) = (Answers::new(1 << 20).expect("a bound"), Answers::new(1 << 20).expect("a bound"));
+        let kept = KeptAnswers::new();
+        kept.bind(&first);
+        kept.bind(&second);
     }
 
     #[test]

@@ -10387,7 +10387,11 @@ rules something out.
     change after it becomes readable. It uses the same path count (or the early count when
     the per-path counts do not exist yet), so the same checks reject a late fill. App setup
     opts in once and passes the handle to route state or tasks; the completed router binds it
-    to its own store without making the handle keep it alive. It adds no request extension,
+    to its own store without making the handle keep it alive. A clone of the handle writes a
+    reference count every worker shares, and `State` clones what a handler takes, so the guide
+    makes it a part of its own in route state (`FromRef`), taken only by handlers that name a
+    change. Not chosen: a `Copy` handle, which needs an allocation leaked for each app built
+    (tests build many). It adds no request extension,
     including on rebuilt requests, and a forwarded request does not carry the sending app's handle.
     A change in another instance, a purge at a CDN in front, and a request's `Cache-Control: no-cache`
     do not drop a kept answer here.

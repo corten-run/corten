@@ -2575,14 +2575,20 @@ wait for, a database whose readers lag its writer) can leave the page as it was 
 lifetime ends.
 
 If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
-the list, build the app with `App::with_kept_invalidation(|kept| App::new(routes(kept)))`,
-passing the handle into the routes' state. The handler takes `State(kept): State<KeptAnswers>`.
+the list, build the app with `App::with_kept_invalidation`, which hands its closure the handle
+to put in the routes' state: a `kept: KeptAnswers` field of the `#[derive(Clone, FromRef)]`
+state, `App::with_kept_invalidation(|kept| App::new(url::router(Shared { db, kept })))`. The
+write's handler takes `State(kept): State<KeptAnswers>` as a part of its own. Each clone of the
+handle writes a count every worker shares, and `State` clones what it takes on each request, so
+take it only in the handlers that name a change, not inside a whole state every handler takes.
 Once the change is visible to readers, call `kept.changed(&items::List)` using the same typed
-route as a link. A job can capture a clone of the same handle in its `App::task` closure.
+route as a link. That drops the path for every query and for each language `Accept-Language`
+chose there; a page whose path names its language (`/{lang}/..`, [Views](views.md#a-locale-in-the-url)) has a path
+per language, so name each one. A job can capture a clone of the same handle in its
+`App::task` closure.
 Keep that work out of `Public` handlers, which need not run on a cache hit. The next
 lookup no longer serves the old kept copy; an answer already in flight can finish but cannot
-refill the store with a view from before the call. This drops all variants at that path,
-including other queries.
+refill the store with a view from before the call.
 It does not reach another process, a browser cache, or a CDN. The same counter rules apply as
 for a write: two paths can share a count, and a change before the app has made its first
 count can affect other paths. Purging a CDN in front does not purge the app, which can still

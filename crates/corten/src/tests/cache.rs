@@ -5993,6 +5993,100 @@ async fn a_forwarded_rebuilt_write_changes_only_the_app_serving_it() {
     }
 }
 
+#[derive(crate::Route)]
+#[route("/files/{name}")]
+struct InvalidatedFile<'a> {
+    name: &'a str,
+}
+
+#[derive(crate::view::Id)]
+struct FileTop;
+
+/// A parameterized link and the path a client asks for name one page's count, though they escape
+/// it differently: the link escapes the brackets and the space, a browser sends the brackets as
+/// they are. The place the link carries (`#..`) is not part of the path.
+#[tokio::test]
+async fn an_explicit_change_names_a_parameterized_link_as_the_client_asks_for_it() {
+    use crate::Route as _;
+
+    let place = InvalidatedFile { name: "a(b) c" }.at(FileTop);
+    let link = crate::route::link(&place);
+    assert!(link.starts_with("/files/a%28b%29%20c#"), "{link}");
+    let router = App::with_kept_invalidation(|kept| {
+        let listing = |req: Req| async move {
+            let text = "file ".repeat(400);
+            Public::new(Duration::from_secs(60), req.test_page_for("File", html! { <p>{text}</p> }))
+        };
+        let edit = crate::router::post(move || {
+            kept.changed(&InvalidatedFile { name: "a(b) c" }.at(FileTop));
+            async { StatusCode::NO_CONTENT }
+        });
+        App::new(Routes::from(Table::new().route("/files/{name}", crate::route::get(listing).0).route("/edit", edit)))
+    })
+    .router();
+    let kept = |path| {
+        let router = &router;
+        async move {
+            let (status, headers, _) = fetch(router, "GET", path, &[]).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            headers.contains_key(header::AGE)
+        }
+    };
+    let named = ["/files/a(b)%20c", "/files/a(b)%20c?page=2", "/files/a%28b%29%20c"];
+    for path in named.into_iter().chain(["/files/a(b)"]) {
+        assert!(!kept(path).await, "{path}");
+        assert!(kept(path).await, "{path}");
+    }
+    assert_eq!(fetch(&router, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0, StatusCode::NO_CONTENT);
+    for path in named {
+        assert!(!kept(path).await, "{path} is the named page");
+    }
+    assert!(kept("/files/a(b)").await, "another file is unchanged");
+}
+
+/// Where the app keeps nothing (no bound, no `Public` route, `corten dev`) the router does not
+/// give the handle a store, and naming a change is a no-op; the app that keeps answers is the
+/// control.
+#[tokio::test]
+async fn an_explicit_change_is_a_no_op_where_the_app_keeps_nothing() {
+    for case in ["keeps", "kept_answers(0)", "no Public route", "dev"] {
+        let mut handle = None;
+        let router = App::with_kept_invalidation(|kept| {
+            handle = Some(kept.clone());
+            let routes = if case == "no Public route" {
+                Table::new().route("/items", get(|| async { "item ".repeat(400) }))
+            } else {
+                routes_with_kept_items()
+            };
+            let app = App::new(Routes::from(routes.route("/edit", edit_kept_items(kept))));
+            match case {
+                "kept_answers(0)" => app.kept_answers(0),
+                "dev" => app.dev(true),
+                _ => app,
+            }
+        })
+        .router();
+        let keeps = case == "keeps";
+        assert_eq!(handle.expect("the setup ran").bound(), keeps, "{case}");
+        let router = &router;
+        let kept = || async move { fetch(router, "GET", "/items", &[]).await.1.contains_key(header::AGE) };
+        assert!(!kept().await, "{case}");
+        assert_eq!(kept().await, keeps, "{case}");
+        assert_eq!(
+            fetch(router, "POST", "/edit", &[("sec-fetch-site", "same-origin")]).await.0,
+            StatusCode::NO_CONTENT,
+            "{case}"
+        );
+        assert!(!kept().await, "{case}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "kept invalidation is set twice")]
+fn kept_invalidation_set_twice_for_one_app_panics() {
+    let _ = App::with_kept_invalidation(|_| App::with_kept_invalidation(|_| App::new(Routes::from(routes_with_kept_items()))));
+}
+
 #[tokio::test]
 async fn an_absolute_form_write_drops_the_page_named_by_a_matching_location() {
     let runs = Runs::default();

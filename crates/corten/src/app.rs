@@ -1091,13 +1091,23 @@ impl App {
 
 impl<M: Middleware> App<M> {
     /// Make an app and give its setup a handle to the answers it will keep. Put the handle in
-    /// the routes' state or capture it in a task. It has no effect until the router is built.
-    /// Call once for the app whose answers the handle will drop.
+    /// the routes' state as a part of its own, taken only by the handlers that name a change
+    /// ([`crate::KeptAnswers`] says why), or capture it in a task. It has no effect until the
+    /// router is built. Call once for the app whose answers the handle will drop.
     ///
     /// ```
     /// use corten::{prelude::*, KeptAnswers};
     ///
-    /// #[corten::routes(state = KeptAnswers)]
+    /// #[derive(Clone, Default)]
+    /// struct Items(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    ///
+    /// #[derive(Clone, FromRef)]
+    /// struct Shared {
+    ///     items: Items,
+    ///     kept: KeptAnswers,
+    /// }
+    ///
+    /// #[corten::routes(state = Shared)]
     /// mod url {
     ///     #[route("/items", get = crate::items)]
     ///     pub struct Items;
@@ -1110,14 +1120,15 @@ impl<M: Middleware> App<M> {
     ///     Public::new(std::time::Duration::from_secs(60), "item\n".repeat(256))
     /// }
     ///
-    /// async fn edit(State(kept): State<KeptAnswers>) -> corten::http::StatusCode {
+    /// async fn edit(State(items): State<Items>, State(kept): State<KeptAnswers>) -> corten::http::StatusCode {
+    ///     items.0.lock().unwrap().push("new".into());
     ///     // Once the change is visible to readers:
     ///     kept.changed(&url::Items);
     ///     corten::http::StatusCode::NO_CONTENT
     /// }
     ///
     /// # fn main() {
-    /// let app = App::with_kept_invalidation(|kept| App::new(url::router(kept)));
+    /// let app = App::with_kept_invalidation(|kept| App::new(url::router(Shared { items: Items::default(), kept })));
     /// # let _ = app;
     /// # }
     /// ```
