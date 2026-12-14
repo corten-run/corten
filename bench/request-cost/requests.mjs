@@ -190,7 +190,7 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -451,6 +451,15 @@ const historicalCases = {
   },
   "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
   "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
+  // A route that names one stage it goes without (docs/router-layers.md, step 5), each counted
+  // against the same route keeping it on a commit without words (probe/src/words.rs): an API
+  // handler that waits once, without the deadline; a short answer to a browser's coding offer,
+  // without compression; the `get` request to an API that names an allowed origin, without it;
+  // and the `text` request outside an API, without the error page.
+  "words-deadline": { configuration: "words-api", request: get("/wait?a=1&b=2"), body: "3" },
+  "words-compression": { configuration: "words-api", request: get("/coded?a=1&b=2", [`Accept-Encoding: ${browserEncoding}`]), body: "3" },
+  "words-origins": { configuration: "words-cors", request: get("/baseline11?a=1&b=2"), body: "3" },
+  "words-error-pages": { configuration: "words-pages", request: get("/text"), body: "ok" },
 };
 
 /** Keep every reading slot, with the native request oracle and trace controls for each row. */
