@@ -2996,61 +2996,124 @@ fn each_answer_settles_to_the_headers_of_the_full_settlement() {
 
     type Expect = fn(&mut http::HeaderMap);
     let cases: [(&str, Response, Seen, bool, Expect, bool); 9] = [
-        ("cookie", cookie, seen(false, false), false, |h| {
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-        }, true),
-        ("credentials", dressed(Some(public)), seen(true, false), false, |h| {
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-        }, true),
-        ("partial", dressed(Some(public)), seen(false, true), false, |h| {
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
-            h.append(header::VARY, HeaderValue::from_static("cookie"));
-        }, false),
-        ("partial, opted out", dressed(Some(opted_out)), seen(false, true), false, |h| {
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60, no-transform"));
-            h.append(header::VARY, HeaderValue::from_static("cookie"));
-        }, false),
-        ("private", dressed(None), seen(false, false), true, |h| {
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-            h.remove(header::ETAG);
-            h.remove(header::LAST_MODIFIED);
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-        }, false),
-        ("public", dressed(Some(public)), seen(false, false), false, |h| {
-            h.append(header::VARY, HeaderValue::from_static("cookie"));
-        }, false),
-        ("missing", missing, seen(true, false), false, |h| {
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-        }, false),
-        ("turned", turned, seen(false, false), false, |h| {
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-        }, false),
-        ("mcp", mcp, seen(true, false), false, |h| {
-            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
-            for name in CDN_OVERRIDES {
-                h.remove(name);
-            }
-        }, true),
+        (
+            "cookie",
+            cookie,
+            seen(false, false),
+            false,
+            |h| {
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+            },
+            true,
+        ),
+        (
+            "credentials",
+            dressed(Some(public)),
+            seen(true, false),
+            false,
+            |h| {
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+            },
+            true,
+        ),
+        (
+            "partial",
+            dressed(Some(public)),
+            seen(false, true),
+            false,
+            |h| {
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
+                h.append(header::VARY, HeaderValue::from_static("cookie"));
+            },
+            false,
+        ),
+        (
+            "partial, opted out",
+            dressed(Some(opted_out)),
+            seen(false, true),
+            false,
+            |h| {
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60, no-transform"));
+                h.append(header::VARY, HeaderValue::from_static("cookie"));
+            },
+            false,
+        ),
+        (
+            "private",
+            dressed(None),
+            seen(false, false),
+            true,
+            |h| {
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+                h.remove(header::ETAG);
+                h.remove(header::LAST_MODIFIED);
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            },
+            false,
+        ),
+        (
+            "public",
+            dressed(Some(public)),
+            seen(false, false),
+            false,
+            |h| {
+                h.append(header::VARY, HeaderValue::from_static("cookie"));
+            },
+            false,
+        ),
+        (
+            "missing",
+            missing,
+            seen(true, false),
+            false,
+            |h| {
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            },
+            false,
+        ),
+        (
+            "turned",
+            turned,
+            seen(false, false),
+            false,
+            |h| {
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            },
+            false,
+        ),
+        (
+            "mcp",
+            mcp,
+            seen(true, false),
+            false,
+            |h| {
+                h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+                for name in CDN_OVERRIDES {
+                    h.remove(name);
+                }
+            },
+            true,
+        ),
     ];
     for (case, mut res, seen, drew_key, expect, personal) in cases {
         let mut expected = res.headers().clone();

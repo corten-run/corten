@@ -1472,7 +1472,10 @@ mod tests {
                 start += raw.len() + 1;
                 let directive = raw.trim_ascii();
                 let name = directive_name(directive);
-                if first && !directive.is_empty() && !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage")
+                if first
+                    && !directive.is_empty()
+                    && !name.eq_ignore_ascii_case(b"public")
+                    && !name.eq_ignore_ascii_case(b"s-maxage")
                 {
                     out.extend_from_slice(b", ");
                     out.extend_from_slice(directive);
