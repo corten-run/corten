@@ -93,7 +93,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
       cold.raw = f.put(coldRaw);
       const run = { pass, identity: expected, complete: false, phases: {}, cold: { ...cold, ...cold.result } };
       entry.runs[profile.key].push(run);
-      let reads = structuredClone(coldRaw.upstreamReads.after), counter = 1000000, offset = baseOffset, priorTailUnobserved = false;
+      let reads = structuredClone(coldRaw.upstreamReads.after), counter = 1000000, offset = baseOffset;
       try { for (const stage of ["warmup", ...phases]) {
         const faulted = fault?.app === app && fault?.key === profile.key && fault?.pass === pass && fault?.phase === stage;
         const negative = failure?.app === app && failure?.key === profile.key && failure?.pass === pass && failure?.phase === stage;
@@ -115,7 +115,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         infos.load.Id = sha256(`${app}/${profile.key}/${pass}/${stage}`);
         let observed = 0, counted = 0, saved;
         try { saved = await capturePhase({ folder, path, stage, config, expected, options: s.options, tools: s.tools, context,
-          priorTailUnobserved, io: {
+          io: {
             write: (_path, value) => f.put(value), reads: async () => upstream(afterReads), now: () => synthetic.command.clock.finishedAt + 1320,
             workers() {
               return ids.map(identity => ({ identity, samples: [0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 3900].map(ms => ({
@@ -169,7 +169,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
         delete saved.observation;
         if (stage === "warmup") run.warmup = saved; else run.phases[stage] = saved;
         captured.push({ app, key: profile.key, pass, stage, code: synthetic.command.exit.code });
-        reads = afterReads; counter += 200000; offset += 4000; priorTailUnobserved ||= saved.metrics.counts.timeout > 0;
+        reads = afterReads; counter += 200000; offset += 4000;
       }
       run.complete = true;
       } catch (error) { run.failed = error.message; s.failures.push({ app, key: profile.key, stage: `timing pass ${pass}`, error: error.message }); }
@@ -187,6 +187,6 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
   s.readTail = f.put({ at: Date.parse("2026-11-17T00:00:00Z") + sequence * 20000, reads: upstreamCounters });
   s.attemptComplete = s.failures.length === 0 && Object.values(s.apps).every((a) => s.group.cases.every((p) => a.runs[p.key].length === passes
     && a.runs[p.key].every((r) => r.complete && phases.every((stage) => r.phases[stage]?.metrics?.observationComplete))));
-  s.complete = s.attemptComplete && !failure;
+  s.complete = s.attemptComplete && s.checksPassed;
   return { ...f, captured };
 }

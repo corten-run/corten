@@ -10,6 +10,7 @@ import { verifyFunctionalFailure, verifyFunctionalLiveness, verifyFunctional } f
 import { deriveProductionPhase } from "./production.mjs";
 import { gateFunctionalFixture, productionFixture } from "./production-fixtures.mjs";
 import { inspectJson, renderJson } from "./report.mjs";
+import { timedCaseProjection } from "./timed-outcomes.mjs";
 
 const folder = mkdtempSync(join(tmpdir(), "json-report-"));
 test.after(() => { assert.equal(dirname(folder), join(tmpdir(), ".")); rmSync(folder, { recursive: true, force: true }); });
@@ -42,6 +43,21 @@ test("a functional failure gates every timing", () => {
   assert.deepEqual(inspectJson(summary).comparisonEligibleApps, []);
 });
 
+test("a functional failure cannot qualify with saved timings but no group gate", () => {
+  const summary = copy(), checked = summary.apps.fastapi.checks[api];
+  delete checked.functional;
+  checked.failure = true;
+  // The runner would gate the whole group. Keep the positive timing and suite flags to test a contradictory summary.
+  const report = inspectJson(summary);
+  assert.ok(report.warnings.some(w => w.includes("global timing disposition differs")));
+  assert.equal(report.baseline, false);
+  assert.deepEqual(report.comparisonEligibleApps, []);
+  const row = report.apps.fastapi[api];
+  assert.equal(row.passes, summary.options.passes);
+  assert.equal(row.complete, false);
+  assert.equal(row.comparisonEligible, null);
+});
+
 test("a failed check still requires complete responses, healthy participants and the expected identity", () => {
   const profile = descriptor().cases[0], f = gateFunctionalFixture({ ...base, summary: copy() }, "corten", profile);
   const c = f.summary.apps.corten.checks[key];
@@ -71,6 +87,21 @@ test("complete JSON baseline requires all 40 functional and raw timing cells wit
   assert.ok(Object.values(report.apps).every((rows) => Object.keys(rows).length === 4 && Object.values(rows).every((r) => r.complete)));
   const markdown = renderJson(report); assert.match(markdown, /aspnet-aot/); assert.match(markdown, /catalog-v1/); assert.match(markdown, /marketplace-v2/);
   assert.match(markdown, /Functional checks do not prove native serialization/);
+});
+
+test("positive successful throughput with no successes is refused even when the projection agrees", () => {
+  const summary = copy(), app = summary.apps.fastapi, run = app.runs[api][0];
+  const m = run.phases.sat64.metrics;
+  m.counts.ok = 0;
+  m.counts.timeout = m.failed = m.requests;
+  m.targetOutcome = m.loadOutcome = "failed";
+  assert.ok(m.successfulRps > 0);
+  app.projections[api] = timedCaseProjection([{ pass: run.pass,
+    phases: Object.fromEntries(Object.entries(run.phases).map(([phase, saved]) => [phase, saved.metrics])) }], 1);
+  const report = inspectJson(summary);
+  assert.equal(report.baseline, false);
+  assert.equal(report.apps.fastapi[api].comparisonEligible, null);
+  assert.ok(report.warnings.some(w => w.includes("successful request rate")));
 });
 
 test("a claimed pass at the load CPU bound invalidates the entire comparison", () => {
