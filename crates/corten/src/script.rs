@@ -207,6 +207,19 @@
 //! }
 //! ```
 //!
+//! The document's own render closure cannot skip the root either:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Layout(show: bool) -> impl Document {
+//!     html! {
+//!         let true = show else { return; };
+//!         <html><head><title>"Test"</title><Corten /></head><body><main></main></body></html>
+//!     }
+//! }
+//! ```
+//!
 //! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
 //! `root` declaration, a ref or a script that keeps state); a part whose owner has none
 //! does not compile, and says so:
@@ -377,6 +390,19 @@
 //!         html! { <div>{child}</div> }
 //!     }
 //!     html! { <section><Inner /></section> }
+//! }
+//! ```
+//!
+//! Importing the crate inside a component does not supply a root:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! # struct Options;
+//! corten::script::script!(mod shared = "script/shared.js");
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     use ::corten;
+//!     corten::html! { <button on:click={shared::run(scope)}></button> }
 //! }
 //! ```
 //!
