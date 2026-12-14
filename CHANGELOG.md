@@ -7,7 +7,13 @@ Corten is pre-1.0, so any minor version may change the API.
 
 Pending entries are in [changelog.d/](changelog.d/).
 
-## 0.4.0 (2026-12-13)
+## 0.4.0 (2026-12-14)
+
+- **Breaking:** `class={on.then_some(Selected)}` (or a quoted outside name) in a view makes `on` a property: set `row.on` in a script. A view already written so must now give `on` to `fill`, `rows().replace` and `rows().push`.
+  [#3293 A view cannot bind class to a parameter, so a js-framework-benchmark entry sets the selected row's class by hand and earns the manual-DOM note](https://github.com/corten-run/corten/issues/3293).
+
+- **Breaking:** Only a plain `class` attribute names a component's classes: `data-class={Title}` takes `Title` from Rust's scope, so a stylesheet class there no longer compiles; write `data-class={Title.name()}`.
+  [#3293 A view cannot bind class to a parameter, so a js-framework-benchmark entry sets the selected row's class by hand and earns the manual-DOM note](https://github.com/corten-run/corten/issues/3293).
 
 - **Breaking:** When updating the copied kit, add `surface: CardSurface::Raised` to existing `Card` and `CardPanel` values. Custom themes must supply `--muted` even for raised cards. Use `Outline` for a border without a shadow or `Muted` for a tint without either. [#2101 Kit Card and CardPanel cannot express a quiet surface independently of density](https://github.com/corten-run/corten/issues/2101).
 
@@ -68,6 +74,84 @@ latency matters, omit `.per_core()` and use the default runtime.
 See [#3147 A burst of new connections stalls in-flight requests on per_core() workers for 44 to 88 ms](https://github.com/corten-run/corten/issues/3147).
 
 ### Other changes
+
+- The default server accepts connections without the extra future used to track a `per_core()` worker's batch. The eight-accept bound on workers is unchanged ([#3258 Win back the counted instructions #3149 added on close and refusal rows](https://github.com/corten-run/corten/issues/3258)).
+
+- Fullstack Browser now builds with Rust 1.100.1 and Node 26.15.0.
+  [#2555 Every Rust benchmark image builds on rust:1.100.0 while 1.100.1, the Iterator inference regression fix, has an official rust:1.100.1-trixie image since 2026-11-30](https://github.com/corten-run/corten/issues/2555) and [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684).
+
+- Run [Client Heavy](https://github.com/corten-run/corten/tree/main/bench/client-heavy) through `node bench/remote.mjs --group client-heavy`. The comparison checks each sample during the run. The old browser drivers, saved-run verifiers and repeat-mount diagnostic are gone.
+
+- Run comparisons through the [remote group runner](https://github.com/corten-run/corten/blob/main/bench/REMOTE.md).
+  The standalone Fullstack, TCP_NODELAY and HTTP/2 drivers are retired. Request Cost, placement trends and paired instruction counts remain.
+
+- The [nine benchmark reports](https://github.com/corten-run/corten/tree/main/bench/results) stay in the checkout.
+  Older raw output is in the [benchmark archive](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench) instead.
+
+- Run each of the nine [benchmark groups](https://github.com/corten-run/corten/tree/main/bench/workloads) with `node bench/remote.mjs --group <name>`. The separate planner, deployment experiments and multicore pilot are gone.
+
+- Feature `compress-rust` builds Corten's compression without zstd, so with no C compiler; browsers that offer zstd get gzip or Brotli. `compress` is unchanged.
+  [#3268 A Corten app needs a C compiler only for zstd: four ways to remove it, measured, and a pure-Rust compress-rust feature recommended](https://github.com/corten-run/corten/issues/3268)
+
+- A page, patch or JSON up to 16 KiB compressed per request now goes out as gzip, not Brotli, to a client offering both at one weight without zstd (Safari before 26.3, CloudFront with both on): [Corten's own gzip](https://github.com/corten-run/corten/pull/3226). With planned reads not measured, JSON and text of 1.4 to 16 KB took 19.9% to 23.8% fewer cycles a request on one host ([measured](https://github.com/corten-run/corten/pull/3226#issuecomment-7676318199) at `9480ab38dd` against `438f3c461b`). See [Response compression](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md#response-compression).
+
+- A connection served through `serve_wrapped` or `serve_wrapped_with` holds less memory while it waits: its task keeps room for the wrapping step (a TLS handshake) or for the connection served after it, not both. Measured with jemalloc, a held TLS 1.3 connection over tokio-rustls took about 5.6 KiB less.
+  ([#3223 Hold less memory for each idle connection](https://github.com/corten-run/corten/pull/3223))
+
+- On Corten's HTTP/1 server, a buffered JSON API `POST` that takes `Params` and `Json<T>` can run its handler and stages in one future, still behind the host and same-origin checks, including one that carries a cookie or `Authorization`; a refused write, credentialed or not, never reaches the handler. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path).
+  [#3091 Bind write handlers without moving the same-origin check](https://github.com/corten-run/corten/issues/3091).
+
+- On Corten's HTTP/1 server, a buffered JSON or text API `GET` or `HEAD` that takes only `Params` now runs its handler and stages in one future when the request carries a `Cookie` or `Authorization`, as it did without them; the answer is the same private one for every caller, and the handler runs for each request. [The request path](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#the-request-path).
+  [#3093 Keep caller-sensitive cache decisions outside the fixed field block](https://github.com/corten-run/corten/issues/3093).
+
+- A page's own document, served directly by Corten's connection, has its security headers written from bytes made at startup instead of being added one by one: the same headers in the same order, with nothing to change in the app.
+  [#3094 Bind page routes without bypassing validators, layout or CSP](https://github.com/corten-run/corten/issues/3094).
+
+- On eligible JSON and text API reads, Corten passes the matched URL straight to `Params`.
+  Path decoding and invalid-query responses stay the same.
+  [#3095 Supply typed URL readers from the existing match](https://github.com/corten-run/corten/issues/3095)
+
+- Both Phoenix benchmark apps take the hpax 1.1.1 security fixes. Fullstack also takes
+  decimal 3.2.1 and Mint 1.12.0.
+  [#3198 Both Phoenix benchmark apps lock hpax 1.1.0, with three CVEs published 2026-12-11, and the Fullstack one decimal 3.2.0 with a fourth; the fixes are inside the locks' constraints](https://github.com/corten-run/corten/issues/3198)
+
+- Under `Policy::hsts`, an unstaged route's plain answer on Corten's own connection writes its
+  security lines from one block prepared at startup, cutting the cost the line added. Answers are
+  unchanged byte for byte.
+  [#3228 Unstaged answers with hsts cost about 335 more instructions since Strict-Transport-Security was added to them](https://github.com/corten-run/corten/issues/3228)
+
+- Pages with a `NumberField` load a smaller script. The keys and buttons still follow the exact decimal step.
+  [#3247 Shrink NumberField's served script after the fine-grid fix](https://github.com/corten-run/corten/issues/3247)
+
+- Request Cost now counts the connection task for abandoned uploads, so waiting for the timeout does not add scheduler work to the comparison. [#3251 Make Request Cost's abandoned-upload-cap-own windows count the same work, so timer noise stops failing unrelated changes](https://github.com/corten-run/corten/issues/3251)
+
+- The example site's OpenTofu configuration now installs DigitalOcean provider 2.111.0 instead of 2.109.0 from its lock file.
+  See [#3252 corten-site's OpenTofu lock still holds the DigitalOcean provider at 2.109.0 while 2.110.0 and 2.111.0 are out within its 2.107 requirement](https://github.com/corten-run/corten/issues/3252).
+
+- The JSON API benchmark now splits HTTP record reads across two fixed workers and checks CPU headroom for each process.
+  [#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex](https://github.com/corten-run/corten/issues/3253)
+
+- Request Cost now counts a live feed from subscription through release when the client disconnects while the feed is idle. [#3259 Count an idle feed stream's teardown on client disconnect in Request Cost](https://github.com/corten-run/corten/issues/3259)
+
+- Corten's own tests now declare Tokio 1.50 as their minimum. Apps can still use Tokio 1.47.
+  [#3291 The crate's tests do not build below tokio 1.51.1, and at 1.51.1 one paused-clock upload test reads 30.016 s for 30 s](https://github.com/corten-run/corten/issues/3291)
+
+- The JSON API benchmark refuses an upstream pinned to fewer CPUs than its two workers or to CPUs the host lacks, keeps its shared upstream through a k6 timeout, and checks each worker's receipt in functional, failed-sweep and cold checks.
+  [#3284 Keep the JSON API's two upstream workers honest under narrow CPU pins, k6 timeouts and per-worker checks](https://github.com/corten-run/corten/pull/3284)
+
+- Eligible buffered JSON and text API reads also use the planned HTTP/1.1 path when the client offers compression, as browser and Node `fetch` reads do by default, and answer with the same coding, `Vary` and bytes as before, with no app changes. [#3092 Plan buffered JSON when the client offers compression](https://github.com/corten-run/corten/issues/3092)
+
+- The README now leads with status, requirements and a quick start through edit, check and build, compares Corten with other choices, and dates each benchmark result. See [#3264 Revamp the README: status, requirements and comparison up front](https://github.com/corten-run/corten/pull/3264).
+
+- A request's extension map is reused on its thread once its last extractor (one that reads only
+  the request's parts) or a planned API read or write is done with it, if it holds at most seven
+  entries, so the next request on that thread need not allocate one.
+  [#2838 With 32,000 connections each waiting 10 ms, Corten serves 51% of ntex's rate at 1.9 times its CPU a request (HttpArena async)](https://github.com/corten-run/corten/issues/2838)
+
+- Fullstack Browser now checks visible Marketplace journeys with and without JavaScript.
+  A dependency update no longer requires a [compiled asset repin like the Leptos update](https://github.com/corten-run/corten/pull/3236).
+
+- [corten.run](https://corten.run) now shows the latest run of every workload group, with its date, host and report and where Corten trails, and names the current release; rounds r16 and browser-4 are kept as earlier rounds. See the [benchmark results](https://github.com/corten-run/corten/blob/main/bench/results/README.md).
 
 - Catalog group rounds now retain runtime versions observed in the built images after timing. Earlier rounds keep their original evidence.
   [#1393 bench/fullstack builds on .NET 10, Java 25, Ruby 3.4, PHP 8.4, Python 3.14, Elixir 1.19/OTP 28 and Node 24 while each runtime's newest stable is a line ahead](https://github.com/corten-run/corten/issues/1393)

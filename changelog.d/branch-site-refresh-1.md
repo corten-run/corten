@@ -1,1 +1,0 @@
-- [corten.run](https://corten.run) now shows the latest run of every workload group, with its date, host and report and where Corten trails, and names the current release; rounds r16 and browser-4 are kept as earlier rounds. See the [benchmark results](https://github.com/corten-run/corten/blob/main/bench/results/README.md).

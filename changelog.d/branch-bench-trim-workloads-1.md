@@ -1,1 +1,0 @@
-- Run each of the nine [benchmark groups](https://github.com/corten-run/corten/tree/main/bench/workloads) with `node bench/remote.mjs --group <name>`. The separate planner, deployment experiments and multicore pilot are gone.
