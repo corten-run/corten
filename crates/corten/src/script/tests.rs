@@ -1021,6 +1021,52 @@ mod handler_roots {
     use crate::prelude::*;
 
     #[test]
+    fn a_nested_root_applies_to_separate_markup_too() {
+        #[component]
+        fn Parent() -> impl Render {
+            #[component(root)]
+            fn Child() -> impl Render {
+                let button = html! { <button on:click={js::run(scope)}></button> };
+                html! { <section>{button}</section> }
+            }
+            html! { <Child /> }
+        }
+        assert_eq!(
+            Parent {}.to_html(),
+            r#"<section data-scope="child"><button data-on='click:shared.run($c)'></button></section>"#
+        );
+    }
+
+    #[test]
+    fn a_lent_tag_copies_scope_but_borrows_the_other_child_inputs() {
+        #[component(root)]
+        fn Pane(children: impl Render) -> impl Render {
+            html! { <section>{children}</section> }
+        }
+        #[component]
+        fn Holder<'a>(action: &'a dyn Render) -> impl Render {
+            html! { <div>{action}</div> }
+        }
+        #[component(root)]
+        fn Panel() -> impl Render {
+            let label = String::from("Save");
+            html! {
+                <article>
+                    <Holder action={&html! { <Pane><button on:click={js::run(scope)}>{label}</button></Pane> }} />
+                    {label}
+                </article>
+            }
+        }
+        assert_eq!(
+            Panel {}.to_html(),
+            concat!(
+                r#"<article data-scope="panel"><div><section data-scope="pane">"#,
+                r#"<button data-on='click:shared.run($c/panel)'>Save</button></section></div>Save</article>"#
+            )
+        );
+    }
+
+    #[test]
     fn nested_components_see_their_sibling_items() {
         fn label() -> &'static str {
             "outside"

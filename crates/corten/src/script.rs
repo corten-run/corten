@@ -186,6 +186,27 @@
 //! assert!(html.contains(r#"<span data-scope="quantity"><input value="2" data-on='input:cart_line.enable(@save)'>"#), "{html}");
 //! ```
 //!
+//! A rooted component must render its root on every successful return. Put the
+//! condition inside the element, or conditionally render the whole component at its caller.
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Panel(show: bool) -> impl Render {
+//!     if !show { return; }
+//!     html! { <section></section> }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Layout(show: bool) -> impl Document {
+//!     if !show { return; }
+//!     html! { <html><head><title>"Test"</title><Corten /></head><body><main></main></body></html> }
+//! }
+//! ```
+//!
 //! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
 //! `root` declaration, a ref or a script that keeps state); a part whose owner has none
 //! does not compile, and says so:
