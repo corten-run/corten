@@ -2965,6 +2965,17 @@ rules something out.
     one order, is designed ahead of its code in
     [Router layers](router-layers.md). Missing stage context now fails and fixed text reads
     can use a startup plan, as described above; naming a subset of the stages is not built.
+    What a route's requests meet is one value when the router is built (`app::stack::Stack`):
+    the floor every route keeps (the host check's names, an API's JSON for a failure, `hsts` and
+    the lane's block) and a slot for each of the other seven stages, holding what that stage
+    resolved at startup, or nothing where the route goes without it. The router runs a shape
+    of that value, chosen there and nowhere else: the lane for the value with every slot empty,
+    and the stage future, with the planned reads and write where the slots leave a request
+    nothing to decide, for the one that keeps every stage. No route has a value between the
+    two, and starting an app stops if one were built. A request reads none of it: each shape is
+    a future of its own over the steps it shares with the others, since one more value read in
+    the lane costs it half its budget (Last checked, the lane's block under `hsts`). It adds no
+    surface and changes no answer.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -2994,7 +3005,8 @@ rules something out.
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
-    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Stack::of` and `Stack::staged` (a scope's stack, and the ordinary stages a declined planned
+    read or write takes) and
     `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
@@ -3825,6 +3837,10 @@ rules something out.
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
     for it.
+    Revisit a route's stack as a value read only when the router is built when a route comes to
+    keep some stages and not others ([Router layers](router-layers.md), step 5), whose shape a
+    counted reading then decides, or when a shape and `Stack::of` come to resolve the same
+    setting of a scope in two places again.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
@@ -3854,6 +3870,23 @@ rules something out.
     `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
     bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-14, a route's stack as one value read only when the router is built, at
+    `b951bf87b3` against `aa37ef5d6b` (the whole local plan with the hosted job's `job.sh` and
+    `compare.mjs`, Callgrind 3.24.0, rustc 1.100.1, native HTTP/1.1, three windows of 1,000):
+    `unstaged` 10,115, `pipeline` 9,024, `get` 13,889, `text-planned` 9,794, `json-read-host`
+    9,368 and `json-write` 12,376 instructions a request on both builds, and every other row
+    within 30 of its base but `closing-drain-own`, read at 158 over its base's 26,734 (budget
+    133) with base's own three windows 215 apart. Six more readings of that case on each of the
+    same two probes, in turn, put its medians at 26,721 to 26,865 on base and 26,693 to 26,863
+    on head. Every allocation count was the same, no idle reading was above base's, and every
+    captured answer was the same byte for byte with `Date` masked but the shell key in the seven
+    page cases, which is made from the executable. `router::tests::staged_page_future_sizes`
+    printed the same sizes on both: the stage future 2,184 bytes, the handler future 760, the
+    request 240 and the planned read's stage 1,736. The probe's code grew 8,936 bytes (0.16%),
+    and no function a request runs changed size. A first head that kept the middleware slot as
+    a flag (`c78c00f4af`) grew it 98,184: the planned stage was then built for each middleware
+    tuple, one that always has a step and never plans included, so the slot is typed by the
+    tuple;
     2026-12-13, the matched URL passed to the readers at `cc84d78348` against
     `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
     three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
