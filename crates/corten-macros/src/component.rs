@@ -334,6 +334,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             format!("{name} returns classes, which a caller puts on its own element, so it has no markup to give a script, refs, a scope or a view"),
         );
     }
+    let fingerprint = crate::html::fingerprint(&body, scoped.then_some(scope_name.as_str()), returns_doc);
     let body = if scoped { mark_root(&body, &scope_name)? } else { body };
 
     let css = args.css;
@@ -436,7 +437,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     };
     if has_constant {
         let names: Vec<_> = guarded.iter().map(|(what, n, v)| (*what, n.as_str(), *v)).collect();
-        items.extend(crate::id::component_guards(&name.to_string(), &names, scoped));
+        items.extend(crate::id::component_guards(&name.to_string(), &names, fingerprint));
         let some = |t: Option<TokenStream>| match t {
             Some(t) => q("::core::option::Option::Some(__A0)", &[t]),
             None => q("::core::option::Option::None", &[]),
@@ -475,13 +476,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         items.extend(q(
             "#[doc(hidden)] #[allow(non_upper_case_globals, dead_code)]
              __A0 const __A1: ::corten::view::__private::Boundary = ::corten::view::__private::Boundary {
-                 name: __A2, anchor: &__A3,
+                 anchor: &__A2,
              };",
             &[
                 stream(vis.iter().cloned()),
                 TokenTree::Ident(name.clone()).into(),
-                literal(&scope_name),
-                q(if scoped { "1" } else { "0" }, &[]),
+                fingerprint,
             ],
         ));
     }

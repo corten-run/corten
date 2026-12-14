@@ -119,9 +119,9 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             gen.doc_nodes(&nodes);
             let mut boundaries = TokenStream::new();
             if let Some(name) = &scope {
-                boundaries.extend(q("let key = ::corten::view::__private::with_boundary(key, __A0, 1);", &[literal(name)]));
+                boundaries.extend(q("let key = ::corten::view::__private::with_boundary(key, ::corten::view::__private::boundary(__A0));", &[literal(name)]));
             }
-            retained(&nodes, &mut boundaries);
+            boundaries_of(&nodes, true, &mut boundaries);
             let draw = render_closure(inside, Some("::corten::view::Part"), gen.finish());
             q(
                 "::corten::view::DocHtml::new({
@@ -3178,28 +3178,49 @@ fn first_span(tokens: &TokenStream) -> Span {
     tokens.clone().into_iter().next().map_or(Span::call_site(), |t| t.span())
 }
 
+/// The same constant is visible through imported tag aliases and independent
+/// of generic props. A component may return arbitrary Rust rather than markup;
+/// only a template we can parse contributes child declarations.
+pub(super) fn fingerprint(body: &Group, root: Option<&str>, document: bool) -> TokenStream {
+    let own = match root {
+        Some(name) => q("::corten::view::__private::boundary(__A0)", &[literal(name)]),
+        None => q("0", &[]),
+    };
+    let mut children = TokenStream::new();
+    let tokens: Vec<_> = body.stream().into_iter().collect();
+    if let [.., TokenTree::Ident(_), TokenTree::Punct(bang), TokenTree::Group(markup)] = &tokens[..] {
+        if bang.as_char() == '!' && markup.delimiter() == Delimiter::Brace {
+            if let Ok(nodes) = Cursor::of(markup).nodes(None, false) {
+                boundaries_of(&nodes, document, &mut children);
+            }
+        }
+    }
+    q("{ let key = __A0; __A1 key }", &[own, children])
+}
+
 /// Fold the declarations of retained tags into the same constant for a full
 /// document and a navigation. No props, conditions or child views are evaluated.
-fn retained(nodes: &[Node], out: &mut TokenStream) {
+fn boundaries_of(nodes: &[Node], document: bool, out: &mut TokenStream) {
     for node in nodes {
         match node {
-            Node::Element { name, attrs, children }
-                if name != "main" && name != "head" && !attrs.iter().any(|a| matches!(a, Attr::Page(_))) =>
-            {
-                retained(children, out)
+            Node::Element { name, attrs, children } => {
+                if document && (name == "main" || name == "head" || attrs.iter().any(|a| matches!(a, Attr::Page(_)))) {
+                    continue;
+                }
+                boundaries_of(children, document, out);
             }
             Node::Component { path, children, .. } => {
                 out.extend(q(
-                    "let key = ::corten::view::__private::with_boundary(key, __A0.name, *__A0.anchor);",
+                    "let key = ::corten::view::__private::with_boundary(key, *__A0.anchor);",
                     std::slice::from_ref(path),
                 ));
                 if let Some(children) = children {
-                    retained(children, out);
+                    boundaries_of(children, document, out);
                 }
             }
             Node::Block { bodies, .. } => {
                 for body in bodies {
-                    retained(body, out);
+                    boundaries_of(body, document, out);
                 }
             }
             _ => {}
