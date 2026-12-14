@@ -598,8 +598,10 @@ mod deferred_scope {
             }
         }
 
-        for inside in [false, true] {
-            let page = request(|req| Panel { req, inside }.to_html()).await;
+        for (inside, page) in [
+            (false, request(|req| Panel { req, inside: false }.to_html()).await),
+            (true, request(|req| Panel { req, inside: true }.to_html()).await),
+        ] {
             assert_eq!(page.matches(r#"data-ref="save""#).count(), if inside { 1 } else { 2 }, "{page}");
             assert_eq!(page.contains(r#"data-ref="panel/save""#), inside, "{page}");
             assert!(page.contains("shared.enable(@panel/save,$c/panel)"), "{page}");
