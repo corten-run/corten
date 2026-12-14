@@ -437,16 +437,19 @@ one party, and `Server` adds none of its own:
    HTTP/1.1 authority-form `CONNECT` (`h1/head.rs:484-491`, `upgrade.rs:596-600`). The offer
    rides in the request's extensions as a type no app can name (`upgrade.rs:334`,
    `upgrade.rs:457`) and is closed when the connection drops it (`upgrade.rs:642-646`).
-   Under `App` the tunnel offer is made only where the connection's `tunnels` setting is on
-   (`h1/head.rs:486`). It is off by default (`app.rs:624`), and `App::connect` alone sets it,
-   in the call that registers the endpoint (`app.rs:1102-1103`). A `Server` builds its
-   connections from its own settings (`app.rs:884`) and has no endpoint to set it with, so by
-   this design a `Server` makes the tunnel offer for every HTTP/1.1 authority-form `CONNECT`,
-   whatever is behind it. That costs each such `CONNECT` an `Arc<Offer>` and the extension
-   that carries it (`upgrade.rs:596-600`), and every `CONNECT` the marker that it came over
-   the wire (`h1/head.rs:485`), which the router's host check and the access event read
-   (`security.rs:2296-2300`, `access.rs:79`) and a `Server`'s request does not carry today
-   (`security.rs:2827`). Step 3 counts all three.
+   Under `App` today the tunnel offer is made only where the connection's `tunnels` setting
+   is on (`h1/head.rs:486`). It is off by default (`app.rs:624`), and `App::connect` alone
+   sets it, in the call that registers the endpoint (`app.rs:1102-1103`). A `Server` builds
+   its connections from its own settings (`app.rs:884`) and has no endpoint to set it with.
+   So by this design the setting goes, and there is one rule: every connection, an `App`'s
+   and a `Server`'s, makes the tunnel offer for every HTTP/1.1 authority-form `CONNECT`,
+   whatever is behind it. On a `Server` that costs each such `CONNECT` an `Arc<Offer>` and
+   the extension that carries it (`upgrade.rs:596-600`), and every `CONNECT` the marker that
+   it came over the wire (`h1/head.rs:485`), which the router's host check and the access
+   event read (`security.rs:2296-2300`, `access.rs:79`) and a `Server`'s request does not
+   carry today (`security.rs:2827`). On an `App` with no endpoint, whose `CONNECT` carries
+   the marker already, it costs the `Arc<Offer>` and its extension on a request the app
+   then refuses and closes behind. Step 3 counts both.
 2. Corten's router admits. A switch is admitted by the `Upgrade` reader, which holds the
    request to what a write is and reads the deadline stage's policy context to do it
    (`upgrade.rs:156-172`). A tunnel is admitted at the router's one authority-form endpoint,
@@ -454,7 +457,8 @@ one party, and `Server` adds none of its own:
    `router.rs:105-108`, `upgrade.rs:389-409`).
 3. The handler claims. `Upgrade::websocket`, `Upgrade::switch` or `upgrade::tunnel` leaves
    the work with the offer, and nothing is spawned (`upgrade.rs:279-307`,
-   `upgrade.rs:418-432`).
+   `upgrade.rs:418-432`). Step 5 gives a tunnel the shape a switch has: the endpoint's
+   admission is a reader, and the claim is that reader's method.
 4. The connection commits. The work starts only when the final answer, after every layer,
    still carries this request's claim (`upgrade.rs:605-612`, `upgrade.rs:624-628`), the
    request's end is proven and the head is flushed (`h1.rs:1983-2057`, `h1.rs:2773-2781`,
@@ -467,7 +471,9 @@ different strength:
    carries the mark of admission and an offer in its admitted state (`upgrade.rs:423-426`).
    The endpoint alone makes both (`upgrade.rs:400-407`), and the mark is a type no app can
    name (`upgrade.rs:327-331`). Without them the call answers `501` (`upgrade.rs:452`), and a
-   `2xx` the service writes itself is the closing `501` (`h1.rs:2005-2010`).
+   `2xx` the service writes itself is the closing `501` (`h1.rs:2005-2010`). From step 5 the
+   claim is a method of the endpoint's reader, and the ground is the same one: the reader
+   is made only where the mark is.
 2. A switch, by a check at run time. The `Upgrade` extractor is public (`extract.rs:176`,
    `upgrade.rs:124-138`), so such a service can call it, and what refuses it, today and once
    a `Server` makes the offer, is the missing deadline context, a `500`
@@ -483,7 +489,10 @@ seam, with no policy of its own.
 
 ### What each protocol gets
 
-What `App` does today is what the design keeps. The last column is `Server` once the
+What `App` does today is what the design keeps, but for the three things it changes on
+both connections: the commit's answer to a `101` that carries no switch (row 4), the offer
+made with no setting (row 5) and the shape of a tunnel's handler (step 5). The last column
+is `Server` once the
 [steps](#handoff-steps) land; "as `App`" means through a Corten router in the service, which
 before step 7 is `app.router()` (`app.rs:1826`).
 
@@ -492,11 +501,11 @@ before step 7 is `app.router()` (`app.rs:1826`).
 | 1. An HTTP/1.1 `GET` with `Connection: upgrade` and an `Upgrade` line: a WebSocket, a relayed switch, a protocol of the app's own | The connection makes this request's offer. A route that takes `Upgrade` is held to what a write is (`403` from another site's page); its handler registers the work; the work starts for the final `101` that still carries this request's `Switch` and selection, once the request's end is proven and the head is flushed. A route that does not take `Upgrade` answers as for any `GET` | No offer is made, so it is an ordinary `GET`. A route that takes `Upgrade` answers `400` | As `App` |
 | 2. The same with `Upgrade: h2c` | An offer like any other. Nothing in Corten speaks HTTP/2, so the request is answered over HTTP/1.1 unless a route of the app's own takes the offer | An ordinary `GET` | As `App`. Corten never switches a connection to HTTP/2 itself |
 | 3. An `Upgrade` line on HTTP/1.0, or on a method other than `GET` | No offer and no effect | The same | Unchanged |
-| 4. A `101` that commits no switch (a service or a layer wrote it) | An empty `500` and close where the request made an offer or was HTTP/1.0; on HTTP/1.1 with no offer, the head as written and close | Always an empty `500` and close | Unchanged. `Server` keeps the stricter rule: the only `101` it sends is a committed switch |
-| 5. `CONNECT host:port` on HTTP/1.1 with no content framing | Without `App::connect`, `501` from the host check. With it, the router selects the tunnel endpoint after the syntax and same-origin checks and the app's middleware; the endpoint admits; the handler authorizes the destination and claims with `upgrade::tunnel`; only the final `2xx` that still carries the claim opens the tunnel. A `2xx` without it, or any `101`, becomes a closing `501`. Another status is sent and the connection closes | `501` before the service is asked | As `App` with `App::connect`, the offer made for every such `CONNECT` with no setting ([The rule](#the-rule), item 1). A service with no router is asked, as a tower layer around an `App` is today; nothing it answers opens a tunnel, and the connection closes behind its answer: a `2xx` becomes the closing `501`, a `101` it wrote is row 4's empty `500` (a `Server` replaces it before the connection sees it), and another status is sent |
+| 4. A `101` that commits no switch (a service or a layer wrote it) | An empty `500` and close where the request made an offer or was HTTP/1.0; on HTTP/1.1 with no offer, the head as written and close | Always an empty `500` and close | The same answer, from one rule on both: the only `101` a connection sends is a committed switch, and every other is the empty `500` and close at the commit. `App` takes the stricter rule and `Server`'s own answer check goes (step 2, a break for `App`) |
+| 5. `CONNECT host:port` on HTTP/1.1 with no content framing | Without `App::connect`, `501` from the host check. With it, the router selects the tunnel endpoint after the syntax and same-origin checks and the app's middleware; the endpoint admits; the handler authorizes the destination and claims with `upgrade::tunnel`; only the final `2xx` that still carries the claim opens the tunnel. A `2xx` without it, or any `101`, becomes a closing `501`. Another status is sent and the connection closes | `501` before the service is asked | As `App` with `App::connect`, the offer made for every such `CONNECT` with no setting ([The rule](#the-rule), item 1). A service with no router is asked, as a tower layer around an `App` is today; nothing it answers opens a tunnel, and the connection closes behind its answer: a `2xx` or a `101` becomes the closing `501`, as under `App`, and another status is sent |
 | 6. `CONNECT` whose target is not `host:port` (no port, a path, an absolute URL, `*`), or with a missing or malformed `Host` | `400` at the host and target check, before a handler runs | `400` before the service is asked | Unchanged |
 | 7. `CONNECT` with a nonzero `Content-Length`, a `Transfer-Encoding` the parser takes (a coding it does not support is the parser's `501` first), or `Expect: 100-continue` | `400`, or `417` for the expectation, at the endpoint, after policy and middleware, from the framing as it came over the wire as well as the headers a layer passed on. Without `App::connect`, the `501` | `400` or `417` before the service is asked, by the same function | As `App`: the endpoint's refusal, in the endpoint's place |
-| 8. `CONNECT` on HTTP/1.0 | No offer. A `2xx` or `101` to it is replaced by an HTTP/1.0 `501` | `501` before the service is asked | As `App`: never a tunnel. A `101` without a helper's marker is row 4's empty `500` |
+| 8. `CONNECT` on HTTP/1.0 | No offer. A `2xx` or `101` to it is replaced by an HTTP/1.0 `501` | `501` before the service is asked | As `App`: never a tunnel |
 | 9. `Expect: 100-continue` on an HTTP/1.1 request with content | `100 Continue` when the handler first asks for the body, and nothing if it answers without asking. No effect on HTTP/1.0. The connection acts on no other expectation | The same code | Unchanged. This is not a handoff |
 | 10. `Expect: 100-continue` on a request that then switches | A `101` while the client still waits for its `100` is replaced by an empty `400` and close; no late `100` is sent. Without content framing the switch needs none | No switch | As `App` |
 | 11. The HTTP/2 client preface (prior knowledge) | The complete preface closes the connection with no HTTP/1 answer; a partial one waits for the rest | The same parser | Unchanged. There is no request, so nothing could admit a handoff |
@@ -556,8 +565,9 @@ The last columns of rows 5 and 7 are where the design changes what a service wit
 sees: a `CONNECT` with a well-formed target reaches it, whatever its framing, where today the
 transport answers `501`, `400` or `417`. It already sees an authority-form target on a `GET`
 (`docs/guide/app.md:1331-1332`), and what it answers is safe on the wire: a `2xx` becomes the
-closing `501`, a `101` the empty `500` of row 4 (`app.rs:921-936`), anything else is sent,
-and the connection closes behind each (`h1.rs:1986-2010`). Why the
+closing `501`, and so does a `101` (with `Server`'s own answer check gone by step 2, row 4,
+the commit is what meets it), anything else is sent, and the connection closes behind each
+(`h1.rs:1986-2010`). Why the
 transport does not keep its refusals is under
 [Not chosen for handoff](#not-chosen-for-handoff), items 3 and 4.
 
@@ -658,24 +668,29 @@ How the signal learns of the stop is the code step's. What it may spend is not:
 
 ### The smallest API
 
-1. `Server` gets no method and no type. Its connection makes the upgrade offer `App`'s
-   makes (`h1.rs:846-847` and `h1.rs:956-960` are where it makes none) and, from step 3, the
-   tunnel offer for every HTTP/1.1 authority-form `CONNECT`, where `App`'s waits for
-   `App::connect` to set `tunnels` (item 1 of [The rule](#the-rule)). Its answer check lets
-   through a `101` that carries a helper's marker, which the connection then holds to its own
-   request, and keeps every other `101` the empty `500` (`app.rs:921-936`,
-   `upgrade.rs:651-657`, `h1.rs:2016-2019`), to a `CONNECT` as to any request: the check
-   runs on the service's answer, before the connection's commit.
-2. `Signal`, `Abort`, `Stream`, `Upgrade`, `Switch`, `SwitchOr` and `upgrade::tunnel` keep
-   their signatures. The stop path is a sentence in their documentation.
+Corten is before 1.0, so a step breaks an app where the API that results is clearer or
+smaller, and says so ([What the design breaks](#what-the-design-breaks)).
+
+1. `Server` gets no method and no type, and loses a check of its own. Its connection makes
+   the upgrade offer `App`'s makes (`h1.rs:846-847` and `h1.rs:956-960` are where it makes
+   none) and, from step 3, the tunnel offer every connection then makes (item 1 of
+   [The rule](#the-rule)). The commit is `App`'s too: a `101` is sent only as this request's
+   committed switch, and every other is the empty `500`, or to a `CONNECT` the closing
+   `501` (`h1.rs:2009-2019`). For that to be one rule, `App` gives up sending a `101` that
+   answers no offer as it was written (`h1.rs:2038-2044`), and `Server` its answer check
+   (`app.rs:921-936`), in step 2.
+2. `Signal`, `Abort`, `Stream`, `Upgrade` and `SwitchOr` keep their signatures. The stop
+   path changes what `Abort::Shutdown` means, from the process draining to the server that
+   accepted the work's connection stopping, of which the drain is one case; the variant
+   keeps its name, and the change is in its documentation and theirs.
 3. Before step 7 the only router is `app.router()`. Served by a `Server` it has the app's
    `Policy`, its stages and the endpoint `App::connect` registered (`app.rs:1826`,
    `router.rs:1021`), and none of the app's connection settings, `tunnels` among them
    (`app.rs:731-732`, `app.rs:884`). Today the transport answers its `CONNECT` with `501`
    first; were that refusal alone removed, the endpoint would be there and the offer not,
    and every tunnel would still be the closing `501` (`h1.rs:2009-2010`). Step 2 makes its
-   switches work and step 3, with the offer a `Server` always makes, its tunnels, with no
-   new name.
+   switches work and step 3, with the offer every connection then makes, its tunnels, with
+   no new name.
 4. With step 7, a `standalone` module may take `Upgrade` and answer `Switch` or
    `SwitchOr<A>`: the `Upgrade` row of the reader table and guarantee 10's list of answers
    change in the pull request that makes it true, with their doctests. The reader's check
@@ -683,10 +698,32 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    (`upgrade.rs:161-168`), the two the floor's check on a write reads from the `Policy`.
    Whether step 7's router makes that context is step 7's code, which is not written.
 5. One name, and only when an app needs it: `.connect(handler)` on `Router::of(policy)`,
-   taking what `App::connect` takes (`app.rs:1096-1105`), with `App::connect` built through
+   taking what `App::connect` takes by then (item 6), with `App::connect` built through
    it as [Naming a stack](#naming-a-stack), item 6, has `App` built through the router's
    constructors. `App::connect` serves a tunnel today, so the name waits for an app that
    needs one with no `App`.
+6. A tunnel's handler becomes a handler, in step 5. Today a tunnel is the one handoff with a
+   shape of its own: `App::connect` takes a closure over the whole `Request`
+   (`app.rs:1096-1099`, `router.rs:99-104`), and the claim is a free function,
+   `upgrade::tunnel(&mut req, run)`, that any code can call on any request and that answers
+   an untyped `Response`, or `501` at run time where the endpoint did not admit the request
+   (`upgrade.rs:418-453`). The guide's example converts each of its five answers by hand and
+   reads the target off the request's URI (`docs/guide/app.md:3447-3467`). A switch has the
+   other shape: a reader that is the admission, a method of it that is the claim, and
+   `Switch` or `SwitchOr<A>` as the answer. The design gives a tunnel that shape:
+   1. `upgrade::Connect`, a reader made only by the endpoint's admission, as `Upgrade` is
+      made only by its own. It has the target the wire carried (`connect.authority()`), and
+      `connect.tunnel(run)` returns the `Switch` that claims the socket for `run`, the
+      `FnOnce(Stream, Signal)` a switch's is.
+   2. `App::connect` takes a handler as a route does (`handler.rs:365-369`): its arguments
+      are readers, so `Caller<T>` or `HeaderMap` authenticates the client as on a route (the
+      endpoint runs inside the app's stages, `router.rs:1323-1325`), and it answers
+      `Switch`, `SwitchOr<A>` or a `Result` of either.
+   3. `upgrade::tunnel` is removed. `Switch` is then the one answer that hands a socket
+      off, a `101` or a tunnel's `2xx`, and `SwitchOr<A>`'s other arm is any answer that
+      does not.
+
+   Read from the code, not prototyped. The names are this page's.
 
 No header, wire format or file format of Corten's own is added: the `101`, the `2xx` to
 `CONNECT`, `100 Continue`, `417` and `501` are HTTP's, so
@@ -705,14 +742,20 @@ When the crate compiles:
    check at run time under [The rule](#the-rule).
 3. In a `standalone` module, `Upgrade` and `Switch` do not compile until handoff step 4, by
    guarantee 10's doctests, which that step rewrites.
+4. From step 5, a tunnel's claim is made only from a `Connect`, which has private fields
+   and is made only by its extractor, as item 1 has it for a switch: a claim on a request
+   the endpoint did not admit, which compiles today and answers `501`
+   (`upgrade.rs:452`), has nothing to be written with. Step 5 adds the `compile_fail`
+   doctest. A `2xx` that carries no claim is still a status the handler chose, so it stays
+   the commit's to refuse.
 
 At startup, nothing new. `Server` is given a tower service and cannot see whether a router is
-in it. `App` has one setting that has to agree with its router, `tunnels`, and keeps the two
-together by setting both in `App::connect` (`app.rs:1102-1103`). Behind a `Server` nothing
-could, so the design takes the setting away there: a `Server` always makes the tunnel offer
-(item 1 of [The rule](#the-rule)), and nothing is left to get wrong. The TLS configuration is
-the app's: an ALPN list that offers `h2` is
-invisible to `Server` and shows only as connections closed at the preface (row 11).
+in it. `App` has one setting today that has to agree with its router, `tunnels`, and keeps
+the two together by setting both in `App::connect` (`app.rs:1102-1103`). Behind a `Server`
+nothing could, so the design takes the setting away, from both: every connection makes the
+tunnel offer (item 1 of [The rule](#the-rule)), and nothing is left to get wrong. The TLS
+configuration is the app's: an ALPN list that offers `h2` is invisible to `Server` and shows
+only as connections closed at the preface (row 11).
 
 For a request, in the order it meets them:
 
@@ -729,21 +772,23 @@ For a request, in the order it meets them:
    endpoint: `400` for content framing and `417` for an expectation (`upgrade.rs:371-399`).
 4. The handler's own refusal (a `407`, a `403`), sent as it is. Behind a refused `CONNECT`
    the connection closes (`h1.rs:1987-1997`).
-5. The commit. A `101` without this request's switch is an empty `500` and close. A `2xx` to
-   `CONNECT` without this request's claim is a closing `501`, and so is a `101` to it that
-   reaches the connection, which on a `Server` is only one that carries a helper's marker: a
-   `101` without one is already the empty `500`, to a `CONNECT` too (`app.rs:921-936`), and
-   closes as any refused `CONNECT` does (`h1.rs:1987-1997`). A valid
+5. The commit, one rule on both connections from step 2. A `101` without this request's
+   switch is an empty `500` and close, whether or not the request made an offer. A `2xx` to
+   `CONNECT` without this request's claim, or any `101` to it, is a closing `501`. A valid
    switch whose request's end is not proven, or whose client still waits for a `100`, is an
    empty `400` and close (`h1.rs:2005-2046`). A head that cannot be flushed starts nothing
    (`a_stalled_switch_flush_times_out_without_starting_work`).
 
 ### Handoff steps
 
-Each is a pull request of its own, after the ones before it. Steps 1 and 2 need nothing from
-[the page's own order](#the-order-it-is-built-in) and are built now. Step 3, and the
-`.connect` of step 4, wait for an app that needs a tunnel with no `App`; the rest of step 4
-lands with the page's step 7 or after.
+Each is a pull request of its own, and steps 1 to 4 land in that order. Steps 1 and 2 need
+nothing from [the page's own order](#the-order-it-is-built-in) and are built now. Step 3,
+and the `.connect` of step 4, wait for an app that needs a tunnel with no `App`; the rest of
+step 4 lands with the page's step 7 or after. Step 5 changes `App`'s own tunnel API, needs
+none of the others and is built now, before step 3 and the `.connect` of step 4, so neither
+is built on the shape it replaces. A step whose changelog note is marked breaking starts it
+with `**Breaking:**` ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests)); what each
+breaks is under [What the design breaks](#what-the-design-breaks).
 
 The issue does not close with step 2. Two of the four tests it names, invalid framing and
 unclaimed success, are tunnel tests and land with step 3, so
@@ -757,8 +802,8 @@ to the issue that stays open for them.
 
 1. The stop path: a handed-off `Signal` learns its server's stop. It adds no name, and it
    has a surface: an `App` whose serving future is dropped now tells its handed-off work
-   (item 2 of [The stop path](#the-stop-path)). So the step carries a changelog note and
-   rewrites what says such a signal aborts at the process's drain:
+   (item 2 of [The stop path](#the-stop-path)). So the step carries a changelog note, marked
+   breaking, and rewrites what says such a signal aborts at the process's drain:
    [design Limit 13](design.md#limit-protocol-switch)'s paragraph on the callback's own
    `Signal` state, the documentation of `Switch`, `Stream`, `upgrade::tunnel` and
    `Abort::Shutdown` (`upgrade.rs:898-899`, `upgrade.rs:1005-1007`, `upgrade.rs:416-417`,
@@ -788,9 +833,16 @@ to the issue that stays open for them.
    move, by up to one allocation and its instructions for each handoff (item 5 of the
    bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
    request's `Signal` or a connection's task grows, the step is read the measured way.
-2. Switches on `Server`. The standalone connection makes the upgrade offer and commits a
-   helper's `101`; a service with no router that calls none of Corten's helpers sees no
-   difference. Before it, a pull request of its own adds the kit's first cases served
+2. Switches on `Server`, and one rule for a `101`. The standalone connection makes the
+   upgrade offer and commits a helper's `101`; a service with no router that calls none of
+   Corten's helpers sees no difference. The commit becomes the same on both connections:
+   `App`'s answers a `101` that carries no switch with the empty `500` where the request
+   made no offer too, in place of the head as written (`h1.rs:2038-2044`), and `Server`'s
+   answer check goes (`app.rs:921-936`). Two changelog notes, both marked breaking: a
+   Corten router behind a `Server` now switches, where `Server` is documented to ignore
+   upgrade offers and never send a `101` (`app.rs:634`) and a route that takes `Upgrade`
+   answers `400`; and an `App` handler's own `101` to a request that offered no switch is
+   now an empty `500`. Before it, a pull request of its own adds the kit's first cases served
    through `Server`, a `get` through a tower service and a `get` through `app.router()`, so
    this step has a base to read against: no case under `bench/request-cost` serves through
    `Server` today (searched at `1c6cdb6586`). Tests: the switch cases of
@@ -800,34 +852,43 @@ to the issue that stays open for them.
    rules, the flush before the start, the split and truncated requests, a switch behind
    sixteen answers); `public_server_ignores_upgrade_offers_and_refuses_service_switches` and
    `public_server_refuses_a_service_switch_after_reading_a_body` unchanged, a service's own
-   `101` still the empty `500`; a head with an offer answered `503` at the stop, starting
+   `101` still the empty `500`, now the commit's; on an `App`, a handler's `101` to a
+   request with no `Upgrade` line, and to one whose method is not `GET`, answered the empty
+   `500` and closed, with the reference connection's answer recorded as a difference where
+   it differs; a head with an offer answered `503` at the stop, starting
    nothing; the tower permit released when the answer is returned while the socket keeps its
    place (`public_server_releases_a_tower_permit_before_the_socket_finishes_draining` beside
    it); step 1's stop tests on a `Server` with a custom stop; a switch over a wrapped step;
    and a service with no router that calls the `Upgrade` extractor on an offered request,
    which gets the extractor's `500` with nothing started (ground 2 of
    [The rule](#the-rule)). Reading: counted. The two `Server` cases must not move against
-   their base, nor `App`'s cases, whose path is not touched; a switch through `app.router()`
+   their base, nor `App`'s cases, none of which answers a `101` of its own; a switch through
+   `app.router()`
    on a `Server` is new, has no base and is recorded. Benefit: none a request. The guide's
    "Serve without an app", what [design Limit 13](design.md#limit-protocol-switch) says of
    `Server` and [design Choice 78](design.md#choice-own-http1)'s standalone paragraphs are
    rewritten here, and `Server::serve_on`'s documentation says that handed-off sockets
    outlive the future it returns and are outside the `max_connections` of a server started
    after it.
-3. Tunnels on `Server`. The transport's `CONNECT` branch goes (`security.rs:2834-2837`), and
-   a `Server` makes the tunnel offer for every HTTP/1.1 authority-form `CONNECT`, with no
-   setting (item 1 of [The rule](#the-rule)). Built when an app needs a tunnel with no `App`,
-   and it carries a changelog note, since a service with no router now receives a
-   well-formed `CONNECT`. Before it, a pull request of its own adds the kit's case that can
-   see it, a `CONNECT` to a service with no router on a `Server`, which is the transport's
-   `501` today: the kit's `connect-tunnel-own` and `connect-portless-own` serve an `App`
-   with no handler (`bench/request-cost/README.md:80-81`), make no offer and cannot see this
-   step. Tests, the four the issue names first. Invalid framing: the cases of
+3. Tunnels on `Server`, and one rule for the offer. The transport's `CONNECT` branch goes
+   (`security.rs:2834-2837`), and the `tunnels` setting with it: every connection makes the
+   tunnel offer for every HTTP/1.1 authority-form `CONNECT` (item 1 of
+   [The rule](#the-rule)). Built when an app needs a tunnel with no `App`. Its changelog
+   note is marked breaking, since a service with no router now receives a well-formed
+   `CONNECT` where the transport answered `501`, `400` or `417` without asking it. An `App`
+   sees no change in what it answers: with no endpoint its `CONNECT` is still the host
+   check's `501`, byte for byte, so the setting's going needs no note. Before it, a pull
+   request of its own adds the kit's case that can see the `Server` half, a `CONNECT` to a
+   service with no router on a `Server`, which is the transport's `501` today. The kit's
+   `connect-tunnel-own` and `connect-portless-own` serve an `App` with no handler
+   (`bench/request-cost/README.md:80-81`) and make no offer today; from this step they do
+   wherever the target parses as an authority, so they are the base for the `App` half.
+   Tests, the four the issue names first. Invalid framing: the cases of
    `public_server_refuses_connect_without_dispatch`, where a bad target or `Host` is still
    `400` with no dispatch, and a nonzero `Content-Length`, a `Transfer-Encoding` and an
    `Expect` get the endpoint's `400` and `417`, byte for byte what the same router answers
    in an `App` (`a_tunnel_endpoint_refuses_framing_before_the_handler_on_both_connections`).
-   Unclaimed success: a handler that never calls `upgrade::tunnel`, a layer that replaces
+   Unclaimed success: a handler that answers `2xx` without claiming, a layer that replaces
    the success, a claim reused for another request, a tower layer that answers `2xx` in the
    endpoint's place and a service with no router that answers `200`, each the closing `501`
    with no callback run
@@ -842,18 +903,45 @@ to the issue that stays open for them.
    `per_core_serves_connect_tunnels_on_both_connections` and
    `connect_target_forms_with_and_without_a_body` through a `Server`. And two for a service
    with no router. Every answer it gives a `CONNECT` is sent with the status the design
-   names and closes the connection: a `2xx` as the closing `501`, a `101` as the empty
-   `500`, a `404` and a `500` as written. And one that calls `upgrade::tunnel` gets the
-   call's `501` with nothing started (ground 1 of [The rule](#the-rule)). Reading: counted.
-   The routerless `CONNECT` case rises by what the design spends on it: the `Arc<Offer>`,
-   its extension and the wire marker's extension each such `CONNECT` now gets, and the call
-   to the service where the transport answered alone. The step records that count, and no other case may move. A tunnel through
-   `app.router()` on a `Server` is new, has no base and is recorded.
+   names and closes the connection: a `2xx` and a `101` as the closing `501`, a `404` and a
+   `500` as written. And one that asks for the tunnel's reader (step 5's `Connect`, which
+   has landed by then) gets the reader's `501` with nothing started (ground 1 of
+   [The rule](#the-rule)). Also the `tunnels` cases of the parser's own test, which become
+   one (`h1/head.rs:1373-1381`). Reading: counted. The routerless `CONNECT` case on a
+   `Server` rises by what the design spends on it: the `Arc<Offer>`, its extension and the
+   wire marker's extension each such `CONNECT` now gets, and the call to the service where
+   the transport answered alone. The two `App` cases rise by the `Arc<Offer>` and its
+   extension on a `CONNECT` the app then refuses (estimated: one allocation and its
+   instructions). The step records both counts, and no other case may move. A tunnel
+   through `app.router()` on a `Server` is new, has no base and is recorded.
 4. A router served alone hands off: item 4 of [The smallest API](#the-smallest-api), with
    the page's step 7, and item 5 when an app needs it. Tests: guarantee 10's doctests,
    rewritten; a `standalone`
    module's WebSocket answering the same bytes mounted in an `App` and served alone; a
-   cross-site switch refused alike in both. Reading: counted, as step 7's.
+   cross-site switch refused alike in both. Reading: counted, as step 7's. It adds what did
+   not compile before, so its note is not marked breaking.
+5. A tunnel's handler is a handler: item 6 of [The smallest API](#the-smallest-api). The
+   `Connect` reader and its `tunnel` method, `App::connect` taking a handler as a route
+   does, and `upgrade::tunnel` removed. Its changelog note is marked breaking and shows the
+   handler before and after, and the guide's tunnel section and example
+   (`docs/guide/app.md:3447-3484`) are rewritten with it. The reader and answer tables
+   [above](#readers) get their rows in the same pull request, as
+   [Revisit when](#revisit-when), item 6, asks: `Connect` keeps what `Upgrade` keeps and is
+   not served alone until the `.connect` of step 4, and `Switch`'s row says it answers a
+   route that took `Upgrade` or the endpoint that took `Connect`. Tests: the tunnel cases
+   of `tests/h1_switch.rs` rewritten to the handler, their answers on the wire unchanged
+   byte for byte (the framing refusals, the unclaimed and replaced success, the claim
+   reused for another request, the permit, `per_core`); a `compile_fail` doctest that a
+   claim cannot be written without a `Connect`; a handler that takes `Connect` beside
+   another reader; a route's handler that asks for `Connect`, refused `501`; and a handler
+   that answers `SwitchOr::Answer` with a `2xx`, the closing `501`. Reading: counted. The
+   kit has no case that opens a tunnel, so the step adds one on `App` in a pull request
+   before it, as steps 2 and 3 do, and holds it inside
+   [design Choice 76](design.md#choice-counted-or-measured)'s budget, with
+   `connect-tunnel-own` and `connect-portless-own` unchanged. Estimated from reading: the
+   endpoint already runs inside the stages (`router.rs:1323-1325`), so the readers have
+   their context, and what a handler adds over the closure is the extraction of its
+   arguments.
 
 ### Decided in review
 
@@ -877,6 +965,66 @@ answered them on 2026-12-14, and the text above is written to the answers:
 5. How the signal learns of the stop. Left to the code step, inside the bounds under
    [The stop path](#the-stop-path), whose item 5 says which of them gives.
 
+### What the design breaks
+
+Corten is before 1.0, and the maintainer said on 2026-12-14 that a design step may break an
+app, the more so where the API gets better for it. The section, and the parts of the page it
+touches (the page's steps 6 to 9, `Router::of(policy)`, `standalone`, `.connect`, `Server`'s
+builder, `Signal` and `Abort`), were read once for a shape kept only because changing it
+would break an app, and for an API a break would make clearer or smaller. Five changes came
+of it, each with what it replaces:
+
+1. A tunnel's handler is a handler (step 5, breaking). `upgrade::Connect`, a reader, with
+   `connect.tunnel(run)` answering `Switch`, and `App::connect` taking a handler as a route
+   does. It replaces `App::connect`'s closure over the whole `Request` and the free
+   function `upgrade::tunnel(&mut req, run)`, which is removed. A socket is then handed
+   off one way: a reader admits, its method claims, `Switch` answers.
+2. One rule for a `101` (step 2, breaking for `App`). The only `101` a connection sends is
+   a committed switch. It replaces two rules: `App` sending a handler's `101` as written
+   where the request made no offer, and `Server` replacing every `101` in a check of its
+   own, which goes. A `101` to a request that asked for no switch tells the client of a
+   protocol that will not be spoken, so the stricter rule is the one both keep.
+3. One rule for the tunnel offer (step 3, not a break). Every connection makes it for every
+   HTTP/1.1 authority-form `CONNECT`. It replaces the `tunnels` setting, which only
+   `App::connect` could set and a `Server` could not. No app names the setting and no
+   answer changes; the price is an allocation on a `CONNECT` that an `App` with no endpoint
+   refuses, counted by the kit's two cases.
+4. A `Server`'s service is asked about `CONNECT` (step 3, breaking), and a Corten router
+   behind a `Server` switches (step 2, breaking). They replace the transport's `501`, `400`
+   and `417` before the service, and `Server` ignoring upgrade offers. Both were in the
+   design already; their notes are now marked.
+5. `Abort::Shutdown` means that the server which accepted the work's connection is
+   stopping (step 1, breaking). It replaces "the app is shutting down", read as the
+   process's drain alone: an `App` whose serving future is dropped now tells its handed-off
+   work.
+
+Kept, each on its merits and not for an app's sake:
+
+1. `Server` gets no method, type or setting for handoff. It cannot see inside its service,
+   so anything it were told could only disagree with what is there.
+2. `Server`'s stop stays a future. `corten::shutdown_signal()` is one, and so is anything
+   else an app waits on; a `Signal` in its place would need a second way to say "until the
+   process is told to stop".
+3. The callback keeps `(Stream, Signal)`, and `Abort` gets no variant for a server's stop.
+   `Signal` is how every piece of lasting work is told to stop, and the work does the same
+   thing for a server's stop as for the process's.
+4. Told, not waited for and not cut. A handed-off socket has no end a server can know, so
+   a wait is bounded only by a timeout, which is a cut; and only the app's code can end
+   its own protocol cleanly, which is what the signal is for. An app that wants a bound
+   sets one around its callback. That holds for `App` as for `Server`, so neither changes.
+5. `.connect` on a router served alone waits for an app that needs it, and `App::connect`
+   stays beside it: a name nobody uses is surface, and `App` is the default composition of
+   what the router has ([Naming a stack](#naming-a-stack), item 6).
+6. The transport's `400` for a `CONNECT` target that is not `host:port`, or for a bad
+   `Host`, stays in front of the service: it is the request line's syntax, checked for
+   every request.
+7. The `Upgrade` reader's check for its stage's context stays a `500` at run time. The
+   extractor trait is public so that a handler can name it, and the page's guarantee 3
+   already puts a reader's missing context there.
+8. The page's steps 6 to 9, `Router::of(policy)` and `standalone` are not built, so nothing
+   in them is kept for an app's sake. Handoff changes one thing in them: the tunnel row
+   and the `Switch` row that step 5 adds to the page's tables.
+
 ### Not chosen for handoff
 
 1. Admission at the transport, which the first prototype had: two rules to hold equal, and
@@ -893,18 +1041,21 @@ answered them on 2026-12-14, and the text above is written to the answers:
    bring to a `Server` if it were carried over as it is: `App` holds it and the endpoint
    together in one call (`app.rs:1102-1103`), and a `Server` has no such call. Values 4 puts
    such a mistake before a request, and with the offer always made there is none to make.
-   The price is the offer's allocation on every `CONNECT` a `Server` is sent, which step 3
-   counts.
+   Nor is the setting kept for `App` alone: it would be a second rule for the same request,
+   carried through every connection to save an allocation on a `CONNECT` that is refused.
+   The price is the offer's allocation on every `CONNECT` a connection is sent, which step
+   3 counts.
 4. The transport's `CONNECT` refusals kept in front of a router that has an endpoint: the
    framing check would then run in two places, and before policy and middleware where
    `App` runs it after them.
 5. A second shutdown hook, or a new `Abort` for a server's stop: the work does the same
    thing for either reason.
-6. Waiting for handed-off work at the stop, or cutting its socket at the grace. The reason
-   is parity: `App` does neither, and a `Server` that did would be a second way to stop.
-   Cutting would not be costly to build, since a handed-off socket's reads already consult
-   the connection's watch (`watch.rs:303-321`). What it is left with instead is under
-   [Decided in review](#decided-in-review), item 4.
+6. Waiting for handed-off work at the stop, or cutting its socket at the grace, on `Server`
+   or on `App`. The reasons are under [What the design breaks](#what-the-design-breaks),
+   kept item 4, and they are not the cost: cutting would not be costly to build, since a
+   handed-off socket's reads already consult the connection's watch (`watch.rs:303-321`).
+   Doing either on `Server` alone would also be a second way to stop. What a server is
+   left with instead is under [Decided in review](#decided-in-review), item 4.
 7. A task for each handed-off connection that watches the stop.
 8. Handing a connection that opens with the HTTP/2 preface to a service's own HTTP/2
    server, or offering `h2` or RFC 8441: no request exists to admit, and HTTP/2 is
@@ -914,6 +1065,12 @@ answered them on 2026-12-14, and the text above is written to the answers:
    request, outside the rule, and nothing here makes it a handoff.
 9. A page of its own for this design: [Revisit when](#revisit-when), item 8, would move both
    to a directory, and step 7 already depends on it.
+10. `upgrade::tunnel` kept beside the `Connect` reader, for the apps that call it: two ways
+    to claim a tunnel, one of them checked only at run time.
+11. An answer type of a tunnel's own beside `Switch`: both hand the socket to a callback
+    with the same arguments, and a route's `SwitchOr<A>` already says "this, or an answer".
+12. `Server`'s stricter rule for a `101` kept beside `App`'s looser one: two answers to the
+    same mistake, and a check in `Server` that `App` does not have.
 
 ### What handoff stands on
 
@@ -922,24 +1079,32 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 1. Bet: an app that needs handoff with no `App` serves a Corten router (an API with a
    WebSocket), not a tower service of another kind; no app has asked for a tunnel with no
    `App`; handed-off work selects on its `Signal`, as the guide tells it to
-   (`docs/guide/app.md:3486-3492`). None is measured.
+   (`docs/guide/app.md:3486-3492`); a tunnel's handler is no harder to write as a route's
+   handler than as a closure over the request, and needs nothing of the request a reader
+   does not give it (`Request` is a reader); no app relies on a handler's own `101` going
+   out where the client offered no switch. None is measured, and the handler's shape is not
+   prototyped.
 2. Platform: a `101` ends HTTP on the connection and a `100` asked for comes before it
    (RFC 9110 7.8, 10.1.1); a `2xx` to `CONNECT` makes the connection a tunnel and the request
    has no content (RFC 9110 9.3.6); the target is authority form (RFC 9112 3.2.3); a refused
    `CONNECT` closes (RFC 9931 section 8); the WebSocket handshake (RFC 6455 4.2). Each as
    the code and [design Choice 78](design.md#choice-own-http1) cite it; none was read again
-   for this page.
+   for this page. That a server does not switch to a protocol the client did not offer
+   (RFC 9110 7.8) is from memory of the text, and step 2 reads it before it relies on it.
 3. Reasoned: admission in one place cannot disagree with itself; a tunnel's admission is a
    type a service cannot name, so it cannot forge one; a switch's admission is a check at
    run time, the deadline stage's context (`upgrade.rs:161-164`), which a service with no
    router lacks unless it is handed an `App`'s `Signal` on purpose, so that half holds
    against a mistake and not against code written to pass it; the server's stop is already
    at the point of handoff, so telling the work costs a request nothing; with the tunnel
-   offer always made on a `Server` there is no setting to get wrong.
-4. Value: Values 5 (one way to hand off, and one hook to stop); Values 6 (no new concept on
-   `Server`, and a name only when an app needs it); Values 4 (what cannot be checked before
-   a request is left with nothing to check); and correctness and security before the rest,
-   which keeps the router's admission in front of every socket.
+   offer always made there is no setting to get wrong; a claim that can be written only
+   from the reader its admission makes cannot be written anywhere else.
+4. Value: Values 5 (one way to hand off, for a tunnel as for a switch; one rule for the
+   offer and one for a `101`; one hook to stop); Values 6 (no new concept on `Server`, a
+   name only when an app needs it, and a function and a setting fewer); Values 4 (a claim
+   outside the endpoint fails to compile, and what cannot be checked before a request is
+   left with nothing to check); and correctness and security before the rest, which keeps
+   the router's admission in front of every socket.
 
 ### Revisit handoff when
 
@@ -959,6 +1124,14 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    Revisit when already says.
 7. Step 7 changes what a router served alone is given (its `Policy`, its context for a
    reader): item 4 of [The smallest API](#the-smallest-api) is read again.
+8. A tunnel's handler needs something a reader cannot give it, or step 5's tunnel case
+   goes over its budget: the closure and `upgrade::tunnel` are then kept, and this section
+   says so.
+9. The offer on a `CONNECT` that an `App` with no endpoint refuses costs more than the
+   setting it replaces is worth (step 3's count on the kit's two cases): the setting stays
+   for `App`, and a `Server` still makes the offer always.
+10. An app is found to rely on a handler's own `101` where the client offered no switch:
+    the looser rule is weighed again, for both connections at once.
 
 ### Handoff last checked
 
@@ -973,6 +1146,13 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    as `280189fc7d`), read on GitHub.
 3. 2026-12-14, the RFC sections named under [What handoff stands on](#what-handoff-stands-on),
    as the code and `docs/design.md` cite them at `1c6cdb6586`; not read again.
+4. 2026-12-14, for [What the design breaks](#what-the-design-breaks), read at `1c6cdb6586`:
+   every use of the `tunnels` setting; the commit's arm for a `101` that answers no offer
+   and `Server`'s answer check; `App::connect`, the endpoint that calls its closure and the
+   stages the router runs it in; `upgrade::tunnel` and its callers in the tests; the
+   `Handler` trait; `Server`'s builder and the four ways to serve an `App`; `Signal`'s and
+   `Abort`'s public items; the guide's tunnel example. Read, not prototyped: no handler
+   was written against the proposed reader.
 
 ## The order it is built in
 
@@ -1101,7 +1281,7 @@ Smallest first, each pull request reviewable and readable alone.
    on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
    [designed above](#protocol-handoff-without-app) for
    [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048)
-   and lands by [its own steps](#handoff-steps), the last of them with this one or after.
+   and lands by [its own steps](#handoff-steps), its step 4 with this one or after.
    This step also decides `ClientIp` and `ConnectionInfo<T>` served alone, each with its
    test: whether the `Server` lends the router the peer and a connection's value, and the
    router its `Policy`'s proxies. Values 6. Tests: the HTTP/1 differential suite through the
