@@ -279,15 +279,15 @@ host, passes and limits. A report compares the adapters of one run; it is not a 
 runs or of what each framework could do. The method is in [Performance](docs/performance.md),
 with every table, and in the [workload guide](bench/workloads/README.md) and the READMEs it links.
 
-The latest [workload results](bench/results/README.md) ran on 2026-12-13 (UTC) at
-`12de6b2574ff49873b0ce25ebfdee0931e84972d`, except JSON API, which ran on 2026-12-11 at
-`ac299f4fc886d8e12647da8fa54fef367fa46f9d`.
+The latest [workload results](bench/results/README.md) ran on 2026-12-14 (UTC) at
+`ff4964e8ce990da456b160335dc1ded5d2704350`, except Hardening, Mixed Production and Fullstack
+Browser, which run weekly and last ran on 2026-12-13 at `12de6b2574ff49873b0ce25ebfdee0931e84972d`.
 
 | Group | Host | Corten's result |
 |---|---|---|
 | [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 43,757 successful requests/s from memory and 12,520 over HTTP, ahead of axum + Maud's 35,981 and 11,826. FastAPI's failures leave the baseline incomplete. |
 | [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users, the highest median requests/s in all four cases, with Topcoat second in each: HTML from memory 20,113 vs. 4,563, HTML over HTTP 5,402 vs. 2,866, JSON from memory 24,923 vs. 17,700, JSON over HTTP 9,185 vs. 4,757. The report marks other adapters' failed 256-user profiles. |
-| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, ahead from memory (catalog-v1 51,459 requests/s vs. ntex's 48,832; marketplace-v2 41,091 vs. ntex's 33,430) and behind over an HTTP upstream (catalog-v1 3,997 vs. ASP.NET's 7,854; marketplace-v2 3,557 vs. 5,062). The run predates the fix for [#3130 Corten's JSON over an HTTP upstream costs twice the CPU of its pages and trails Topcoat, Leptos and ASP.NET by up to 45%](https://github.com/corten-run/corten/issues/3130). FastAPI's results were incomplete and are excluded. The 2026-12-13 run at `12de6b2574ff` did not verify its HTTP-upstream timing (the single-process upstream lacked CPU headroom for the fastest adapters), so these figures stay at the earlier commit ([#3253 JSON API cannot verify its HTTP-upstream timing because its single Node upstream saturates for Corten, axum + Maud and ntex](https://github.com/corten-run/corten/issues/3253)). |
+| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, the highest requests/s in all four cases: from memory, catalog-v1 54,415 requests/s vs. ntex's 47,234 and marketplace-v2 44,209 vs. ntex's 32,863; over an HTTP upstream, catalog-v1 18,840 vs. axum + Maud's 16,092 and marketplace-v2 13,003 vs. ntex's 9,770. FastAPI's results were incomplete and are excluded. |
 | [Hardening](bench/results/hardening/report.md) | c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
 | [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
