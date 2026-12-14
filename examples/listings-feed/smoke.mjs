@@ -173,18 +173,23 @@ try {
   // The page asks to be read again until its instance has the write; then it no longer asks.
   const settled = await plain.waitForFunction(() => !document.querySelector("noscript"), null, { timeout: 10_000 }).then(() => true, () => false);
   check("without JavaScript the page stops asking to be read again once it has the write", settled, plain.url());
-  const html = await plain.content();
+  /** Each drawn row's id with its market low cell. */
+  const drawn = await plain.evaluate(() =>
+    [...document.querySelectorAll("tbody tr")].map((tr) => ({ id: tr.getAttribute("data-key") ?? "", market: tr.cells[5]?.textContent ?? "" })),
+  );
   // Nothing else writes in this check, so the feed now is the feed at the write the page drew: a
   // later sequence would make a row look stale that the page drew correctly.
   const { rows: feed, seq } = await snapshot();
+  const comparable = settled && seq === landed;
   check("without JavaScript no other write lands while the page is compared", seq === landed, `seq ${seq}, landed ${landed}`);
-  const drawn = [...html.matchAll(/<tr data-key="([^"]+)"[^>]*>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
-  const stale = drawn.filter((tr) => {
-    const id = /data-key="([^"]+)"/.exec(tr)?.[1] ?? "";
-    const l = feed.get(id);
-    return l && !tr.includes(usd.format(l.market_cents / 100));
-  });
-  check("without JavaScript the page it lands on has the write", drawn.length === 500 && stale.length === 0, `seq ${seq}, ${stale.length} stale`);
+  if (comparable) {
+    // A row the feed no longer has, or whose market low differs, is stale.
+    const stale = drawn.filter((r) => {
+      const l = feed.get(r.id);
+      return !l || r.market !== usd.format(l.market_cents / 100);
+    });
+    check("without JavaScript the page it lands on has the write", drawn.length === 500 && stale.length === 0, `seq ${seq}, ${drawn.length} rows, ${stale.length} stale`);
+  }
 
   // The sequence route the failover benchmark reads is unstaged: none of the app's stages (its middleware's
   // X-Instance among them) and its own caching, beside the page, which keeps them all.

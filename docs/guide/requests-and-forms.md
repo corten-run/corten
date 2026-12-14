@@ -2475,10 +2475,12 @@ let again = cart.behind(&receipt).then_some(ReadAgain { after: Duration::from_se
 req.page(html! { <Layout req={&req} title="Cart" head={again}>{cart_view(&cart)}</Layout> })
 ```
 
-When the projection is a `Feed`, read its `seq()` before its rows: rows read afterwards are at
-least that new, so a page that finds `seq >= written` draws the write. Read in the other order, a
-write landing between the two reads leaves the page drawing rows without it while saying it is
-not behind ([examples/listings-feed](../../examples/listings-feed)).
+When the projection is a `Feed`, read its `seq()` before its rows: while the feed moves forward,
+rows read afterwards are at least that new, so a page that finds `seq >= written` draws the write
+(or a later change to the same rows). Read in the other order, a write landing between the two
+reads leaves the page drawing rows without it while saying it is not behind
+([examples/listings-feed](../../examples/listings-feed)). This holds within one generation: a feed
+that is reset, as a cluster does when it replaces a feed's generation, can go back.
 
 However the page was reached (a full load, a link, a `data-patch` form's redirect), the runtime
 fetches the address after the delay, as it is then (so a query a script put in it with
