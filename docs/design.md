@@ -13422,6 +13422,28 @@ rules something out.
     drainage. The nonblocking close read uses `socket2` 0.6, already in Tokio's
     tree; [Choice 77](#choice-deadline-timer) records the corresponding Tokio minimum.
 
+    **Answer heads tightened past the reference.** Decided once hyper no longer served any
+    connection
+    ([#2622 Decide whether answer heads that match hyper but confuse strict clients are tightened on both HTTP/1.1 connections](https://github.com/corten-run/corten/issues/2622)).
+    hyper writes these heads as the handler set them, and the test reference still does; the
+    encoder departs from it in three places. Where no content follows (the answer to a `HEAD`,
+    a `304`), a `Content-Length` that is not a decimal number refuses the answer, as where
+    content follows and on HTTP/1.0: a strict client (curl, for one) otherwise rejects the
+    answer and drops the connection. Equal lengths there are written once, as the first, which
+    [RFC 9112 section 6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) lets a recipient
+    refuse as duplicates and hyper refuses on a `HEAD`; lengths that disagree are refused. The
+    empty `500` in place of an interim answer says `connection: close` on HTTP/1.1, since the
+    connection ends after it ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6)):
+    a client that pipelined a request behind it learns that request was not taken. An upload a
+    task still reads is still read to its end before that close. Generated streams produce none
+    of these answers, so the gate's list and pins do not change; fixed outcome tests in
+    `tests/h1_outcomes.rs` and `tests/h1.rs` hold each against the reference.
+    Not changed: a `Transfer-Encoding: gzip` a handler sets without `chunked` is still sent
+    as `gzip, chunked` over the bytes the handler gave. The encoder cannot tell a body the app
+    coded from one it only labelled. The [deploy guide](guide/deploy.md) keeps an app's own
+    transfer coding (compression adds none under it). Applying the named coding would make
+    one the handler only named, and dropping the label would corrupt a body the app did code.
+
     **Differential gate.** [The judge and corpus](../crates/corten/src/tests/h1_fuzz.rs) compare
     Corten's connection and the hyper test reference on the same stream, including the follow-up
     request and the close. Outside the listed differences, wire bytes must match apart from
@@ -13896,7 +13918,8 @@ rules something out.
     platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
     from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
     RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
-    `SO_ERROR` for a socket that has read its peer's FIN); reasoned (the release waiver rests
+    `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
+    9.6 for the answer heads tightened past the reference); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
     `socket2` use already in Tokio's dependency tree).
@@ -13911,7 +13934,10 @@ rules something out.
     a kernel is found to take a write past the send buffer
     otherwise than the archived trace at `11c2397fa`; a request-cost or cycles reading shows the answer count changes
     the existing batching benefit; the gate meets a difference that is not on its list, which
-    is fixed or argued here before the list grows;
+    is fixed or argued here before the list grows; a client is found that needs a non-decimal
+    or repeated length where no content follows, or that the `500`'s `connection: close`
+    misleads; an app needs Corten to apply a transfer coding it names, which reopens the kept
+    `gzip` label;
     hyper changes how it reads a head, writes one, frames or reads a body, answers an `Expect`,
     cuts an unread body or flushes (a new hyper is read against `crates/corten/src/h1/head.rs`
     and `crates/corten/src/h1/body.rs`, and the gate run on it); hyper refuses a bare LF among
@@ -13964,7 +13990,10 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
+    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6 and the hyper 1.12.0 encoder
+    (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their outcome tests
+    failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
+    2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
     `96bfa341e5`. At `c52a37442e`, the all-feature debug canonical run classified 50, 41,
     106 and 40 transfer refusals respectively, with no unclassified difference. The earlier
     head refusal replaces three trailer differences and one half-close difference in the
