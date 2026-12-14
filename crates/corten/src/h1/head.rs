@@ -775,6 +775,20 @@ impl Output<'_> {
     }
 }
 
+/// Writes the fields a page's document brought after its Content-Type
+/// (`crate::security::document_field`), which go before its deferred policy, taking them from
+/// `fields`. Apart from `write`, which an API's or a lane's answer takes without them.
+#[inline(never)]
+fn document_fields(out: &mut Vec<u8>, headers: &HeaderMap, fields: &mut http::header::Iter<'_, HeaderValue>) {
+    let own = headers.iter().skip(1).take_while(|(name, _)| crate::security::document_field(name)).count();
+    for (name, value) in fields.take(own) {
+        out.extend_from_slice(name.as_str().as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+}
+
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
 /// written and whether the connection closes after it.
 ///
@@ -857,13 +871,7 @@ pub(crate) fn write(
             out.extend_from_slice(kind.as_bytes());
             out.extend_from_slice(b"\r\n");
             if policy.follows_document_fields() {
-                let own = headers.iter().skip(1).take_while(|(name, _)| crate::security::document_field(name)).count();
-                for (name, value) in fields.by_ref().take(own) {
-                    out.extend_from_slice(name.as_str().as_bytes());
-                    out.extend_from_slice(b": ");
-                    out.extend_from_slice(value.as_bytes());
-                    out.extend_from_slice(b"\r\n");
-                }
+                document_fields(out, headers, &mut fields);
             }
         }
         out.extend_from_slice(policy.as_bytes());

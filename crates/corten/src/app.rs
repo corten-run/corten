@@ -4793,6 +4793,7 @@ impl<S: Steps> Layer<S> {
             && has.is_none()
             && mode == Mode::Document
             && res.extensions().is_empty()
+            && crate::security::starts_as_page(&res)
             && wire
                 .and_then(crate::security::Deferral::document)
                 .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));

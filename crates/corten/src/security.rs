@@ -1384,6 +1384,13 @@ pub(crate) fn document_field(name: &HeaderName) -> bool {
     matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER
 }
 
+/// Whether `res` starts as a page does, with its type: the first of [`Applied::defer_document`]'s
+/// checks, made where it is called so that another answer declines without the call.
+#[inline]
+pub(crate) fn starts_as_page(res: &Response) -> bool {
+    res.headers().iter().next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
+}
+
 // Kept apart from the body so the writer can detect a later stage losing the policy.
 #[cfg(any(debug_assertions, test))]
 #[derive(Clone)]
