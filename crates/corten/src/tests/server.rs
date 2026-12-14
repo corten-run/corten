@@ -5865,8 +5865,9 @@ async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
 }
 
 /// A request's header map given back with exactly an answer's room comes back empty, with that
-/// room, for the next answer made on the thread, and only once; a map with other room is not
-/// kept, and an answer with none kept gets a new map of the same room.
+/// room, for the next answer made on the thread, and only once; a map given back while one is
+/// kept, or with other room, is not kept, and an answer with none kept gets a new map of the
+/// same room.
 #[test]
 fn a_given_back_header_map_is_the_next_answers_once() {
     use crate::h1::head::{answer_headers, give_back_headers, KEPT_HEADERS};
@@ -5880,6 +5881,10 @@ fn a_given_back_header_map_is_the_next_answers_once() {
     used.append(header::VARY, HeaderValue::from_static("cookie"));
     give_back_headers(used);
     assert_eq!(kept(), before + 1);
+    let mut second = HeaderMap::with_capacity(APP_HEADERS);
+    second.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    give_back_headers(second);
+    assert_eq!(kept(), before + 1, "one map is kept at a time");
     let again = answer_headers();
     assert_eq!((again.capacity(), again.len(), again.iter().count()), (APP_HEADERS, 0, 0), "emptied");
     assert_eq!(answer_headers().capacity(), APP_HEADERS, "taken once; then a new one");

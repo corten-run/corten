@@ -13446,7 +13446,8 @@ rules something out.
     exactly that room, and the next answer made on the thread with the ordinary reservation
     takes it instead of allocating one, or allocates one with the same room when another answer
     took it first, so the reply is the same either way. `capacity() == 12` bounds the index,
-    not the storage retained for repeated values. A map with any other room is freed, and a
+    not the storage retained for repeated values. A map with any other room, or given back while the
+    thread keeps one (an answer such as a redirect takes none), is freed, and a
     larger decoded index is not retained for the reply. The decoder reserves for the scanned header
     lines, so a six-slot answer followed by eight fields needs growth, as do consecutive
     thirteen-field requests with the ordinary reservation. Staged answers still reserve for
