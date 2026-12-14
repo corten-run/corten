@@ -1,0 +1,324 @@
+{
+ "name": "trend-2026-12-14",
+ "part": "gated",
+ "workload": "unstaged",
+ "dry": null,
+ "K": 13,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026121402,
+ "rank": 10,
+ "lowerRank": 4,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552,
+  20288,
+  30992,
+  736,
+  15536,
+  26176
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680,
+  7008,
+  33184,
+  22496,
+  11808,
+  38000
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    4,
+    3,
+    3,
+    3
+   ],
+   "pageQuarters": [
+    3,
+    3,
+    4,
+    3
+   ],
+   "pages": [
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    4,
+    4,
+    1
+   ],
+   "pageQuarters": [
+    2,
+    4,
+    3,
+    4
+   ],
+   "pages": [
+    1,
+    1,
+    2,
+    1,
+    1,
+    2,
+    1,
+    1,
+    1,
+    2
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 13,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936,
+   3104,
+   2192,
+   1280,
+   368,
+   3632
+  ],
+  "distinctDiffs": 13,
+  "diffQuarters": [
+   3,
+   3,
+   3,
+   4
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-unstaged",
+  "change-unstaged"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-unstaged",
+   "i": 4
+  },
+  {
+   "seq": 2,
+   "comparison": "change-unstaged",
+   "i": 4
+  },
+  {
+   "seq": 3,
+   "comparison": "change-unstaged",
+   "i": 1
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-unstaged",
+   "i": 1
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-unstaged",
+   "i": 13
+  },
+  {
+   "seq": 6,
+   "comparison": "change-unstaged",
+   "i": 13
+  },
+  {
+   "seq": 7,
+   "comparison": "change-unstaged",
+   "i": 2
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-unstaged",
+   "i": 2
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-unstaged",
+   "i": 7
+  },
+  {
+   "seq": 10,
+   "comparison": "change-unstaged",
+   "i": 7
+  },
+  {
+   "seq": 11,
+   "comparison": "change-unstaged",
+   "i": 12
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-unstaged",
+   "i": 12
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-unstaged",
+   "i": 11
+  },
+  {
+   "seq": 14,
+   "comparison": "change-unstaged",
+   "i": 11
+  },
+  {
+   "seq": 15,
+   "comparison": "change-unstaged",
+   "i": 8
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-unstaged",
+   "i": 8
+  },
+  {
+   "seq": 17,
+   "comparison": "aa-unstaged",
+   "i": 3
+  },
+  {
+   "seq": 18,
+   "comparison": "change-unstaged",
+   "i": 3
+  },
+  {
+   "seq": 19,
+   "comparison": "change-unstaged",
+   "i": 9
+  },
+  {
+   "seq": 20,
+   "comparison": "aa-unstaged",
+   "i": 9
+  },
+  {
+   "seq": 21,
+   "comparison": "aa-unstaged",
+   "i": 5
+  },
+  {
+   "seq": 22,
+   "comparison": "change-unstaged",
+   "i": 5
+  },
+  {
+   "seq": 23,
+   "comparison": "change-unstaged",
+   "i": 6
+  },
+  {
+   "seq": 24,
+   "comparison": "aa-unstaged",
+   "i": 6
+  },
+  {
+   "seq": 25,
+   "comparison": "aa-unstaged",
+   "i": 10
+  },
+  {
+   "seq": 26,
+   "comparison": "change-unstaged",
+   "i": 10
+  }
+ ],
+ "base": "124aafa8c937672c9bdc8f856751e51b8bb8a7ec",
+ "head": "0b961beb8a5537f2de275a64f3bac686b011f489",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /unstaged to the probe's configuration plain, no request header of its own: a route that says unstaged, a short str out. In the trend because it is the least a request can be: the connection, the routing and the answer written, with no stage and no page, so a cost added around the handler is the largest share of this request that it is of any. Not read by it: a stage's cost, a page's rendering, and every path neither workload takes; two requests to one probe do not show every cost a change counts.",
+ "plan": "24c3d31c76a786dc07c811ec573893a82afc4e85547a0c263fe5cf7d2f0e2169",
+ "inputs": "48bed34b7444dd0836ace5f3eb43f3626b02d1cc8462fd61b5e8e12763df8878",
+ "sized": {
+  "from": "sealed-v1-9303a1ef-aaf0-472a-8e8c-87450533b809",
+  "K": 13,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 5187,
+    "rank": 10
+   },
+   {
+    "model": "smoothed",
+    "failing": 5060,
+    "rank": 10
+   }
+  ],
+  "model": "INTEL(R) XEON(R) GOLD 6548N"
+ },
+ "request": {
+  "path": "/unstaged",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

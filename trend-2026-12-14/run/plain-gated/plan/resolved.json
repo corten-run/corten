@@ -1,0 +1,259 @@
+{
+ "name": "trend-2026-12-14",
+ "part": "gated",
+ "workload": "plain",
+ "dry": null,
+ "K": 8,
+ "declaredK": "pilot",
+ "sizedFrom": null,
+ "R": 8,
+ "seconds": 3,
+ "seed": 2026121401,
+ "rank": 7,
+ "lowerRank": 2,
+ "P": [
+  320,
+  15120,
+  25824,
+  40624,
+  10304,
+  21008,
+  35808,
+  5552
+ ],
+ "Q": [
+  22848,
+  12160,
+  38336,
+  27648,
+  12880,
+  2192,
+  32464,
+  17680
+ ],
+ "coverage": {
+  "P": {
+   "line": [
+    2,
+    2,
+    2,
+    2
+   ],
+   "pageQuarters": [
+    2,
+    2,
+    3,
+    1
+   ],
+   "pages": [
+    1,
+    1,
+    1,
+    1,
+    0,
+    1,
+    1,
+    0,
+    1,
+    1
+   ],
+   "min": 320,
+   "max": 40624
+  },
+  "Q": {
+   "line": [
+    4,
+    4,
+    0,
+    0
+   ],
+   "pageQuarters": [
+    1,
+    2,
+    2,
+    3
+   ],
+   "pages": [
+    1,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    1
+   ],
+   "min": 2192,
+   "max": 38336
+  },
+  "linePairCombos": 8,
+  "diffs": [
+   2048,
+   1136,
+   224,
+   3408,
+   2576,
+   1664,
+   752,
+   3936
+  ],
+  "distinctDiffs": 8,
+  "diffQuarters": [
+   2,
+   2,
+   2,
+   2
+  ]
+ },
+ "sides": [
+  "base",
+  "head"
+ ],
+ "comparisons": [
+  "aa-plain",
+  "change-plain"
+ ],
+ "schedule": [
+  {
+   "seq": 1,
+   "comparison": "aa-plain",
+   "i": 7
+  },
+  {
+   "seq": 2,
+   "comparison": "change-plain",
+   "i": 7
+  },
+  {
+   "seq": 3,
+   "comparison": "change-plain",
+   "i": 2
+  },
+  {
+   "seq": 4,
+   "comparison": "aa-plain",
+   "i": 2
+  },
+  {
+   "seq": 5,
+   "comparison": "aa-plain",
+   "i": 6
+  },
+  {
+   "seq": 6,
+   "comparison": "change-plain",
+   "i": 6
+  },
+  {
+   "seq": 7,
+   "comparison": "change-plain",
+   "i": 4
+  },
+  {
+   "seq": 8,
+   "comparison": "aa-plain",
+   "i": 4
+  },
+  {
+   "seq": 9,
+   "comparison": "aa-plain",
+   "i": 5
+  },
+  {
+   "seq": 10,
+   "comparison": "change-plain",
+   "i": 5
+  },
+  {
+   "seq": 11,
+   "comparison": "change-plain",
+   "i": 3
+  },
+  {
+   "seq": 12,
+   "comparison": "aa-plain",
+   "i": 3
+  },
+  {
+   "seq": 13,
+   "comparison": "aa-plain",
+   "i": 8
+  },
+  {
+   "seq": 14,
+   "comparison": "change-plain",
+   "i": 8
+  },
+  {
+   "seq": 15,
+   "comparison": "change-plain",
+   "i": 1
+  },
+  {
+   "seq": 16,
+   "comparison": "aa-plain",
+   "i": 1
+  }
+ ],
+ "base": "124aafa8c937672c9bdc8f856751e51b8bb8a7ec",
+ "head": "0b961beb8a5537f2de275a64f3bac686b011f489",
+ "reduction": null,
+ "reads": [
+  "margin"
+ ],
+ "recordsSpread": false,
+ "declared": "GET /private to the probe's configuration plain, no request header of its own: the record page for one visitor, about 6 KB, not kept. In the trend because it is the whole of a page's request: the connection, the routing, the stages, the handler, the page rendered and its headers written, so a cost added to any of them on this request's path shows here. Not read by it: a cost on a path this request does not take (a request body, a compressed answer, a stream, a patch, a session), which the two workloads together do not show either.",
+ "plan": "24c3d31c76a786dc07c811ec573893a82afc4e85547a0c263fe5cf7d2f0e2169",
+ "inputs": "2a0e7316f363c8941c51c18e4d97c55577f199f26e953d87dc6205e7cbef814f",
+ "sized": {
+  "from": "sealed-v1-ba2258f4-be2c-4dfc-8491-fae42c418313",
+  "K": 8,
+  "models": [
+   "normal",
+   "smoothed"
+  ],
+  "counts": [
+   {
+    "model": "normal",
+    "failing": 5447,
+    "rank": 7
+   },
+   {
+    "model": "smoothed",
+    "failing": 4271,
+    "rank": 7
+   }
+  ],
+  "model": "INTEL(R) XEON(R) GOLD 6548N"
+ },
+ "request": {
+  "path": "/private",
+  "headers": []
+ },
+ "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT plain",
+ "load": {
+  "threads": 2,
+  "connections": 64,
+  "seconds": 3
+ },
+ "mask": [],
+ "build": "cargo build --release",
+ "env": {
+  "ZSTD_SYS_USE_PKG_CONFIG": "1"
+ },
+ "host": {
+  "cpuModel": null,
+  "cpus": {
+   "server": 2,
+   "load": [
+    4,
+    5
+   ],
+   "driver": 7
+  }
+ },
+ "status": 200,
+ "placementSeconds": 600
+}

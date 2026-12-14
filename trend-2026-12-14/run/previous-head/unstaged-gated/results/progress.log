@@ -1,0 +1,28 @@
+== run sealed-v1-46809ced-0ad0-4fd9-a64e-a6c2e6bb5071: gated unstaged, plan bc7a06e68b398e4e32a6ce84eb9ef530efd3311b17abcb4896244ea9708462db; verify start 14:45:07
+verify: 33 placements answer as their unpadded binary
+== turns start 14:45:39; 22 placements to run
+1 aa-unstaged p002 ok 14:46:54
+2 change-unstaged p002 ok 14:48:09
+3 change-unstaged p001 ok 14:49:24
+4 aa-unstaged p001 ok 14:50:40
+5 aa-unstaged p010 ok 14:51:55
+6 change-unstaged p010 ok 14:53:10
+7 change-unstaged p009 ok 14:54:25
+8 aa-unstaged p009 ok 14:55:41
+9 aa-unstaged p011 ok 14:56:56
+10 change-unstaged p011 ok 14:58:11
+11 change-unstaged p006 ok 14:59:26
+12 aa-unstaged p006 ok 15:00:42
+13 aa-unstaged p003 ok 15:01:57
+14 change-unstaged p003 ok 15:03:12
+15 change-unstaged p007 ok 15:04:28
+16 aa-unstaged p007 ok 15:05:43
+17 aa-unstaged p004 ok 15:06:58
+18 change-unstaged p004 ok 15:08:13
+19 change-unstaged p005 ok 15:09:29
+20 aa-unstaged p005 ok 15:10:44
+21 aa-unstaged p008 ok 15:11:59
+22 change-unstaged p008 ok 15:13:14
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

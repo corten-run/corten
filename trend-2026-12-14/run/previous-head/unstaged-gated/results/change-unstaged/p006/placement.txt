@@ -1,0 +1,10 @@
+comparison change-unstaged placement 6 workload unstaged
+A base-p21008 bcc014297aad6deac63c5f06c45c3b05feb053be9479ed05bebf1fe4b8062b4c
+B head-p21008 12fbc0e3064cfdabccbf6b4d918138ae4df110fab4e0d9313f32e5c258e67808
+run sealed-v1-46809ced-0ad0-4fd9-a64e-a6c2e6bb5071
+plan bc7a06e68b398e4e32a6ce84eb9ef530efd3311b17abcb4896244ea9708462db
+seq 11
+started 2026-12-14T14:58:11Z
+answers sha256 e21f17bb808a0af819a6c8dd7f61045590403ee46287af734ca338969a125f81
+counts sha256 bd6a61db2baff8985b60274ca39ee797c84ba8161e7b31afc44f6b6e05f95c8d
+ended 2026-12-14T14:59:26Z

@@ -1,0 +1,22 @@
+plan trend-2026-12-14, sha256 bc7a06e68b398e4e32a6ce84eb9ef530efd3311b17abcb4896244ea9708462db: base 940e4df7f97254624cc2f5b06c687a49f13ae02f, head 0b961beb8a5537f2de275a64f3bac686b011f489
+sizing: K = 5: normal 59359 (the 5th), smoothed 53985 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 68756 (the 6th), smoothed 62957 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 77628 (the 7th), smoothed 71290 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 11366 (the 7th), smoothed 9370 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 14199 (the 8th), smoothed 11794 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 17197 (the 9th), smoothed 14284 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 2112 (the 9th), smoothed 1632 (the 9th) failing draws of 200000, against at most 10000
+sizing from pilot-unstaged of run sealed-v1-92340c9b-dba6-4cce-90b8-de0fe48decf6 (plan bc7a06e68b398e4e32a6ce84eb9ef530efd3311b17abcb4896244ea9708462db): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 -1.1e-1, p 0.299; Spearman's correlation with run order rho -2.1e-2, p 0.838; zero inside -0.11% to +0.18%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 0.55%; Shapiro-Wilk p 0.248, Anderson-Darling p 0.369; models kept: normal and smoothed
+K = 11, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 2112 (the 9th), smoothed 1632 (the 9th); at the K's before it: 8: normal 11366 (the 7th), smoothed 9370 (the 7th); 9: normal 14199 (the 8th), smoothed 11794 (the 8th); 10: normal 17197 (the 9th), smoothed 14284 (the 9th)
+gated unstaged: K = 11 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-unstaged and change-unstaged
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 9th smallest of the 11 placement medians, the lower bound the 3rd; the order is drawn from seed 2026121402
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496
+22 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 3, 3, 3, 2, by quarter of a page: 3, 2, 4, 2; q: 4, 4, 3, 0 and 2, 3, 3, 3
+the pairs: 11 ordered combinations of the line phases of p and q; q - p mod 4096 takes 11 distinct values, 2, 3, 3, 3 by quarter of a page (at least 1 asked in each)
+inputs: sha256 48bed34b7444dd0836ace5f3eb43f3626b02d1cc8462fd61b5e8e12763df8878 over the 3 files the plan names by path (the probe's, the request script), each listed with its own
+written: [evidence directory]/run/previous-head/unstaged-gated/plan

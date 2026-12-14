@@ -1,0 +1,9 @@
+sizing: K = 5: normal 110884 (the 5th), smoothed 108834 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 124049 (the 6th), smoothed 121836 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 135456 (the 7th), smoothed 133512 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 44760 (the 7th), smoothed 42999 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 54108 (the 8th), smoothed 52310 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 63448 (the 9th), smoothed 61459 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 17406 (the 9th), smoothed 16751 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: normal 21795 (the 10th), smoothed 21211 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: normal 5187 (the 10th), smoothed 5060 (the 10th) failing draws of 200000, against at most 10000

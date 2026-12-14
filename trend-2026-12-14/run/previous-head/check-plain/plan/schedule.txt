@@ -1,0 +1,12 @@
+1 aa-plain 5
+2 change-plain 5
+3 change-plain 4
+4 aa-plain 4
+5 aa-plain 3
+6 change-plain 3
+7 change-plain 2
+8 aa-plain 2
+9 aa-plain 6
+10 change-plain 6
+11 change-plain 1
+12 aa-plain 1

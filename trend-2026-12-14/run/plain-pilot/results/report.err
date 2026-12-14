@@ -1,0 +1,4 @@
+sizing: K = 5: normal 42117 (the 5th), smoothed 38005 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 49396 (the 6th), smoothed 44587 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 56306 (the 7th), smoothed 50976 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 5447 (the 7th), smoothed 4271 (the 7th) failing draws of 200000, against at most 10000

@@ -1,0 +1,22 @@
+== run sealed-v1-4961cf44-c691-4e49-a71f-304261f1f67a: gated plain, plan 24c3d31c76a786dc07c811ec573893a82afc4e85547a0c263fe5cf7d2f0e2169; verify start 09:24:15
+verify: 24 placements answer as their unpadded binary
+== turns start 09:24:39; 16 placements to run
+1 aa-plain p007 ok 09:25:54
+2 change-plain p007 ok 09:27:10
+3 change-plain p002 ok 09:28:26
+4 aa-plain p002 ok 09:29:41
+5 aa-plain p006 ok 09:30:57
+6 change-plain p006 ok 09:32:13
+7 change-plain p004 ok 09:33:28
+8 aa-plain p004 ok 09:34:44
+9 aa-plain p005 ok 09:36:00
+10 change-plain p005 ok 09:37:16
+11 change-plain p003 ok 09:38:31
+12 aa-plain p003 ok 09:39:47
+13 aa-plain p008 ok 09:41:03
+14 change-plain p008 ok 09:42:18
+15 change-plain p001 ok 09:43:34
+16 aa-plain p001 ok 09:44:50
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE
