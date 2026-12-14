@@ -125,10 +125,9 @@
 //! One listener per event type on the document runs the handlers; nothing runs per element until
 //! an event reaches it.
 //!
-//! A component is scoped (one root element, marked `data-scope`) when it has refs, one of its
-//! handlers takes `scope`, or its script imports `keep` (state each instance keeps); in a part
-//! (`js = Owner`, below), the owner's handlers' `scope` is the owner's root and does not count. A
-//! variable that happens to be named `scope` does not count:
+//! Only `#[component(root)]`, a top-level `refs()` or a script that imports `keep`
+//! declares a root. A handler's `scope` uses one; it never adds one. An ordinary
+//! variable named `scope` is still just a variable:
 //!
 //! ```
 //! use corten::prelude::*;
@@ -138,7 +137,7 @@
 //! #     pub selected: bool,
 //! # }
 //!
-//! #[component(js)]
+//! #[component(js, root)]
 //! fn StockGrid() -> impl Render {
 //!     html! { <table><caption><button on:click={js::clear(scope)}>"Clear"</button></caption></table> }
 //! }
@@ -188,7 +187,7 @@
 //! ```
 //!
 //! A handler of the owner's that takes `scope` gets the owner's root, so the owner has one (a
-//! ref, a handler that takes `scope`, or a script that keeps state); a part whose owner has none
+//! `root` declaration, a ref or a script that keeps state); a part whose owner has none
 //! does not compile, and says so:
 //!
 //! ```
@@ -209,7 +208,7 @@
 //! assert!(html.starts_with(r#"<li data-scope="cart-line""#), "{html}");
 //! ```
 //!
-//! ```compile_fail,E0080
+//! ```compile_fail,E0277
 //! use corten::prelude::*;
 //!
 //! #[component(js)]
@@ -225,7 +224,7 @@
 //!
 //! The same check applies to a document handler:
 //!
-//! ```compile_fail,E0080
+//! ```compile_fail,E0277
 //! use corten::prelude::*;
 //!
 //! #[component(js)]
@@ -241,7 +240,7 @@
 //!
 //! Passing the handler through a macro after a `:` still requires the owner's root:
 //!
-//! ```compile_fail,E0080
+//! ```compile_fail,E0277
 //! use corten::prelude::*;
 //!
 //! macro_rules! control {
@@ -259,7 +258,7 @@
 //! }
 //! ```
 //!
-//! ```compile_fail,E0080
+//! ```compile_fail,E0277
 //! # use corten::prelude::*;
 //!
 //! # macro_rules! control {
@@ -277,7 +276,7 @@
 //! }
 //! ```
 //!
-//! ```compile_fail,E0080
+//! ```compile_fail,E0277
 //! # use corten::prelude::*;
 //!
 //! # macro_rules! control {
@@ -295,10 +294,9 @@
 //! }
 //! ```
 //!
-//! The scan sees even a nested component's direct `js::` call in the part. Define the
-//! component outside the part to keep its handlers out of the owner's check:
+//! A nested component declares its own root; its call makes no demand on the outer script:
 //!
-//! ```compile_fail,E0080
+//! ```
 //! use corten::prelude::*;
 //! # #[corten::script::event]
 //! # pub struct RowToggled {
@@ -320,6 +318,94 @@
 //!     }
 //!     html! { <StockGrid /> }
 //! }
+//! ```
+//!
+//! A shared handler needs a root **here**, even in a nested definition, through a
+//! macro and under another name for `html!`:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! use corten::html as markup;
+//! corten::script::script!(mod shared = "cart_line.js");
+//! macro_rules! button {
+//!     () => { markup! { <button on:click={shared::remove(scope)}></button> } };
+//! }
+//! #[component(root)]
+//! fn Outer() -> impl Render {
+//!     #[component]
+//!     fn Inner() -> impl Render { button!() }
+//!     html! { <section><Inner /></section> }
+//! }
+//! ```
+//!
+//! Both alternatives of a function pointer must accept the argument. The owner's
+//! root suffices for its own handler, not for the shared one. Add `root` to `Part`:
+//!
+//! ```compile_fail,E0277
+//! use corten::prelude::*;
+//! corten::script::script!(mod shared = "script/shared.js");
+//! #[component(js, root)]
+//! fn CartLine() -> impl Render { html! { <li></li> } }
+//! #[component(js = CartLine)]
+//! fn Part(own: bool) -> impl Render {
+//!     let run: fn(_) -> _ = if own { js::remove } else { shared::run };
+//!     html! { <button on:click={run(scope)}></button> }
+//! }
+//! ```
+//!
+//! The owner stays marked even when its own button is absent. The replacement
+//! addresses that owner by name across a nested root, with or without the button:
+//!
+//! ```
+//! use corten::{prelude::*, Mode};
+//! #[derive(Id)] struct ActionId;
+//! #[component(root)]
+//! fn Pane(children: impl Render) -> impl Render {
+//!     html! { <section>{children}</section> }
+//! }
+//! #[component(js, root)]
+//! fn CartLine(show: bool) -> impl Render {
+//!     html! {
+//!         <article>
+//!             if show { <button on:click={js::remove(scope)}></button> }
+//!             <Pane><button id={ActionId}></button></Pane>
+//!         </article>
+//!     }
+//! }
+//! #[component(js = CartLine)]
+//! fn RemoveButton() -> impl Patch {
+//!     html! { <button id={ActionId} on:click={(js::remove)(scope)}></button> }
+//! }
+//! # #[corten::routes] mod url { #[route("/", get=home, post=replace)] pub struct Home; }
+//! # async fn home(req: Req) -> HtmlResult {
+//! #     req.page(html! { <html><head><title>"Order"</title><Corten /></head>
+//! #         <body><main><CartLine show={false} /></main></body></html> })
+//! # }
+//! # async fn replace(req: Req) -> HtmlResult {
+//! #     req.patch_or(RemoveButton {}, || async { req.redirect(&url::Home) }).await
+//! # }
+//! # fn main() { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+//! for show in [false, true] {
+//!     let line = CartLine { show }.to_html();
+//!     assert!(line.starts_with(r#"<article data-scope="cart-line">"#));
+//!     assert_eq!(line.contains("cart_line.remove($c)"), show);
+//! }
+//! # let app = App::new(url::router()).components(&[CartLine]).test();
+//! # let first = app.get(&url::Home).await;
+//! # assert_eq!(first.status(), 200);
+//! # assert!(first.text().contains(&CartLine { show: false }.to_html()));
+//! # let patch = app.post(&url::Home).mode(Mode::Action).await;
+//! # assert_eq!(patch.status(), 200);
+//! # assert!(patch.text().contains("cart_line.remove($c/cart-line)"));
+//! # }); }
+//! ```
+//!
+//! A declaration needs one local element, not two siblings or a child component:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component(root)]
+//! fn Pair() -> impl Render { html! { <div></div><div></div> } }
 //! ```
 //!
 //! The owner has a script, or `js = Owner` does not compile:

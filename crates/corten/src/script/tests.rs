@@ -806,6 +806,58 @@ mod deferred_scope {
 }
 
 #[test]
+fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
+    use crate::view::{Part, SHELL};
+    use std::cell::Cell;
+
+    #[component(root)]
+    fn Banner<'a>(calls: &'a Cell<u32>) -> impl Render {
+        calls.set(calls.get() + 1);
+        html! { <header>"Cart"</header> }
+    }
+
+    // All three layouts have the same file, line and column. Only a declaration differs.
+    macro_rules! layouts {
+        () => {
+            #[component]
+            fn Plain() -> impl Document {
+                html! { <html><head><title>"Cart"</title><Corten /></head><body><main></main></body></html> }
+            }
+            #[component(root)]
+            fn Layout() -> impl Document {
+                html! { <html><head><title>"Cart"</title><Corten /></head><body><main></main></body></html> }
+            }
+            #[component(root)]
+            fn WithHeader<'a>(calls: &'a Cell<u32>) -> impl Document {
+                html! {
+                    <html><head><title>"Cart"</title><Corten /></head>
+                        <body><Banner calls={calls} /><main><button on:click={shared::run(scope)}></button></main></body>
+                    </html>
+                }
+            }
+        };
+    }
+    layouts!();
+    let calls = Cell::new(0);
+    let full = WithHeader { calls: &calls }.to_html();
+    let shell = SHELL.get();
+    assert!(full.contains(r#"<html data-scope="with-header">"#), "{full}");
+    assert!(full.contains(r#"<header data-scope="banner">"#), "{full}");
+    let mut swap = String::new();
+    WithHeader { calls: &calls }.render_part(&mut swap, Part::Swap);
+    assert_eq!(calls.get(), 1);
+    assert!(!swap.contains("data-scope"));
+    assert!(swap.contains("shared.run($c)"));
+    assert_eq!(SHELL.get(), shell);
+    Plain {}.to_html();
+    let plain = SHELL.get();
+    Layout {}.to_html();
+    assert_ne!(SHELL.get(), plain);
+    use crate::view::__private::with_boundary;
+    assert_eq!(shell, with_boundary(with_boundary(plain, "with-header", 1), "banner", 1));
+}
+
+#[test]
 fn mixed_handlers_use_the_declared_script_or_the_local_boundary() {
     use corten::html as markup;
 

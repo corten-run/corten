@@ -866,15 +866,16 @@ fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Rende
     }
 }
 
-#[component]
+#[component(js = SharedRefsPage)]
 fn SharedRefPart(bundle: SharedRefsPageRefs, instance: u32, replaced: bool) -> impl Patch {
     let status = if replaced { "Replacement" } else { "Original" };
-    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()}>{status} " " {instance}</p> }
+    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()} on:click={js::mark(scope)}>{status} " " {instance}</p> }
 }
 
 fn shared_refs_document(req: &Req, replaced: Option<u32>) -> HtmlResult {
     req.page(html! {
         <Layout req={req} title="Shared patch refs" viewer={None} head="">
+            <a href={url::ReplaceSharedRefPart { instance: 1 }}>"Navigate with part"</a>
             <SharedRefsPage instance={1} replaced={replaced == Some(1)} />
             <SharedRefsPage instance={2} replaced={replaced == Some(2)} />
         </Layout>
