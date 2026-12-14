@@ -118,7 +118,7 @@ test("The WebKit navigation probe waits for gate cleanup after a slow first load
   const contexts = [["main", main], ["probe", probe]];
   const browser = {
     browserType: () => ({ name: () => "webkit" }),
-    version: () => "not the CSP reporter version",
+    version: () => "27.2",
     async newContext() {
       const [name, page] = contexts.shift();
       return { async newPage() { return page; }, async close() { calls.push(`close ${name}`); } };
@@ -324,7 +324,7 @@ test("A scoped route whose installation fails is removed before its context clos
   assert.deepEqual(log.mock.calls.map((call) => call.arguments), [["smoke cleanup:", secondary]]);
 });
 
-test("A failed scoped document probe closes every owned context and keeps WebKit's CSP reporter", async () => {
+test("A failed scoped document probe closes every owned context", async () => {
   const calls = [];
   const setupError = new Error("failed scoped navigation");
   const main = {
@@ -345,7 +345,7 @@ test("A failed scoped document probe closes every owned context and keeps WebKit
       const [name, page] = contexts.shift();
       return {
         on() {},
-        async addInitScript(script) { calls.push(`${name}: ${script.name === "reportOthers" ? "CSP reporter" : "Trusted Types"}`); },
+        async addInitScript() { calls.push(`${name}: Trusted Types`); },
         async newPage() { calls.push(`${name}: open page`); return page; },
         async close() { calls.push(`${name}: close`); },
       };
@@ -356,9 +356,9 @@ test("A failed scoped document probe closes every owned context and keeps WebKit
     await assert.rejects(openWatchlist(active), (error) => error === setupError);
   });
   assert.deepEqual(calls, [
-    "main: Trusted Types", "main: CSP reporter", "main: open page", "stream init",
-    "probe: Trusted Types", "probe: CSP reporter", "probe: open page", "probe: close", "stream init",
-    "scoped: Trusted Types", "scoped: CSP reporter", "scoped: open page",
+    "main: Trusted Types", "main: open page", "stream init",
+    "probe: Trusted Types", "probe: open page", "probe: close", "stream init",
+    "scoped: Trusted Types", "scoped: open page",
     "scoped: close", "main: close", "close browser",
   ]);
 });

@@ -27,7 +27,8 @@ export function probeCpu(measurement) {
   return wideLayout(measurement.loadLayout)
     ? cpuSettings({ CATALOG_LOAD_CPUS: "4-7" }).load : measurement.cpus.load;
 }
-export function cpuSettings(env, loadLayout) {
+// Only the runner supplies the host. Replay must not check saved pins against the reader's CPUs.
+export function cpuSettings(env, loadLayout, runner) {
   if (loadLayout !== undefined) {
     assert.ok(wideLayout(loadLayout), "unknown catalog generator layout");
     for (const [role, pins] of [["APP", "1"], ["API", "2-3"], ["LOAD", loadLayouts[loadLayout].cpus]]) {
@@ -39,16 +40,26 @@ export function cpuSettings(env, loadLayout) {
   return Object.fromEntries(Object.entries(quotas).map(([role, quota]) => {
     const key = `CATALOG_${role.toUpperCase()}_CPUS`;
     const value = env[key] || null;
+    let pinned = 0;
     if (value) {
       assert.match(value, /^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, `${key}: expected CPU indices/ranges`);
       for (const part of value.split(",")) {
         const [start, end = start] = part.split("-").map(Number);
         assert.ok(Number.isSafeInteger(start) && start >= 0 && end >= start && end <= 4095, `${key}: invalid CPU range`);
+        if (runner) assert.ok(end < runner.hostCpus,
+          `${key}=${value} names a CPU this host does not have; it has ${runner.hostCpus} logical CPUs`);
+        pinned += end - start + 1;
         for (let index = start; index <= end; index++) {
           assert.ok(!used.has(index), `${key}: CPU ${index} already pinned by ${used.get(index)}`);
           used.set(index, key);
         }
       }
+    }
+    if (runner && role === "api") {
+      const { hostCpus, workers } = runner;
+      // Two workers sharing a saturated CPU can each pass the per-process headroom check.
+      if (value) assert.ok(pinned >= workers, `${key} must name at least ${workers} logical CPUs, one per upstream worker`);
+      else assert.ok(hostCpus >= workers, `the ${workers} upstream workers need at least ${workers} logical CPUs; this host has ${hostCpus}`);
     }
     return [role, { quota, cpuset: value, placement: value ? "explicit logical CPU pinning plus quota" : "not pinned; CPU quota only", args: ["--cpus", String(quota), ...(value ? ["--cpuset-cpus", value] : [])] }];
   }));

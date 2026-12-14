@@ -222,20 +222,15 @@ export function openPage(context, name) {
  * @type {WeakMap<import("@playwright/test").Browser, import("@playwright/test").Browser["newContext"]>} */
 const beforeInit = new WeakMap();
 
-/** @type {WeakMap<import("@playwright/test").Browser, () => void>} */
-const bugScripts = new WeakMap();
-
 /** @param {import("@playwright/test").Browser} browser */
 export function watchlistBrowserBug(browser) {
-  return browserBug(browser, (script) => bugScripts.set(browser, script));
+  return browserBug(browser);
 }
 
 /** @param {import("@playwright/test").Browser} browser
  * @param {import("@playwright/test").BrowserContext} context */
 async function initSmokeContext(browser, context) {
   if (beforeInit.has(browser)) await installTrustedTypes(context);
-  const script = bugScripts.get(browser);
-  if (script) await driverStep("install smoke WebKit CSP reporter", context.addInitScript(script));
 }
 
 /** Give the caller custody before init. Its setup clock must never include a close that init

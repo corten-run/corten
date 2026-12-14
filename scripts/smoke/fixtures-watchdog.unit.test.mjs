@@ -88,7 +88,7 @@ test("Watchlist startup reports progress across long, bounded probes", async (t)
   const webkitPages = [["main", webkitMain], ["probe", webkitProbe]];
   const webkit = {
     browserType: () => ({ name: () => "webkit" }),
-    version: () => "not the CSP reporter version",
+    version: () => "27.2",
     async newContext() {
       await delay(28_000);
       const next = webkitPages.shift();

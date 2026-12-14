@@ -237,7 +237,10 @@ copy Docker output into the summary.
 An interrupt stops the runner from scheduling the next parity or preflight app. A detached
 start already dispatched still gets its failure receipt and owned cleanup if interrupted;
 an app not started gets neither a failure receipt nor a reconciliation window.
-Successful starts and the timed Docker commands keep their command lines and deadlines.
+Catalog and Marketplace allow 120 seconds by default for container setup: `docker create`,
+`docker run -d` and `docker start` without attachment. This includes creating and starting
+the cold-start app and creating the k6 container. Attached execution (`docker start -a`)
+keeps its existing deadlines for browser checks and timed loads.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
 -a`, take no receipt and do no receipt work: no lifetime record or clock, no receipt byte
@@ -503,7 +506,10 @@ the app's cgroup counter, memory and sampled utilization from `docker stats`; ra
 image IDs, fixture hash, commit and dirty status are retained. An API stand-in's utilization
 must also be inspected before attributing a throughput ceiling to an app.
 
-The remote runner sets the app, upstream and generator CPU sets. The generator
+The remote runner sets the app, upstream and generator CPU sets. Before creating
+results or containers, Catalog Page checks that every pin names CPUs on the host
+and that `CATALOG_API_CPUS` (or the host when unpinned) provides at least two
+logical CPUs, one per upstream request worker. The generator
 budget is specific to the recorded layout; do not mix layouts in one comparison.
 The runner records the layout and verifies the same strict peak limit (below 80% of
 the generator's quota) in preflight and in every timed phase on wide layouts, including
@@ -582,8 +588,9 @@ code still uses the shared-input rule.
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
 preparation deadline. The round folder retains the create output in `prepare-upstream.log`.
-Starting that same container has a separate 30-second deadline, followed by the
+Starting that same container has a separate 120-second deadline, followed by the
 20-second health check. The runner reports preparation and startup failures separately.
+Inspections, logs and cleanup still default to 30 seconds.
 
 The runner uses a version-matched Playwright container for browser checks. Removing its owned
 container also removes detached browser processes after a timeout or interruption. To exercise
