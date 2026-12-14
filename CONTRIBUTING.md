@@ -881,7 +881,18 @@ establish a general ranking.
       lands, measured cycles decide this inconclusive instruction row as before. This is not a
       waiver for a decided counted miss.
       Requested and usable allocator bytes and native syscall counts by name are separate,
-      report-only readings after the verdict. None adds a budget or changes a retry.
+      report-only readings after the verdict. None adds a budget or changes a retry, but the
+      syscall totals decide whether a count can stand, since the count sees none of the kernel's
+      work. A change whose head **Total** for a case is at least 10 calls in 1,000 requests above
+      base's does not pass as counted: it takes the measured way, whose cycles include the
+      kernel's, or records the cost under the
+      [correctness-cost policy](#accepting-a-correctness-cost). Smaller differences are left to
+      calls that follow timing rather than the request. A case without a figure on both builds
+      decides nothing; run the report again once, and a change to how a connection's socket is
+      read, written, polled, timed or closed that still has none takes the measured way. The
+      description gives both builds' totals. Allocator bytes decide nothing; the description
+      names a rise in a case's usable bytes a request and its cause.
+      [Design Choice 76](docs/design.md#choice-counted-or-measured) gives the reasons.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
