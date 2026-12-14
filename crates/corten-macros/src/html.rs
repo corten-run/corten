@@ -510,11 +510,15 @@ impl Hole {
 /// child of an element, an attribute's whole value or one class (`selected.then_some(Selected)`), on elements
 /// whose place is fixed (no loop, condition, expression or component before them among their
 /// siblings). The property's getter reads its first hole and its setter writes all of them. A root
-/// with `key={id}` keys the view, for `rows()`.
+/// with `key={id}` keys the view, for `rows()`. A property marked `#[local]` (`local`) lives on the
+/// row's element, not in its data: it keeps its getter and setter, but `fill` leaves it alone and
+/// the data type refuses it, so a new row shows what the template shows and a row already on the
+/// page keeps its own.
 pub fn view_of(
     body: &Group,
     class: &str,
     params: &[(String, Vec<TokenTree>)],
+    local: &[(String, Span)],
     css: Option<&Css>,
     span: Span,
 ) -> Result<View, Error> {
@@ -589,6 +593,22 @@ pub fn view_of(
         Some(Some(i)) => (Some(i), props.iter().any(|(p, _)| *p == i)),
         Some(None) => return err(span, "a view's key={..} is one of its parameters, alone (key={id})"),
     };
+    // `#[local]` parameters, by index: each must be a property, and not the key, which a new
+    // row's data gives it.
+    let mut on_element = vec![false; params.len()];
+    for (name, at) in local {
+        let Some(i) = params.iter().position(|(p, _)| p == name) else { unreachable!("a #[local] name is a parameter's") };
+        if !props.iter().any(|(p, _)| *p == i) {
+            return err(
+                *at,
+                format!("#[local] marks a property of the view, and {name} is none: a parameter that is the whole text of an element, an attribute's whole value or a class switch, shown nowhere else"),
+            );
+        }
+        if key == Some(i) {
+            return err(*at, format!("{name} is the view's key, which a new row's data gives it: it cannot be #[local]"));
+        }
+        on_element[i] = true;
+    }
 
     // A step from a `<form>` goes through Element's own getter: a control named
     // `firstElementChild` or `nextElementSibling` (inside the form or joined to it by `form=`) is
@@ -695,23 +715,36 @@ pub fn view_of(
                 })
                 .collect()
         };
-        let (set, filled) = if kind == Kind::Number {
+        let set = if kind == Kind::Number { write("this.el", "String(v)", false) } else { write("this.el", "v", false) };
+        js.push_str(&format!("  get {name}() {{ return {get}; }}\n  set {name}(v) {{ {} }}\n", set.join(" ")));
+        // A `#[local]` property lives on the row's element: `fill` leaves it as the template or
+        // the kept row shows it. The data type names it as `never`, so data that carries it (a
+        // model array, a `.map()` result) is refused rather than its value silently dropped.
+        if on_element[i] {
+            ts.push_str(&format!(
+                "    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */\n    {name}: {};\n",
+                kind.ts()
+            ));
+            data.push(format!("{name}?: never"));
+            continue;
+        }
+        ts.push_str(&format!("    {name}: {};\n", kind.ts()));
+        if kind == Kind::Number {
             // A numbered local: a parameter may be named like anything in this function.
             let local = format!("v{i}");
-            let mut filled = vec![format!("const {local} = String(data.{name});")];
-            filled.extend(write("el", &local, true));
-            (write("this.el", "String(v)", false), filled)
+            fill.push(format!("const {local} = String(data.{name});"));
+            fill.extend(write("el", &local, true));
         } else {
-            (write("this.el", "v", false), write("el", &format!("data.{name}"), true))
-        };
-        fill.extend(filled);
-        js.push_str(&format!("  get {name}() {{ return {get}; }}\n  set {name}(v) {{ {} }}\n", set.join(" ")));
-        ts.push_str(&format!("    {name}: {};\n", kind.ts()));
+            fill.extend(write("el", &format!("data.{name}"), true));
+        }
         data.push(format!("{name}: {}", kind.ts()));
     }
     js.push_str(&format!("  static fill(el, data) {{ {} }}\n", fill.join(" ")));
     let data = format!("{{ {} }}", data.join("; "));
-    ts.push_str(&format!("    /** Writes every hole of `el` (a {class}'s root) from `data`. */\n    static fill(el: Element, data: {data}): void;\n"));
+    let what = if on_element.contains(&true) { "every hole but the #[local] ones" } else { "every hole" };
+    ts.push_str(&format!(
+        "    /** Writes {what} of `el` (a {class}'s root) from `data`. */\n    static fill(el: Element, data: {data}): void;\n"
+    ));
     if let Some(i) = key {
         let key = js_name(&params[i].0);
         // Through Element's own when the row is a form, whose controls' names shadow its members.

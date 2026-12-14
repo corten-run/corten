@@ -224,15 +224,36 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let mut impl_params: Vec<(Ident, TokenStream)> = Vec::new();
     // Each parameter's name and type as written, for a view's holes.
     let mut typed: Vec<(String, Vec<TokenTree>)> = Vec::new();
+    // The parameters marked `#[local]`: a view's properties that live on the row's element, which
+    // `fill` leaves alone. The attribute is the macro's, so the struct's field does not get it.
+    let mut local: Vec<(String, Span)> = Vec::new();
     for param in split(params.stream(), ',') {
         let mut p = 0;
         let mut field_attrs = Vec::new();
+        let mut marked = None;
         while is_punct(param.get(p), '#') {
             if is_prop(&param[p..p + 2]) {
                 return err(
                     param[p].span(),
                     "#[prop] is gone: pass the value to the handler that uses it, on:connect={js::start(signal, value)}",
                 );
+            }
+            if names_attr(&param[p..p + 2], "local") {
+                if !is_word_attr(&param[p..p + 2], "local") {
+                    return err(param[p].span(), "#[local] takes no arguments: write #[local] before the parameter");
+                }
+                if args.view.is_none() {
+                    return err(
+                        param[p].span(),
+                        "#[local] marks a property of a view that lives on the row's element, which fill leaves alone: it goes on a parameter of a #[component(view)]",
+                    );
+                }
+                if marked.is_some() {
+                    return err(param[p].span(), "#[local] is written once on a parameter");
+                }
+                marked = Some(param[p].span());
+                p += 2;
+                continue;
             }
             field_attrs.extend(param[p..p + 2].iter().cloned());
             p += 2;
@@ -245,6 +266,9 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             return err(span, "component parameters are `name: Type`");
         };
         typed.push((field.to_string(), param[p + 2..].to_vec()));
+        if let Some(span) = marked {
+            local.push((field.to_string(), span));
+        }
         let mut ty = name_elided_lifetimes(param[p + 2..].to_vec(), &mut elided);
         // `children: impl Render` is a type parameter of the struct, as `C: Render` would be.
         let written: Vec<TokenTree> = ty.clone().into_iter().collect();
@@ -318,7 +342,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         }
     };
     let view = match args.view {
-        Some(span) => Some(crate::html::view_of(&body, &name.to_string(), &typed, css.as_ref(), span)?),
+        Some(span) => Some(crate::html::view_of(&body, &name.to_string(), &typed, &local, css.as_ref(), span)?),
         None => None,
     };
     // A view's number property is a JavaScript number in the page: debug builds stop a value it
@@ -691,9 +715,20 @@ fn check_corten_bindings(body: TokenStream) -> Result<(), Error> {
 
 /// True for the parameter attribute `#[prop]` (no longer supported).
 fn is_prop(attr: &[TokenTree]) -> bool {
-    matches!(attr, [TokenTree::Punct(p), TokenTree::Group(g)] if p.as_char() == '#' && {
-        let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-        inner.len() == 1 && is_ident(inner.first(), "prop")
+    is_word_attr(attr, "prop")
+}
+
+/// True for the parameter attribute `#[word]`, alone.
+fn is_word_attr(attr: &[TokenTree], word: &str) -> bool {
+    names_attr(attr, word) && matches!(attr, [_, TokenTree::Group(g)] if g.stream().into_iter().count() == 1)
+}
+
+/// True for a parameter attribute whose path is `word`, with or without arguments (`#[word]`,
+/// `#[word(..)]`, `#[word = ..]`).
+fn names_attr(attr: &[TokenTree], word: &str) -> bool {
+    matches!(attr, [TokenTree::Punct(p), TokenTree::Group(g)] if p.as_char() == '#' && g.delimiter() == Delimiter::Bracket && {
+        let mut inner = g.stream().into_iter();
+        is_ident(inner.next().as_ref(), word) && !matches!(inner.next(), Some(TokenTree::Punct(p)) if p.as_char() == ':')
     })
 }
 

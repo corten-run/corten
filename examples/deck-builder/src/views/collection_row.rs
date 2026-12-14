@@ -7,7 +7,8 @@ use crate::app::DeckInput;
 /// builder's script reads and writes by name: `selected` (the live checkbox),
 /// `hidden` (the filter), `name`, `set` and `kind` (the filter and the sort), `cost` and `owned`
 /// (the sort, and a new deck line's data) and `in_deck` (how many copies the deck has, which
-/// every change writes).
+/// every change writes). `selected` and `hidden` are screen state, `#[local]`: they live on the
+/// row's element and are not part of a card's data.
 ///
 /// Its checkbox and its Add button belong to the deck's form (`form=`), so without JavaScript Add
 /// posts the deck with this card added, and Add selected the deck with every checked card. The
@@ -24,8 +25,8 @@ pub fn CollectionRow<'a>(
     cost: u32,
     owned: u32,
     in_deck: u32,
-    selected: bool,
-    hidden: bool,
+    #[local] selected: bool,
+    #[local] hidden: bool,
     grip: Ref<el::HTMLButtonElement>,
     add: Ref<el::HTMLButtonElement>,
 ) -> impl Render {

@@ -131,7 +131,8 @@ export function view(host, View, template) {
  * shows elsewhere (a cell's form, an element id) has only `key`, and the server makes its rows.
  * `key` reads the root's `data-key` attribute: `rows()` watches that attribute to notice a key
  * set since it last read them.
- * @template D the data it is made from: every hole's value
+ * @template D the data it is made from: the value of every hole but a `#[local]` one, which lives
+ *   on the element and which `fill` leaves alone
  * @template {object} V the view
  * @typedef {{
  *   new (el: Element): V,

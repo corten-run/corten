@@ -360,6 +360,7 @@ pub const COMPONENTS: &[corten::Component] = &[
     Reader,
     FormNested,
     ChoiceRow,
+    PickRow,
     PastForm,
     FormText,
     ScopedPage,
@@ -754,6 +755,17 @@ fn ChoiceRow(id: u32, selected: bool) -> impl Render {
     }
 }
 
+/// A row whose selection lives on its element (`#[local]`): `fill` leaves it alone, so a new row
+/// shows the template's value and a row `replace` keeps holds on to its own.
+#[component(view)]
+fn PickRow<'a>(id: u32, label: &'a str, #[local] picked: bool) -> impl Render {
+    html! {
+        <li key={id} class={picked.then_some("danger")}>
+            <span>{label}</span>
+        </li>
+    }
+}
+
 /// A hole after a form: its class steps from the form to the element after it.
 #[component(view)]
 fn PastForm<'a>(note: &'a str) -> impl Render {
@@ -781,6 +793,8 @@ async fn views_page(req: Req) -> HtmlResult {
             <FormText text="" />
             <ul data-choices><ChoiceRow id={1} selected /></ul>
             <template data-choice><ChoiceRow id={0} selected={false} /></template>
+            <ul data-picks><PickRow id={1} label="One" picked /></ul>
+            <template data-pick><PickRow id={0} label="" picked={false} /></template>
             <input type="hidden" name="classList" value="kept" form={NestedFormId}>
             <input type="hidden" name="firstElementChild" value="kept" form={NestedFormId}>
             <input type="hidden" name="nextElementSibling" value="kept" form={NestedFormId}>

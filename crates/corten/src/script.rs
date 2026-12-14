@@ -2134,6 +2134,87 @@ pub struct Field {
 /// # }
 /// ```
 ///
+/// A property that is screen state rather than the row's data (which row is selected) is marked
+/// `#[local]`: it lives on the row's element. The server still renders it from the prop and the
+/// view keeps its getter and setter, but `fill` does not write it and the data type refuses it
+/// (`selected?: never`), so data that carries it does not compile rather than lose it. A row that
+/// `push` or `replace` makes is a clone of the template and shows the template's value; a row
+/// already on the page that `replace` keeps keeps its own.
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// pub fn Row<'a>(id: u32, label: &'a str, #[local] selected: bool) -> impl Render {
+///     html! {
+///         <tr key={id} class={selected.then_some("danger")}>
+///             <td>{id}</td>
+///             <td>{label}</td>
+///         </tr>
+///     }
+/// }
+///
+/// # fn main() {
+/// assert_eq!(Row { id: 1, label: "a", selected: true }.to_html(), r#"<tr data-key="1" class="danger"><td>1</td><td>a</td></tr>"#);
+/// let view = Row.view.unwrap();
+/// assert!(view.js.contains("set selected(v) {"), "{}", view.js);
+/// assert!(!view.js.contains("data.selected"), "fill leaves it alone: {}", view.js);
+/// let data = "{ id: number; label: string; selected?: never }";
+/// assert!(view.ts.contains(&format!("static fill(el: Element, data: {data}): void;")), "{}", view.ts);
+/// assert!(view.ts.contains(&format!("static keyOf(data: {data}): string;")), "{}", view.ts);
+/// assert!(view.ts.contains("    selected: boolean;\n"), "{}", view.ts);
+/// # }
+/// ```
+///
+/// `#[local]` marks a property: a parameter that is no hole is refused, as is the key, which a new
+/// row's data gives it, the attribute on a component that is not a view, the attribute written
+/// twice, and arguments to it.
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(id: u32, #[local] label: &'a str) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td><td>"Label: "{label}</td></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(#[local] id: u32, label: &'a str) -> impl Render {
+///     html! { <tr key={id}><td>{label}</td></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Row(#[local] selected: bool) -> impl Render {
+///     html! { <tr data-selected={selected}></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row(id: u32, #[local] #[local] selected: bool) -> impl Render {
+///     html! { <tr key={id} data-selected={selected}></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row(id: u32, #[local(page)] selected: bool) -> impl Render {
+///     html! { <tr key={id} data-selected={selected}></tr> }
+/// }
+/// ```
+///
 /// `corten/views` exports one class of a name, so two views of one name in different modules of
 /// one crate fail to compile, rather than the app when it starts. `cargo check` reports it too:
 /// E0428 at both views, naming `corten__two_views_are__Row`. In two crates, the program fails to
