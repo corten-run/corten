@@ -2691,18 +2691,16 @@ impl Gen {
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
-            let scope = scope_var(Span::call_site());
-            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String, __A1| {{ __A0 }}"), &[body, scope.clone()]);
-            // Move the scope into the outer closure. The drawing closure takes
-            // it as an argument so it can still borrow props but never borrows
-            // the scope local of a block returning a lent Built.
+            // Html::child already copies and restores the construction owner.
+            // Bind it here, not by borrowing a scope local from a lent Built
+            // or forcing the closure to move the other props.
+            let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| {{ __A1 __A0 }}"), &[body, bind_scope()]);
             fields.extend(q(
                 "children: ::corten::view::Html::child({
                     let __corten_draw = __A0;
-                    move |__OUT: &mut ::std::string::String|
-                        ::corten::view::__private::draw_child(|out| __corten_draw(out, __A1), __OUT)
+                    move |__OUT: &mut ::std::string::String| ::corten::view::__private::draw_child(__corten_draw, __OUT)
                 }),",
-                &[draw, scope],
+                &[draw],
             ));
         }
         let literal = stream([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
