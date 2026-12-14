@@ -18,7 +18,7 @@
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
-//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status> <effective path> <headers> <mask>
+//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status> <effective path> <headers> <mask> [server CPUs]
 //       checks the script against the plan; prints "yes" for a declarative request, otherwise
 //       checks the effective GET inputs and prints its ordered headers for the timed turns
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
@@ -468,6 +468,10 @@ export function turn(perf, wrk, events, at) {
   return { requests: r[1], values };
 }
 
+export function workerCpus(plan, w) {
+  return w.secondCpu === undefined ? undefined : [plan.host.cpus.server, w.secondCpu].sort((a, b) => a - b);
+}
+
 async function main([mode, say, ...a]) {
   const usage = () => { console.error("usage: node answers.mjs <mode> <say> ... (see the file header for the modes)"); process.exit(2); };
   // The plan's files, read only as regular files of their own, so none can hold this process.
@@ -476,11 +480,11 @@ async function main([mode, say, ...a]) {
   const status = (s) => (/^\d{3}$/.test(s) ? Number(s) : refuse(`the planned status ${JSON.stringify(s)} is not a status`));
   const port = (p) => (/^\d+$/.test(p) && Number(p) > 0 && Number(p) < 65536 ? Number(p) : refuse(`${JSON.stringify(p)} is not a port`));
   const planned = (file, name, script) => {
-    const w = json(file)?.workloads?.find((w) => w.name === name);
+    const plan = json(file), w = plan?.workloads?.find((w) => w.name === name);
     if (!w) refuse("the plan has no such workload");
     const bad = wireStatusProblem(w.request ?? {}, w.status);
     if (bad) refuse(bad);
-    try { return { w, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
+    try { return { w, plan, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
   };
   const plannedGet = (w, st, path, headers, mask) => {
     try { checkGetInputs(w, path, status(st), headers, regularBytes(mask)); } catch (e) { refuse(e.message); }
@@ -499,8 +503,10 @@ async function main([mode, say, ...a]) {
       placement = a.splice(-2)[1];
       if (!/^[0-9a-f]{64}$/.test(placement)) refuse("invalid placement identity digest");
     }
-    if (mode === "wire" && a.length === 7) {
-      const [file, name, script, st, path, headers, mask] = a, { w, wire } = planned(file, name, script);
+    if (mode === "wire" && (a.length === 7 || a.length === 8)) {
+      const [file, name, script, st, path, headers, mask, cpus] = a, { w, wire, plan } = planned(file, name, script);
+      if (cpus !== undefined && (w.secondCpu !== undefined || cpus.includes(",")) && cpus !== workerCpus(plan, w)?.join(","))
+        refuse("multiworker unavailable: server CPUs differ from the plan");
       const bad = wireStatusProblem(w.request, w.status, true);
       if (bad) refuse(bad);
       if (wire) {

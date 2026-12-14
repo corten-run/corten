@@ -26,7 +26,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve as path } from "node:path";
 import { fileURLToPath } from "node:url";
-import { regularBytes } from "./answers.mjs";
+import { regularBytes, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
 import { headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
@@ -54,7 +54,7 @@ const FIELDS = {
   plan: ["plan", "name", "base", "head", "probe", "host", "load", "R", "placementSeconds", "pilot", "workloads"],
   probe: ["dir", "tree", "toolchain", "env", "build", "binary", "start"],
   host: ["split", "cpuModel", "cpus"], "host.cpus": ["server", "load", "driver"], load: ["threads", "connections", "seconds"], pilot: ["K", "why"],
-  workload: ["name", "declared", "request", "status", "mask", "K", "retry", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "expect"],
+  workload: ["name", "declared", "request", "status", "mask", "K", "retry", "sizedFrom", "seed", "reads", "reduction", "recordsSpread", "balancedPhase", "phaseFrom", "start", "secondCpu", "expect"],
   request: ["path", "headers", "method", "body", "chunked", "batch", "script", "countStatus"],
 };
 const unknown = (o, kind, at) => (o !== null && typeof o === "object" && !Array.isArray(o) ? Object.keys(o).filter((k) => !FIELDS[kind].includes(k)).map((k) => `${at}: "${k}" is not a field of a plan`) : []);
@@ -123,6 +123,12 @@ export function problems(plan, { historical = false } = {}) {
     if (w.balancedPhase !== undefined && w.balancedPhase !== true) bad(`${at}: balancedPhase: true or absent`);
     if (w.balancedPhase && w.recordsSpread) bad(`${at}: balancedPhase cannot record the spread of individual placements`);
     if (w.phaseFrom !== undefined && (w.balancedPhase !== true || typeof w.phaseFrom !== "string" || !/^[0-9a-f]{64}$/.test(w.phaseFrom))) bad(`${at}: phaseFrom must be the ordinary pilot record's SHA-256, and only with balancedPhase`);
+    if (w.secondCpu !== undefined) {
+      if (!Number.isSafeInteger(w.secondCpu) || w.secondCpu < 0 || cpus.includes(w.secondCpu))
+        bad(`${at}: secondCpu must be a CPU distinct from server, load and driver`);
+      if (l.threads !== 2 || l.connections !== 64 || c.load?.length !== 2)
+        bad(`${at}: two workers need wrk -t2 -c64 on two load CPUs`);
+    } else if (!historical && n === "multiworker") bad(`${at}: missing secondCpu`);
     if (w.start !== undefined && !startOk(w.start)) bad(`${at}: start`);
     if (w.expect !== undefined && !relative(w.expect)) bad(`${at}: expect, a path from the plan file`);
   }
@@ -149,6 +155,7 @@ export function resolve(plan, part, workload, { K: given, dry = null, lists } = 
   if (rule.length || P.length !== (balancedPhase ? 4 * K : K)) throw new Error(`${workload}: the pad lists for K = ${K} miss the fourth point's rule: ${rule.join("; ") || "wrong number of placements"}`);
   const R = dry ? dry.R : plan.R, seconds = dry ? dry.seconds : plan.load.seconds;
   return {
+    ...(w.secondCpu !== undefined && { workerCpus: workerCpus(plan, w) }),
     name: plan.name, part, workload, dry, K, declaredK: declared, sizedFrom: w.sizedFrom ?? null, R, seconds, seed: w.seed, rank, lowerRank: K + 1 - rank, P, Q, coverage: coverage(P, Q),
     ...(balancedPhase ? { balancedPhase, ...(phaseFrom ? { phaseFrom } : {}) } : {}),
     ...(fixed && { fixedK: declared, margin: PR_MARGIN, ...(w.retry && { retry: true }) }),
@@ -169,6 +176,7 @@ export function declaration(r) {
   const c = r.coverage, unit = r.balancedPhase ? "block" : "placement";
   return [
     `${r.part} ${r.workload}${r.dry ? " (DRY RUN: a test of the scripts, read for nothing)" : ""}: K = ${r.K} ${r.balancedPhase ? `balanced-phase blocks (${r.P.length} placements per comparison)` : "placements"}${r.dry || r.part === "pilot" ? "" : r.fixedK ? ` (fixed PR class: ${r.fixedK}${r.retry ? ", predeclared retry" : ""})` : r.declaredK === "pilot" ? " (from the pilot, by the sizing rule)" : ` (the plan's number, which it says was sized from: ${r.sizedFrom})`}, R = ${r.R} recorded pairs each${r.balancedPhase ? " placement" : ""} after one that is not, ${r.seconds} s turns; comparisons ${r.comparisons.join(" and ")}`,
+    ...(r.workerCpus ? [`two per-core workers pinned together to CPUs ${r.workerCpus.join(",")}`] : []),
     ...(r.part === "pilot" ? [`a pilot: an A/A of the base read only for the spread of its ${unit} medians, to size K; it reads no threshold`] : [`thresholds: ${thresholds(r).join("; ")}`, `the A/A ${r.recordsSpread ? "records a placement spread for the workload, if it is complete and resolves" : "records no placement spread"}`]),
     `the bound is the ${ord(r.rank)} smallest of the ${r.K} ${unit} medians, the lower bound the ${ord(r.lowerRank)}; the order is drawn from seed ${r.seed}`,
     `pads p (${r.balancedPhase ? "the first side of both comparisons" : "base and head in the change, the A/A's first side"}): ${r.P.join(" ")}`,
@@ -184,7 +192,7 @@ export function declaration(r) {
  * number is compared by with the A/A it was sized from. The build command and the build's
  * environment are among it, since they make the binary as the probe's source does.
  */
-export const setup = (plan, w) => ({ request: w.request, start: w.start ?? plan.probe.start, load: plan.load, mask: w.mask, build: plan.probe.build, env: Object.fromEntries(Object.entries(plan.probe.env).sort()) });
+export const setup = (plan, w) => ({ workerCpus: workerCpus(plan, w), request: w.request, start: w.start ?? plan.probe.start, load: plan.load, mask: w.mask, build: plan.probe.build, env: Object.fromEntries(Object.entries(plan.probe.env).sort()) });
 
 // Every file under a directory, by its path from it. A symbolic link is refused: the list holds
 // files by what they hold, and what a link points at lies outside what the plan names by path.
@@ -339,7 +347,7 @@ async function main(argv) {
     PADS_P: r.P.join(" "), PADS_Q: r.Q.join(" "), SIDES: r.sides.join(" "), CMPS: r.comparisons.join(" "), BASE: plan.base, HEAD: plan.head,
     TOOLCHAIN: plan.probe.toolchain, BUILD: plan.probe.build, BINARY: plan.probe.binary, TREE: plan.probe.tree.join(" "), PROBE: from(plan.probe.dir),
     START: w.start ?? plan.probe.start, REQ_PATH: w.request.path, STATUS: w.status, EXPECT: w.expect ? join(out, "expect.txt") : "", EVENTS,
-    CPU_SERVER: c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", SPLIT_HOSTS: plan.host.split ? 1 : 0,
+    CPU_SERVER: r.workerCpus?.join(",") ?? c.server, CPU_LOAD: c.load.join(","), CPU_DRIVER: c.driver, CPU_MODEL: plan.host.cpuModel ?? "", SPLIT_HOSTS: plan.host.split ? 1 : 0,
     WRK_T: plan.load.threads, WRK_C: plan.load.connections, PLACEMENT_SECONDS: plan.placementSeconds,
     // The host's, not the plan's (README.md, What is this host's alone): turns.sh's two servers' ports.
     PORT_A: 18081, PORT_B: 18082,

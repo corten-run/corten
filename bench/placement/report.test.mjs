@@ -19,6 +19,7 @@ import { phaseDiagnostic, replay304Counts, report, sizing } from "./report.mjs";
 import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
+import { workers } from "./workers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const EXAMPLE = JSON.parse(readFileSync(join(here, "example", "plan.json"), "utf8"));
@@ -26,6 +27,88 @@ const plan = (change = () => {}) => { const p = structuredClone(EXAMPLE); change
 const tmp = mkdtempSync(join(tmpdir(), "placement-report-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const has = (why, word) => assert.ok(why.some((w) => w.includes(word)), `no "${word}" in: ${why.join(" | ") || "nothing"}`);
+
+const multi = join(here, "multiworker", "plan.json");
+test("multiworker selects a separate CPU pair, ordinary change and own A/A, never a weekly default", () => {
+  const p = JSON.parse(readFileSync(multi));
+  assert.deepEqual(problems(p), []);
+  const w = p.workloads[0], r = resolve(p, "gated", "multiworker");
+  assert.deepEqual([r.workerCpus, r.K, r.R, r.comparisons], [[2, 3], 23, 4, ["aa-multiworker", "change-multiworker"]]);
+  for (const c of r.comparisons) assert.equal(r.schedule.filter((s) => s.comparison === c).length, 23);
+  p.workloads.push({ ...w, name: "other", secondCpu: undefined });
+  assert.equal(resolve(p, "gated", "other").workerCpus, undefined);
+  const trend = JSON.parse(readFileSync(join(here, "trend", "plan.json"))).plan;
+  assert.deepEqual(trend.workloads.map((w) => [w.name, w.secondCpu]), [["plain", undefined], ["unstaged", undefined]]);
+  for (const cpu of [undefined, null, -1, 1.5, "3", [3], 2, 4, 5, 7]) {
+    w.secondCpu = cpu;
+    has(problems(p), "secondCpu");
+  }
+  w.secondCpu = 0;
+  assert.deepEqual(problems(p), []);
+  assert.deepEqual(resolve(p, "gated", w.name).workerCpus, [0, 2]);
+  p.load.connections = 1;
+  has(problems(p), "two workers need");
+});
+
+test("the resolved multiworker turn cannot drop or substitute its second CPU", () => {
+  const work = join(tmp, "multiworker"), dir = join(work, "plan");
+  const result = spawnSync(process.execPath, [join(here, "plan.mjs"), multi, "gated", "multiworker", work], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /two per-core workers pinned together to CPUs 2,3/);
+  assert.match(readFileSync(join(dir, "resolved.sh"), "utf8"), /^CPU_SERVER='2,3'$/m);
+  const wire = (cpus) => spawnSync(process.execPath, [join(here, "answers.mjs"), "wire", "test", join(dir, "plan.json"),
+    "multiworker", join(dir, "request.lua"), "200", "/unstaged", join(dir, "headers.txt"), join(dir, "mask.json"), cpus], { encoding: "utf8" });
+  assert.equal(wire("2,3").status, 0);
+  for (const cpu of ["2", "2,4"]) {
+    const bad = wire(cpu);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /multiworker unavailable/);
+  }
+});
+
+test("run refuses the unavailable second CPU even if the pair would be accepted", { skip: process.platform !== "linux" }, () => {
+  const work = join(tmp, "clipped"), bin = join(work, "bin");
+  const env = { ...process.env, DRYRUN: "1", PATH: `${bin}:${process.env.PATH}` };
+  const made = spawnSync(process.execPath, [join(here, "plan.mjs"), multi, "gated", "multiworker", work], { env, encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
+  mkdirSync(bin);
+  writeFileSync(join(bin, "built-for.txt"), `plan ${r.plan} inputs ${r.inputs} part gated workload multiworker K ${r.K} dry 1\n`);
+  writeFileSync(join(bin, "taskset"), '#!/bin/sh\n[ "$2" != 3 ]\n', { mode: 0o755 });
+  const run = spawnSync("sh", [join(here, "run.sh"), work], { env, encoding: "utf8", timeout: 10000 });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stdout, /refused: multiworker unavailable: no CPU 3 to pin to/);
+  assert.ok(!existsSync(join(work, "results")));
+});
+
+test("a fallback, clipped CPU mask, idle or replaced worker gives no turn", () => {
+  const root = join(tmp, "proc"), tasks = join(root, "task");
+  mkdirSync(tasks, { recursive: true });
+  const status = (dir, mask) => writeFileSync(join(dir, "status"), `Cpus_allowed_list:\t${mask}\n`);
+  status(root, "2-3");
+  const task = (n, ticks, mask = "2-3", start = 123) => {
+    const tid = String(30 + n), dir = join(tasks, tid), name = `corten-core-${n}`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "comm"), name + "\n");
+    status(dir, mask);
+    writeFileSync(join(dir, "stat"), [tid, `(${name})`, "S", ...Array(10).fill(0), ticks, 0, ...Array(6).fill(0), start, 0].join(" "));
+  };
+  const check = (before) => workers(root, "2,3", before);
+  task(0, 1);
+  assert.throws(() => check(), /expected two/);
+  task(1, 2, "2");
+  assert.throws(() => check(), /not pinned/);
+  task(1, 2);
+  const before = check();
+  task(0, 10);
+  assert.throws(() => check(before), /no CPU time/);
+  task(1, 10, "2-3", 456);
+  assert.throws(() => check(before), /changed identity/);
+  task(1, 10);
+  assert.deepEqual(check(before).workers.map((w) => w.ticks), [10, 10]);
+  status(root, "2");
+  assert.throws(() => check(before), /server is not pinned/);
+});
 
 test("304 replay reconstructs the counted rows from its exact sequence of raw turns", () => {
   const perf = "11,,cycles:u,1000,100.00,,\n22,,cycles:k,1000,100.00,,\n33,,instructions:u,1000,100.00,,\n44,,L1-icache-load-misses,1000,100.00,,\n";
@@ -216,10 +299,11 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
   const dir = join(tmp, `run-${++made}`), work = join(dir, "work"), res = join(work, "results");
   mkdirSync(join(dir, "probe", "src"), { recursive: true });
   writeFileSync(join(dir, "probe", "src", "main.rs"), PROBE);
-  writeFileSync(join(dir, "plan.json"), JSON.stringify(plan(numbered(edit)), null, 1));
+  const input = plan(numbered(edit)), workload = input.workloads[0].name;
+  writeFileSync(join(dir, "plan.json"), JSON.stringify(input, null, 1));
   const env = { ...process.env, ...(dry ? { DRYRUN: "1", ...dry } : {}) };
   if (!dry) delete env.DRYRUN;
-  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, "plain", work,
+  const made_ = spawnSync(process.execPath, [join(here, "plan.mjs"), join(dir, "plan.json"), part, workload, work,
     ...(sizedFrom ? ["--sized-from", sizedFrom] : []), ...(phaseFrom ? ["--phase-from", phaseFrom] : []), ...(retryFrom ? ["--retry-from", retryFrom] : [])], { encoding: "utf8", env });
   if (refused) {
     assert.equal(made_.status, 1, made_.stderr);
@@ -250,11 +334,16 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
   const t = (n) => new Date(Date.UTC(2026, 10, 24, 12, 0, 0) + 1000 * n).toISOString().replace(/\.\d+Z$/, "Z");
   for (const s of r.schedule) {
     const [A, B] = sides(s.comparison, s.i, r.P, r.Q, r.balancedPhase), p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`), x = change(s.comparison, s.i, A, B);
-    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload plain`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, `run ${runId}`, `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
+    put(join(p, "placement.txt"), [`comparison ${s.comparison} placement ${s.i} workload ${workload}`, `A ${A} ${sha(A)}`, `B ${B} ${sha(B)}`, `run ${runId}`, `plan ${r.plan}`, `seq ${s.seq}`, `started ${t(100 * s.seq)}`, `ended ${t(100 * s.seq + 90)}`].join("\n") + "\n");
     put(join(p, "answers", "verdict.txt"), "answers: same\n");
     const u = typeof x === "number" ? x : x.u, k_ = typeof x === "number" ? x : x.k;
     const line = (pair, version, on) => `${pair},${version},100000,${Math.round(3e9 * (1 + on * u))},${Math.round(1e9 * (1 + on * k_))},9000000000,2000000\n`;
-    put(join(p, "counts-plain.csv"), "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n" + Array.from({ length: r.R }, (_, k) => (k % 2 ? line(k + 1, "head", 1) + line(k + 1, "base", 0) : line(k + 1, "base", 0) + line(k + 1, "head", 1))).join(""));
+    if (r.workerCpus) {
+      const sample = (ticks) => JSON.stringify({ cpus: r.workerCpus.join(","), workers: ["12", "13"].map((tid) => ({ tid, start: "123", ticks })) });
+      for (let pair = 1; pair <= r.R; pair++) for (const side of ["base", "head"])
+        put(join(p, `turn-${pair}-${side}.perf.tools.log`), `${sample(0)}\n${sample(100)}\n`);
+    }
+    put(join(p, `counts-${workload}.csv`), "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n" + Array.from({ length: r.R }, (_, k) => (k % 2 ? line(k + 1, "head", 1) + line(k + 1, "base", 0) : line(k + 1, "base", 0) + line(k + 1, "head", 1))).join(""));
   }
   touch(res, put, r);
   return res;
@@ -300,6 +389,26 @@ const fixed = (K = "ordinary") => (p) => {
   Object.assign(p.workloads[0], { K, reads: ["margin"], recordsSpread: false });
   delete p.workloads[0].sizedFrom;
 };
+
+test("multiworker reads process counts per request with its own two-direction A/A", () => {
+  const edit = (p) => { delete p.pilot; Object.assign(p, JSON.parse(readFileSync(multi))); };
+  const dir = results({ edit, change: (c) => c === "aa-multiworker" ? 0.001 : 0.005 });
+  const r = report(dir);
+  assert.equal(r.exit, 0, r.md);
+  assert.match(r.md, /Two per-core workers share CPUs 2, 3/);
+  assert.match(r.md, /Figures are per request/);
+  near(r.json.gated.aaBound, 0.001);
+  near(r.json.gated.aaBoundSwapped, 1 / 1.001 - 1);
+  near(r.json.gated.changeBound, 0.005);
+  writeFileSync(join(dir, "aa-multiworker", "p001", "turn-1-base.perf.tools.log"), "");
+  const missing = report(dir);
+  assert.equal(missing.exit, 1);
+  assert.equal(missing.json.gated.aaBound, null);
+  assert.match(missing.md, /missing two-worker observations/);
+  const file = join(dir, "plan", "resolved.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), workerCpus: [2] }));
+  assert.match(report(dir).md, /workerCpus is not what plan.mjs gives/);
+});
 
 test("fixed PR classes pin K, the measured load and the +2% margin without pilot sizing", () => {
   for (const [kind, K] of Object.entries({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80 })) {
@@ -1324,6 +1433,7 @@ test("--sized-from: each result that does not size this plan's K is refused in i
   refused(resolved(same, results({ part: "pilot", change: even(40) })), "does not pass K = 5 for plain: the plan takes no K the sizing check does not allow");
   // An A/A read under another plan sizes this one only on this plan's setup.
   const setup = (edit, word, probe) => refused(resolved(edit, aa, { probe }), `was read on another setup than this plan's: its ${word}`);
+  setup((p) => { p.workloads[0].secondCpu = 3; }, "workerCpus differs");
   setup((p) => { p.load.connections = 128; }, "load differs");
   setup((p) => { p.workloads[0].start = "$BIN $PORT other"; }, "start differs");
   setup((p) => { p.probe.start = "$BIN $PORT other"; }, "start differs");

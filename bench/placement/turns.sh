@@ -23,7 +23,7 @@
 #               the bodies too when the headers alone differ
 #   WARMUP      unrecorded pairs before the recorded ones
 #   TURN        seconds of load in a turn; WRK_T and WRK_C, wrk's threads and connections
-#   CPU_SERVER  the CPU every server is pinned to; CPU_LOAD, wrk's CPUs
+#   CPU_SERVER  the CPU or CPU pair every server is pinned to; CPU_LOAD, wrk's CPUs
 #   EVENTS      the perf events counted over each turn; every one must be counted once, a count
 #               above zero, and running 100% of the turn
 #   PORT_A, PORT_B  the ports on 127.0.0.1 A's and B's servers listen on (18081 and 18082, as
@@ -106,7 +106,7 @@ answers() {
 
 wire=
 if [ -n "${PLACEMENT_PLAN:-}" ]; then
-    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status" "$path" "$HEADERS" "$MASK_JSON") || exit 1
+    wire=$(answers wire "$PLACEMENT_PLAN" "$workload" "$SCRIPT" "$status" "$path" "$HEADERS" "$MASK_JSON" "$cpu") || exit 1
     if [ "$wire" != yes ]; then
         get_headers_sha=$(if [ -n "$wire" ]; then printf '%s\n' "$wire"; fi | sha256sum) || exit 1
         get_headers_sha=${get_headers_sha%% *}
@@ -235,8 +235,11 @@ ready() { # <A|B> <port>: that server answers, its process number from serve.mjs
     # A command substitution is a subshell of this one, with its descriptors: it closes them first.
     p=$(exec 5>&- 6>&-; cat "$out/serve-$1.pid")
     case $p in ''|*[!0-9]*) fail "serve.mjs gave no process number for $1's server: $p";; esac
-    aff=$(exec 5>&- 6>&-; taskset -cp "$p") || fail "taskset could not read the CPUs of pid $p (status $?)"
-    [ "${aff##*: }" = "$cpu" ] || fail "pid $p is not on cpu $cpu"
+    case $cpu in
+        *,*) before=$(exec 5>&- 6>&-; env -i PATH="$PATH" node "$KIT/workers.mjs" "$p" "$cpu") || exit 1 ;;
+        *)   aff=$(exec 5>&- 6>&-; taskset -cp "$p") || fail "taskset could not read the CPUs of pid $p (status $?)"
+             [ "${aff##*: }" = "$cpu" ] || fail "pid $p is not on cpu $cpu" ;;
+    esac
     if [ "$1" = A ]; then a=$p; else b=$p; fi
 }
 fresh() { # <A|B>: (re)starts that binary; its server's process number is then in $a or $b
@@ -330,6 +333,10 @@ EOF
     # The supervisor records the failure. Another stderr write here could wait on the same
     # unread pipe that the helper just stopped waiting on.
     [ "$result" = 0 ] || exit 1
+    case $cpu in
+        *,*) echo "$before" >&4
+             env -i PATH="$PATH" node "$KIT/workers.mjs" "$pid" "$cpu" "$before" 5>&- 6>&- >&4 2>&4 || exit 1 ;;
+    esac
     turn_cleanup=
     exec 4>&-
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw

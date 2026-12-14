@@ -799,7 +799,9 @@ establish a general ranking.
       A change is measured when it is any of these, which a count cannot judge:
 
       1. A lock taken, or a shared atomic read or written, where a request did not before, or
-         one added or changed.
+         one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
+         with its own same-run A/A as well as the applicable controls. Use a request that
+         reaches the changed lock or atomic. An unavailable CPU pair gives no reading.
       2. A change to when a task is woken, a timer is set or a system call is made.
       3. A change to the size or layout of a structure a request touches. A future is one only
          when its size is shown to have changed: where a change edits an `async` body, the
@@ -1004,7 +1006,8 @@ establish a general ranking.
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
       the period instead of attributing the sum to one merge. JSON, POST, pipelined, compressed
-      and multi-worker workloads and automated bisect are not in the standing runner yet. If
+      and multi-worker workloads are not in the standing weekly set. The placement kit offers
+      [`multiworker`](bench/placement/README.md#two-workers) separately. Bisect is still manual. If
       the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
       first, new measured plans use the pilot-sized +1% mode until it is running: declare
       `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
