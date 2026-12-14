@@ -1863,6 +1863,28 @@ fn Order(id: u64) -> impl Render {
     html! { <b>{id}</b> }
 }
 
+#[test]
+fn a_view_binds_one_class_to_a_boolean_not_a_writable_class_name() {
+    #[component(view)]
+    fn Choice<'a>(id: u32, selected: bool, other: &'a str) -> impl Render {
+        html! {
+            <tr key={id} class={selected.then_some("danger")}>
+                <td class={other}>{id}</td>
+            </tr>
+        }
+    }
+    let view = Choice.view.unwrap();
+    assert!(view.ts.contains("selected: boolean;"), "{}", view.ts);
+    assert!(!view.ts.contains("other:"), "{}", view.ts);
+    assert!(view.js.contains(r#"this.el.classList.contains("danger")"#), "{}", view.js);
+    assert!(view.js.contains(r#"this.el.classList.toggle("danger", v)"#), "{}", view.js);
+    assert!(view.js.contains(r#"el.classList.toggle("danger", data.selected)"#), "{}", view.js);
+    assert_eq!(
+        Choice { id: 1, selected: true, other: "cell" }.to_html(),
+        r#"<tr data-key="1" class="danger"><td class="cell">1</td></tr>"#
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "view property id = 18446744073709551615 is beyond what a JavaScript number holds exactly")]
