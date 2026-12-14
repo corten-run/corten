@@ -171,16 +171,20 @@ try {
   const landed = Number(new URL(plain.url()).searchParams.get("after"));
   check("without JavaScript the post lands on the page, asked for its write", landed === posted + 1, plain.url());
   // The page asks to be read again until its instance has the write; then it no longer asks.
-  await plain.waitForFunction(() => !document.querySelector("noscript"), null, { timeout: 10_000 }).catch(() => {});
+  const settled = await plain.waitForFunction(() => !document.querySelector("noscript"), null, { timeout: 10_000 }).then(() => true, () => false);
+  check("without JavaScript the page stops asking to be read again once it has the write", settled, plain.url());
   const html = await plain.content();
+  // Nothing else writes in this check, so the feed now is the feed at the write the page drew: a
+  // later sequence would make a row look stale that the page drew correctly.
   const { rows: feed, seq } = await snapshot();
+  check("without JavaScript no other write lands while the page is compared", seq === landed, `seq ${seq}, landed ${landed}`);
   const drawn = [...html.matchAll(/<tr data-key="([^"]+)"[^>]*>[\s\S]*?<\/tr>/g)].map((m) => m[0]);
   const stale = drawn.filter((tr) => {
     const id = /data-key="([^"]+)"/.exec(tr)?.[1] ?? "";
     const l = feed.get(id);
     return l && !tr.includes(usd.format(l.market_cents / 100));
   });
-  check("without JavaScript the page it lands on has the write", seq >= landed && drawn.length === 500 && stale.length === 0, `seq ${seq}, ${stale.length} stale`);
+  check("without JavaScript the page it lands on has the write", drawn.length === 500 && stale.length === 0, `seq ${seq}, ${stale.length} stale`);
 
   // The sequence route the failover benchmark reads is unstaged: none of the app's stages (its middleware's
   // X-Instance among them) and its own caching, beside the page, which keeps them all.

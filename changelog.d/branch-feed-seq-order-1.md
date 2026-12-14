@@ -1,0 +1,2 @@
+- `Feed::read` and `Feed::seq` are separate reads; the [read-again guide](https://github.com/corten-run/corten/blob/main/docs/guide/requests-and-forms.md#a-read-that-has-not-caught-up-yet) now says to read `seq()` before the rows when a page decides whether it shows a write, and the listings-feed example does.
+  ([#3301 The listings-feed no-JavaScript check can see one stale row after the page lands on its write](https://github.com/corten-run/corten/issues/3301))
