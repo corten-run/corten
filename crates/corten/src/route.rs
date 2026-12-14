@@ -4645,18 +4645,15 @@ pub(crate) const HSTS_LINES: [(http::HeaderName, http::HeaderValue); 3] = [
     (http::header::STRICT_TRANSPORT_SECURITY, crate::security::HSTS),
 ];
 
-/// The lane of an unstaged route: one that adds `Strict-Transport-Security` when `hsts` (the app's
-/// policy says [`crate::security::Policy::hsts`]), and one that has no step for it when not.
-/// `wire` is the lane's block ([`Lane::wire`]), read only under `hsts`.
-pub(crate) fn lane(
-    hosts: crate::security::HostCheck,
-    json: Option<(Option<crate::api::ErrorShape>, bool)>,
-    written: &'static str,
-    hsts: bool,
-    wire: Option<crate::security::PolicyIndex>,
-) -> std::sync::Arc<dyn crate::router::Stages> {
+/// The lane of the unstaged route written `written`: `floor`, the stack that keeps no layer
+/// (`crate::app::Floor`), as the router runs it. One that adds `Strict-Transport-Security` when
+/// the floor says `hsts` (the app's policy says [`crate::security::Policy::hsts`]), and one that
+/// has no step for it when not. The floor's block is the lane's ([`Lane::wire`]), read only under
+/// `hsts`.
+pub(crate) fn lane(floor: crate::app::Floor, written: &'static str) -> std::sync::Arc<dyn crate::router::Stages> {
+    let crate::app::Floor { hosts, json, hsts, block } = floor;
     if hsts {
-        std::sync::Arc::new(Lane::<true> { hosts, json, written, wire })
+        std::sync::Arc::new(Lane::<true> { hosts, json, written, wire: block })
     } else {
         std::sync::Arc::new(Lane::<false> { hosts, json, written, wire: None })
     }

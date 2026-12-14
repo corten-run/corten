@@ -2,9 +2,10 @@
 
 [Back to the README](../README.md)
 
-Missing stage context fails with its reason, fixed text reads can use a startup plan, and an
-`unstaged` answer carries `Strict-Transport-Security` under `hsts`
-([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
+Missing stage context fails with its reason, fixed text reads can use a startup plan, an
+`unstaged` answer carries `Strict-Transport-Security` under `hsts`, and `App` builds each
+route's stack as one value ([Choice 28](design.md#choice-fixed-stages)). The remaining steps
+are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
 lands on its own reading, moves the
@@ -325,8 +326,9 @@ handler futures (733); the report calls them not separable, so they show where t
 shorter, not how much each change saved. So:
 
 1. Layers are never boxed one by one. The stack is one value with a slot a layer, resolved at
-   startup, and the request runs one future over it whose steps are shared functions that are
-   not generic over the handler, as the stage future and the lane are now.
+   startup and read only then (step 4): it chooses the one future the route's requests run,
+   whose steps are shared functions that are not generic over the handler, as the stage
+   future and the lane are now. A request reads that future's own fields and not the value.
 2. A stack is typed over its handler's future one shape at a time, where a counted reading
    shows every kit case that takes the shape lower by more than
    [design Choice 76](design.md#choice-counted-or-measured)'s budget and no other case over
@@ -1306,7 +1308,12 @@ Smallest first, each pull request reviewable and readable alone.
       today's ordered lines. Planned byte answers wait until an app needs them; this step adds
       no new `Answer` type.
    2. No `Signal` made where no reader takes one and the answer cannot stream.
-   3. A write's plan for buffered readers.
+   3. A write's plan for buffered readers. Built for one of them in
+      [#3235 Bind buffered JSON API writes at startup, behind the same host and same-origin checks](https://github.com/corten-run/corten/pull/3235):
+      a `POST` whose readers are `Params`, or none, and then Corten's `Json<T>`, answered with a
+      buffered `Json<T>`, where the planned read applies and the app keeps no answers
+      ([Choice 28](design.md#choice-fixed-stages)). A write that reads `Bytes`, `String` or
+      `Form<T>` has no plan.
    4. Compression decided at startup for an answer type that can never be coded (an empty
       answer, a redirect, a `Media` of a coded type). This is not the "deferred API
       negotiation" variant the same report measured at 61 to 65 instructions more: that one
@@ -1326,7 +1333,8 @@ Smallest first, each pull request reviewable and readable alone.
    5,356 of its 17,119 instructions (measured). Cost: a planned path for each answer class,
    kept equal by its test, and larger probes: 0.83% for JSON in its pull request and 1.17% for
    text at `5d305f092a` against `68decebf5d` (measured).
-4. One stack value. `App` builds each route's plan as one value with a slot a layer;
+4. Built in [#3321 Build each route's stack as one value with a slot a layer](https://github.com/corten-run/corten/pull/3321):
+   one stack value. `App` builds each route's plan as one value with a slot a layer;
    `unstaged`'s lane is that value with every slot empty and planned JSON and text reads shapes
    of it. No surface. Values 6: the default is built from the pieces. Tests: every kit case's
    answer byte-identical; `router::tests::staged_page_future_sizes`. Reading: counted, every
@@ -1334,6 +1342,49 @@ Smallest first, each pull request reviewable and readable alone.
    counted at `c6d973c068`), allocations and idle live bytes unchanged. Benefit: none a
    request; steps 5 to 7 become one path, not three. If the lane goes over its budget it
    stays its own function over the same steps.
+
+   As built, the value is `app::stack::Stack` (`app_stack.rs`): the floor; what is no layer's
+   (whether Corten's own connection writes the answers, and whether a write is counted against
+   the answers the app keeps); then what each of the seven layers resolved at startup, or
+   nothing where the route goes without the layer. Every stack of a router starts from one
+   `Base` (the host check, `hsts`, `corten dev` and how the router is served), which makes
+   each route's floor, and a stack with no security headers layer takes the floor's block
+   there. `unstaged`'s lane is the shape of the value with every slot empty, and the stage
+   future, with the planned JSON and text reads and the planned JSON write, the shapes of the
+   one that keeps every layer. The middleware slot holds the scope's steps, typed by the app's
+   tuple, so an app whose tuple always has a step is still compiled with no planned stage.
+
+   How the criteria read. The answers were the same byte for byte in every kit case but for
+   the shell key in the seven page cases, which is made from the executable, and the sizes
+   were the same. The local plan did not pass as counted: one case of 119,
+   `closing-drain-own`, read 158 instructions over its base's 26,734 against a budget of 133,
+   where base's own three windows were 215 apart and six more readings a side gave ranges
+   that overlap. Every other case was within 30, with allocations and idle live bytes unchanged
+   ([Last checked](#last-checked), item 9). The criterion stands as written and the plan was
+   not taken again for its result: the hosted count on the pull request decides the step, and
+   a miss there is the maintainer's to excuse.
+
+   What is one path, and what is not. It is one startup path. The lane's floor, the staged
+   floor, each layer's startup half and the choice between the lane, the stage future and the
+   plans are in that module, where three places decided them (the lane in `App::router`, the
+   block a scope's answers defer their lines to in `staged`, and whether a scope has plans in
+   `ReadPlans::for_scope`). Which of a full stack's shapes one route takes is still decided
+   where its handler is bound: by its path in `staged` (an API whose prefix an app's own route
+   reaches plans only the paths under that prefix) and by its handler's types in
+   `Endpoint::bind_read` and `bind_write`. Steps 5 and 7 say what each still has to change.
+
+   It is not one request path. The value is read when the router is built and not by a
+   request, and each shape stays its own function over the steps it shares with the others
+   (the host check, the same-origin check, the API's JSON for a failure), as this step allowed
+   for the lane. One function over the value would read a slot to find each step, on every
+   answer: the lane's budget is about 53 instructions, and one value more passed into it was
+   counted at 26 to 29 on `unstaged`, `pipeline` and `unstaged-fields`
+   ([Choice 28](design.md#choice-fixed-stages), Last checked, the lane's block under `hsts`).
+   The floor's answers also differ between the shapes by design ([The floor](#the-floor): an
+   `unstaged` route's refusals stay "each its own"), so each shared step would branch on the
+   shape as well. That function was not built or counted for this step. Step 5 adds a shape
+   for a named stack where a counted reading admits one ([Typed or boxed](#typed-or-boxed),
+   rule 2).
 5. `without(...)` on a read that takes no body, with guarantees 2 to 9, their doctests and
    both table tests, the readers' impls and the `Answer` impls each against its table. This
    is the pull request that rewrites
@@ -1373,6 +1424,21 @@ Smallest first, each pull request reviewable and readable alone.
    that name nothing, which must not move. Estimated benefit after step 3: what a request
    alone decides, and bytes, 206 of the baseline answer's 391 (estimated; 133 of 318 if the
    header change linked above merges first).
+
+   What step 4 left for this step to change in `app_stack.rs` and around it:
+
+   1. `Stack::of` resolves one stack for a scope, which every route of the scope shares. A
+      named stack is a route's, so the route's words must reach the value before its shape is
+      chosen.
+   2. `Stack::of` adds the scope's block to the router's table as it resolves, and
+      `Stack::staged` takes the value whole. Slots must be emptied before a block is made
+      for them, and a stack without `security_headers` must take the floor's block, which only
+      `Stack::unstaged` takes now.
+   3. Two startup assertions refuse a stack between the lane's and the full one. They go when
+      a shape runs such a stack.
+   4. The plan's gate by path in `staged` and the handler's in `Endpoint::bind_read` and
+      `bind_write` choose among a full stack's shapes outside the value. They must read the
+      route's stack, or move behind it.
 6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
    (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
    only. Tests: the doctests; a cross-site write refused on a route without security headers,
@@ -1392,6 +1458,15 @@ Smallest first, each pull request reviewable and readable alone.
    the default 30 seconds, and refusing a body over the default limit; byte equality with the
    same module in an `App`; the doctests. Reading: counted: a route served alone costs no
    more than the same stack in an `App`, within the budget.
+
+   What step 4 left for this step to change in `app_stack.rs` and around it:
+
+   1. `Base` takes only a host check, `hsts`, `corten dev` and how the router is served, which
+      a `Policy` and a `Server` can give. `App::build_router` decides the last from the app's
+      layers and access log, so a router served alone must decide it from its `Server`.
+   2. `Stack::of` reads each layer's startup half from `App`'s `Layer<S>` and `Scope`, and the
+      stage future (`At`) holds them. A router without `App` needs those halves from its
+      `Policy` and its routes' declarations, and a stage future over that.
 8. The guide's section for an API behind a gateway (`docs/guide/app.md`,
    `docs/guide/deploy.md`), HttpArena asked whether the composition is Standard, and the entry
    moved to it only if it is. Tests: HttpArena's validation and the entry's captured answers.
@@ -1513,3 +1588,14 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 8. 2026-12-13, step 2: the lane's block under `hsts`, tested by
    `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` at `cd876c8e05`, with the
    kit's counts in [Choice 28](design.md#choice-fixed-stages)'s Last checked.
+9. 2026-12-14, step 4: a route's stack as one value at `b951bf87b3` against `aa37ef5d6b`: the
+   existing suites with every feature, with none and in a release build,
+   `router::tests::staged_page_future_sizes` (the same sizes on both) and the kit's whole plan,
+   which did not pass as counted on `closing-drain-own` alone, with its counts in
+   [Choice 28](design.md#choice-fixed-stages)'s Last checked. `7207148011` then moved what is
+   no layer's out of the slots and the lane's floor into the value, all of it read when the
+   router is built: the suites and the sizes were run again there and the plan was not. One
+   function over the value in place of the lane and the stage future was not built or counted
+   for this step: what it would cost the lane is taken from the reading at `8743ad34e8`. Step
+   3.3 was read in its pull request and in `PlannedWrite` and `Endpoint::bind_write` at
+   `aa37ef5d6b`.
