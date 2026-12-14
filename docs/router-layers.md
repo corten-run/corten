@@ -1370,7 +1370,7 @@ Smallest first, each pull request reviewable and readable alone.
    shape for a named stack where a counted reading admits one ([Typed or boxed](#typed-or-boxed),
    rule 2); it added none: a named stack runs the stage future with its empty slots skipped, or
    the planned read.
-5. Built in PRLINK:
+5. Built in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343):
    `without(..)` on a read that takes no body, with guarantees 2 to 9 as the reduced set
    leaves them, their doctests, both table tests, and the readers' impls and the `Answer`
    impls each against its table ([Choice 28](design.md#choice-fixed-stages),
@@ -1421,7 +1421,7 @@ Smallest first, each pull request reviewable and readable alone.
    `examples/card-market` that the step named was not added: no route of that app goes without
    a stage, and the words' answers are tested in process. Reading: counted for routes that
    name nothing, which must not move, and for the four word cases, which fall
-   (PRLINK).
+   ([#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343)).
 6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
    (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
    only. Tests: the doctests; a cross-site write refused on a route without security headers,
@@ -1594,4 +1594,4 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     of the words, each fixture's word case against its control, at sixteen connections), read,
     not repeated; the maintainer's decision on `compression` and `error_pages` as given that
     day; the readers, their word-trait impls and the `Answer` impls held to the tables by
-    `tests::words`; the build and the kit's counts in PRLINK.
+    `tests::words`; the build and the kit's counts in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).

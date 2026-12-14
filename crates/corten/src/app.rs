@@ -3942,23 +3942,32 @@ impl ReadPlans {
 pub(crate) struct PlannedRead {
     fields: ReadFields,
     host: crate::security::HostCheck,
-    // Compression eligibility uses a bit in the existing one-byte bounds field.
+    // Compression eligibility, and a route without the deadline, use bits in the existing
+    // one-byte bounds field.
     flags: u8,
-    /// Its scope, whose body limit the write plan reads.
-    #[cfg(feature = "json")]
     scope: Arc<Scope>,
-    /// The scope's deadline, or none for a route that says `without(deadline)`.
-    deadline: Option<Duration>,
     failure: Box<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
 }
 
 impl PlannedRead {
     const BOUNDS: u8 = 1;
     const VARIES: u8 = 2;
+    /// The route says `without(deadline)`: the scope's deadline is not its.
+    const UNTIMED: u8 = 4;
+
+    /// The scope's deadline, or none for a route that says `without(deadline)`.
+    #[inline]
+    fn deadline(&self) -> Option<Duration> {
+        if self.flags & Self::UNTIMED != 0 {
+            None
+        } else {
+            self.scope.deadline
+        }
+    }
 
     /// The plan for answers of `content_type` in `scope`, from what its stack resolved
     /// (`stack::Stack`): the security headers layer's `lines`, the floor's `host` check, the
-    /// deadline layer's `deadline` and `bounds` (none and false without it) and whether the
+    /// deadline layer's presence (`timed`) and `bounds` (false without it) and whether the
     /// compression layer may `code` the answer. None where the lines do not compile to the plan's
     /// fixed fields.
     fn new<S: Steps>(
@@ -3966,7 +3975,7 @@ impl PlannedRead {
         scope: &Arc<Scope>,
         lines: &crate::security::Lines,
         host: crate::security::HostCheck,
-        (deadline, bounds): (Option<Duration>, bool),
+        (timed, bounds): (bool, bool),
         code: bool,
         content_type: &'static str,
     ) -> Option<Arc<Self>> {
@@ -3991,10 +4000,8 @@ impl PlannedRead {
         Some(Arc::new(Self {
             fields,
             host,
-            flags: (u8::from(bounds) * Self::BOUNDS) | (u8::from(varies) * Self::VARIES),
-            #[cfg(feature = "json")]
+            flags: (u8::from(bounds) * Self::BOUNDS) | (u8::from(varies) * Self::VARIES) | (u8::from(!timed) * Self::UNTIMED),
             scope: scope.clone(),
-            deadline,
             failure,
         }))
     }
@@ -4133,7 +4140,7 @@ impl PlannedRead {
         offer: ReadOffer,
         handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
-        let deadline = self.deadline;
+        let deadline = self.deadline();
         if self.flags & Self::BOUNDS != 0 {
             crate::client::answering(deadline);
         }
@@ -4215,7 +4222,7 @@ impl PlannedWrite {
         PLANNED_REFUSALS.set(PLANNED_REFUSALS.get() + 1);
         let read = &*self.read;
         if read.flags & PlannedRead::BOUNDS != 0 {
-            crate::client::answering(read.deadline);
+            crate::client::answering(read.deadline());
         }
         // The write plan takes only a write that offers no coding, and without a coding offer the
         // stages answer identity at any size, so its refusal is identity too.
@@ -4268,7 +4275,7 @@ impl PlannedWrite {
         #[cfg(test)]
         PLANNED_WRITE_RUNS.set(PLANNED_WRITE_RUNS.get() + 1);
         let read = &*self.read;
-        let deadline = read.deadline;
+        let deadline = read.deadline();
         if read.flags & PlannedRead::BOUNDS != 0 {
             crate::client::answering(deadline);
         }
@@ -5096,7 +5103,6 @@ mod tests {
             fields,
             host: policy.host_check(),
             flags: u8::from(varies) * PlannedRead::VARIES,
-            deadline: scopes.app.deadline,
             scope: scopes.app,
             failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
         };

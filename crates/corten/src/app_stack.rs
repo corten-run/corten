@@ -292,7 +292,7 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             return None;
         }
         let (layer, scope) = (self.of.layer, self.of.scope);
-        let deadline = self.deadline.as_ref().map_or((None, false), |deadline| (scope.deadline, deadline.bounds));
+        let deadline = self.deadline.as_ref().map_or((false, false), |deadline| (true, deadline.bounds));
         let code = self.compression.is_some();
         let plan =
             |content_type| PlannedRead::new(layer, scope, headers.lines, self.floor.hosts.clone(), deadline, code, content_type);
