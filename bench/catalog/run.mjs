@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { sampleStats } from "./stats.mjs";
-import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
+import { commandRunner, containerSetupTimeoutMs, failureReceipt, ownedContainer } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 import { collectTimedPhase, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
@@ -90,7 +90,7 @@ const fail = (app, source, stage, error) => {
 };
 const owned = async (args, name, opts) => {
   active.add(name);
-  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
+  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], { timeout: containerSetupTimeoutMs, ...opts });
   return name;
 };
 const ownedByRun = (labels) => labels?.[label] === runId;
@@ -322,7 +322,7 @@ async function coldStart(name, source, target, image, raw) {
       if (Date.now() > deadline) throw new Error("cold sidecar did not become ready");
       await sleep(50);
     }
-    await docker(["start", name]);
+    await docker(["start", name], { timeout: containerSetupTimeoutMs });
     const exit = await docker(["wait", probe], { timeout: (options.startupTimeout + 5) * 1000 });
     const output = await docker(["logs", probe]);
     writeFileSync(join(raw, "cold.log"), output);
@@ -418,7 +418,7 @@ try {
     "-v", `${fixtureDir}:/fixtures:ro`, nodeImage, ...(group ? workerCommand : ["node", "/bench/catalog/upstream.mjs"])], upstreamName,
     { timeout: 10 * 60 * 1000, file: join(folder, "prepare-upstream.log"), capture: false });
   suiteStage = "upstream startup";
-  await docker(["start", upstreamName]);
+  await docker(["start", upstreamName], { timeout: containerSetupTimeoutMs });
   const upstreamImageId = (await inspect(upstreamName)).Image;
   const upstreamImageInfo = JSON.parse(await docker(["image", "inspect", upstreamImageId]))[0];
   assert.equal(upstreamImageInfo.Id, upstreamImageId);

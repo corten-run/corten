@@ -237,7 +237,10 @@ copy Docker output into the summary.
 An interrupt stops the runner from scheduling the next parity or preflight app. A detached
 start already dispatched still gets its failure receipt and owned cleanup if interrupted;
 an app not started gets neither a failure receipt nor a reconciliation window.
-Successful starts and the timed Docker commands keep their command lines and deadlines.
+Catalog and Marketplace allow 120 seconds by default for container setup: `docker create`,
+`docker run -d` and `docker start` without attachment. This includes creating and starting
+the cold-start app and creating the k6 container. Attached execution (`docker start -a`)
+keeps its existing deadlines for browser checks and timed loads.
 Receipts cover the detached parity and preflight starts and these log collections, not the
 measured cold-start create and start. Commands in a timed phase, such as k6's `docker start
 -a`, take no receipt and do no receipt work: no lifetime record or clock, no receipt byte
@@ -584,9 +587,7 @@ the pinned Node image for the requested platform or downloads it within the ten-
 preparation deadline. The round folder retains the create output in `prepare-upstream.log`.
 Starting that same container has a separate 120-second deadline, followed by the
 20-second health check. The runner reports preparation and startup failures separately.
-Catalog and Marketplace allow 120 seconds by default for `docker create`, `docker run -d`
-and `docker start` without attachment. Readiness, browser checks and timed loads have
-their own deadlines. Inspections, logs and cleanup still default to 30 seconds.
+Inspections, logs and cleanup still default to 30 seconds.
 
 The runner uses a version-matched Playwright container for browser checks. Removing its owned
 container also removes detached browser processes after a timeout or interruption. To exercise

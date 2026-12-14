@@ -196,11 +196,7 @@ function stopTree(child, { cwd, helperMs, boundMs, taskkill }) {
 }
 
 // Container setup can be slow on hosted runners. Attached checks and loads keep their own bounds.
-function defaultTimeoutMs(binary, args) {
-  if (binary === "docker" && (args[0] === "create" || (args[0] === "start" && args[1] !== "-a")
-    || (args[0] === "run" && args.includes("-d")))) return 120_000;
-  return 30_000;
-}
+export const containerSetupTimeoutMs = 120_000;
 
 // Bounded external commands. A command succeeds only on `close`: the client exited AND
 // both pipes reached end of file, so its output is complete, and nothing stopped it. A
@@ -226,7 +222,7 @@ function defaultTimeoutMs(binary, args) {
 // flag test, and command setup and settlement changed. Its timing effect was not measured.
 export function commandRunner({ cwd, interrupted = () => false, interruptMessage = "catalog run interrupted", killOptions = {} } = {}) {
   const running = new Set();
-  async function command(binary, args, { timeout = defaultTimeoutMs(binary, args), file, capture = true, cleanup = false, receipt = false, fileStderr = true, maxStdoutBytes } = {}) {
+  async function command(binary, args, { timeout = 30000, file, capture = true, cleanup = false, receipt = false, fileStderr = true, maxStdoutBytes } = {}) {
     if (interrupted() && !cleanup) throw new Error(interruptMessage);
     const output = commandOutput({ file, capture, receipt, fileStderr, maxStdoutBytes });
     let child;
