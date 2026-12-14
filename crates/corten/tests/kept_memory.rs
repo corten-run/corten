@@ -26,7 +26,10 @@ const MARKS: usize = BOUND / 256;
 
 #[cfg(feature = "compress")]
 const CODINGS: &[&str] = &["identity", "zstd", "br", "gzip"];
-#[cfg(not(feature = "compress"))]
+// Without zstd (`compress-rust` alone) an offered zstd is answered as it is, so identity covers it.
+#[cfg(all(feature = "compress-rust", not(feature = "compress")))]
+const CODINGS: &[&str] = &["identity", "br", "gzip"];
+#[cfg(not(feature = "compress-rust"))]
 const CODINGS: &[&str] = &["identity"];
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);

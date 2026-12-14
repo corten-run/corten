@@ -2330,7 +2330,7 @@ fn an_integer_javascript_cannot_hold_exactly_stops_debug_builds() {
 /// `cargo test --release -p corten-run --all-features --lib -- --ignored json_argument_cost --nocapture`
 /// It writes the three forms to `target/data-on-cost/`, which `bench/browser/data-on-cost.mjs`
 /// parses in the three browsers.
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress"))] // prints zstd's size too
 #[test]
 #[ignore]
 fn json_argument_cost() {

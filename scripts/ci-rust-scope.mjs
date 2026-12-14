@@ -23,6 +23,7 @@ const checksSteps = [
   "Build public Rust documentation without warnings",
   "Run cargo test --workspace --all-features",
   "Run cargo test -p corten-run --no-default-features",
+  "Run cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log",
   "Run cargo check -p corten-run --no-default-features --features json --all-targets",
   "Run cargo check -p corten-run --no-default-features --features agent,feed",
   "Run npm ci",
@@ -30,6 +31,7 @@ const checksSteps = [
   "Stub previews, appends and refuses duplicates without rewriting handlers",
   "Pinned compiler checks the template's scripts",
   "corten new writes an app that passes corten check, and so does every kit component in it",
+  "The starter with compress-rust builds without a C compiler",
   "Verify the matching workspace crates from their package tarballs",
 ];
 const releaseSteps = [

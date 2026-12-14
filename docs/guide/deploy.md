@@ -814,8 +814,37 @@ the server is not enough if the extra bytes make the page slower for the visitor
 By default `zstd-sys` builds its bundled C sources, which needs a C compiler, even when a
 system zstd is installed. The starter's Dockerfile instead sets `ZSTD_SYS_USE_PKG_CONFIG=1` to use the build image's libzstd, which needs
 `libzstd.so.1` in the runtime image. To keep compression in an image without that shared
-library, remove the setting so the build compiles zstd and links it into the app. To avoid
-zstd altogether, turn off the `compress` feature in the app's `Cargo.toml`.
+library, remove the setting so the build compiles zstd and links it into the app.
+
+To build with no C compiler at all (a cross build, a C-less image or CI), change `compress` to
+`compress-rust` in the app's `Cargo.toml`: the same compression in Rust alone, without zstd. A
+browser that offers zstd then gets, for a body compressed per request, what one that offers
+only gzip and Brotli gets: gzip 1 up to 16 KiB and Brotli 1 past it
+([Choice 82](../design.md#choice-request-gzip-first)); and gzip 3 for a stream. Held JSON's
+first sends, and a file's sends before its stored forms exist, follow the same rule for that
+browser, where `compress` sends zstd 1; the stored Brotli and gzip forms, and what is sent once
+they exist, are the same in both builds. This costs that browser bytes and the server CPU
+(measured in
+[#3268 A Corten app needs a C compiler only for zstd: four ways to remove it, measured, and a pure-Rust compress-rust feature recommended](https://github.com/corten-run/corten/issues/3268):
+the page rows with Corten's own gzip, the whole request at `9480ab38dd` and on it with zstd
+left out; the stream rows at `51c4113a13`):
+
+| What changes for a browser that offers zstd | `compress` (zstd 1) | `compress-rust` |
+| --- | ---: | ---: |
+| card-market's item page (9 KB), codec only, bytes a page | 2,208 | 2,225 (gzip 1, +0.8%) |
+| the same, instructions a page | 229,174 | 333,211 (gzip 1, +45%) |
+| Request Cost's `page-browser`, whole request, bytes | 787 | 1,144 (gzip 1, +45%) |
+| the same, instructions a request | 209,225 | 343,173 (+64%) |
+| a stream event redrawing 40 rows, codec instructions | 33,952 | 187,697 (gzip 3, 5.5 times) |
+| a 45 KB redraw (past gzip's 32 KiB window), bytes an event | 2,220 to 2,620 | 6,203 to 6,214 (gzip 3) |
+
+What it saves is the C compile: a clean release build of the starter took 13.9 s without zstd
+against 17.0 s compiling it, on 8 CPUs (three runs each), and 32 to 36 s against 40 to 45 s on
+2 (two runs). Linking the system libzstd, as the starter's Dockerfile does, already took 14.1 s
+on 8, so keep `compress` where a C compiler or libzstd is at hand. An app that names both
+features, or depends on a crate that turns on `compress`, gets `compress`, zstd included
+([design Choice 83](../design.md#choice-compress-rust)). To build without compression at all,
+remove the feature.
 
 Whichever compresses, the proxy passes the browser's `Accept-Encoding` on to the app (row 13
 above). With the feature or without, a page `GET` is hashed for an `ETag` only when the request

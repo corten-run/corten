@@ -159,7 +159,7 @@ async fn planned_text_matches_staged_wire_answers() {
         )
         .await;
         // An offer is planned when compression is built in; this body is too short to encode.
-        let offered = usize::from(cfg!(feature = "compress"));
+        let offered = usize::from(cfg!(feature = "compress-rust"));
         for (method, suffix, host, extra, status, count, expected_body) in [
             ("GET", "text/7", "localhost", "", 200, 1, Some(&b"7"[..])),
             ("HEAD", "text/7", "localhost", "", 200, 1, Some(&b""[..])),
@@ -265,7 +265,7 @@ async fn planned_json_writer_falls_back_on_changed_response_parts() {
     };
     let (native, eager) = (app().build_router(true), app().router());
     let offers = [None, Some("gzip")];
-    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress"))] {
+    for &offer in &offers[..1 + usize::from(cfg!(feature = "compress-rust"))] {
         for (status, version, asked11, is_head, extra) in [
             (StatusCode::CREATED, Version::HTTP_11, true, false, false),
             (StatusCode::OK, Version::HTTP_10, true, false, false),
@@ -446,8 +446,9 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     // whether the connection told the stages of the field or the plan's scan found it.
     let coded = staged.into_iter().map(|field| (field, get, format!("{host}{curl}Accept-Encoding: gzip\r\n{field}"), "", 0));
     let staged = staged.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", 0));
-    let offers =
-        offers.into_iter().map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress"))));
+    let offers = offers
+        .into_iter()
+        .map(|field| (field, get, format!("{host}{curl}{field}"), "", usize::from(cfg!(feature = "compress-rust"))));
     let head = ("HEAD with read fields", "HEAD /api/slow HTTP/1.1", format!("{runtime_read}{host}"), "", 1);
     let wrong_host = ("disallowed Host with admitted fields", get, format!("Host: elsewhere.test\r\n{curl}"), "", 0);
     // More admitted names than a staged answer's map has room for: the reply leaves that map with
@@ -470,7 +471,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
             get,
             format!("{host}Accept-Encoding: gzip\r\nCookie: a=b\r\n"),
             after_cookie,
-            usize::from(cfg!(feature = "compress")),
+            usize::from(cfg!(feature = "compress-rust")),
         ),
         ("Cookie, then Host alone", get, format!("{host}{curl}Accept-Encoding: gzip\r\nCookie: a=b\r\n"), next, 1),
     ];
@@ -495,7 +496,7 @@ async fn planned_json_wire_heads_match_the_layered_service() {
     eager.stop().await;
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 #[tokio::test]
 async fn planned_text_and_json_compression_matches_the_layered_service() {
     use crate::compress::MIN_SIZE;
@@ -533,6 +534,8 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
     let eager =
         Served::start(app().layer(OuterFn(|req, inner: crate::Router| async move { inner.oneshot(req).await.unwrap() })), true)
             .await;
+    // zstd where the build has it; without it (`compress-rust` alone) an offered zstd is not read.
+    let with_zstd = |without| if cfg!(feature = "compress") { Some("zstd") } else { without };
     for (method, kind) in [("GET", "bytes"), ("HEAD", "bytes"), ("GET", "text"), ("HEAD", "text")] {
         for (size, offer, coding) in [
             (MIN_SIZE, "gzip", Some("gzip")),
@@ -543,16 +546,16 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
             (MIN_SIZE, "gzip, br", Some("gzip")),
             (MIN_SIZE, "br, gzip", Some("gzip")),
             (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.4", Some("gzip")),
-            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.5", Some("zstd")),
+            (MIN_SIZE, "gzip;q=0.5, br;q=0.5, zstd;q=0.5", with_zstd(Some("gzip"))),
             (MIN_SIZE, "br;q=0.7, gzip;q=0.8", Some("gzip")),
             (MIN_SIZE, "gzip;q=0.7, br;q=0.8", Some("br")),
             (MIN_SIZE, "br;q=bad, gzip;q=0.8", Some("gzip")),
             (MIN_SIZE, "br;q=1.001, gzip;q=0.8", Some("gzip")),
-            (MIN_SIZE, "gzip, deflate, br, zstd", Some("zstd")),
+            (MIN_SIZE, "gzip, deflate, br, zstd", with_zstd(Some("gzip"))),
             (MIN_SIZE, "gzip, deflate, br", Some("gzip")),
             (MIN_SIZE, "gzip, deflate", Some("gzip")),
             (MIN_SIZE, "br;q=0, gzip;q=0", None),
-            (MIN_SIZE, "zstd", Some("zstd")),
+            (MIN_SIZE, "zstd", with_zstd(None)),
             (MIN_SIZE, "identity", None),
             (MIN_SIZE, "*", None),
             (MIN_SIZE, "deflate", None),
@@ -587,6 +590,7 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
                 match coding {
                     Some("gzip") => flate2::read::GzDecoder::new(body).read_to_end(&mut decoded).unwrap(),
                     Some("br") => brotli::Decompressor::new(body, 4096).read_to_end(&mut decoded).unwrap(),
+                    #[cfg(feature = "compress")]
                     Some("zstd") => zstd::stream::read::Decoder::new(body).unwrap().read_to_end(&mut decoded).unwrap(),
                     _ => {
                         decoded.extend_from_slice(body);
@@ -623,7 +627,7 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
         // A browser's read: the offer among other admitted fields.
         (
             "GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Firefox\r\nAccept: */*\r\nAccept-Language: en-US\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nConnection: keep-alive\r\nSec-Fetch-Mode: cors\r\nPriority: u=4\r\n\r\n",
-            "zstd",
+            with_zstd(Some("gzip")).unwrap(),
         ),
         // The writer adds the coding and the close beside the compiled fields, at the threshold.
         ("GET /api/bytes/1024 HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n", "gzip"),
@@ -657,7 +661,7 @@ async fn planned_text_and_json_compression_matches_the_layered_service() {
     eager.stop().await;
 }
 
-#[cfg(all(feature = "json", feature = "compress"))]
+#[cfg(all(feature = "json", feature = "compress-rust"))]
 async fn half_close_bytes(server: &Served, request: &str) -> Vec<u8> {
     let mut client = TcpStream::connect(server.addr).await.unwrap();
     client.write_all(request.as_bytes()).await.unwrap();
@@ -6405,7 +6409,7 @@ async fn an_idle_feed_releases_its_subscriber_on_fin() {
         }
     };
     let served = Served::start(App::new(Routes::from(Table::new().route("/", get(handler)))), true).await;
-    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress")]).await;
+    assert_idle_feed_releases_on_fin(served, &feed, [false, cfg!(feature = "compress-rust")]).await;
 }
 
 #[cfg(feature = "feed")]
