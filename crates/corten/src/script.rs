@@ -2668,6 +2668,9 @@ impl<T: Bind> Bind for Option<T> {
     note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type"
 )]
 pub trait Arg<P> {
+    /// Use `NoRoot` for ordinary values. Passing an argument through a generic
+    /// helper preserves the requirement until the handler is known.
+    type Requirement;
     #[doc(hidden)]
     fn write_arg(&self, ctx: &__private::Ctx, out: &mut String);
 }
@@ -2690,6 +2693,9 @@ mod refused {
     /// Implemented by nothing, so [`super::Refused`] is not either.
     pub trait Sealed {}
 }
+
+/// Ordinary handler arguments impose no requirement on the component root.
+pub enum NoRoot {}
 
 /// DOM element interfaces, named as in TypeScript's lib.dom.
 #[allow(clippy::upper_case_acronyms)]
@@ -3506,7 +3512,7 @@ pub mod __private {
         }
         out.push_str(name);
         out.push(':');
-        arg.write_checked(ctx, out);
+        arg.write_arg(ctx, out);
     }
 
     /// A call of one handler: `module.name(args)`.
@@ -3878,7 +3884,21 @@ pub mod __private {
         pub fn capture() -> Self {
             Self(*markup_scope())
         }
-        pub fn keyword<const LOCAL: bool>(self) -> ScopeKw<LOCAL> {
+    }
+
+    pub trait FreeScope {
+        fn __corten_scope(&self) -> ScopeKw<true>;
+    }
+    impl FreeScope for ScopeValue {
+        fn __corten_scope(&self) -> ScopeKw<true> {
+            ScopeKw(*self)
+        }
+    }
+    pub trait WithoutRoot {
+        fn __corten_scope(self) -> ScopeKw<false>;
+    }
+    impl WithoutRoot for ScopeValue {
+        fn __corten_scope(self) -> ScopeKw<false> {
             ScopeKw(self)
         }
     }
@@ -3891,49 +3911,34 @@ pub mod __private {
     pub enum Rooted {}
     pub enum Rootless {}
 
+    pub enum LocalRoot {}
+    pub enum OwnerRoot {}
+
     #[diagnostic::on_unimplemented(
-        message = "argument {Self} does not fit {P} for {Site}",
+        message = "this handler cannot supply the required scope",
         note = "scope requires #[component(root)] on the script owner or, for a shared handler, on the supplying component"
     )]
-    pub trait Argument<P, Site> {
-        // Erase the proof, not the address, after checking it. The resulting
-        // Call has the same type for either arm of a mixed function pointer.
-        type Value: Arg<P>;
-        fn checked(self) -> Self::Value;
-        fn write_checked(&self, ctx: &Ctx, out: &mut String);
-    }
-    impl<A: Arg<P>, P, Site> Argument<P, Site> for A {
-        type Value = A;
-        fn checked(self) -> A {
-            self
+    pub trait Accepted<Site> {}
+    impl<Site> Accepted<Site> for super::NoRoot {}
+    impl Accepted<Rooted> for LocalRoot {}
+    impl Accepted<Shared> for LocalRoot {}
+    impl Accepted<Rooted> for OwnerRoot {}
+
+    pub trait Argument<P, Site>: Arg<P> {}
+    impl<A: Arg<P>, P, Site> Argument<P, Site> for A where A::Requirement: Accepted<Site> {}
+
+    impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw<true> {
+        type Requirement = LocalRoot;
+        fn write_arg(&self, ctx: &Ctx, out: &mut String) {
+            self.0.write_scope(ctx, out)
         }
-        fn write_checked(&self, ctx: &Ctx, out: &mut String) {
-            self.write_arg(ctx, out)
+    }
+    impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw<false> {
+        type Requirement = OwnerRoot;
+        fn write_arg(&self, ctx: &Ctx, out: &mut String) {
+            self.0.write_scope(ctx, out)
         }
     }
-    macro_rules! scope_argument {
-        ($p:ty, $site:ty, $local:literal) => {
-            impl Argument<$p, $site> for ScopeKw<$local> {
-                type Value = ScopeValue;
-                fn checked(self) -> ScopeValue {
-                    self.0
-                }
-                fn write_checked(&self, ctx: &Ctx, out: &mut String) {
-                    <ScopeValue as Arg<$p>>::write_arg(&self.0, ctx, out)
-                }
-            }
-        };
-    }
-    macro_rules! scope_arguments {
-        ($p:ty) => {
-            scope_argument!($p, Rooted, true);
-            scope_argument!($p, Rooted, false);
-            scope_argument!($p, Shared, true);
-        };
-    }
-    scope_arguments!(el::HTMLElement);
-    scope_arguments!(el::Element);
-    scope_arguments!(ts::Any);
 
     /// What a parameter type gets for a ref of an `T` that holds `V`, whose elements give values
     /// of kind `W` and have keys or not (`K`): the first element (`@`), every one (`*`), every one
@@ -3988,6 +3993,7 @@ pub mod __private {
     impl<E> EventParam<E> for ts::Any {}
 
     impl<T, V, W, K, P: RefParam<T, V, W, K>, const EXPORTED: bool> Arg<P> for Ref<T, V, W, K, EXPORTED> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str(P::SIGIL);
             qualified(out, self.scope, ctx.current);
@@ -3995,6 +4001,7 @@ pub mod __private {
         }
     }
     impl<T, P: OneParam<T>> Arg<P> for Closest<T> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push('^');
             qualified(out, self.0.scope, ctx.current);
@@ -4002,12 +4009,13 @@ pub mod __private {
         }
     }
     impl<T, P: OneParam<T>> Arg<P> for TargetKw<T> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$t");
         }
     }
-    impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeValue {
-        fn write_arg(&self, ctx: &Ctx, out: &mut String) {
+    impl ScopeValue {
+        fn write_scope(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
             if let Some(home) = home {
@@ -4019,16 +4027,19 @@ pub mod __private {
         }
     }
     impl<E, P: EventParam<E>> Arg<P> for EventKw<E> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$e");
         }
     }
     impl Arg<ts::AbortSignal> for SignalKw {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$s");
         }
     }
     impl Arg<ts::Any> for SignalKw {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             out.push_str("$s");
         }
@@ -4063,6 +4074,7 @@ pub mod __private {
 
     /// `~i"weight"`: the field's name as posted (`rules[1].kind` in a row), as a JSON string.
     impl<T, Pl: crate::form::Place, P: ControlParam> Arg<P> for crate::form::FieldName<T, Pl> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             // The runtime finds the control with a module of its own, which this page now loads.
             uses(FIELD_MODULE);
@@ -4201,6 +4213,7 @@ pub mod __private {
     macro_rules! values {
         ($p:ty, |$v:ident, $out:ident| $write:expr; $($t:ty),*) => {$(
             impl Arg<$p> for $t {
+                type Requirement = crate::script::NoRoot;
                 #[inline]
                 fn write_arg(&self, _: &Ctx, $out: &mut String) {
                     let $v: &$t = self;
@@ -4208,12 +4221,14 @@ pub mod __private {
                 }
             }
             impl Arg<$p> for &$t {
+                type Requirement = crate::script::NoRoot;
                 #[inline]
                 fn write_arg(&self, ctx: &Ctx, out: &mut String) {
                     Arg::<$p>::write_arg(*self, ctx, out)
                 }
             }
             impl Arg<$p> for &&$t {
+                type Requirement = crate::script::NoRoot;
                 #[inline]
                 fn write_arg(&self, ctx: &Ctx, out: &mut String) {
                     Arg::<$p>::write_arg(**self, ctx, out)
@@ -4253,31 +4268,37 @@ pub mod __private {
 
     /// A list of strings, `string[]`: `values={&["above", "below"]}`, a `Vec<String>`.
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for &[S] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for &&[S] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>, const N: usize> Arg<ts::Array<ts::String>> for [S; N] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>, const N: usize> Arg<ts::Array<ts::String>> for &[S; N] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(*self, out)
         }
     }
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for Vec<S> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
     }
     impl<S: AsRef<str>> Arg<ts::Array<ts::String>> for &Vec<S> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(self, out)
         }
@@ -4287,26 +4308,31 @@ pub mod __private {
 
     /// Element ids, `ElementId[]`: `[ElementId::of(&SalesId)]`, a `Vec` of them.
     impl<const N: usize> Arg<ts::Array<ts::ElementId>> for [super::ElementId; N] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl<const N: usize> Arg<ts::Array<ts::ElementId>> for &[super::ElementId; N] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl Arg<ts::Array<ts::ElementId>> for &[super::ElementId] {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl Arg<ts::Array<ts::ElementId>> for Vec<super::ElementId> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
     }
     impl Arg<ts::Array<ts::ElementId>> for &Vec<super::ElementId> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_strs(&self.iter().map(|id| id.as_str()).collect::<Vec<_>>(), out)
         }
@@ -4314,12 +4340,14 @@ pub mod __private {
 
     /// A message for the script to fill in: its text and argument names, made when the crate compiled.
     impl<const ARGS: u64> Arg<ts::Message<ARGS>> for crate::i18n::Template<ARGS> {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             self.write_wire(out);
         }
     }
 
     impl<R: crate::Route> Arg<ts::String> for R {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             let mut url = String::new();
             self.write_href(&mut url, false);
@@ -4329,6 +4357,7 @@ pub mod __private {
 
     /// A feed's route, for a parameter that names its rows: written as its URL, as a `string` is.
     impl<R: crate::Route + crate::route::__private::FeedRows<T>, T> Arg<ts::FeedUrl<T>> for R {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             <R as Arg<ts::String>>::write_arg(self, ctx, out)
         }
@@ -4337,6 +4366,7 @@ pub mod __private {
     /// A screen's route, for a parameter that names its data: written as its URL, as a `string`
     /// is.
     impl<R: crate::Route + crate::route::__private::ScreenData<T>, T> Arg<ts::ScreenUrl<T>> for R {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             <R as Arg<ts::String>>::write_arg(self, ctx, out)
         }
@@ -4345,12 +4375,14 @@ pub mod __private {
     /// A value of the Rust type a generated declaration was made from, as JSON.
     #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> Arg<ts::Generated<T>> for T {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_attr(&self.to_json(), out);
         }
     }
     #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> Arg<ts::Generated<T>> for &T {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_attr(&self.to_json(), out);
         }
@@ -4359,6 +4391,7 @@ pub mod __private {
     /// Any `ToJson` value, as JSON, for a parameter typed `unknown`, which the script narrows.
     #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> Arg<ts::Any> for T {
+        type Requirement = crate::script::NoRoot;
         fn write_arg(&self, _: &Ctx, out: &mut String) {
             json_attr(&self.to_json(), out);
         }

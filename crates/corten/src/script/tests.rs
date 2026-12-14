@@ -950,6 +950,29 @@ fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
     assert_eq!(shell, with_boundary(without_toolbar, with_boundary(0, boundary("toolbar"))));
 }
 
+mod explicit_imports {
+    use super::shared;
+    use corten::{html, Render};
+
+    fn pass<A: corten::script::Arg<corten::script::el::HTMLElement>>(a: A) -> A {
+        a
+    }
+
+    fn button() -> impl Render {
+        html! { <button on:click={shared::run(pass(scope))}></button> }
+    }
+
+    #[corten::component(root)]
+    fn Panel() -> impl Render {
+        html! { <section>{button()}<button on:click={shared::run(pass(scope))}></button></section> }
+    }
+
+    #[test]
+    fn shared_scope_needs_no_prelude_and_survives_a_typed_helper() {
+        assert_eq!(Panel {}.to_html().matches("shared.run($c)").count(), 2);
+    }
+}
+
 #[test]
 fn mixed_handlers_use_the_declared_script_or_the_local_boundary() {
     use corten::html as markup;

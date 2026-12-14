@@ -3426,7 +3426,7 @@ fn keywords(tokens: TokenStream, event_ty: &TokenStream, target_ty: &TokenStream
                     "target" => q("::corten::script::__private::TargetKw::<__A0>::NEW", std::slice::from_ref(target_ty)),
                     "signal" => q("::corten::script::__private::SignalKw", &[]),
                     _ => {
-                        out.extend(q("__A0.keyword::<{ __corten_local_root!() }>()", &[scope_var(id.span())]));
+                        out.extend(q("{ use ::corten::script::__private::FreeScope as _; __A0.__corten_scope() }", &[scope_var(id.span())]));
                         continue;
                     }
                 };

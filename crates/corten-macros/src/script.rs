@@ -239,18 +239,17 @@ impl Module {
                 let arg: TokenStream = TokenTree::Ident(rust_ident(name, i)).into();
                 let path = param_path(param);
                 let bound = q("::corten::script::__private::Argument<__A0, __A1>", &[path.clone(), site.clone()]);
-                generics.extend(q("__A0: __A1", &[ty.clone(), bound.clone()]));
+                generics.extend(q("__A0: __A1", &[ty.clone(), bound]));
                 // A refused type: a call does not compile, and says why (`#[deprecated]` below).
                 if let Param::Refused(_) = param {
                     generics.extend(q("+ ::corten::script::Refused", &[]));
                 }
                 generics.extend(q(",", &[]));
-                let value = q("<__A0 as __A1>::Value", &[ty.clone(), bound]);
                 each_arg.push(q(
-                    "::corten::script::__private::Typed::<__A0, __A1>::new(__A2.checked())",
-                    &[value.clone(), path.clone(), arg.clone()],
+                    "::corten::script::__private::Typed::<__A0, __A1>::new(__A2)",
+                    &[ty.clone(), path.clone(), arg.clone()],
                 ));
-                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[value, path]));
+                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[ty, path]));
                 params.extend(q("__A0: __A1,", &[arg, ty]));
             }
             let args = tree(&each_arg, "::corten::script::__private::Both(__A0, __A1)");
@@ -357,6 +356,7 @@ fn group(g: &ArgGroup, file: &str, site: &TokenStream) -> TokenStream {
         "#[doc = __A0] #[derive(Clone, Copy)] pub struct __A1<__A2> { __A3 }
         #[doc(hidden)] pub enum __A4 {}
         impl<__A2> ::corten::script::Arg<__A4> for __A1<__A5> {
+            type Requirement = ::corten::script::NoRoot;
             fn write_arg(&self, ctx: &::corten::script::__private::Ctx, out: &mut ::std::string::String) {
                 out.push('{');
                 __A6

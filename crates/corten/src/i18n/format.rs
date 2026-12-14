@@ -2017,6 +2017,7 @@ pub(crate) fn plural_wire(data: &'static __private::LocaleData, forms: &[&str; 6
 }
 
 impl crate::script::Arg<crate::script::ts::NumberFormat> for NumberFormat {
+    type Requirement = crate::script::NoRoot;
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         wire::open(self.data, out);
         wire::separators(&self.data.plain, &self.data.number, out);
@@ -2025,6 +2026,7 @@ impl crate::script::Arg<crate::script::ts::NumberFormat> for NumberFormat {
 }
 
 impl crate::script::Arg<crate::script::ts::PercentFormat> for PercentFormat {
+    type Requirement = crate::script::NoRoot;
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         wire::open(self.data, out);
         // A change's has the third template, a gain's, which tells the script it is one.
@@ -2035,6 +2037,7 @@ impl crate::script::Arg<crate::script::ts::PercentFormat> for PercentFormat {
 }
 
 impl crate::script::Arg<crate::script::ts::MoneyFormat> for MoneyFormat {
+    type Requirement = crate::script::NoRoot;
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         let data = self.data;
         let code = self.currency.code();
@@ -2057,6 +2060,7 @@ impl crate::script::Arg<crate::script::ts::MoneyFormat> for MoneyFormat {
 }
 
 impl crate::script::Arg<crate::script::ts::DateFormat> for DateFormat {
+    type Requirement = crate::script::NoRoot;
     fn write_arg(&self, _: &crate::script::__private::Ctx, out: &mut String) {
         let data = self.data;
         wire::open(data, out);

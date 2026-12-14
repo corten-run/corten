@@ -334,7 +334,21 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             format!("{name} returns classes, which a caller puts on its own element, so it has no markup to give a script, refs, a scope or a view"),
         );
     }
+    let (body, imports, nested) = local_items(body);
     let fingerprint = crate::html::fingerprint(&body, scoped.then_some(scope_name.as_str()), returns_doc);
+    let fingerprint = q("{ __A0 __A1 }", &[imports.clone(), fingerprint]);
+    let mut local = TokenStream::new();
+    let mut finish = TokenStream::new();
+    let fingerprint = if nested.is_empty() {
+        fingerprint
+    } else {
+        // Give nested declarations a single definition shared by the const
+        // fingerprint and the render impl, outside the parent's scope check.
+        let tag: TokenStream = TokenTree::Ident(Ident::new(&format!("__CortenBoundaryOf{name}"), name.span())).into();
+        local = q("struct __A0;", std::slice::from_ref(&tag));
+        finish = q("__A0 __A1 impl __A2 { const KEY: u64 = __A3; }", &[imports, nested, tag.clone(), fingerprint]);
+        q("__A0::KEY", &[tag])
+    };
     let body = if scoped { mark_root(&body, &scope_name)? } else { body };
 
     let css = args.css;
@@ -369,12 +383,13 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         &[TokenTree::Ident(name.clone()).into(), stream(generics.clone()), stream(where_clause.clone())],
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-    // Textual macro scope reaches markup expanded by another macro and stops at
-    // a nested component's own declaration. No need to find or rewrite html! calls.
-    let mut scope = q(
-        "#[allow(unused_macros)] macro_rules! __corten_local_root { () => { __A0 }; }",
-        &[q(if scoped { "true" } else { "false" }, &[])],
-    );
+    // Free markup uses the borrowed fallback. In an unrooted component
+    // the by-value method wins, including inside another macro's expansion.
+    let mut scope = if scoped {
+        TokenStream::new()
+    } else {
+        q("#[allow(unused_imports)] use ::corten::script::__private::WithoutRoot as _;", &[])
+    };
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
     let mut guarded: Vec<(&str, String, bool)> = Vec::new();
@@ -489,6 +504,18 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         Some(owner) => q("#[cfg(debug_assertions)] ::corten::style::__private::rendered(&__A0);", &[owner]),
         None => TokenStream::new(),
     };
+    let declaration = std::mem::take(&mut out);
+    let complete = |implementations: TokenStream, items: TokenStream| {
+        let mut out = declaration;
+        if finish.is_empty() {
+            out.extend(implementations);
+        } else {
+            out.extend(local);
+            out.extend(q("const _: () = { __A0 __A1 };", &[finish, implementations]));
+        }
+        out.extend(items);
+        out
+    };
     if returns_classes {
         if css.is_none() {
             return err(
@@ -525,8 +552,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             ],
         ));
         out.extend([TokenTree::Group(Group::new(Delimiter::Brace, write))]);
-        out.extend(items);
-        return Ok(out);
+        return Ok(complete(out, items));
     }
     let doc_body = body.clone();
     // A document's part is drawn as the whole is: with its script's handlers (`js`) and its
@@ -631,8 +657,48 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         ],
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, render))]);
-    out.extend(items);
-    Ok(out)
+    Ok(complete(out, items))
+}
+
+/// Local imports also apply to tag paths in the fingerprint. A nested
+/// component is an item, never a statement to execute for its parent's key.
+fn local_items(body: Group) -> (Group, TokenStream, TokenStream) {
+    let tokens: Vec<_> = body.stream().into_iter().collect();
+    let mut imports = TokenStream::new();
+    let mut nested = TokenStream::new();
+    let mut rest = TokenStream::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let start = i;
+        let mut component = false;
+        while let [TokenTree::Punct(hash), TokenTree::Group(attr), ..] = &tokens[i..] {
+            if hash.as_char() != '#' || attr.delimiter() != Delimiter::Bracket {
+                break;
+            }
+            component |= attr.stream().into_iter().take_while(|t| !matches!(t, TokenTree::Group(_))).last()
+                .is_some_and(|t| is_ident(Some(&t), "component"));
+            i += 2;
+        }
+        if component && is_ident(tokens.get(i), "fn") {
+            if let Some(end) = tokens[i..].iter().position(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)) {
+                i += end + 1;
+                nested.extend(tokens[start..i].iter().cloned());
+                continue;
+            }
+        }
+        if is_ident(tokens.get(i), "use") && !is_punct(tokens.get(i + 1), '<') {
+            if let Some(end) = tokens[i..].iter().position(|t| is_punct(Some(t), ';')) {
+                imports.extend(q("#[allow(unused_imports)]", &[]));
+                imports.extend(tokens[start..=i+end].iter().cloned());
+                i += end;
+            }
+        }
+        i = (i + 1).min(tokens.len());
+        rest.extend(tokens[start..i].iter().cloned());
+    }
+    let mut result = Group::new(Delimiter::Brace, rest);
+    result.set_span(body.span());
+    (result, imports, nested)
 }
 
 /// True for the parameter attribute `#[prop]` (no longer supported).
