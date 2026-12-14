@@ -585,16 +585,18 @@ fn float_bounds<T: Float, const WIDGET: bool>(
     [lo, hi, spacing]
 }
 
+fn push_f64_hint<const WHOLE: bool>(value: f64, out: &mut String) {
+    let whole = value as i64;
+    if WHOLE && value.abs() < 9_007_199_254_740_992.0 && (whole as f64).to_bits() == value.to_bits() {
+        whole.render(out);
+    } else {
+        value.render(out);
+    }
+}
+
 impl sealed::Sealed for f64 {
     fn write_bounds<const WIDGET: bool>(self, min: Self, step: Self, out: &mut String) {
-        float_bounds::<_, WIDGET>(min, self, step, out, |value, out| {
-            let whole = value as i64;
-            if WIDGET && value.abs() < 9_007_199_254_740_992.0 && (whole as f64).to_bits() == value.to_bits() {
-                whole.render(out);
-            } else {
-                value.render(out);
-            }
-        });
+        float_bounds::<_, WIDGET>(min, self, step, out, push_f64_hint::<WIDGET>);
     }
 }
 
@@ -636,7 +638,7 @@ impl sealed::Sealed for f32 {
 }
 
 macro_rules! float {
-    ($($t:ty),*) => {$(
+    ($($t:ty => $hint:path),*) => {$(
         impl Float for $t {
             const DIGITS: u32 = <$t>::DIGITS;
             fn from_integer(digits: i128) -> Self {
@@ -725,7 +727,8 @@ macro_rules! float {
                 use std::fmt::Write;
                 let Bounds { min, max, step } = *bounds;
                 let start = out.len();
-                step.render(out);
+                // Use the same fixed Display spellings as the drawn grid.
+                $hint(step, out);
                 let step_end = out.len();
                 let places = fraction_places(&out[start..step_end]);
                 let min_uses_step_places = || {
@@ -750,7 +753,7 @@ macro_rules! float {
                 if may_lose_digit && min == 0.0 && self < max
                     && places <= 12 && (0.0..NATIVE_DECIMAL_LIMIT as f64).contains(&scaled)
                 {
-                    if let Some(digits) = Decimal::from_display(&out[start..step_end])
+                    if let Some(digits) = Decimal::from_f32_hint(step as f32, &out[start..step_end], places)
                         .and_then(|gap| zero_grid_coefficient(self as f32, scaled, places, gap.digits))
                     {
                         out.truncate(start);
@@ -763,7 +766,7 @@ macro_rules! float {
                 {
                     let zero_origin = min == 0.0;
                     let min_places = if zero_origin { 0 } else {
-                        min.render(out);
+                        $hint(min, out);
                         fraction_places(&out[step_end..])
                     };
                     let min_end = out.len();
@@ -775,8 +778,8 @@ macro_rules! float {
                         if self == max { max.render(out); }
                         let point = (|| {
                             let from = if zero_origin { Decimal { digits: 0, exponent: 0 } }
-                            else { Decimal::from_display(&out[step_end..min_end])? };
-                            let gap = Decimal::from_display(&out[start..step_end])?;
+                            else { Decimal::from_fixed_hint(&out[step_end..min_end], min_places)? };
+                            let gap = Decimal::from_fixed_hint(&out[start..step_end], places)?;
                             let exponent = -(grid_places as i32);
                             let from_digits = from.at(exponent)?;
                             let step_digits = gap.at(exponent)?;
@@ -865,7 +868,7 @@ macro_rules! float {
         }
     )*};
 }
-float!(f32, f64);
+float!(f32 => crate::view::push_f32_hint, f64 => push_f64_hint::<true>);
 
 // Only the ordinary fixed-precision spelling, after any grid repair above.
 fn write_short_prefill(value: f64, places: usize, out: &mut String) -> bool {
@@ -1198,10 +1201,7 @@ impl Decimal {
         })
     }
 
-    // Only called on f32 Display output, with its already counted fractional
-    // places. Its finite spellings are fixed ASCII decimals; the rest end in
-    // a letter. Up to 18 digits need neither HTML parsing nor checked i128
-    // arithmetic. Keep the full decimal reader for longer hints.
+    // Only called on f32 Display output, with its already counted fractional places.
     fn from_f32_hint(value: f32, text: &str, places: usize) -> Option<Self> {
         if let Some(&scale) = NATIVE_SCALES.get(places) {
             let scaled = f64::from(value) * scale as f64;
@@ -1213,6 +1213,13 @@ impl Decimal {
                 return Some(Self { digits: i128::from(scaled.round_ties_even() as i64), exponent: -(places as i32) });
             }
         }
+        Self::from_fixed_hint(text, places)
+    }
+
+    // Only for our fixed Display output, never submitted text. Finite hints
+    // are ASCII decimals; the rest end in a letter. Keep all places, including
+    // integer trailing zeroes: the short-grid check uses the unscaled digits.
+    fn from_fixed_hint(text: &str, places: usize) -> Option<Self> {
         let magnitude = text.strip_prefix('-').unwrap_or(text);
         if magnitude.len() > i64::MAX.ilog10() as usize + usize::from(places != 0) {
             return Self::from_display(text);
@@ -2021,12 +2028,42 @@ mod tests {
     }
 
     #[test]
+    fn prefill_grid_hints_keep_the_display_digits_and_scale() {
+        let boundary = 9_007_199_254_740_992.0_f64;
+        for value in [
+            0.0,
+            0.35,
+            1.0,
+            100_000.0,
+            312_985.125,
+            boundary.next_down(),
+            boundary,
+            boundary.next_up(),
+            1e17,
+            1e18,
+            1e-18,
+            f64::from_bits(1),
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            for v in [value, -value] {
+                let mut text = String::new();
+                push_f64_hint::<true>(v, &mut text);
+                assert_eq!(text, v.to_string());
+                assert_eq!(Decimal::from_fixed_hint(&text, fraction_places(&text)), Decimal::from_display(&text), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn the_counted_f32_hints_match_the_full_decimal_reader() {
         let check = |v: f32| {
             for v in [v, -v] {
                 let mut hint = String::new();
                 crate::view::push_f32_hint(v, &mut hint);
                 assert_eq!(hint, v.to_string());
+                assert_eq!(Decimal::from_fixed_hint(&hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
                 assert_eq!(Decimal::from_f32_hint(v, &hint, fraction_places(&hint)), Decimal::from_display(&hint), "{hint}");
             }
         };
