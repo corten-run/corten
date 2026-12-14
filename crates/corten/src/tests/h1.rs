@@ -2028,14 +2028,13 @@ async fn http_1_0_does_not_advertise_keep_alive_after_it_observes_eof() {
     }
 }
 
-/// A deferred policy goes where the stages put a scope's lines: after every line the answer
-/// brought, before the `Cache-Control` they add after them, and after the answer's lines where
-/// it has none.
+/// A deferred policy goes where the stages put a scope's lines: after every field the answer
+/// brought (an API's or a lane's Content-Type; a page document's Content-Type, `Vary`,
+/// `Content-Language` and shell key), before every field a later stage or the writer added.
 #[test]
-fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines() {
+fn a_deferred_policy_is_written_after_the_answer_s_own_fields() {
     use crate::h1::head::{self, Asked, Known};
     use crate::security::DeferredPolicy;
-    let policy = DeferredPolicy::for_test(b"x-policy: 1\r\n");
     let names = |lines: &[(&'static str, &'static str)], policy: Option<&DeferredPolicy>, keep_alive: bool| {
         let mut headers = HeaderMap::new();
         for (name, value) in lines {
@@ -2059,26 +2058,49 @@ fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines
     let kind = ("content-type", "text/html; charset=utf-8");
     let cache = ("cache-control", "private, no-cache");
     let shell = ("corten-shell", "0");
+    let language = ("content-language", "en");
     let (vary, coding) = (("vary", "corten, accept"), ("vary", "accept-encoding"));
-    for (lines, expected) in [
-        (&[kind, cache][..], &["content-type", "x-policy", "cache-control"][..]),
+    let etag = ("etag", "\"a\"");
+    let close = ("connection", "close");
+    let api = DeferredPolicy::for_test(b"x-policy: 1\r\n", false);
+    let page = DeferredPolicy::for_test(b"x-policy: 1\r\n", true);
+    for (policy, lines, keep_alive, expected) in [
+        (&api, &[kind, cache][..], true, &["content-type", "x-policy", "cache-control"][..]),
+        (&api, &[kind, cache, vary], true, &["content-type", "x-policy", "cache-control", "vary"]),
+        (&api, &[cache], true, &["x-policy", "cache-control"]),
+        (&api, &[], true, &["x-policy"]),
+        (&api, &[kind, close], true, &["content-type", "x-policy", "connection"]),
+        // The Connection this writer adds to a closing answer.
+        (&api, &[kind], false, &["content-type", "x-policy", "connection"]),
+        (&page, &[kind, cache], true, &["content-type", "x-policy", "cache-control"]),
         (
-            &[kind, vary, coding, shell, cache, ("etag", "\"a\"")],
+            &page,
+            &[kind, vary, coding, shell, cache, etag],
+            true,
             &["content-type", "vary", "vary", "corten-shell", "x-policy", "cache-control", "etag"],
         ),
-        (&[kind, vary, shell], &["content-type", "vary", "corten-shell", "x-policy"]),
-        (&[cache], &["x-policy", "cache-control"]),
-        (&[], &["x-policy"]),
-        (&[kind, ("connection", "close")], &["content-type", "x-policy", "connection"]),
+        (
+            &page,
+            &[kind, language, vary, shell, cache],
+            true,
+            &["content-type", "content-language", "vary", "corten-shell", "x-policy", "cache-control"],
+        ),
+        (&page, &[kind, vary, shell], true, &["content-type", "vary", "corten-shell", "x-policy"]),
+        (&page, &[kind, vary, shell], false, &["content-type", "vary", "corten-shell", "x-policy", "connection"]),
+        (&page, &[kind, vary, shell, cache], false, &[
+            "content-type",
+            "vary",
+            "corten-shell",
+            "x-policy",
+            "cache-control",
+            "connection",
+        ]),
+        (&page, &[kind, vary, close], true, &["content-type", "vary", "x-policy", "connection"]),
     ] {
-        assert_eq!(names(lines, Some(&policy), true), expected, "{lines:?}");
+        assert_eq!(names(lines, Some(policy), keep_alive), expected, "{lines:?}");
         let without: Vec<&str> = expected.iter().copied().filter(|name| *name != "x-policy").collect();
-        assert_eq!(names(lines, None, true), without, "{lines:?}");
+        assert_eq!(names(lines, None, keep_alive), without, "{lines:?}");
     }
-    // The Connection this writer adds to a closing answer comes after the policy too.
-    assert_eq!(names(&[kind], Some(&policy), false), ["content-type", "x-policy", "connection"]);
-    assert_eq!(names(&[kind], None, false), ["content-type", "connection"]);
-    assert_eq!(names(&[kind, cache], Some(&policy), false), ["content-type", "x-policy", "cache-control", "connection"]);
 }
 
 #[test]

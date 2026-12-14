@@ -2969,8 +2969,8 @@ rules something out.
     outside `corten dev`, under the same status, nonce, personal and submit-key checks
     (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
     `Applied::document` give that answer, compiled once from a representative of it by
-    `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
-    stages put theirs, so the order holds. A request that names a tag is left to the stages, so
+    `Wire::document`, not a second list; the writer puts them after the page's own fields and
+    before any a later stage or the writer adds, where the stages put theirs, so the order holds. A request that names a tag is left to the stages, so
     a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
     answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
     a caller or the runtime's request says of it is read as before. A public or kept page is not
