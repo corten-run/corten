@@ -66,6 +66,8 @@ struct SecurityHeaders<'a> {
 /// The cache rule layer: whether the app counts writes against the answers it keeps
 /// (`crate::kept::Answers::writing`), which only the stage future does.
 struct CacheRule {
+    /// Read for the write plan, which is JSON's alone.
+    #[cfg(feature = "json")]
     counts_writes: bool,
 }
 
@@ -136,7 +138,10 @@ impl<'a> Stack<'a> {
             middleware: Some(Middleware { steps: S::has_middleware(&layer.steps.scope(scope)) }),
             error_pages: Some(if mount.is_some() { ErrorPages::Json } else { ErrorPages::Page }),
             security_headers: Some(SecurityHeaders { lines: &scope.lines, direct, wire }),
-            cache_rule: Some(CacheRule { counts_writes: layer.shared.kept.is_some() }),
+            cache_rule: Some(CacheRule {
+                #[cfg(feature = "json")]
+                counts_writes: layer.shared.kept.is_some(),
+            }),
             compression: Some(Compression),
             allowed_origins: Some(AllowedOrigins { named }),
         }
