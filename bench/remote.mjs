@@ -220,7 +220,9 @@ if [[ \${1:-} != run ]]; then
   started=$(date -u +%FT%TZ)
   timeout -k 30s ${p.hours}h bash "$0" run
   code=$?
-  printf '%s %s %s\\n' "$code" "$started" "$(date -u +%FT%TZ)" > ${remote}/status.tmp
+  # Optional guest facts, outside the timed job. Setup may have failed before installing Node.
+  printf '%s %s %s\\nCPU %s\\n' "$code" "$started" "$(date -u +%FT%TZ)" \\
+    "$(timeout -k 1s 5s node -p 'process.arch + " " + (require("node:os").cpus()[0]?.model ?? "")' 2>/dev/null)" > ${remote}/status.tmp
   mv ${remote}/status.tmp ${remote}/status
   exit "$code"
 fi
@@ -321,12 +323,15 @@ async function download(p, receipt, wire, signal, invoke, pause, requireStatus =
       if (error.code !== 255 && !error.timedOut) throw error;
     }
     if (status && status !== "running") {
-      const [code, start, end] = /^([0-9]{1,3}) (\S+) (\S+)$/.exec(status)?.slice(1) ?? [];
+      const [code, start, end, hardware] = /^([0-9]{1,3}) (\S+) (\S+)(?:\nCPU(?: (.*))?)?$/.exec(status)?.slice(1) ?? [];
       if (!code || Number(code) > 255 || ![start, end].every((date) => Number.isFinite(Date.parse(date))))
         throw new Error("invalid remote exit status");
       receipt.exitCode = Number(code);
       receipt.startedAt = start;
       receipt.endedAt = end;
+      const cpu = /^(\w+)(?: (.+))?$/.exec(hardware ?? "");
+      receipt.architecture = cpu?.[1];
+      receipt.cpuModel = cpu?.[2];
       break;
     }
     if (Date.now() >= receipt.pollUntil) break;

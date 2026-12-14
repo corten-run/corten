@@ -42,9 +42,29 @@ const table = (columns, rows) => [
   ...rows.map((row) => "| " + row.join(" | ") + " |"),
 ].join("\n");
 const code = (value) => "`" + value + "`";
-const header = ({ group, commit, size, region, startedAt, exitCode, metadataSource }) =>
+// Recognize model lines, not free-form host text, even after a plausible CPU name.
+const cpuModels = [
+  /^(?:Intel(?:\(R\))? )?Xeon(?:\(R\))? (?:(?:Platinum|Gold|Silver|Bronze|CPU) )?(?:E[357]-)?\d{4,5}[A-Z+]{0,3}(?: v\d)?(?: CPU)?(?: @ \d+\.\d+GHz)?$/i,
+  /^AMD EPYC (?:\d[A-Z0-9]{3,5})(?: \d+-Core)?(?: Processor)?$/i,
+  /^(?:ARM )?Neoverse-[A-Z]\d+$/i,
+  /^Ampere Altra(?: Max)?(?: [QM]\d+-\d+)?$/i,
+];
+function publicModel(value) {
+  if (typeof value !== "string" || value.length > 128) return "unknown";
+  const model = value.trim().replace(/ +/g, " ");
+  return cpuModels.some((pattern) => pattern.test(model)) ? model : "unknown";
+}
+
+function architecture(value) {
+  if (value === "x64" || value === "x86_64") return "x86_64";
+  if (value === "arm64" || value === "aarch64") return "aarch64";
+  return "unknown";
+}
+
+const header = ({ group, commit, size, region, cpuModel, architecture, startedAt, exitCode, metadataSource }) =>
   "# " + group + "\n\nMeasured commit: " + code(commit) + "\n\nHost: " + code(size) + " (" + region
-  + ")\n\nStarted (UTC): " + startedAt
+  + "), CPU: " + code(cpuModel ?? "unknown") + ", architecture: " + code(architecture ?? "unknown")
+  + "\n\nStarted (UTC): " + startedAt
   + (metadataSource === "manual"
     ? "\n\nReported runner exit: " + exitCode + "\n\nHost, start time and exit come from the manually reconstructed `remote.json`, not a launcher receipt.\n\n"
     : "\n\nRunner exit: " + exitCode + "\n\n");
@@ -120,6 +140,13 @@ function showClient({ rowCount, largeRowCount, rankingEligible, readyForLoad, ro
 function live(dir, meta) {
   const coverage = read(dir, "coverage.json");
   requireThat(coverage.group === meta.group, "Live coverage group mismatch");
+  if (meta.architecture === "unknown") {
+    // Older downloads can carry the architecture in the optional Live plan alone.
+    try {
+      const plan = read(dir, "plan.json");
+      if (plan.group === meta.group && plan.commit === meta.commit) meta.architecture = architecture(plan.environment?.arch);
+    } catch { /* Missing or unreadable plan: keep the architecture unknown. */ }
+  }
   const checked = (app, file) => {
     requireThat(id(app) && basename(file) === file && file.startsWith(app + "-"), "invalid Live artifact name");
     const saved = readGzip(dir, file);
@@ -423,6 +450,10 @@ async function reportSource(group, path, meta, fromRemote, reporterRoot) {
   const saved = read(dirname(path), basename(path));
   const measured = saved.code?.commit ?? saved.commit ?? saved.provenance?.commit;
   requireThat(measured === meta.commit, "summary and runner commits differ");
+  if (group === "localized-marketplace" || group === "client-heavy") {
+    const model = publicModel(group === "localized-marketplace" ? saved.host?.cpu : saved.provenance?.cpu);
+    if (model !== "unknown") meta.cpuModel = model;
+  }
   if (summarize[group]) return summarize[group](saved);
   const script = realpathSync(join(reporterRoot, "bench", native[group], "report.mjs"));
   const reader = execFileSync("git", ["-C", reporterRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -458,13 +489,17 @@ async function publish(group, input, reporterRoot) {
   const dir = resolve(input), output = join(here, group);
   const fromRemote = existsSync(join(dir, "remote.json"));
   requireThat(fromRemote || dir === output, "use the downloaded run directory (containing remote.json) or the published group directory");
-  const { group: recordedGroup, commit, size, region, startedAt, exitCode, summary, note, metadataSource } = read(dir, fromRemote ? "remote.json" : "run.json");
+  const run = read(dir, fromRemote ? "remote.json" : "run.json");
+  const { group: recordedGroup, commit, size, region, startedAt, exitCode, summary, note, metadataSource } = run;
   requireThat(recordedGroup === group && /^[a-f0-9]{40}$/.test(commit) && id(size) && id(region)
     && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(startedAt)
     && Number.isInteger(exitCode), "invalid or incomplete run metadata");
   requireThat(fromRemote || metadataSource === undefined || metadataSource === "manual", "invalid saved run metadata source");
   const manualMetadata = fromRemote ? note === "launcher died; collected manually" : metadataSource === "manual";
   const meta = { group, commit, size, region, startedAt, exitCode, ...(manualMetadata ? { metadataSource: "manual" } : {}) };
+  // Preserve absent keys on older compact runs for the exact run/summary comparison.
+  if (fromRemote || Object.hasOwn(run, "cpuModel")) meta.cpuModel = publicModel(run.cpuModel);
+  if (fromRemote || Object.hasOwn(run, "architecture")) meta.architecture = architecture(run.architecture);
   const results = join(dir, "results");
   const path = fromRemote ? resolve(dir, summary ?? ("results/" + (group === "client-heavy" ? "result.json"
     : group === "live-delivery" || group === "recoverable-live" ? "coverage.json" : "summary.json"))) : dir;

@@ -5,6 +5,13 @@ observations at the listed commits and host sizes, not a framework-wide ranking 
 between runs. A failed, incomplete, or unsupported cell is not a zero. The reports retain the
 native verdicts; publication does not requalify a run.
 
+The host line includes the guest CPU model and architecture. The same size and region can
+land on different CPUs. The remote job records these fields with its exit status. Marketplace
+and Client Heavy also record a CPU model in their results, and the Live groups record the
+architecture in their plans. The publisher uses those observations, never its own machine.
+Node's `x64` and `arm64` appear as `x86_64` and `aarch64`. Missing or unrecognized values
+appear as `unknown`, including when regenerating older reports.
+
 ## Republish a group
 
 From the repository root, with the downloaded output of the
