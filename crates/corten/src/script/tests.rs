@@ -1036,7 +1036,12 @@ mod handler_roots {
             fn Child() -> impl Render {
                 html! { <button on:click={js::run(scope)}>{label()}</button> }
             }
-            html! { <div>{label()}<Child /></div> }
+            html! {
+                <div>
+                    {label()}
+                    <Child />
+                </div>
+            }
         }
 
         assert_eq!(label(), "outside");
@@ -1797,7 +1802,7 @@ fn TitledKeys() -> impl Render {
 fn a_key_a_view_writes_into_a_string_of_its_own_is_not_the_page_s() {
     let html = TitledKeys {}.to_html();
     assert_eq!(html.matches(r#"<span data-ref="mark" data-key="a"></span>"#).count(), 1, "{html}");
-    assert_eq!(html.matches("&lt;span data-ref=&quot;mark&quot; data-key=&quot;a&quot;&gt;").count(), 2, "{html}");
+    assert_eq!(html.matches("&lt;span data-ref=&quot;titled-keys/mark&quot; data-key=&quot;a&quot;&gt;").count(), 2, "{html}");
 }
 
 /// Writes its children as its paragraph's title.
@@ -1822,7 +1827,7 @@ fn ChildTitledKeys() -> impl Render {
 fn a_key_among_children_a_component_writes_into_a_string_of_its_own_is_not_the_page_s() {
     let html = ChildTitledKeys {}.to_html();
     assert_eq!(html.matches(r#"<span data-ref="mark" data-key="a"></span>"#).count(), 1, "{html}");
-    assert!(html.contains("&lt;span data-ref=&quot;mark&quot; data-key=&quot;a&quot;&gt;"), "{html}");
+    assert!(html.contains("&lt;span data-ref=&quot;child-titled-keys/mark&quot; data-key=&quot;a&quot;&gt;"), "{html}");
 }
 
 /// Two keyed marks in the page beside a view written into a string of its own: the page's are
