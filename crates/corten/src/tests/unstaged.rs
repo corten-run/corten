@@ -552,7 +552,9 @@ async fn an_unstaged_lane_s_lines_are_identical_with_and_without_deferral() {
                 let at = format!("{name} (hsts {hsts}, access log {access_log})");
                 let (actual, used) = capture(direct, request).await;
                 let (expected, eager_used) = capture(eager, request).await;
-                let deferred = if hsts && !access_log { *deferred } else { 0 };
+                // The page beside the lane defers its document's lines with or without `hsts`.
+                let page = usize::from(*name == "lane beside the stages" && !access_log);
+                let deferred = (if hsts && !access_log { *deferred } else { 0 }) + page;
                 assert_eq!(used, deferred, "{at}: deferred answers");
                 assert_eq!(eager_used, 0, "{at}: the eager arm must not defer");
                 let wire = String::from_utf8_lossy(&actual);

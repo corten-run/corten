@@ -2006,6 +2006,11 @@ struct AreaAnswer<'a> {
     kind: &'a str,
 }
 
+/// A document in that area at a path no other scope's can be, so its route's scope is fixed.
+#[derive(crate::Route)]
+#[route("/walled/document")]
+struct AreaDocument;
+
 /// The same in an API inside that area, which sends the area's referrer policy and not the app's.
 #[derive(crate::Route)]
 #[route("/walled/api/{kind}")]
@@ -2244,7 +2249,11 @@ fn lines_app(policy: crate::security::Policy, dev: bool) -> App {
         .api::<LinesOpen>(|api| {
             api.route::<OpenAnswer>(crate::Methods::reads(get(lines_named))).allow_origin("https://partner.example")
         })
-        .area::<LinesArea>(|area| area.route::<AreaAnswer>(crate::Methods::reads(get(lines_named))).policy(lines_area_policy))
+        .area::<LinesArea>(|area| {
+            area.route::<AreaAnswer>(crate::Methods::reads(get(lines_named)))
+                .route::<AreaDocument>(crate::Methods::reads(get(|| async { lines_answer("html") })))
+                .policy(lines_area_policy)
+        })
         .api::<LinesWalled>(|api| api.route::<WalledAnswer>(crate::Methods::reads(get(lines_named))))
 }
 
@@ -2621,6 +2630,330 @@ async fn a_native_api_s_policy_is_the_public_routers_even_through_an_outer_layer
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
     }
+}
+
+/// A page scope's document on Corten's own connection is sent byte for byte as the stages send
+/// it, whether the native writer writes the scope's document lines from bytes compiled at
+/// startup ([`crate::security::Wire::document`]) or the stages insert them: under each policy,
+/// to a plain `GET`, one with a language, a cookie or a browser's navigation lines, over HTTP/1.0
+/// and in a pipeline, and in an area with a policy of its own. What it does not take is sent as
+/// it was too, the writer given no lines: a `HEAD`, a conditional `GET` (its `304` too), an
+/// answer the client may have compressed, the runtime's navigation and action and a request for
+/// data, a public or keyed page, a redirect, the error page, a style block, a relayed page and
+/// HTML of another type. Only `Date` and a request's nonce are masked; `ETag`, `Cache-Control`,
+/// the policy and `Content-Length` are compared as sent.
+#[tokio::test]
+async fn a_native_page_s_policy_is_identical_with_and_without_deferral() {
+    use super::h1::{find, statuses};
+    let capture = page_wire;
+    let get = |path: &str, lines: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{lines}Connection: close\r\n\r\n");
+    let kept = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let keep10 = "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n";
+    let close10 = "GET /big HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    let browser = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nSec-Fetch-Site: none\r\n";
+    let (mut deferred_total, mut compared) = (0, 0);
+    for (name, policy, dev) in lines_policies() {
+        // `corten dev` defers nothing. A handler's HTML with its type alone is given its lines in
+        // one pass where the policy has no line of a document's own.
+        let page = usize::from(!dev);
+        let alone = usize::from(!dev && name != "every feature allowed");
+        let ok: &[u16] = &[200];
+        let cases: Vec<(&str, String, Option<&[u16]>, usize)> = vec![
+            ("page", get("/", ""), Some(ok), page),
+            ("big page", get("/big", ""), Some(ok), page),
+            ("a language asked for", get("/", "Accept-Language: fr-FR,fr;q=0.5\r\n"), Some(ok), page),
+            ("a browser's navigation, uncompressed", get("/", browser), Some(ok), page),
+            ("a cookie", get("/", "Cookie: viewer=ann\r\n"), Some(ok), page),
+            ("a handler's document", get("/a/html", ""), Some(ok), alone),
+            ("an area's document", get("/walled/document", ""), Some(ok), alone),
+            // A route whose requests may be in the API inside the area finds its scope by path.
+            ("an area's route by path", get("/walled/html", ""), Some(ok), 0),
+            ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), Some(&[200, 200]), 2 * page),
+            ("pipeline", format!("{}{}{}", kept("/"), kept("/a/text"), get("/big", "")), Some(&[200, 200, 200]), 2 * page),
+            ("HEAD", "HEAD / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n".into(), Some(ok), 0),
+            ("If-None-Match: *", get("/", "If-None-Match: *\r\n"), Some(&[304]), 0),
+            ("a stale If-None-Match", get("/", "If-None-Match: \"stale\"\r\n"), Some(ok), 0),
+            ("a coding offered", get("/big", "Accept-Encoding: gzip\r\n"), Some(ok), 0),
+            ("the runtime's full page", get("/", "corten: page\r\n"), Some(ok), page),
+            ("the runtime's navigation", get("/", "corten: nav\r\n"), None, 0),
+            ("the runtime's action", get("/", "corten: action\r\n"), None, 0),
+            ("data", get("/", "Accept: application/json\r\n"), None, 0),
+            ("public page", get("/inline", ""), Some(ok), 0),
+            ("shared page", get("/shared", ""), Some(ok), 0),
+            ("redirect", get("/moved", ""), None, 0),
+            ("error page", get("/fails", ""), Some(&[500]), 0),
+            ("unknown URL", get("/unknown", ""), Some(&[404]), 0),
+            ("style block", get("/a/style", ""), Some(ok), 0),
+            ("relayed page", get("/a/relayed-page", ""), Some(ok), 0),
+            ("a Cache mark", get("/a/typed", ""), Some(ok), 0),
+            ("HTML of another type", get("/a/features", ""), Some(ok), 0),
+            ("a nonce taken", get("/nonced", ""), Some(ok), 0),
+        ];
+        let app = || lines_app(policy.clone(), dev);
+        let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+        let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+        for (case, request, expected_statuses, deferred) in &cases {
+            let said = format!("{name}: {case}");
+            let (actual, used) = capture(direct, request).await;
+            let (expected, eager_used) = capture(eager, request).await;
+            let wire = String::from_utf8_lossy(&actual);
+            assert_eq!(used, *deferred, "{said}: deferred answers\n{wire}");
+            assert_eq!(eager_used, 0, "{said}: the eager arm must not defer");
+            if let Some(expected_statuses) = expected_statuses {
+                assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{said}: {wire}");
+            }
+            // Under `corten dev` each server has its own shell key and reload id, and neither defers.
+            if dev {
+                assert_eq!(statuses(&wire), statuses(&String::from_utf8_lossy(&expected)), "{said}");
+            } else {
+                assert_eq!(wire, String::from_utf8_lossy(&expected), "{said}");
+            }
+            deferred_total += used;
+            compared += 1;
+        }
+        // A keyed page draws a new submit key for each request, so its body differs; it is not
+        // deferred, and is sent with the same lines.
+        let (keyed, used) = capture(direct, &get("/keyed", "")).await;
+        assert_eq!(used, 0, "{name}: a keyed page");
+        if !dev {
+            let head = |bytes: &[u8]| bytes[..find(bytes, b"\r\n\r\n").unwrap()].to_vec();
+            let (eager_keyed, _) = capture(eager, &get("/keyed", "")).await;
+            assert_eq!(head(&keyed), head(&eager_keyed), "{name}: a keyed page's lines");
+        }
+        stop_direct.send(()).unwrap();
+        stop_eager.send(()).unwrap();
+        serve_direct.await.unwrap().unwrap();
+        serve_eager.await.unwrap().unwrap();
+    }
+    assert!(deferred_total > 100 && compared > 250, "{deferred_total} deferred of {compared} compared");
+}
+
+/// What `request` gets from the server at `addr` on this test's thread, until it closes the
+/// connection, with `Date` and any nonce blanked, and how many answers the native writer gave
+/// deferred lines.
+async fn page_wire(addr: std::net::SocketAddr, request: &str) -> (Vec<u8>, usize) {
+    use super::h1::{find, undated};
+    use crate::h1::DEFERRED;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let before = DEFERRED.get();
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+    let mut bytes = undated(&bytes);
+    // A nonce differs on every request, so it is blanked where one was taken: in the policy, in a
+    // page and in the text that shows it.
+    for mark in [&b"'nonce-"[..], b"nonce=\"", b"nonce "] {
+        let mut from = 0;
+        while let Some(at) = find(&bytes[from..], mark) {
+            let start = from + at + mark.len();
+            let end = start + bytes[start..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
+            bytes[start..end].fill(b'-');
+            from = end;
+        }
+    }
+    (bytes, DEFERRED.get() - before)
+}
+
+/// A count a page's layout shows ([`crate::LayoutRead`]), counting its reads.
+#[derive(Clone, Default)]
+struct LinesCount(Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::LayoutRead for LinesCount {
+    type Value = u32;
+
+    fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(async { 3 })
+    }
+
+    fn view(count: &u32) -> impl Render + '_ {
+        html! { <span>{*count}</span> }
+    }
+}
+
+/// A layout with the count in its header.
+#[crate::component]
+fn CountedLayout(req: &Req, children: impl Render) -> impl Document {
+    html! {
+        <!DOCTYPE html>
+        <html lang={req.lang()}>
+            <head>
+                <meta charset="utf-8">
+                <title>"Counted"</title>
+                <Corten />
+            </head>
+            <body>
+                <header>"Cart "{crate::later::<LinesCount>()}</header>
+                <main>{children}</main>
+            </body>
+        </html>
+    }
+}
+
+/// A page in a layout that reads a value is sent the same with its scope's document lines
+/// deferred as with them inserted, and its read runs once for each full page either way; the
+/// runtime's navigation, which the layout is not drawn for, reads nothing and defers nothing.
+#[tokio::test]
+async fn a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred() {
+    let count = LinesCount::default();
+    let app = || {
+        let page =
+            get(|req: Req| async move { req.page::<ForOne>(CountedLayout { req: &req, children: html! { <p>"home"</p> } }) });
+        App::new(Routes::from(Table::new().route("/", page))).layout_read(count.clone())
+    };
+    let (direct, stop_direct, serve_direct) = on_the_wire(app()).await;
+    let (eager, stop_eager, serve_eager) = on_the_wire(app().test_eager_policy(true)).await;
+    let reads = || count.0.load(std::sync::atomic::Ordering::SeqCst);
+    for (lines, deferred, read) in [("", 1, 1), ("corten: nav\r\n", 0, 0)] {
+        let request = format!("GET / HTTP/1.1\r\nHost: localhost\r\n{lines}Connection: close\r\n\r\n");
+        let before = reads();
+        let (actual, used) = page_wire(direct, &request).await;
+        let (expected, eager_used) = page_wire(eager, &request).await;
+        let wire = String::from_utf8_lossy(&actual);
+        assert_eq!((used, eager_used), (deferred, 0), "{lines}: deferred answers\n{wire}");
+        assert_eq!(reads() - before, 2 * read, "{lines}: layout reads");
+        assert!(wire.starts_with("HTTP/1.1 200 OK\r\n"), "{wire}");
+        if read == 1 {
+            assert!(wire.contains("Cart <span>3</span>"), "{wire}");
+        }
+        assert_eq!(wire, String::from_utf8_lossy(&expected), "{lines}");
+    }
+    stop_direct.send(()).unwrap();
+    stop_eager.send(()).unwrap();
+    serve_direct.await.unwrap().unwrap();
+    serve_eager.await.unwrap().unwrap();
+}
+
+/// A deferred page answer never reaches an outer layer: the layer reads and edits its whole
+/// policy, as it does on a public router, and the wire sends what the layer left.
+#[tokio::test]
+async fn a_native_page_s_policy_is_the_public_routers_even_through_an_outer_layer() {
+    let app = || lines_app(crate::security::Policy::new().hsts(), false);
+    let router = app().router();
+    let layered = app().layer(OuterFn(|req: crate::http::Request, next: Router| async move {
+        let mut res = next.oneshot(req).await.unwrap();
+        assert!(res.body().policy().is_none());
+        assert!(res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+        assert!(res
+            .headers_mut()
+            .insert(header::STRICT_TRANSPORT_SECURITY, http::HeaderValue::from_static("max-age=60"))
+            .is_some());
+        res
+    }));
+    let (addr, stop, server) = on_the_wire(layered).await;
+    let mut wire = Wire::to(addr).await;
+    for path in ["/", "/big", "/walled/document"] {
+        let (_, mut expected, body) = lines_sent(&router, "GET", path, &[("host", "localhost")]).await;
+        assert!(expected.iter().any(|(name, _)| name == "content-security-policy"), "{path}");
+        expected.iter_mut().find(|(n, _)| n == "strict-transport-security").unwrap().1 = b"max-age=60".to_vec();
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (status, head, got) = wire.ask(req.as_bytes()).await;
+        assert_eq!(status, 200, "{path}: {head}");
+        let fields: Vec<_> = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(": "))
+            .filter(|(name, _)| !matches!(*name, "date" | "content-length"))
+            .map(|(name, value)| (name.to_owned(), value.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(fields, expected, "{path}");
+        assert_eq!(got.as_bytes(), body, "{path}");
+    }
+    drop(wire);
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
+/// What a page scope's document leaves to the native writer
+/// ([`crate::security::Applied::defer_document`]): the lines [`crate::security::Applied::headers`]
+/// and [`crate::security::Applied::document`] add to the answer `Req::page` makes, compiled once,
+/// for that answer on a request that took no nonce, and nothing for any other, which it leaves
+/// as it was.
+#[test]
+fn only_a_page_s_own_document_defers_its_lines() {
+    use crate::security::{Applied, NonceSlot, StyleBlock, Wire, WirePolicies};
+    let page = || {
+        let mut res = crate::page::html_response(
+            StatusCode::OK,
+            "<!doctype html><title>A</title>".into(),
+            None,
+            http::HeaderValue::from_static(crate::page::VARY),
+        );
+        res.headers_mut().insert(crate::page::SHELL_HEADER, http::HeaderValue::from_static("0"));
+        res
+    };
+    let mut policies = WirePolicies::default();
+    let mut refused = 0;
+    for (name, policy, _) in lines_policies() {
+        let applied = Applied::new(policy, "", &[]);
+        let run = Wire::document(&applied, &applied.csp, &mut policies).expect(name);
+        let slot = NonceSlot::new(7, false);
+        // The lines are the two stages' own, in their order.
+        let mut each = page();
+        let own = each.headers().len();
+        applied.headers(&mut each, Some(&slot), &applied.csp, true);
+        applied.document(&mut each, &applied.csp, false);
+        let added: Vec<u8> = each
+            .headers()
+            .iter()
+            .skip(own)
+            .flat_map(|(line, value)| [line.as_str().as_bytes(), b": ", value.as_bytes(), b"\r\n"].concat())
+            .collect();
+        assert_eq!(policies.get(run).as_bytes(), added, "{name}");
+        let mut res = page();
+        res.headers_mut().insert(header::CONTENT_LANGUAGE, http::HeaderValue::from_static("fr"));
+        assert!(applied.defer_document(&mut res, Some(&slot), run), "{name}");
+        assert_eq!(res.body().policy(), Some(run), "{name}");
+        assert_eq!(res.headers().len(), 4, "{name}: no line added");
+        let taken = NonceSlot::new(7, false);
+        taken.get();
+        type Change = fn(&mut Response);
+        let changes: [(&str, Change); 8] = [
+            ("JSON", |res| {
+                res.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
+            }),
+            ("HTML of another type", |res| {
+                res.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("text/html"));
+            }),
+            ("a line of its own", |res| {
+                res.headers_mut().insert("x-own", http::HeaderValue::from_static("1"));
+            }),
+            ("a Cache-Control", |res| {
+                res.headers_mut().insert(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+            }),
+            ("a style block", |res| {
+                res.extensions_mut().insert(StyleBlock("'sha256-c3R5bGU='".to_string()));
+            }),
+            ("a Cache mark", |res| {
+                Cache::public(Duration::from_secs(60)).apply(res);
+                res.headers_mut().remove(header::CACHE_CONTROL);
+            }),
+            ("the runtime's patch", |res| {
+                res.headers_mut().insert(crate::page::PATCH_HEADER, http::HeaderValue::from_static("1"));
+            }),
+            ("a streamed body", |res| {
+                let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"<p>"))]);
+                *res.body_mut() = Body::from_stream(chunks);
+            }),
+        ];
+        let mut check = |said: &str, res: &mut Response, nonce: Option<&NonceSlot>| {
+            let (lines, marks) = (lines_of(res.headers()), res.extensions().len());
+            assert!(!applied.defer_document(res, nonce, run), "{name}: {said}");
+            assert_eq!(lines_of(res.headers()), lines, "{name}: {said}");
+            assert_eq!(res.extensions().len(), marks, "{name}: {said}");
+            assert!(res.body().policy().is_none(), "{name}: {said}");
+            refused += 1;
+        };
+        for (said, change) in changes {
+            let mut res = page();
+            change(&mut res);
+            check(said, &mut res, Some(&slot));
+        }
+        check("no nonce slot", &mut page(), None);
+        check("a nonce taken", &mut page(), Some(&taken));
+    }
+    assert!(refused > 100, "{refused}");
 }
 
 /// An answer as it leaves the app: its status, its header lines in the order they are sent, and

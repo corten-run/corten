@@ -2969,7 +2969,30 @@ rules something out.
     complete header map; the check for a lost deferred policy runs only in debug and test builds.
     `a_native_api_s_policy_is_identical_with_and_without_deferral` checks which answers write the
     compiled lines and compares the native wire bytes with deferral on and off, masking only
-    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy.
+    `Date`, including HTTP/1.0, pipelining, a buffered relay and a report-only policy. A page
+    scope's own document takes the same deferral on the same native server
+    ([#3094 Bind page routes without bypassing validators, layout or CSP](https://github.com/corten-run/corten/issues/3094)):
+    the answer `Req::page` makes, its `Content-Type` exactly the page type first and then only
+    `Vary`, `Content-Language` and the shell key, with no mark of any kind on it (a style block,
+    a cache mark, a relayed page), to a `GET` for a document (not the runtime's navigation or
+    action, not data) that names no tag and accepts no coding, from a route whose scope is fixed,
+    outside `corten dev`, under the same status, nonce, personal and submit-key checks
+    (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
+    `Applied::document` give that answer, compiled once from a representative of it by
+    `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
+    stages put theirs, or before a `Connection` it adds itself, so the order holds. A request that names a tag is left to the stages, so
+    a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
+    answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
+    a caller or the runtime's request says of it is read as before. A public or kept page is not
+    deferred: a kept copy holds its map, and what deferral would save there against cache hits
+    and invalidation is not measured.
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` compares the native wire
+    bytes with deferral on and off under each policy, masking only `Date` and a taken nonce, for
+    each answer it takes and each it leaves (a `HEAD`, a `304` and a stale tag, a coding offered,
+    each request mode, a public, shared or keyed page, a redirect, the error page, a style block,
+    a relayed page), `a_page_in_a_layout_with_a_read_is_sent_the_same_with_its_lines_deferred` a
+    page whose layout reads a value, and `only_a_page_s_own_document_defers_its_lines` holds the
+    compiled lines to the two stages' and each refusal to an untouched answer.
     Under `Policy::hsts` an unstaged route's lane (`route::Lane`) writes its three lines
     (`nosniff`, `sandbox`, `Strict-Transport-Security`) the same way, from one block the router
     compiles once for every lane: for a `GET` on that native server, and an answer that is a `200`,
@@ -3651,7 +3674,19 @@ rules something out.
     saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
     `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
     all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
-    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510));
+    measured (deferring a page document's lines, `bench/request-cost`, `8953ae2692` against
+    `282ab54baa`, Callgrind 3.24.0, rustc 1.100.1, median of three counts: `page` went from
+    31,096 to 28,611 instructions a request, 2,485 fewer, and `prefill-f32` and `prefill-f64`,
+    whose pages are deferred too, saved 2,483 and 2,484. Answers that decline cost a little
+    more: `page-public` 40, `screen-json` 36, `text` 28, `json` 26, `post` 25, `get` 20,
+    `page-browser` and `get-browser` 12 and 13, `unstaged`, `pipeline` and the planned JSON
+    rows 1 to 4, none over 0.2%. Allocations were the same on all 18 rows, and the 36 answers
+    were byte for byte the same with `Date` masked. Hosted Request Cost on `f88028ae9b` against
+    `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
+    +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
+    `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
+    no allocation rising and all 114 slots the same); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3742,7 +3777,11 @@ rules something out.
     `a_scope_s_layout` fails on. Revisit deferring a private API answer's lines if the ordinary
     router and native writer disagree on their order or bytes, a later stage needs to read a
     deferred field, or the saved work no longer justifies the larger box on plain buffered
-    answers that never defer.
+    answers that never defer. Revisit deferring a page's document lines if the native writer and
+    the stages disagree on a page's lines or their order, a stage after `Layer::secure` comes to
+    read a document line, a public or kept page is to defer (measure cache hits and invalidation
+    first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
+    `8953ae2692`, Stands on).
     Revisit the unstaged lane's block under `hsts` if it stops saving instructions on the
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
@@ -3761,6 +3800,9 @@ rules something out.
     14,031 to 10,859, each from 12 allocations to 7, and 24 other rows (`get`, `unstaged`,
     `pipeline`, `json`, every other `json-read` and `json-write` row, `cookie-path`) within 2 of
     base with their allocations unchanged, all 27 captured answers the same;
+    2026-12-13, a page document's lines deferred at `8953ae2692` against
+    `282ab54baa`, the request-cost counts Stands on gives, and
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head;
     2026-12-13, an unstaged lane's lines written as one block under `hsts`, at
     `cd876c8e05` against `7e4dd13a63` (`bench/request-cost`, Callgrind 3.24.0, rustc 1.100.1,
     native HTTP/1.1, three windows of 1,000, two rounds in both orders, each window within 1 of
