@@ -1882,7 +1882,8 @@ fn a_view_binds_one_class_to_a_boolean_not_a_writable_class_name() {
     assert!(!view.ts.contains("warm:"), "{}", view.ts);
     assert!(view.js.contains(r#"this.el.classList.contains("danger")"#), "{}", view.js);
     // Clearing the last class removes the attribute, as the server leaves it out.
-    let set = r#"{ const e = this.el; const c = e.classList; if (!c.toggle("danger", v) && !c.length) e.removeAttribute("class"); }"#;
+    let set =
+        r#"{ const e = this.el; const c = e.classList; if (!c.toggle("danger", v) && !c.length) e.removeAttribute("class"); }"#;
     assert!(view.js.contains(set), "{}", view.js);
     assert!(view.js.contains(r#"if (!c.toggle("danger", data.selected) && !c.length)"#), "{}", view.js);
     assert_eq!(
