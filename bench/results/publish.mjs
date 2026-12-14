@@ -61,6 +61,11 @@ function architecture(value) {
   return "unknown";
 }
 
+function reconcile(first, second) {
+  if (first === "unknown") return second;
+  return second === "unknown" || first === second ? first : "unknown";
+}
+
 const header = ({ group, commit, size, region, cpuModel, architecture, startedAt, exitCode, metadataSource }) =>
   "# " + group + "\n\nMeasured commit: " + code(commit) + "\n\nHost: " + code(size) + " (" + region
   + "), CPU: " + code(cpuModel ?? "unknown") + ", architecture: " + code(architecture ?? "unknown")
@@ -137,16 +142,26 @@ function showClient({ rowCount, largeRowCount, rankingEligible, readyForLoad, ro
       }));
 }
 
+function guestTime(value) {
+  if (typeof value !== "string") return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value.replace(/(T\d\d:\d\d:\d\d)Z$/, "$1.000Z") ? ms : NaN;
+}
+
+function liveArchitecture(dir, run) {
+  let plan;
+  try { plan = read(dir, "plan.json"); }
+  catch { return "unknown"; }
+  if (plan?.group !== run.group || plan.commit !== run.commit) return "unknown";
+  const start = guestTime(run.startedAt), end = guestTime(run.endedAt), planned = guestTime(plan.startedAt);
+  // The guest shell records whole seconds; Live records milliseconds within that last second.
+  const last = end + (typeof run.endedAt === "string" && !run.endedAt.includes(".") ? 999 : 0);
+  return start <= planned && planned <= last ? architecture(plan.environment?.arch) : "unknown";
+}
+
 function live(dir, meta) {
   const coverage = read(dir, "coverage.json");
   requireThat(coverage.group === meta.group, "Live coverage group mismatch");
-  if (meta.architecture === "unknown") {
-    // Older downloads can carry the architecture in the optional Live plan alone.
-    try {
-      const plan = read(dir, "plan.json");
-      if (plan.group === meta.group && plan.commit === meta.commit) meta.architecture = architecture(plan.environment?.arch);
-    } catch { /* Missing or unreadable plan: keep the architecture unknown. */ }
-  }
   const checked = (app, file) => {
     requireThat(id(app) && basename(file) === file && file.startsWith(app + "-"), "invalid Live artifact name");
     const saved = readGzip(dir, file);
@@ -439,20 +454,23 @@ function showNative({ status, verdict, reader, tables }, group) {
     (scope ? "### " + scope + "\n\n" : "") + table(columns, rows))].filter(Boolean).join("\n\n");
 }
 
-async function reportSource(group, path, meta, fromRemote, reporterRoot) {
-  if (!fromRemote) {
+async function reportSource(group, path, meta, remote, reporterRoot) {
+  if (!remote) {
     const saved = read(path, "summary.json");
     requireThat(saved.schema === "benchmark-publication/v1" && isDeepStrictEqual(saved.run, meta),
       "compact summary does not belong to the recorded run");
     return saved.data;
   }
-  if (group === "live-delivery" || group === "recoverable-live") return live(dirname(path), meta);
+  if (group === "live-delivery" || group === "recoverable-live") {
+    meta.architecture = reconcile(meta.architecture, liveArchitecture(dirname(path), remote));
+    return live(dirname(path), meta);
+  }
   const saved = read(dirname(path), basename(path));
   const measured = saved.code?.commit ?? saved.commit ?? saved.provenance?.commit;
   requireThat(measured === meta.commit, "summary and runner commits differ");
   if (group === "localized-marketplace" || group === "client-heavy") {
     const model = publicModel(group === "localized-marketplace" ? saved.host?.cpu : saved.provenance?.cpu);
-    if (model !== "unknown") meta.cpuModel = model;
+    meta.cpuModel = reconcile(meta.cpuModel, model);
   }
   if (summarize[group]) return summarize[group](saved);
   const script = realpathSync(join(reporterRoot, "bench", native[group], "report.mjs"));
@@ -504,7 +522,7 @@ async function publish(group, input, reporterRoot) {
   const path = fromRemote ? resolve(dir, summary ?? ("results/" + (group === "client-heavy" ? "result.json"
     : group === "live-delivery" || group === "recoverable-live" ? "coverage.json" : "summary.json"))) : dir;
   requireThat(!fromRemote || path.startsWith(results + sep), "summary must be inside the downloaded results");
-  const source = await reportSource(group, path, meta, fromRemote, reporterRoot);
+  const source = await reportSource(group, path, meta, fromRemote ? run : null, reporterRoot);
   const data = JSON.stringify({ schema: "benchmark-publication/v1", run: meta, data: source }, null, 2) + "\n";
   const body = native[group] ? showNative(source, group) : render[group](source, group, meta);
   const report = finish(header(meta) + body);

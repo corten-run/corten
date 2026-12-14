@@ -41,7 +41,8 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.equal(p.run.includes("--pace-api-warmup"), group === "json-api");
     // Browser hosts keep Docker interfaces IPv4-only, before Docker creates any of them.
     const browser = ["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"].includes(group), script = job(p);
-    assert.match(script, /process\.arch .*require\("node:os"\)\.cpus\(\)\[0\]\?\.model/);
+    assert.doesNotMatch(script.slice(0, script.indexOf("set -euo pipefail")), /\bnode\b/);
+    assert.match(script, /node -e '[^']*process\.version[^']*process\.arch .*require\("node:os"\)\.cpus\(\)\[0\]\?\.model/);
     assert.equal(script.includes("sysctl -qw net.ipv6.conf.default.disable_ipv6=1"), browser);
     if (browser) assert.ok(script.indexOf("disable_ipv6") < script.indexOf("apt-get install"));
     if (group === "client-heavy") {
@@ -55,6 +56,21 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.deepEqual(wire.unpack, ["tar", "-xzf", `${p.output}/.upload/results.tgz`, "-C", `${p.output}/results`]);
     assert.match(wire.start.at(-1), /^nohup bash .*run\.log.*&$/);
   }
+});
+
+test("the guest logs its Node version even when the optional CPU record cannot be written", (t) => {
+  const root = mkdtempSync(resolve(repo, "remote-version-test-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const cwd = resolve(root, "repo"), cpu = resolve(root, "cpu");
+  mkdirSync(cwd);
+  const script = job(plan(options(["--group", "fullstack-browser"]), sha, at));
+  const version = /^node -e '([^']+)'$/m.exec(script)[1];
+  const log = () => execFileSync(process.execPath, ["-e", version], { cwd, encoding: "utf8" }).trim();
+  mkdirSync(cpu);
+  assert.equal(log(), process.version);
+  rmdirSync(cpu);
+  assert.equal(log(), process.version);
+  assert.equal(readFileSync(cpu, "utf8").split(" ")[0], process.arch);
 });
 
 test("SSH uses independent connections and the guest reaps unresponsive clients", () => {
@@ -161,10 +177,13 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
   }
 });
 
-for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "save fails", "cancel unpack"]) {
+const separators = { CR: "\r", LF: "\n", "line separator": "\u2028" };
+for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "save fails", "cancel unpack",
+  ...Object.keys(separators)]) {
   const cancel = mode === "cancel", late = mode === "late", interrupted = mode === "interrupted" || late;
   const retry = mode.endsWith(" fails"), cancelUnpack = mode === "cancel unpack";
-  test(cancel ? "Ctrl-C during create waits for the ID and cleans up without starting SSH" :
+  test(separators[mode] ? `a CPU model with a ${mode} cannot block download and cleanup` :
+    cancel ? "Ctrl-C during create waits for the ID and cleans up without starting SSH" :
     cancelUnpack ? "Ctrl-C during unpack still retires the droplet" :
     retry ? `when ${mode}, the launcher keeps the host and files for --collect` :
     late ? "an expired collector checks status once and only retires after collecting a finished run" :
@@ -265,7 +284,8 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
         polls++;
         if (!late && polls === 1) throw Object.assign(new Error("disconnected"), { code: 255 });
         if (!late && polls === 2) throw Object.assign(new Error("timed out"), { code: null, timedOut: true });
-        return `1 ${start} ${end}` + (late ? "" : "\nCPU x64 Intel(R) Xeon(R) Gold 6548N");
+        const suffix = separators[mode] ? separators[mode] + "unexpected" : "";
+        return `1 ${start} ${end}` + (late ? "" : "\nCPU x64 Intel(R) Xeon(R) Gold 6548N" + suffix);
       }
       if (bin === "scp") {
         const target = args.at(-1);
@@ -340,7 +360,7 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
       assert.deepEqual(receipt, { group: "fullstack-browser", commit: sha, size: "c-8", region: "sfo2",
         name, context, dropletId: "7", ip, startedAt: start, endedAt: end, exitCode: 1,
         summary: "results/summary.json", pollUntil,
-        ...(late ? {} : { cpuModel: "Intel(R) Xeon(R) Gold 6548N", architecture: "x64" }) });
+        ...(late || separators[mode] ? {} : { cpuModel: "Intel(R) Xeon(R) Gold 6548N", architecture: "x64" }) });
       assert.equal(readFileSync(resolve(output, "run.log"), "utf8"), "output");
       assert.equal(readFileSync(resolve(output, "results/summary.json"), "utf8"), "{}");
       assert.deepEqual(readdirSync(output).sort(), ["remote.json", "results", "run.log"]);
@@ -384,13 +404,24 @@ test("publication keeps the measured host, including when regenerated without th
   check("fullstack-browser", { cpuModel: "private-name", architecture: "192.0.2.1" }, browser, "unknown", "unknown");
   check("fullstack-browser", { cpuModel: gold + " private-name", architecture: "x64" }, browser, "unknown", "x86_64");
   check("fullstack-browser", { cpuModel: gold + "\nprivate-name", architecture: "arm64" }, browser, "unknown", "aarch64");
-  check("client-heavy", {}, { schema: "client-heavy-native/v4", provenance: { commit: sha, cpu: gold },
-    effectiveWorkload: { rowCount: 100, largeRowCount: 1000 }, selectedApps: [], collection: {} }, gold, "unknown");
-  const plan = { group: "live-delivery", commit: sha, environment: { arch: "arm64", hostname: "private-name" } };
+  const client = { schema: "client-heavy-native/v4", provenance: { commit: sha, cpu: gold },
+    effectiveWorkload: { rowCount: 100, largeRowCount: 1000 }, selectedApps: [], collection: {} };
+  check("client-heavy", {}, client, gold, "unknown");
+  check("client-heavy", { cpuModel: platinum }, client, "unknown", "unknown");
+  const interval = { endedAt: "2026-12-10T01:03:04Z" };
+  const plan = { group: "live-delivery", commit: sha, startedAt: "2026-12-10T01:03:04.999Z",
+    environment: { arch: "arm64", hostname: "private-name" } };
+  const coverage = { group: plan.group, cells: [] };
+  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, startedAt: "2026-09-01T12:00:00.000Z" }));
+  check(plan.group, interval, coverage, "unknown", "unknown");
   writeFileSync(resolve(download, "results/plan.json"), JSON.stringify(plan));
-  check("live-delivery", {}, { group: plan.group, cells: [] }, "unknown", "aarch64");
+  check(plan.group, interval, coverage, "unknown", "aarch64");
+  check(plan.group, {}, coverage, "unknown", "unknown");
+  check(plan.group, { endedAt: "2026-12-10T01:03:04.998Z" }, coverage, "unknown", "unknown");
+  check(plan.group, { ...interval, architecture: "x64" }, coverage, "unknown", "unknown");
+  check(plan.group, { ...interval, architecture: "aarch64" }, coverage, "unknown", "aarch64");
   writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, commit: "a".repeat(40) }));
-  check("live-delivery", {}, { group: plan.group, cells: [] }, "unknown", "unknown");
+  check(plan.group, interval, coverage, "unknown", "unknown");
 
   // A compact run predating both fields must still match its own summary, not a different host.
   const group = "fullstack-browser", out = resolve(published, group);
