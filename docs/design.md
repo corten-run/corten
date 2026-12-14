@@ -551,11 +551,15 @@ rules something out.
    to the shell key: a key would turn every link across sections into a full load, and a layout
    per section would repeat one document for each.
 
-   A new application build invalidates the retained layout even if the document stayed at
-   the same source location and no asset changed. Corten hashes the executable once per
-   process and mixes that value into the existing key base. Equal bytes work across replicas;
-   different builds during a rollout can cost full loads. If the executable is unreadable,
-   a random process-local value trades sharing across restarts and replicas for freshness.
+   Hash the executable once at the first `App` and mix it into the existing key base.
+   Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
+   `current_exe()` before then can make the old process hash the new file. If reading
+   fails, warn once and keep the original key. Rust-only releases then cannot invalidate
+   open pages until the executable is readable at startup. Do not substitute randomness:
+   replicas with the same fallback must agree or a refused form can lose its input
+   ([Choice 66](#choice-write-own-page-whole)). Keep executable access consistent across
+   replicas. The hash cannot see configuration-only layout changes. Mark changing
+   content `page` and use layout reads for dynamic data on whole pages.
 
    Stands on: measured (`render_cost` on the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
@@ -567,7 +571,7 @@ rules something out.
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
    cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-12-14, the build-only key regression at `e1d28f2c`;
+   Last checked: 2026-12-14, build identity, short reads and the unreadable fallback at `a908ea5136`;
    2026-10-25, the eight rendering runs recorded at `80c4493b`.
 
 11. <a id="choice-corten-request-header"></a>**A request says what it is with a `corten` header, not `Accept` or `Sec-Fetch-*`.** A

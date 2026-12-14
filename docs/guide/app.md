@@ -228,10 +228,19 @@ head tags and `<main>`'s children. Every page carries a key hashed from the
 caller its handler read (if any), the deploy and the layout that rendered it (where its `html!`
 document is written), and when a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
-document, so the layout is never stale. The deploy includes the application executable as well as the runtime, assets
-and configured head. Corten hashes the executable once per process, so even a Rust-only
-layout change invalidates the old key. If it cannot read the executable, the key is local
-to the process: a restart or a switch between replicas can also cause a full load.
+document.
+
+The deploy includes the runtime, assets, configured head and a hash of the executable,
+read once when the process builds its first `App`. Linux reads the running image through
+`/proc/self/exe`. Elsewhere, replacing the file at `current_exe()` before that first
+`App` can make the old process hash the new file. If the executable is unreadable,
+Corten warns once on stderr and omits the build from the key. Replicas with the same
+fallback still agree, but a Rust-only release on those hosts won't reload an open page
+until the executable is readable at startup.
+
+The hash cannot detect configuration-only changes to retained markup. Mark content
+that changes on navigation [`page`](views.md#the-document) and use [layout reads](views.md#the-document)
+for dynamic data on full loads and a write's own page.
 
 ## Corten's own connection
 
