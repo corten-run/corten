@@ -852,9 +852,7 @@ pub(crate) mod fnv {
     }
 }
 
-const LATER_JS: &str = include_str!("../js/dist/later.js");
-static LATER: Served = Served::new(LATER_JS);
-const CLIENT_HASH: u64 = fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), LATER_JS.as_bytes());
+const CLIENT_HASH: u64 = fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes());
 static CLIENT_VERSION: LazyLock<String> = LazyLock::new(|| format!("{:012x}", CLIENT_HASH >> 16));
 static RUNTIME_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/corten.js", runtime_version()));
 static PART_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/part.js", runtime_version()));
@@ -1142,7 +1140,6 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
 pub(crate) fn runtime_routes() -> router::Table {
     router::Table::new()
         .route(runtime_path(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
-        .route(&format!("/corten/{}/later.js", runtime_version()), router::get(|headers: HeaderMap| async move { LATER.respond(&headers) }))
         .route(part_path(), router::get(|headers: HeaderMap| async move { PART.respond(&headers) }))
 }
 

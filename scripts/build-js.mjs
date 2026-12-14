@@ -35,7 +35,6 @@ const common = { bundle: true, format: "esm", minify: true, target: "es2022", le
 /** terser's settings: an ES module, so its top-level names are mangled too. */
 const terse = { module: true, ecma: 2022, compress: { passes: 2 } };
 const outputs = [
-  { name: "later.js", entryPoints: [join(js, "later.js")], banner: { js: "// Corten deferred runtime (MIT). Built by scripts/build-js.mjs; do not edit." } },
   {
     name: "corten.js",
     entryPoints: [join(js, "corten.js")],

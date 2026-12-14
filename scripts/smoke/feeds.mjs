@@ -359,7 +359,7 @@ async function recoveryCases(page, errors, located, feeds) {
       const badWait = steady.snapshots[3] - badSent;
       const reported = errors[loggedAt] ?? "";
       const logged = errors.length === loggedAt + 1 && (reported.includes("feed /feed/steady sent a bad patch") ||
-        (engine === "firefox" && /^Error at \S+\/later\.js$/.test(reported)));
+        (engine === "firefox" && /^Error at \S+\/corten\.js$/.test(reported)));
       if (logged) errors.splice(loggedAt, 1);
       check(steadyName, steadyLive && steady.snapshots.length === 4 && steadyOpens === 9 &&
         logged && badWait >= 900 && drops.every((i) => trace.asked[i] === 0) &&
@@ -561,7 +561,7 @@ async function recoveryCases(page, errors, located, feeds) {
   located.value = false;
   const feedErrors = errors.slice(feedsLogged).filter((e) => !/(can.t establish a connection to the server at|Failed to load resource: .* at) \S+\/feed\/(failed|retried)\b/.test(e));
   const snapshotLogged = feedErrors.filter((e) =>
-    /^(Error: )?corten: feed \/feed\/(retried answered 500|malformed sent no snapshot|rejected sent a bad patch)\b|^Error at \S+\/later\.js$/.test(e),
+    /^(Error: )?corten: feed \/feed\/(retried answered 500|malformed sent no snapshot|rejected sent a bad patch)\b|^Error at \S+\/corten\.js$/.test(e),
   );
   const logged = (/** @type {RegExp} */ text) => snapshotLogged.filter((e) => text.test(e)).length;
   check(
