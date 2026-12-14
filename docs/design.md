@@ -14436,7 +14436,11 @@ rules something out.
     `frame-ancestors`, or uses a different default referrer policy. Revisit also if Corten adds
     support for a browser with either difference.
 
-    Last checked: 2026-12-10, the framing and referrer rules, the browser compatibility sources
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), each engine refused a cross-origin frame under `frame-ancestors 'none'` alone and
+    under `X-Frame-Options: DENY` alone, and with no referrer policy set sent only the origin
+    cross-origin and the full URL same-origin (loopback HTTP, so not the HTTPS-to-HTTP case);
+    2026-12-10, the framing and referrer rules, the browser compatibility sources
     above, and the API answer before the change at `628589f586`.
 
 82. <a id="choice-request-gzip-first"></a>**A body compressed as it is sent is zstd, then gzip, then
