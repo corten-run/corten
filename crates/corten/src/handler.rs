@@ -188,7 +188,7 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> f
         let (mut parts, _) = req.into_parts();
         async move {
             let value = T::from_request_parts(&mut parts, state).await;
-            crate::h1::head::give_back_extensions(std::mem::take(&mut parts.extensions));
+            crate::h1::head::give_back(parts);
             value
         }
     }
@@ -285,7 +285,7 @@ impl<S: Send + Sync> FromRequest<S> for bytes::Bytes {
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
-        crate::extract::whole(req.into_body(), limit).await
+        crate::extract::whole(crate::extract::into_body(req), limit).await
     }
 }
 
@@ -297,7 +297,7 @@ impl<S: Send + Sync> FromRequest<S> for String {
 
     async fn from_request(req: Request, _: &S) -> Result<Self, BodyRejection> {
         let limit = crate::extract::body_limit(req.extensions())?;
-        let bytes = crate::extract::whole(req.into_body(), limit).await?;
+        let bytes = crate::extract::whole(crate::extract::into_body(req), limit).await?;
         String::from_utf8(bytes.into()).map_err(|error| {
             BodyRejection::new(
                 StatusCode::BAD_REQUEST,
@@ -450,16 +450,16 @@ impl AnswerHeaders for StandardHeaders {
 enum UnstagedHeaders {
     Compact,
     Ordinary,
-    Reuse(Box<HeaderMap>),
+    Reuse,
 }
 
 impl AnswerHeaders for UnstagedHeaders {
     #[inline]
     fn convert(self, answer: impl IntoResponse) -> Response {
         match self {
-            Self::Compact => answer.into_compact_response(CompactHeaders(None)),
+            Self::Compact => answer.into_compact_response(CompactHeaders(false)),
             Self::Ordinary => answer.into_response(),
-            Self::Reuse(map) => answer.into_compact_response(CompactHeaders(Some(map))),
+            Self::Reuse => answer.into_compact_response(CompactHeaders(true)),
         }
     }
 }
@@ -477,13 +477,13 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
     fn call(self, mut req: Request, state: S) -> impl Future<Output = Response> + Send + 'static {
         // Keep narrow replies small. A URL-only handler cannot read the request headers:
         // reuse their ordinary reservation for a plain reply, but not an oversized map.
-        // Carry only a pointer across the await; the connection gets the cleared reply map next.
+        // The emptied map waits on the thread, not in the future, for the reply to take it
+        // (`answer_headers`, or a new one with the same room); the connection gets it next.
         let headers = match req.headers().capacity() {
             0..=6 => UnstagedHeaders::Compact,
             crate::response::APP_HEADERS if H::URL_ONLY => {
-                let mut map = std::mem::take(req.headers_mut());
-                map.clear();
-                UnstagedHeaders::Reuse(Box::new(map))
+                crate::h1::head::give_back_headers(std::mem::take(req.headers_mut()));
+                UnstagedHeaders::Reuse
             }
             _ => UnstagedHeaders::Ordinary,
         };

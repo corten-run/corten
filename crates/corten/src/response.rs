@@ -157,8 +157,9 @@ pub trait IntoResponse {
     }
 }
 
-/// Only an unstaged handler can select a small map or supply a cleared ordinary one.
-pub struct CompactHeaders(pub(crate) Option<Box<HeaderMap>>);
+/// Only an unstaged handler can select a small map (`false`), or an ordinary one (`true`) where it
+/// gave the request's map back for it (`crate::h1::head::give_back_headers`).
+pub struct CompactHeaders(pub(crate) bool);
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
 /// (`[(name, value)]`, a `HeaderMap`) or extensions.
@@ -300,10 +301,20 @@ fn typed_with<const COMPACT: bool>(body: Body, content_type: &'static str) -> Re
     // Room for the headers `App` adds too, so the map is allocated once, as a page's and JSON's
     // are: a map made by its first header holds six, and grew when the security headers came.
     if !COMPACT {
-        *headers = HeaderMap::with_capacity(APP_HEADERS);
+        room_for_app_headers(headers);
     }
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     res
+}
+
+/// Gives a new answer's map room for the headers `App` adds ([`APP_HEADERS`]): a map a request on
+/// this thread gave back, or a new one (`crate::h1::head::answer_headers`).
+#[inline]
+pub(crate) fn room_for_app_headers(headers: &mut HeaderMap) {
+    // `Response::new`'s map holds nothing and has no room (`HeaderMap::new` does not allocate):
+    // it is let go rather than dropped, an out-of-line call that would free nothing.
+    debug_assert_eq!(headers.capacity(), 0);
+    std::mem::forget(std::mem::replace(headers, crate::h1::head::answer_headers()));
 }
 
 /// The room a text, bytes or JSON answer's header map starts with: what an answer leaves the app
@@ -343,11 +354,8 @@ macro_rules! bodies {
 
             #[inline]
             fn into_compact_response(self, headers: CompactHeaders) -> Response {
-                if let Some(map) = headers.0 {
-                    let mut res = Response::new(Body::from(self));
-                    *res.headers_mut() = *map;
-                    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static($content_type));
-                    res
+                if headers.0 {
+                    typed(Body::from(self), $content_type)
                 } else {
                     typed_with::<true>(Body::from(self), $content_type)
                 }

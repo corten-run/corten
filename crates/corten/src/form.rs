@@ -526,7 +526,7 @@ async fn fields(req: Request) -> Result<Bytes, BodyRejection> {
             "Form requests must have `Content-Type: application/x-www-form-urlencoded`",
         ));
     }
-    crate::extract::whole(req.into_body(), limit).await
+    crate::extract::whole(crate::extract::into_body(req), limit).await
 }
 
 /// Why [`Form`] or [`crate::Params`] refused a request: plain text, so a browser gets the app's

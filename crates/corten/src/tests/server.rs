@@ -5863,3 +5863,69 @@ async fn a_request_finds_no_value_of_an_earlier_one_in_its_extension_map() {
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
+
+/// A request's header map given back with exactly an answer's room comes back empty, with that
+/// room, for the next answer made on the thread, and only once; a map with other room is not
+/// kept, and an answer with none kept gets a new map of the same room.
+#[test]
+fn a_given_back_header_map_is_the_next_answers_once() {
+    use crate::h1::head::{answer_headers, give_back_headers, KEPT_HEADERS};
+    use crate::response::APP_HEADERS;
+    let kept = || KEPT_HEADERS.with(std::cell::Cell::get);
+    let before = kept();
+    let mut used = answer_headers();
+    assert_eq!((used.capacity(), used.len()), (APP_HEADERS, 0), "a new map has an answer's room");
+    used.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    used.append(header::VARY, HeaderValue::from_static("accept"));
+    used.append(header::VARY, HeaderValue::from_static("cookie"));
+    give_back_headers(used);
+    assert_eq!(kept(), before + 1);
+    let again = answer_headers();
+    assert_eq!((again.capacity(), again.len(), again.iter().count()), (APP_HEADERS, 0, 0), "emptied");
+    assert_eq!(answer_headers().capacity(), APP_HEADERS, "taken once; then a new one");
+    let mut wide = HeaderMap::with_capacity(APP_HEADERS + 1);
+    wide.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+    for other in [HeaderMap::new(), HeaderMap::with_capacity(4), wide] {
+        assert_ne!(other.capacity(), APP_HEADERS);
+        give_back_headers(other);
+    }
+    assert_eq!(kept(), before + 1, "a map with other room is freed");
+    assert_eq!((answer_headers().capacity(), answer_headers().len()), (APP_HEADERS, 0));
+}
+
+/// On one connection, a staged route's body reader and URL reader give the request's header map
+/// back for the answer, and the body reader its extension map for the next request; each answer
+/// is the one the first request on the connection got, made in a new map.
+#[tokio::test(flavor = "current_thread")]
+async fn a_staged_reader_gives_the_request_s_maps_back() {
+    use crate::h1::head::{KEPT_EXTENSIONS, KEPT_HEADERS};
+    let routes = Table::new()
+        .route("/text", get(|body: String| async move { format!("read {}", body.len()) }))
+        .route("/url", get(|uri: crate::http::Uri| async move { format!("at {}", uri.path()) }));
+    let (addr, stop, server) = listening(App::new(Routes::from(routes))).await;
+    let kept = || (KEPT_HEADERS.with(std::cell::Cell::get), KEPT_EXTENSIONS.with(std::cell::Cell::get));
+    /// The answer to `GET path` on `conn`, its head without its date.
+    async fn ask(conn: &mut tokio::net::TcpStream, path: &str) -> (String, String) {
+        use tokio::io::AsyncWriteExt;
+        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\naccept: text/plain\r\n\r\n");
+        conn.write_all(request.as_bytes()).await.unwrap();
+        let (head, body) = read_answer(conn).await;
+        (head.lines().filter(|line| !line.starts_with("date: ")).collect::<Vec<_>>().join("\n"), body)
+    }
+    for path in ["/text", "/url"] {
+        let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+        // The first request is decoded in a new map, which grows to less than an answer's room.
+        let first = ask(&mut conn, path).await;
+        assert!(first.0.starts_with("HTTP/1.1 200"), "{path}: {first:?}");
+        let (headers, extensions) = kept();
+        for at in 1..=3 {
+            assert_eq!(ask(&mut conn, path).await, first, "{path}");
+            assert_eq!(kept().0, headers + at, "{path}: the request's map was the answer's");
+        }
+        if path == "/text" {
+            assert!(kept().1 > extensions, "{path}: the extension map was kept");
+        }
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}

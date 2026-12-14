@@ -314,6 +314,15 @@ pub(crate) fn body_limit(extensions: &http::Extensions) -> Result<usize, BodyRej
     body_signal(extensions).map(crate::Signal::body_limit)
 }
 
+/// The request's body, as [`http::Request::into_body`] takes it, for a reader that reads nothing
+/// else of the request: the rest is given back to the thread (`crate::h1::head::give_back`).
+#[inline]
+pub(crate) fn into_body(req: crate::http::Request) -> Body {
+    let (parts, body) = req.into_parts();
+    crate::h1::head::give_back(parts);
+    body
+}
+
 /// The whole body, for a reader that refuses the request before the handler runs: over its limit
 /// ([`body_limit`], 2 MiB unless set) a 413, and a body that could not be read a 400. A body over
 /// the limit is read past until twice the limit has arrived, or the limit and 64 MiB (the piece

@@ -554,10 +554,58 @@ pub(crate) fn give_back_extensions(mut extensions: http::Extensions) {
     KEPT_EXTENSIONS.with(|kept| kept.set(kept.get() + 1));
 }
 
+std::thread_local! {
+    /// An empty header map with an answer's room ([`crate::response::APP_HEADERS`]) that a
+    /// request's extractors gave back, for the next answer made on this thread: a staged route's
+    /// request map was freed as its answer's was allocated, while the connection decodes the next
+    /// request in the answer's.
+    static SPARE_HEADERS: std::cell::Cell<HeaderMap> = std::cell::Cell::new(HeaderMap::new());
+}
+
+/// Gives back what a request's extractors have read once nothing reads it again: its extension
+/// map ([`give_back_extensions`]) and, emptied, a header map with exactly an answer's room, the
+/// thread's next [`answer_headers`]. A map with other room is freed, as it was before.
+#[inline]
+pub(crate) fn give_back(parts: http::request::Parts) {
+    let http::request::Parts { headers, extensions, .. } = parts;
+    give_back_extensions(extensions);
+    give_back_headers(headers);
+}
+
+/// Keeps a request's header map, emptied, as the thread's next [`answer_headers`] when it has
+/// exactly an answer's room.
+#[inline]
+pub(crate) fn give_back_headers(mut headers: HeaderMap) {
+    if headers.capacity() == crate::response::APP_HEADERS {
+        headers.clear();
+        let _ = SPARE_HEADERS.try_with(|spare| spare.set(headers));
+        #[cfg(test)]
+        KEPT_HEADERS.with(|kept| kept.set(kept.get() + 1));
+    }
+}
+
+/// An empty header map with room for the headers `App` adds to an answer
+/// ([`crate::response::APP_HEADERS`]): the one a request on this thread gave back ([`give_back`]),
+/// or a new one. Either has the same room, so an answer is made the same from either.
+#[inline]
+pub(crate) fn answer_headers() -> HeaderMap {
+    let spare = SPARE_HEADERS.try_with(std::cell::Cell::take).unwrap_or_default();
+    if spare.capacity() == crate::response::APP_HEADERS {
+        spare
+    } else {
+        // None was given back: the cell's empty map has no room, so no table to free.
+        debug_assert_eq!(spare.capacity(), 0);
+        std::mem::forget(spare);
+        HeaderMap::with_capacity(crate::response::APP_HEADERS)
+    }
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// How many extension maps this thread has kept for its next request.
     pub(crate) static KEPT_EXTENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many header maps this thread has kept for its next answer.
+    pub(crate) static KEPT_HEADERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1301,6 +1349,35 @@ mod tests {
             if skipped != 0 {
                 assert!(head.parts.headers.contains_key(header::CONTENT_LENGTH));
             }
+        }
+    }
+
+    /// The target and every value are views of the head's bytes, not copies, the last of them
+    /// too, which takes the head's own handle (`cut`): with no fields that is the target, and an
+    /// empty last value is an empty view. Bytes read behind the head are not in any of them.
+    #[test]
+    fn the_last_value_or_a_bare_target_is_a_view_of_the_head() {
+        for (head, target, values) in [
+            ("GET /a?b HTTP/1.0\r\n\r\n", "/a?b", &[][..]),
+            ("GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n", "/a", &["localhost"][..]),
+            ("GET /a HTTP/1.1\r\nHost: localhost\r\nX-Empty:\r\n\r\n", "/a", &["localhost", ""][..]),
+            // The last line repeats the first length, which the app is not given again.
+            ("POST /a HTTP/1.1\r\nContent-Length: 2\r\nHost: h\r\nContent-Length: 2\r\n\r\n", "/a", &["2", "h"][..]),
+        ] {
+            let mut read = bytes::BytesMut::from(head);
+            read.extend_from_slice(b"GET /next HTTP/1.1\r\n");
+            let mut indices = Vec::new();
+            let scanned = scan(&read, 1024, &mut indices).unwrap().unwrap();
+            let bytes = read.split_to(scanned.len).freeze();
+            let within = bytes.as_ptr_range();
+            let within = |text: &[u8]| within.start <= text.as_ptr() && text.as_ptr_range().end <= within.end;
+            let made = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let path = made.parts.uri.path_and_query().unwrap().as_str();
+            assert!(path == target && within(path.as_bytes()), "{head:?}");
+            let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
+            assert!(got.iter().copied().eq(values.iter().map(|value| value.as_bytes())), "{head:?}");
+            assert!(got.iter().all(|value| within(value)), "{head:?}");
+            assert_eq!(&read[..], b"GET /next HTTP/1.1\r\n");
         }
     }
 
