@@ -18,6 +18,7 @@ pull_playwright() {
   local status
   docker_bounded 150s pull --platform "$platform" "$1" || {
     status=$?
+    # Decide by status: timeout returns 124 past the deadline; a pull exiting 124 itself counts the same.
     [[ $status == 124 ]] || return "$status"
     docker_bounded 150s pull --platform "$platform" "$1"
   }

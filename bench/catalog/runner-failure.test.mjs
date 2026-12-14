@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { pullChecker } from "./output.mjs";
 import { checkerImage, upstreamImage } from "./raw.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,15 @@ test("successful runner gives container setup two minutes without extending chec
 for (const [index, pull] of ["resumes", "times out twice", "denied"].entries()) {
   test(`cold Playwright pull: ${pull}`, () => run("success", 94 + index, false, pull));
 }
+test("a timed-out checker pull never retries a surviving client or hides a log error", async () => {
+  const stopped = { expired: true, code: null, signal: "SIGTERM" };
+  for (const detail of [{ exit: { ...stopped, signal: null } }, { outputError: "ENOSPC" }, { outputCloseError: "EIO" }]) {
+    const error = Object.assign(new Error("pull timed out"), { exit: stopped }, detail);
+    let calls = 0;
+    await assert.rejects(pullChecker(async () => { calls++; throw error; }, checkerImage), e => e === error);
+    assert.equal(calls, 1);
+  }
+});
 test("opt-in runtime observation adds only its isolated image probe and cleanup", (t) => {
   const ordinary = run("success", 85);
   const observed = run("success", 86, true);

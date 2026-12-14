@@ -202,7 +202,9 @@ export async function pullChecker(docker, image, file) {
   const pull = () => docker(["pull", image], { timeout: 10 * 60 * 1000, file });
   try { await pull(); }
   catch (error) {
-    if (!error.exit?.expired) throw error;
+    const exit = error.exit;
+    if (!exit?.expired || (exit.code == null && exit.signal == null)
+        || error.outputError !== undefined || error.outputCloseError !== undefined) throw error;
     await pull();
   }
 }
