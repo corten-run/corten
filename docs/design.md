@@ -11706,7 +11706,21 @@ rules something out.
     also adds request variants to check work outside the repeated fixtures. The +0.5% instruction,
     allocation and idle rules stay.
     [#3123 Count syscalls and allocated bytes per request, and measure lock changes with more than one worker](https://github.com/corten-run/corten/issues/3123)
-    tracks the extra counts and multi-worker readings for changes to locks or shared atomics.
+    added native syscall totals, requested and usable allocator bytes, and a two-worker
+    placement workload for changes to locks or shared atomics. The syscall totals decide
+    whether a count can stand, because the instruction count sees none of the kernel's work:
+    a case whose head total is at least 10 calls in 1,000 requests above base's is a reason to
+    measure, which the measured way decides, its total cycles including `cycles:k`. The report
+    counts returns on every probe thread, timing calls among them, so a rise does not show what
+    changed, and it is not a counted miss. Ten in 1,000 is a proposal, as
+    the instruction budget is, not a measured threshold. It leaves room for calls whose number
+    follows timing rather than the request, such as the clock thread's `clock_nanosleep`, and
+    catches a net observed rise of ten, which a call added to every hundredth request makes
+    unless timing calls happen to cancel part of it; one call more on every request is a third
+    more than `get`'s three. The rule finds a change its author did not list as touching system
+    calls; one that does is measured already. The byte figures decide nothing: retained memory has the idle
+    rule, the allocator's own instructions are already in the count, and no reading here shows
+    a usable-byte rise costing cycles that instructions and allocations miss.
     New measured plans use [Choice 72](#choice-placement-runs)'s fixed classes and +2% of total
     cycles; [Choice 71](#choice-layout-floor) applies only where the legacy rule did. A reading
     already declared finishes under its original rules.
@@ -12313,12 +12327,24 @@ rules something out.
     by default: the premise of the exception for that code, which no longer holds and no longer
     decides a change now that the switch is the default); bet (untested, and what the maintainer's decision of 2026-11-29 leaves unmeasured: a pull
     request whose only decided miss is an idle reading by resident growth, and whose live-byte
-    medians are unchanged, would not miss the margin of a placement run); value (Fast, and proven
+    medians are unchanged, would not miss the margin of a placement run); measured (one native trace a case of
+    one release probe gave exactly 1,000 `epoll_wait`, 1,000 `recvfrom` and 1,000 `sendto`
+    in 1,000 requests for `get`, `post` and `get-10-own`, recorded in
+    [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211));
+    measured (on one 32-CPU Linux host, `syscalls.mjs` on the hosted probes of
+    [#3310 Recover document and navigation instructions without dropping output-aware scope](https://github.com/corten-run/corten/pull/3310),
+    base `fa21a248b` and head `1a5d029ee`: three base-and-head runs and three of head alone,
+    every case 3,000 calls; 31 runs of head with two busy loops on the probe's CPU read 3,000 or
+    3,001, the extra call the clock thread's `clock_nanosleep`); bet (a hosted runner's
+    timing calls stay well under 10 in 1,000 requests, which no repeated hosted trace has read); value (Fast, and proven
     fast: a claim has the number that can see it behind it, instructions where a count sees
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: the prospective simulator gets the sign wrong where measured user cycles
+    Revisit when: two native traces of one binary differ by 10 or more calls in 1,000
+    requests in a case, or a measured comparison shows a change with flat instructions,
+    allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
+    prospective simulator gets the sign wrong where measured user cycles
     move by more than 1%, or does not improve over instructions alone on held-out readings;
     leave it report-only. If the previous-head comparison is not running by the fourth weekly
     row or 35 days after this policy merges, whichever comes first, new measured plans use
@@ -12407,7 +12433,11 @@ rules something out.
     is a decided miss of the margin.
 
     Last checked: 2026-12-14, the trend's run-time estimate and Request Cost's case list at
-    `902069fc4b`; 2026-12-13, `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
+    `902069fc4b`, and the native syscall traces under Stands on, of probes `fa21a248b`
+    and `1a5d029ee` with strace 6.19; 2026-12-12, the release-probe trace recorded in
+    [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211), at
+    `1a8092cb17`; 2026-12-13,
+    `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
     timer arm or last write outside the task's polls and a split or retried reply, read the
     [PR's identical base and head probe](https://github.com/corten-run/corten/actions/runs/49141403824)
     (`sha256:3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe`) as three
