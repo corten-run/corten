@@ -32,6 +32,7 @@ const checksSteps = [
   "Pinned compiler checks the template's scripts",
   "corten new writes an app that passes corten check, and so does every kit component in it",
   "The starter with compress-rust builds without a C compiler",
+  "Check the library with its minimum Tokio",
   "Verify the matching workspace crates from their package tarballs",
 ];
 const releaseSteps = [
