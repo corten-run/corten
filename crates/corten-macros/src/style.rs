@@ -1793,6 +1793,28 @@ impl Css {
         self.idents.iter().position(|i| i == ident).map(|i| self.sheet.classes[i].as_str())
     }
 
+    /// The one token a view can toggle. Resolve a constant from the same sheet as the
+    /// markup, never by guessing the CSS spelling from its Rust name.
+    pub fn view_class(css: Option<&Self>, value: &TokenTree) -> Result<Option<String>, Error> {
+        match value {
+            TokenTree::Ident(id) => Ok(css.and_then(|sheet| sheet.class_for(&id.to_string()).map(|c| sheet.scoped(c)))),
+            TokenTree::Literal(lit) => {
+                let Some(name) = string_value(lit) else { return Ok(None) };
+                if let Some(sheet) = css {
+                    sheet.not_text(lit)?;
+                    if name.starts_with(&format!("{}__", sheet.prefix)) {
+                        return err(lit.span(), "use the component's class constant, not its scoped name");
+                    }
+                }
+                // Other class lists still render, but are not holes. Only a fixed, simple
+                // outside name goes into the generated JavaScript.
+                Ok((!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+                    .then_some(name))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn unknown(&self, ident: &Ident) -> Error {
         let list = self.idents.join(", ");
         (ident.span(), format!("{} has no class {ident}; its classes are {list}", self.file))

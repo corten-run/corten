@@ -51,7 +51,7 @@ export async function generatedFormViews(browser) {
   try {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText } = await import("corten/views");
+      const { FormNested, PastForm, FormText, ChoiceRow, rows } = await import("corten/views");
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -76,8 +76,31 @@ export async function generatedFormViews(browser) {
           const read = nested.label;
           nested.label = "Set";
           const set = shown(nestedForm, "span");
-          FormNested.fill(nestedForm, { label: "Filled" });
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
           return `${read};${set};${shown(nestedForm, "span")}`;
+        }),
+        formClass: run(() => {
+          const read = nested.selected;
+          nested.selected = false;
+          const cleared = !nested.selected;
+          FormNested.fill(nestedForm, { label: "Filled", selected: true });
+          return read && cleared && own.getAttribute.call(nestedForm, "class") === "danger";
+        }),
+        choices: run(() => {
+          const list = rows(document.querySelector("[data-choices]"), ChoiceRow, document.querySelector("[data-choice]"));
+          const first = list.get("1");
+          const el = first.el;
+          const span = el.firstElementChild;
+          if (!first.selected || el.className !== "styled-note__note" || span.className !== "danger") return "server";
+          el.classList.add("kept");
+          first.selected = false;
+          if (first.selected || el.className !== "kept" || span.className) return "clear";
+          list.replace([{ id: 2, selected: true }, { id: 1, selected: true }]);
+          if (list.at(1).el !== el || !first.selected || !el.classList.contains("kept") || span.className !== "danger") return "refill";
+          const second = list.get("2");
+          if (!second.selected || second.el.firstElementChild.className !== "danger") return "clone";
+          second.selected = false;
+          return !second.selected && first.selected && !second.el.firstElementChild.className;
         }),
         past: run(() => {
           const read = past.note;
@@ -102,7 +125,9 @@ export async function generatedFormViews(browser) {
     check("a generated view reads, writes and fills a hole two elements into a form with a control named firstElementChild", seen.nested === "Nested;Set;Filled", seen.nested);
     check("a generated view reads, writes and fills a hole past a form with a control named nextElementSibling", seen.past === "Past;Set;Filled", seen.past);
     check("a generated view reads, writes and fills a form's whole text with a control named textContent", seen.whole === "string:;string:Set:Set;Filled", seen.whole);
-    check("a generated view's named form controls are left as they were", seen.controls === Array(9).fill("kept/0").join(), seen.controls);
+    check("a class hole reads past a form control named classList", seen.formClass === "true", seen.formClass);
+    check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
+    check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
   } finally {
     await page.context().close();
   }

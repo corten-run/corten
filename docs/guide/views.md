@@ -21,6 +21,7 @@ render of that component reserves that size once (a 1-byte render right after a 
 | `{expr}` | an expression, escaped: anything that implements `Render` (strings, numbers, `Option`, other views) or else `Display`. `raw(html)` prints trusted HTML; markup a view rendered ahead goes in `req.rendered(view)` (a `corten::Rendered`) instead, which keeps the sizes and scripts its render noted. Not inside `<script>` or `<style>`: their text must be literal |
 | `href={url::Item { id: &id }}`, `aria-label={("Remove ", &item.name)}` | an attribute: a link is a route, and a tuple prints its parts without building a string. A path in the app written as text (`href="/items"`, `action="/watch"`) does not compile ([below](#typed-links-and-messages)) |
 | `hidden={flag}`, `class={maybe}` | `bool` prints the bare name or nothing; `None` leaves the attribute out |
+| `class={selected.then_some(Selected)}` | the component's scoped class when selected. In a `#[component(view)]`, [a handler can switch it](scripts.md#reading-and-writing) with `row.selected = true`; use `selected.then_some("danger")` for a fixed name from an outside stylesheet |
 | `<input {..e.aria(field)}>` | spreads `Attrs` |
 | `for`, `if`/`else`, `match`, `let` | as in Rust, with markup in the braces; patterns too (`if let Shape::Circle { r } = shape`) |
 | `<Card title="x" compact>children</Card>` | a component: a struct with those fields (`compact` is `true`), children in `children` |

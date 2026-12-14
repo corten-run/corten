@@ -1241,9 +1241,20 @@ component that takes such a ref as a prop names its type
 |---|---|
 | `{label}`, the only child of an element | `label`: reads and writes that element's text |
 | `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it) |
+| `class={selected.then_some(Selected)}` or `class={selected.then_some("danger")}` | `selected`: a boolean that reads and switches just that class |
 | `value={qty}` or `checked={on}` on an `<input>` | `qty`, `on`: what the input shows now (the user's edit), and its default |
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |
-| a parameter used any other way (`"Label: "{label}`, inside a loop, in a `class`), or a `Ref` | nothing: a script could not write it alone |
+| a parameter used any other way (`"Label: "{label}`, inside a loop, in a computed class list or in `style`), or a `Ref` | nothing: a script could not write it alone |
+
+When the stylesheet selects on `[data-selected]`, keep the example as written. For a class,
+replace `data-selected={selected}` with `class={selected.then_some(Selected)}` and declare
+`.selected` in the [component's stylesheet](styles.md) (`#[component(view, css)]`). For a fixed
+outside name, such as Bootstrap's `.danger`, use `class={selected.then_some("danger")}` instead.
+The literal names one class (ASCII letters, digits, hyphens and underscores), not a class of the
+component's sheet. The handler is the same: `row.selected = true` to select, `false` to clear.
+Reading the property checks membership, not whether the element has any classes. Setting it
+and filling a row leave unrelated classes alone. Only that whole `then_some` expression binds:
+a tuple of classes or `class={name}` renders on the server but gives no writable property.
 
 Holes are found when the crate compiles, on elements whose place is fixed (no loop, condition,
 expression or component before them), so the view walks straight to them. Numbers, text and
