@@ -13793,7 +13793,13 @@ rules something out.
     less are read as before: the kit's other own-connection cases moved by 1 to 15 instructions a
     request. The rest of the gap to hyper is mostly `head::build` checking each value again
     (9,941 instructions a request on these values), where hyper uses `http`'s unchecked
-    constructor. The flood's new-client wait was not measured on this change.
+    constructor. The flood's new-client wait, on the host and setup above against main
+    `33b9624579` and v0.3.2 `124aafa8c9`, with a second image of main's binary as a same-run A/A,
+    three runs a build in a rotating order (12 runs, all clean, no concurrent builds), was a pooled
+    median of 0.772 s with this change (`d0dded91aa`) against 0.821 s on main (-6.0%) and 0.807 s
+    on v0.3.2 (-4.3%). Every run with this change (0.762 to 0.781 s) was below every run of the
+    others (0.806 to 0.840 s), and the A/A read +1.0%. Peak memory stayed at 681 MiB (v0.3.2:
+    1,295 MiB).
 
     The header floods on the host and setup above, against main `0eabea992c` and a second image
     of the same binary (a same-run A/A), each round's three builds in a rotating order, one run a
@@ -13852,7 +13858,8 @@ rules something out.
     same-run A/A of main against itself; and request-cost's idle readings and counts of
     `319eba147d` and `05e8fc00d5` against `0eabea992c`, with a local long-head case, and the
     counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
-    `redos-headers` case, as reported above);
+    `redos-headers` case, and `redos-headers`' new-client wait and peak memory of `d0dded91aa`
+    against `33b9624579` and v0.3.2 with a same-run A/A, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
