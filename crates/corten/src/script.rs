@@ -3868,7 +3868,9 @@ pub mod __private {
 
     /// A ref of another component's markup is written with its component: `offer-list/rows`.
     fn qualified(out: &mut String, owner: &'static str, current: Option<&'static str>) {
-        if current != Some(owner) {
+        // A local ref and its root usually share a string literal. Equal names
+        // need not share storage, so pointer equality is only a shortcut.
+        if !current.is_some_and(|name| std::ptr::eq(name, owner) || name == owner) {
             out.push_str(owner);
             out.push('/');
         }
