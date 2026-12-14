@@ -938,7 +938,7 @@ one native trace per distinct build for kept depth-one `get`, `post` and `get-10
 (HTTP/1.0 on the own connection). This covers a read, a body and an explicitly kept own
 connection without tracing the whole case matrix. It neither changes nor reads the gated
 counts or their retries, though [Pull requests](../../CONTRIBUTING.md#pull-requests) (item 2)
-says when its totals keep a change from passing as counted. Identical binaries with matching
+says when its totals send a change to the measured way. Identical binaries with matching
 capabilities give one observation;
 when both binaries are observed the masked answers for the case must match.
 
@@ -972,8 +972,8 @@ to its child and `--kill-on-exit` takes effect. The tracer also has the byte win
 parent-death check. The guard runs outside the trace.
 A zero is an observed difference, never a substitute for a missing name or trace.
 Missing tools, a refused trace, malformed records, failed replies or an expired 30-second
-window give no figure. The gated verdict does not wait for this table or use it to decide.
-The multi-worker lock comparison and any new decision rule remain separate work.
+window give no figure. The gated verdict does not wait for this table or use it to decide;
+the review reads its totals as Pull requests (item 2) says.
 
 How many watches accumulate before a sweep can change the number of `realloc` calls as the
 clock's watch list grows. The switch cases share that call site with other reallocations, so

@@ -881,17 +881,21 @@ establish a general ranking.
       lands, measured cycles decide this inconclusive instruction row as before. This is not a
       waiver for a decided counted miss.
       Requested and usable allocator bytes and native syscall counts by name are separate,
-      report-only readings after the verdict. None adds a budget or changes a retry, but the
-      syscall totals decide whether a count can stand, since the count sees none of the kernel's
-      work. A change whose head **Total** for a case is at least 10 calls in 1,000 requests above
-      base's does not pass as counted: it takes the measured way, whose cycles include the
-      kernel's, or records the cost under the
-      [correctness-cost policy](#accepting-a-correctness-cost). Smaller differences are left to
-      calls that follow timing rather than the request. A case without a figure on both builds
-      decides nothing; run the report again once, and a change to how a connection's socket is
-      read, written, polled, timed or closed that still has none takes the measured way. The
-      description gives both builds' totals. Allocator bytes decide nothing; the description
-      names a rise in a case's usable bytes a request and its cause.
+      report-only readings after the verdict. None adds a budget or changes a retry, and the
+      hosted job decides nothing from them, but the review reads the syscall totals, since the
+      count sees none of the kernel's work. A case whose head **Total** is at least 10 calls in
+      1,000 requests above base's in the same run shows a change to when a system call is made
+      (the second kind listed above), so the change takes the measured way, whose cycles include the kernel's,
+      and the measured way decides it; or a correctness fix records the cost under the
+      [correctness-cost policy](#accepting-a-correctness-cost). It is not a counted miss (the
+      sixth kind). A smaller difference is left to calls that follow timing rather than the
+      request, and never excuses a change the second kind already names. Identical binaries give one
+      `observed` total, with nothing to compare. If either build of a case is `unavailable`,
+      run the report again once; a case still without both figures decides nothing, except that
+      a change to how a connection's socket is read, written, polled, timed or closed then takes
+      the measured way. The description gives the totals the run printed, `unavailable` where
+      it printed that. Allocator bytes decide nothing; the description names a rise in a case's
+      usable bytes a request and its cause.
       [Design Choice 76](docs/design.md#choice-counted-or-measured) gives the reasons.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
