@@ -3672,7 +3672,11 @@ rules something out.
     more: `page-public` 40, `screen-json` 36, `text` 28, `json` 26, `post` 25, `get` 20,
     `page-browser` and `get-browser` 12 and 13, `unstaged`, `pipeline` and the planned JSON
     rows 1 to 4, none over 0.2%. Allocations were the same on all 18 rows, and the 36 answers
-    were byte for byte the same with `Date` masked); value
+    were byte for byte the same with `Date` masked. Hosted Request Cost on `f88028ae9b` against
+    `6a3b515531` counted every row: `page` 2,499 fewer, and the rows that decline at most
+    +0.462% (`cookie-path` +87; `idle-feed-own` +87, `media-stream` +41 and
+    `post-long-many-fields` +114 a connection, each under 0.25%), all inside the kit's budget,
+    no allocation rising and all 114 slots the same); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
