@@ -567,8 +567,8 @@ rules something out.
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
    cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-12-14, the build-only key regression in `tests/pages.rs`; the eight
-   rendering runs were recorded at `80c4493b`.
+   Last checked: 2026-12-14, the build-only key regression at `e1d28f2c`;
+   2026-10-25, the eight rendering runs recorded at `80c4493b`.
 
 11. <a id="choice-corten-request-header"></a>**A request says what it is with a `corten` header, not `Accept` or `Sec-Fetch-*`.** A
    navigation and an action both answer HTML, so no registered media type tells them apart, and
