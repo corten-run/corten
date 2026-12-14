@@ -1597,7 +1597,8 @@ fn last() -> String {
 
 /// An answer of each kind, to a request of each kind, is the same bytes from Corten's connection
 /// as from hyper's: the status line, each header's name, value and place, how the body is framed
-/// and what closes the connection. Only `Date` and the fixed closing HTTP/1.0 token difference
+/// and what closes the connection. Only `Date`, the fixed closing HTTP/1.0 token difference and
+/// the `connection: close` Corten's connection puts on the `500` that replaces an interim answer
 /// are left out. The cases include request bodies, kept HTTP/1.0 connections and an unused
 /// upgrade offer.
 #[tokio::test]
@@ -1677,6 +1678,12 @@ async fn an_answer_is_hypers_byte_for_byte() {
         assert!(theirs.starts_with("HTTP/1."), "{name}: hyper answered {theirs:?}");
         if name == "HTTP/1.0, a streamed body" {
             assert_closing_http10_connection_diff(&ours, &theirs, "keep-alive", None);
+        } else if name == "an interim status for an answer" {
+            // Corten's says that it closes after the 500 (RFC 9112 9.6); hyper's closes unsaid.
+            let status = "HTTP/1.1 500 Internal Server Error\r\n";
+            assert!(theirs.starts_with(status), "{name}: {theirs}");
+            let theirs = theirs.replacen(status, &format!("{status}connection: close\r\n"), 1);
+            assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
         } else {
             assert_eq!(dateless(&ours), dateless(&theirs), "{name}");
         }
@@ -2606,8 +2613,10 @@ fn http_1_0_does_not_advertise_a_length_it_cannot_send() {
     assert_eq!(dateless(&wire), "HTTP/1.0 204 No Content\r\nconnection: keep-alive\r\ndate: -\r\n\r\n");
 }
 
+/// A length where no content follows describes the representation: on either version it has to
+/// be decimal, of any size, and is not held to the body the connection does not send.
 #[test]
-fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
+fn length_metadata_is_decimal_without_counting_absent_content() {
     use crate::h1::head::{write, Asked, Coding, Known};
     for (head, status) in [(true, StatusCode::OK), (false, StatusCode::NOT_MODIFIED)] {
         for http11 in BOTH {
@@ -2619,7 +2628,7 @@ fn http_1_0_length_metadata_is_decimal_without_counting_absent_content() {
                 headers.insert(header::CONTENT_LENGTH, ::http::HeaderValue::from_static(value));
                 let mut wire = Vec::new();
                 let result = write(&mut wire, status, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, None);
-                if http11 || decimal {
+                if decimal {
                     assert_eq!(result.unwrap(), (Coding::Length(0), false));
                     let wire = String::from_utf8(wire).unwrap();
                     assert!(wire.contains(&format!("\r\ncontent-length: {value}\r\n")), "{wire}");
@@ -7983,7 +7992,8 @@ async fn a_half_closed_client_reads_its_answer_behind_the_probe() {
 /// drops them all, and so does Corten's. So a caching header the handler or a middleware put on
 /// it does not reach a failure the connection made, which nothing above the connection could
 /// mark as never shared (`tests::cache::corten_makes_its_failures_through_the_constructors_that_mark_them`
-/// lists it for that reason).
+/// lists it for that reason). Corten's says `connection: close`, its own and not the answer's:
+/// the connection ends after it (RFC 9112 9.6).
 #[tokio::test]
 async fn the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers() {
     let shared = || async {
@@ -8001,8 +8011,9 @@ async fn the_500_in_place_of_an_interim_answer_has_none_of_the_answer_s_headers(
         assert_eq!(statuses(&got), [500], "own: {own}: {got}");
         let lines: Vec<&str> = got.lines().skip(1).take_while(|line| !line.is_empty()).collect();
         let names: Vec<&str> = lines.iter().filter_map(|line| line.split(':').next()).collect();
-        assert_eq!(names, ["content-length", "date"], "own: {own}: {got}");
-        answers.push(dateless(&got));
+        let expected: &[&str] = if own { &["connection", "content-length", "date"] } else { &["content-length", "date"] };
+        assert_eq!(names, expected, "own: {own}: {got}");
+        answers.push(dateless(&got).replacen("connection: close\r\n", "", 1));
         served.stop().await;
     }
     assert_eq!(answers[1], answers[0]);

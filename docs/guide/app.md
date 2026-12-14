@@ -271,7 +271,11 @@ sent and the connection closed. When Corten's encoder refuses a reply's head, it
 warning before closing: `cannot send response head; closing connection`, followed by the reason.
 Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
 omits the target and writes the event as a single line. The warning does not include header values
-or app-supplied header names. A `204` is sent without a `Content-Length`.
+or app-supplied header names. A `204` is sent without a `Content-Length`. Where no content
+follows (the answer to a `HEAD`, a `304` that still carries a body), a `Content-Length` says
+the representation's size, not the bytes sent, but it still has to be a decimal number, or the
+reply is refused the same way. On HTTP/1.1 a `304` with no body drops its lengths, unchecked.
+Equal lengths there are sent once, as the first; lengths that disagree are refused.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply
@@ -302,7 +306,8 @@ An answer is marked HTTP/1.1 unless a handler or layer sets its version, and the
 marked with is a marker, not a protocol. One marked HTTP/0.9 or HTTP/3 (`Version::HTTP_09`,
 `Version::HTTP_3`) is marked HTTP/1.1 before encoding. An ordinary answer to an HTTP/1.0
 request is written as HTTP/1.0. A final informational status other than `101` becomes an
-empty `500` in the request's version. An answer marked with one of those versions must
+empty `500` in the request's version, after which the connection closes; on HTTP/1.1 that
+`500` says `connection: close`. An answer marked with one of those versions must
 still pass the same WebSocket or CONNECT handoff checks as an answer marked HTTP/1.1.
 
 A `Content-Length` is that many bytes. A single `Transfer-Encoding: chunked` (any case,
