@@ -95,14 +95,13 @@ test("a saved key is never printed, however field-like, even when both operands 
   assert.throws(() => verifyK6Provenance({ ...provenance, [canary]: 1 }), (e) => e.message === "retained k6 provenance differs at (unexpected field)" && !inspect(e).includes(canary));
 });
 
-test("all four suites import the shared pin, and legacy cleanup follows it", () => {
+test("the counter and three group runners import the shared pin", () => {
   const here = dirname(fileURLToPath(import.meta.url));
-  for (const file of ["fullstack/ab.mjs", "fullstack/count.mjs", "fullstack/run-ssr.mjs", "catalog/run.mjs", "marketplace/run.mjs", "json-api/contract.mjs"]) {
+  for (const file of ["fullstack/count.mjs", "catalog/run.mjs", "marketplace/run.mjs", "json-api/contract.mjs"]) {
     const source = readFileSync(join(here, file), "utf8");
     assert.match(source, /(?:import|export) \{[^}]*k6Image[^}]*\} from "\.\.?\/load-tool.mjs"/);
     assert.doesNotMatch(source, /grafana\/k6:/);
   }
-  assert.match(readFileSync(join(here, "fullstack/run-all.mjs"), "utf8"), /ancestor=\$\{k6Image\}/);
 });
 
 // Explicit opt-in: short protocol/summary probes against a synthetic local HTTP server,
@@ -124,7 +123,7 @@ test("actual pinned image runs the suites' load scripts with readable legacy sum
     // Use async Docker clients while the server answers requests in this process.
     const { execFile } = await import("node:child_process");
     const base = `http://${process.platform === "linux" ? "127.0.0.1" : "host.docker.internal"}:${server.address().port}`;
-    for (const [i, script] of ["fullstack/ab-load.js", "fullstack/ssr-load.js", "catalog/load.js", "marketplace/load.js", "json-api/load.js"].entries()) {
+    for (const [i, script] of ["fullstack/ssr-load.js", "catalog/load.js", "marketplace/load.js", "json-api/load.js"].entries()) {
       const args = ["run", "--rm", ...labels, ...(process.platform === "linux" ? ["--network", "host"] : []),
         "-v", `${bench}:/bench:ro`, "-v", `${dir}:/out`, "-e", `BASE=${base}`, "-e", "TARGET=json", "-e", "PAYLOAD=catalog-v1",
         "-e", "MODE=closed", "-e", "VUS=1", "-e", "DURATION=1s", "-e", "LOCALE=en-US", tool.imageId,
@@ -134,7 +133,7 @@ test("actual pinned image runs the suites' load scripts with readable legacy sum
       const metrics = readLoad(raw);
       assert.ok(metrics.requests > 0, script);
       assert.equal(metrics.failed, 0, script);
-      // The legacy fullstack readers use the flattened summary shape directly.
+      // The paired counter uses the flattened summary shape directly.
       assert.ok(raw.metrics.http_reqs.count > 0, script);
       assert.ok(Number.isFinite(raw.metrics.http_req_duration["p(99)"]), script);
     }

@@ -7,11 +7,11 @@ import fs, { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkd
 import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mock, test } from "node:test";
 import * as countPairs from "./count-pairs.mjs";
-import { readCount } from "./count-admission.mjs";
+import { admitCount, beginCount, checkCountCollection, countIdentity, projectCountRows, readCount, roundNameError } from "./count-admission.mjs";
 import { EVERY_EVENT } from "./count-perf.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { EventEmitter } from "node:events";
@@ -1450,19 +1450,37 @@ async function standInCountKit(/** @type {string} */ root) {
   return { kit, bin, k6Image };
 }
 
-function copyRoundScripts(/** @type {string} */ kit) {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const seen = new Set();
-  const copy = (/** @type {string} */ source) => {
-    if (seen.has(source)) return;
-    seen.add(source);
-    const target = join(kit, relative(here, source));
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(source, target);
-    for (const [, name] of readFileSync(source, "utf8").matchAll(/^\s*import\s+(?:[^"']*?\s+from\s+)?["'](\.{1,2}\/[^"']+)["']/gm)) copy(resolve(dirname(source), name));
-  };
-  for (const file of ["run-all.mjs", "summarize.mjs"]) copy(join(here, file));
-}
+test("counts cannot mix matched and defaults round names", () => {
+  assert.equal(roundNameError("m1", "matched"), null);
+  assert.equal(roundNameError("r17", "defaults"), null);
+  assert.equal(roundNameError("conform-matched1", "matched"), null);
+  assert.match(String(roundNameError("r16", "matched")), /is named m<n>/);
+  assert.match(String(roundNameError("m3", "defaults")), /BENCH_TIER=matched/);
+});
+
+test("count admission binds the requested targets, repeats and saved rows", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "count-admission-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "fresh.json");
+  const id = beginCount(dir);
+  const row = { userPerRequest: 1000, kernelPerRequest: 1000, failed: 0, kernelPass: { failed: 0 } };
+  const rows = { "corten/json": [row, row, row], "corten/page": { failed: "no container" } };
+  const targets = Object.keys(rows);
+  writeFileSync(file, JSON.stringify(rows));
+  assert.throws(() => admitCount(dir, id, file, ["corten/json"], 3), /each requested target/);
+  assert.throws(() => admitCount(dir, id, file, targets, 1), /each requested target/);
+  assert.equal(readCount(dir)?.rows, null);
+  admitCount(dir, id, file, targets, 3);
+  const summary = { countAdmission: countIdentity(readCount(dir)), instructions: projectCountRows(rows) };
+  const path = join(dir, "summary.json");
+  writeFileSync(path, JSON.stringify(summary));
+  assert.deepEqual(checkCountCollection(dir, id)?.rows, rows);
+  writeFileSync(path, JSON.stringify({ ...summary, instructions: {} }));
+  assert.equal(checkCountCollection(dir, id), null);
+  writeFileSync(path, JSON.stringify(summary));
+  writeFileSync(join(dir, "instructions.json"), "{}");
+  assert.equal(checkCountCollection(dir, id), null);
+});
 
 test("an unread perf row refuses the whole paired run at preflight, but one first seen later refuses each affected count", posixStandIns, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "count-pairs-probe-"));
@@ -1499,6 +1517,16 @@ test("an unread perf row refuses the whole paired run at preflight, but one firs
   assert.ok(!existsSync(join(root, "perf.jsonl")));
 });
 
+test("the paired count hashes the real admission, load and fixture inputs", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "count-kit-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { kit } = await standInCountKit(root);
+  const hashes = countPairs.kitOf(kit);
+  for (const file of ["count-admission.mjs", "count-perf.mjs", "load-tool.mjs", "ssr-load.js", "fixtures/items.json"]) {
+    assert.match(hashes[file]?.sha256 ?? "", /^[0-9a-f]{64}$/, file);
+  }
+});
+
 test("count.mjs refuses BENCH_COUNT_EVERY_EVENT values other than 1 before probing", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "count-mjs-mode-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1514,34 +1542,6 @@ test("count.mjs refuses BENCH_COUNT_EVERY_EVENT values other than 1 before probi
   }
 });
 
-for (const value of ["0", "1", undefined]) {
-  const label = value === undefined ? `uses the default count without a notice when ${EVERY_EVENT} is unset` : `ignores inherited ${EVERY_EVENT}=${value} instead of summarizing an old count`;
-  test(`a round ${label}`, { skip: process.platform !== "linux" && "the count step runs only on Linux" }, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "count-round-mode-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const { kit, bin, k6Image } = await standInCountKit(root);
-    copyRoundScripts(kit);
-    const dir = join(kit, "results", "r1");
-    mkdirSync(dir, { recursive: true });
-    const k6 = k6Provenance({ Id: fakeK6Id, RepoDigests: [k6Image], Os: "linux", Architecture: "amd64" }, fakeK6Version);
-    writeFileSync(join(dir, "tools.json"), JSON.stringify({ k6 }));
-    writeFileSync(join(dir, "instructions.json"), JSON.stringify({ "corten/json": [goodRow({ userPerRequest: 123456 })] }));
-    // Unread L1i distinguishes default from strict. After the default probe's note, the stand-in
-    // Docker fails the app start, so the stale successful count must be replaced by a failure.
-    const env = { PATH: `${bin}:${process.env.PATH}`, BENCH_APPS: "corten", BENCH_APP_CPUS: "1", FAKE_DIR: root, FAKE_K6: k6Image, FAKE_PROBE_ONLY: "1", FAKE_PERF_L1I: "cpu/L1-icache-load-misses/" };
-    if (value !== undefined) env[EVERY_EVENT] = value;
-    const result = spawnExec(process.execPath, [join(kit, "run-all.mjs"), "r1", "10", "count", "count"], { env, timeout: 10000 });
-    assert.equal(result.status, 0, result.stderr || result.stdout);
-    const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-    assert.deepEqual(summary.instructions["corten/json"], { failed: "docker run failed (1): " }, result.stderr || result.stdout);
-    assert.deepEqual(readCount(dir)?.rows?.["corten/json"], summary.instructions["corten/json"]);
-    assert.match(readFileSync(join(dir, "count-kernel.txt"), "utf8"), /note: .*printed a row for "cpu\/L1-icache-load-misses\/"/);
-    assert.match(result.stdout ?? "", /all done/);
-    assert.doesNotMatch(result.stdout ?? "", /step failed with/);
-    assert.deepEqual(result.stdout?.split("\n").filter((line) => line.includes(EVERY_EVENT)), value === undefined ? [] : [`the round's count ignores ${EVERY_EVENT}`]);
-  });
-}
-
 test("count.mjs attaches perf to the container docker run gave by its ID, and refuses a load fsw-corten may route to another container, by its name or an alias, before perf attaches or after it stops", posixStandIns, async () => {
   const root = mkdtempSync(join(tmpdir(), "count-mjs-"));
   const server = createServer((_, res) => res.end("{}")).listen(18410);
@@ -1553,12 +1553,11 @@ test("count.mjs attaches perf to the container docker run gave by its ID, and re
       writeFileSync(join(dir, "tools.json"), JSON.stringify({ k6 }));
       writeFileSync(join(dir, "instructions.json"), JSON.stringify({ "gin/page": [{ userPerRequest: 123456 }] }));
     };
-    const count = async (/** @type {string} */ round, /** @type {string} */ replace, alias = "none", /** @type {Record<string, string>} */ extra = {},
-      /** @type {string[] | null} */ managed = null) => {
+    const count = async (/** @type {string} */ round, /** @type {string} */ replace, alias = "none", /** @type {Record<string, string>} */ extra = {}) => {
       const dir = join(root, round);
       mkdirSync(dir);
       const env = { PATH: `${bin}:${process.env.PATH}`, FAKE_DIR: dir, FAKE_K6: k6Image, FAKE_REPLACE: replace, FAKE_ALIAS: alias, HOME: process.env.HOME ?? root, ...extra };
-      const child = spawn(process.execPath, managed ?? [join(kit, "count.mjs"), round, "1", "corten", "json"], { env, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, [join(kit, "count.mjs"), round, "1", "corten", "json"], { env, stdio: ["ignore", "pipe", "pipe"] });
       let log = "";
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (log += d));
       const code = await new Promise((resolve) => child.on("close", resolve));
@@ -1579,17 +1578,6 @@ test("count.mjs attaches perf to the container docker run gave by its ID, and re
     assert.equal(kept.code, 0, kept.log);
     assert.deepEqual(JSON.parse(readFileSync(join(keptDir, "instructions.json"), "utf8"))["gin/page"], unrelated);
     assert.equal(readCount(keptDir), null);
-    // The managed driver instead starts from empty output, even with that row already present.
-    copyRoundScripts(kit);
-    const managedDir = join(kit, "results", "r999995");
-    seed(managedDir);
-    const managed = await count("r999995", "none", "none", { BENCH_APPS: "corten", BENCH_TIER: "defaults" },
-      [join(kit, "run-all.mjs"), "r999995", "10", "count", "count"]);
-    assert.equal(managed.code, 0, managed.log);
-    const proof = readCount(managedDir);
-    assert.deepEqual(Object.keys(proof?.rows ?? {}).sort(), ["corten/json", "corten/page"]);
-    assert.deepEqual(proof?.rows["corten/json"].map((r) => r.userPerRequest), [100000, 100000, 100000]);
-    assert.equal(JSON.parse(readFileSync(join(managedDir, "summary.json"), "utf8")).instructions["corten/json"].user, 100000);
     // Nothing replaced: perf counts that container's cgroup, the load is counted, and it is removed by its ID.
     assert.equal(kept.receipt.container, first);
     assert.ok(kept.perf.every((args) => args[args.indexOf("-G") + 1].split(",").every((g) => g === `system.slice/docker-${first}.scope`)));

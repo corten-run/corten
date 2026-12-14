@@ -1,9 +1,12 @@
 # Nagle's algorithm and a burst of small live events
 
 Does a streamed answer's small writes wait for a delayed acknowledgement when `TCP_NODELAY` is
-not set? This measures it through nginx, the way an app with live streams is deployed
+not set? The historical experiment measured it through nginx, the way an app with live streams is deployed
 ([Deploying](../../docs/guide/deploy.md#nginx)), and records why Corten's listeners set it
 ([design Choice 41](../../docs/design.md#choice-tcp-nodelay)).
+
+The JavaScript drivers are retired. The [run procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/README.md#running-it)
+and [driver](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/run.mjs) are archived. The app and nginx configuration remain here.
 
 ## What a run does
 
@@ -15,7 +18,7 @@ not set? This measures it through nginx, the way an app with live streams is dep
    same listeners wrapped in a `Listener` of the app's own that sets `TCP_NODELAY` as told).
 2. nginx 1.31.11, pinned by digest (1.29.8 for the results below; each run records `nginx -v`) ([nginx.conf](nginx.conf): the deploy guide's `upstream` with `keepalive`, one
    worker, so streams to an app reuse one connection to it) runs in a fourth container, and
-   [client.mjs](client.mjs) (Node 24) in a fifth, all on one Docker network: every hop is a TCP
+   [client](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/client.mjs) (Node 24) in a fifth, all on one Docker network: every hop is a TCP
    connection between two network namespaces, not loopback.
 3. The client opens each (app, gap) stream five times in a row, on a new connection to nginx
    each time, URL after URL, 20 rounds (after one it discards), each round starting one URL
@@ -27,39 +30,6 @@ than the first. A stream is "busy" when the stream just before it went to the sa
 reused its connection a fraction of a millisecond after its last use, as under steady traffic,
 and "after idle" when the stream before went to another app, so the connection sat unused while
 the other apps ran (how long is in each summary as `idleMs`).
-
-## Running it
-
-Build the two images from a checkout of this branch (`bench/nodelay/app` is in no other), the
-second from a copy of it with the line `let _ = stream.set_nodelay(true);` taken out of
-`TcpListener`'s `accept` in `crates/corten/src/listener.rs`, then run each:
-
-```sh
-docker build -f bench/nodelay/app/Dockerfile -t corten-nodelay:after .
-docker build -f bench/nodelay/app/Dockerfile -t corten-nodelay:before .  # in the copy
-node bench/nodelay/run.mjs before-a 20 5 0,1000,10000 --image corten-nodelay:before
-node bench/nodelay/run.mjs after-a 20 5 0,1000,10000 --image corten-nodelay:after
-```
-
-`run.mjs <name> [rounds=20] [repeat=5] [gaps=0,1000,10000] [--image corten-nodelay]` writes
-`results/<name>.json` (the summary) and `results/<name>.streams.jsonl` (every stream, not
-committed), prints the summary, and removes its containers and network. Each cell of a summary
-counts, besides the medians and ranges, the bursts over 20 ms (the first event more than 20 ms
-after the headers, or a later one more than 20 ms late, `over20ms`), the first events more than
-20 ms after the headers (`firstOver20ms`), and the held bursts (the second event more than 20 ms
-late, `held`), with how many events came with the second in each (within 0.5 ms of it, the second
-included, `heldEventsWithSecond`). An after-idle cell also splits its bursts at 150 ms unused
-(`idleUnder150ms`, `idle150msOrMore`; a run's first stream on an app counts as under) and lists
-each burst over 20 ms with how long its connection had been unused and how late it was (`over20`).
-
-The packet capture below watched a run of the before image at gap 0 alone
-(`node bench/nodelay/run.mjs capture 20 5 0 --image corten-nodelay:before`), started once the
-`nodelay-default` container was up:
-
-```sh
-docker run --rm --network container:nodelay-default alpine:3 sh -c \
-  "apk add -q tcpdump && timeout 30 tcpdump -i eth0 -nn -tt -l 'tcp port 8080'"
-```
 
 ## Results
 

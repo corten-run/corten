@@ -1,9 +1,7 @@
 // Exact paths only. Other workloads files can supply shared parity inputs.
-const workloadFilesForCortenOnly = new Set(["README.md", "docs.mjs", "plan.mjs", "plan.test.mjs",
-  "multicore/README.md", "multicore/topology.mjs", "multicore-topology.test.mjs",
-  "ci.test.mjs"].map(name => "bench/workloads/" + name));
-const fullstackStandaloneFiles = new Set(["README.md", "build.mjs", "count-pairs.mjs", "count-perf.mjs",
-  "count-pairs.test.mjs", "round.mjs", "round.test.mjs", "summarize.mjs"].map(name => "bench/fullstack/" + name));
+const workloadFilesForCortenOnly = new Set(["README.md", "ci.test.mjs"].map(name => "bench/workloads/" + name));
+const fullstackStandaloneFiles = new Set(["README.md", "count-pairs.mjs", "count-perf.mjs",
+  "count-pairs.test.mjs"].map(name => "bench/fullstack/" + name));
 // These tests are not Catalog driver inputs. Keep checks that build from the root context.
 const liveTestsForCortenOnly = new Set(["bench/live/review.test.mjs"]);
 const browserFilesForCortenOnly = new Set(["bench/fullstack-browser/README.md", "bench/fullstack-browser/runner.test.mjs"]);
