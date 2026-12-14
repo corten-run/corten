@@ -13736,10 +13736,11 @@ rules something out.
     not behind fewer yields.
 
     When the connection waits with nothing unread, it gives up an allocation larger than
-    `KEPT_READ` or one started at 8 KiB after a long head. Only on that reset does the last
-    head choose the next read's size: 8 KiB (`READ`, hyper's first read) if longer than
-    `FIRST`, otherwise `FIRST`, subject to the head limit. A head that fits and arrives together
-    can then be read and parsed once. A head longer than `FIRST` need not cause a reset: from
+    `KEPT_READ` or one started larger than `FIRST` after a long head. Only on that reset does
+    the last head choose the next read's size: if longer than `FIRST`, the power of two that
+    holds it, from 8 KiB (`READ`, hyper's first read) to `READ_MOST`, and otherwise `FIRST`,
+    subject to the head limit. A head as long as the last that arrives together can then be
+    read and parsed once. A head longer than `FIRST` need not cause a reset: from
     a fresh buffer, a 3,000-byte head grows the allocation to 5,888 bytes, leaving 2,888 for
     the next. Another 3,000-byte head still takes two reads and a move.
 
@@ -13749,7 +13750,7 @@ rules something out.
     the empty wait and a following lone `G` keep those 6,680 bytes. After a reset, if just `G`
     arrives next and the client pauses, the buffer stays allocated: 8,192 bytes of capacity
     instead of 2,560 on the old path, 5,632 more per connection until more input or close
-    (including a head timeout, if enabled). This is buffer capacity, not an allocator or peak-memory reading.
+    (including a head timeout, if enabled), and after a head of 8 to 16 KiB 16,384 bytes. This is buffer capacity, not an allocator or peak-memory reading.
     The idle readings below are for completed requests, not that pause.
 
     The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,
@@ -13769,7 +13770,25 @@ rules something out.
     until its next request. The local case counted 24,520 instructions and 14 allocations a
     request against base's 35,051 and 16 (the first version: 24,218 and 12), with the same
     answers. Even with the larger first read, a head longer than 8 KiB (`redos-headers`) still
-    needs at least two reads (not counted).
+    needed at least two reads.
+
+    Its new client still waited about 4% longer than on v0.3.2 on main `59cc97f7df`, where the
+    other four floods were at parity or better
+    ([#3187 A new client waits about 4% longer under the redos-headers flood (heads over 8 KiB) on Corten's own connection than on v0.3.2](https://github.com/corten-run/corten/issues/3187)).
+    Request-cost, with a case added locally
+    that sends HttpArena's `redos-headers` request (a head of about 12 KiB) one at a time on a
+    kept connection, counted 39,168 instructions a request on main `33b9624579` against
+    v0.3.2's 23,169 on hyper. Restarting at 8 KiB, each head took two `recvfrom` calls, a move of
+    its first 8 KiB and two `httparse` passes over 20 KiB of it (12,883 instructions in
+    `match_header_value_vectored` against hyper's 7,691), where hyper's read buffer, which grows
+    while reads fill it and shrinks only after two reads that fill less than half, read and parsed
+    it once. With the next read's size taken from the last head (`9b626b97a6`), the same case
+    counted 30,061 instructions and 10 allocations against 39,168 and 11, with one `recvfrom` a
+    request against two, the same answers and the same value scan as hyper's. Heads of 8 KiB or
+    less are read as before: the kit's other own-connection cases moved by 1 to 15 instructions a
+    request. The rest of the gap to hyper is mostly `head::build` checking each value again
+    (9,941 instructions a request on these values), where hyper uses `http`'s unchecked
+    constructor. The flood's new-client wait was not measured on this change.
 
     The header floods on the host and setup above, against main `0eabea992c` and a second image
     of the same binary (a same-run A/A), each round's three builds in a rotating order, one run a
@@ -13826,7 +13845,9 @@ rules something out.
     measured (`perf` of `fcff7788a7` against v0.3.2 under two header floods; the floods' new-client
     wait, peak memory and `perf` cycles a request of `319eba147d` against main `0eabea992c`, with a
     same-run A/A of main against itself; and request-cost's idle readings and counts of
-    `319eba147d` and `05e8fc00d5` against `0eabea992c`, with a local long-head case, as reported above);
+    `319eba147d` and `05e8fc00d5` against `0eabea992c`, with a local long-head case, and the
+    counts and syscalls of `9b626b97a6` against `33b9624579` and v0.3.2 with a local
+    `redos-headers` case, as reported above);
     measured (handler dispatch counts show strict pipelining waits for the
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
