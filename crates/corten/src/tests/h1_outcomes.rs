@@ -464,11 +464,7 @@ async fn http11_reply_after_previous(own: bool, case: impl Fn() -> Response + Cl
 
 /// What follows the answer to `BEFORE` when `case` answers `request` to `/case`, pipelined
 /// between `BEFORE` and `AFTER`.
-async fn reply_after_previous(
-    own: bool,
-    request: &str,
-    case: impl Fn() -> Response + Clone + Send + Sync + 'static,
-) -> Vec<u8> {
+async fn reply_after_previous(own: bool, request: &str, case: impl Fn() -> Response + Clone + Send + Sync + 'static) -> Vec<u8> {
     let ran = Ledger::default();
     let panics = PANICS.get();
     let mut client = connect(app(&ran, case), own, PIPE);
