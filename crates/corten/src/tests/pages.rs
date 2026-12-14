@@ -1,5 +1,67 @@
 use super::*;
 
+#[test]
+fn a_new_application_build_changes_the_shell_even_without_assets() {
+    use crate::page::Shared;
+
+    let key = |build| Shared::for_build(Some(build)).key_base;
+    assert_eq!(key(17), key(17));
+    assert_ne!(key(17), key(18));
+}
+
+#[test]
+fn the_executable_hash_depends_on_bytes_not_read_boundaries() {
+    use crate::page::hash_executable;
+    use std::io::Read;
+
+    struct Short<'a>(&'a [u8]);
+    impl Read for Short<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = out.len().min(37);
+            self.0.read(&mut out[..n])
+        }
+    }
+
+    let mut bytes = vec![42; 32 * 1024 + 1];
+    for len in [16 * 1024 - 1, 16 * 1024, 16 * 1024 + 1, bytes.len()] {
+        let image = &bytes[..len];
+        let expected = hash_executable(image, len as u64).unwrap();
+        assert_eq!(hash_executable(Short(image), len as u64), Some(expected));
+    }
+    let len = bytes.len() as u64;
+    let before = hash_executable(bytes.as_slice(), len).unwrap();
+    *bytes.last_mut().unwrap() += 1;
+    assert_ne!(hash_executable(bytes.as_slice(), len).unwrap(), before);
+}
+
+#[test]
+fn an_unreadable_build_keeps_the_same_shell_key_as_before_build_hashing() {
+    use crate::page::{hash_executable, Shared};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    struct Unreadable;
+    impl std::io::Read for Unreadable {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("cannot read the executable"))
+        }
+    }
+
+    // An unexpected EOF after a full chunk must not contribute a partial digest either.
+    let truncated = [42; 16 * 1024];
+    assert_eq!(hash_executable(truncated.as_slice(), truncated.len() as u64 + 1), None);
+    let unreadable = || hash_executable(Unreadable, 1);
+    assert_eq!(unreadable(), None);
+    let first = Shared::for_build(unreadable());
+    let mut previous = DefaultHasher::new();
+    crate::runtime_version().hash(&mut previous);
+    first.scripts_dir.hash(&mut previous);
+    first.import_map.hash(&mut previous);
+    first.head_extra.hash(&mut previous);
+    assert_eq!(first.key_base, previous.finish());
+    assert_eq!(first.key_base, Shared::for_build(unreadable()).key_base);
+    assert_ne!(first.key_base, Shared::for_build(Some(0)).key_base);
+}
+
 #[tokio::test]
 async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_header() {
     let route = get(|req: Request| async move {

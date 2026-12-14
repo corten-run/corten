@@ -106,8 +106,19 @@ whose answer must change one answers its page ([layout reads](views.md#the-docum
 loads and on a write's own page ([the document](views.md#the-document)), not on a navigation; every page carries a key hashed from the
 caller its handler read (if any; by value, so a rule that holds only another caller keys as that
 one does), the deploy and its layout, and when a navigation answers with a different key
-(sign-in, a new release, a page in another layout) the runtime loads the whole document instead, so the layout is
-never stale.
+(sign-in, a new release, a page in another layout) the runtime loads the whole document instead.
+
+The deploy includes the runtime, assets, configured head and a hash of the executable,
+read once when the process builds its first `App`. Linux reads the running image through
+`/proc/self/exe`. Elsewhere, replacing the file at `current_exe()` before that first
+`App` can make the old process hash the new file. If the executable is unreadable,
+Corten warns once on stderr and omits the build from the key. Replicas with the same
+fallback still agree, but a Rust-only release on those hosts won't reload an open page
+until the executable is readable at startup.
+
+The hash cannot detect configuration-only changes to retained markup. Mark content
+that changes on navigation [`page`](views.md#the-document) and use [layout reads](views.md#the-document)
+for dynamic data on full loads and a write's own page.
 
 For an action write, the page uses the mode and drawing preference in the request as middleware
 leaves it. Removing the preference, replacing it with `corten-draws=main`, or forwarding the

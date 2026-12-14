@@ -1635,8 +1635,7 @@ pub(crate) struct Shared {
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
-    /// Hash of what the page around `<main>` shows that a navigation cannot update: runtime and
-    /// asset versions.
+    /// The application build and the client code, assets and head shared by its pages.
     pub key_base: u64,
     /// The PWA's offline page path; Corten answers it when the app has no route for it.
     pub offline: Option<String>,
@@ -1684,8 +1683,58 @@ pub(crate) struct Shared {
     pub kept: Option<crate::kept::Answers>,
 }
 
+// A Rust-only layout change need not move the document or change any asset.
+// Read the running image once, not once per App or on the navigation path.
+fn application_build() -> Option<u64> {
+    static BUILD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let build = executable_hash();
+        if build.is_none() {
+            // Stderr, not tracing: a router built without serve need not install a subscriber.
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr(),
+                "corten: warning: cannot read the application executable; Rust-only releases will not reload open pages on this host until the executable is readable at startup"
+            );
+        }
+        build
+    })
+}
+
+fn executable_hash() -> Option<u64> {
+    // On Linux the link still opens this process's image after a replacement.
+    #[cfg(target_os = "linux")]
+    let file = std::fs::File::open("/proc/self/exe").ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    let len = file.metadata().ok()?.len();
+    hash_executable(file, len)
+}
+
+pub(crate) fn hash_executable(mut reader: impl std::io::Read, mut remaining: u64) -> Option<u64> {
+    let mut bytes = [0; 16 * 1024];
+    let mut hash = std::hash::DefaultHasher::new();
+    // Give the hasher identical writes even when the OS returns short reads.
+    while remaining != 0 {
+        let n = remaining.min(bytes.len() as u64) as usize;
+        reader.read_exact(&mut bytes[..n]).ok()?;
+        hash.write(&bytes[..n]);
+        remaining -= n as u64;
+    }
+    Some(hash.finish())
+}
+
 impl Shared {
     pub(crate) fn new(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String) -> Self {
+        Self::with_build(error_page, assets, head_extra, application_build())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_build(build: Option<u64>) -> Self {
+        Self::with_build(error_page_fn(default_error_page, ()), None, String::new(), build)
+    }
+
+    fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: Option<u64>) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
         let import_map = crate::import_map(
             assets.as_ref().and_then(|a| a.events()).as_deref(),
@@ -1693,6 +1742,11 @@ impl Shared {
             &assets.as_ref().map(|a| a.imported()).unwrap_or_default(),
         );
         let mut hasher = std::hash::DefaultHasher::new();
+        // No discriminator or substitute value: replicas that cannot read
+        // their executable must still agree on the pre-build key.
+        if let Some(build) = build {
+            build.hash(&mut hasher);
+        }
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
         import_map.hash(&mut hasher);

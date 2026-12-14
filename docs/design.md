@@ -551,16 +551,28 @@ rules something out.
    to the shell key: a key would turn every link across sections into a full load, and a layout
    per section would repeat one document for each.
 
+   Hash the executable once at the first `App` and mix it into the existing key base.
+   Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
+   `current_exe()` before then can make the old process hash the new file. If reading
+   fails, warn once and keep the original key. Rust-only releases then cannot invalidate
+   open pages until the executable is readable at startup. Do not substitute randomness:
+   replicas with the same fallback must agree or a refused form can lose its input
+   ([Choice 66](#choice-write-own-page-whole)). Keep executable access consistent across
+   replicas. The hash cannot see configuration-only layout changes. Mark changing
+   content `page` and use layout reads for dynamic data on whole pages.
+
    Stands on: measured (`render_cost` on the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
-   into a full load); value (one way to change the document, Values 5).
+   into a full load; neither asset versions nor a document location identifies Rust markup
+   in a called component); value (one way to change the document, Values 5).
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
-   cover it.
+   cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-10-25, the eight runs, recorded at `80c4493b`.
+   Last checked: 2026-12-14, build identity, short reads and the unreadable fallback at `a908ea5136`;
+   2026-10-25, the eight rendering runs recorded at `80c4493b`.
 
 11. <a id="choice-corten-request-header"></a>**A request says what it is with a `corten` header, not `Accept` or `Sec-Fetch-*`.** A
    navigation and an action both answer HTML, so no registered media type tells them apart, and
