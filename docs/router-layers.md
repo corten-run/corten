@@ -429,7 +429,12 @@ Smallest first, each pull request reviewable and readable alone.
    instructions), and an app with it pays one more line, 64 bytes and its insert, on answers
    that lacked it (counted with the probe's policy set to `hsts`), a correctness cost recorded as
    [CONTRIBUTING.md](../CONTRIBUTING.md#accepting-a-correctness-cost) asks; see the pull
-   request for the readings.
+   request for the readings. Then
+   [#3228 Unstaged answers with hsts cost about 335 more instructions since Strict-Transport-Security was added to them](https://github.com/corten-run/corten/issues/3228)
+   had the lane under `hsts` write its three lines from one block the router compiles at
+   startup, on the plain `200` answers Corten's own connection writes, as a staged API answer's
+   are ([Choice 28](design.md#choice-fixed-stages)); every other answer keeps the inserts, and
+   the kit's `unstaged-hsts` and `pipeline-hsts` cases count it.
 3. The startup halves, one a pull request, inside `App`, no word and no stage omitted:
    1. Built in [#3134 Plan fixed text API reads at startup](https://github.com/corten-run/corten/pull/3134):
       the planned read for text answers ([Choice 28](design.md#choice-fixed-stages)). The
@@ -649,3 +654,6 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 7. 2026-12-12, step 2: the lane's header pass sends `Strict-Transport-Security` under `hsts`,
    tested by `an_unstaged_route_and_the_floor_s_refusals_send_hsts_when_the_policy_says_so`
    against `9a14402477`, with the kit's counts in its pull request.
+8. 2026-12-13, step 2: the lane's block under `hsts`, tested by
+   `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` at `cd876c8e05`, with the
+   kit's counts in [Choice 28](design.md#choice-fixed-stages)'s Last checked.

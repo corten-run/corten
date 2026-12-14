@@ -1,5 +1,20 @@
 # Node runtime refresh
 
+## Fullstack Browser, 2026-12-13
+
+Astro, Next.js, Nuxt, React Router, both SvelteKit recipes, TanStack Start,
+the standalone Node build tools and Browser's numeric API now use the
+Node 26.15.0 trixie-slim index in the 2026-12-11 table below. Laravel's
+Livewire asset stage needs Git and keeps the full trixie variant:
+
+| Previous image | New image |
+|---|---|
+| `node:26.13.1-trixie@sha256:f8e5d4bb28fa55c74f1345166a082a10b7c68f22304350c1ce0d18358ae94996` | `node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff` |
+
+The [Browser journeys](../fullstack-browser/README.md) check the rendered
+pages and interactions rather than matching emitted assets by digest.
+These are new build and runtime inputs, not a requalification of past rounds.
+
 ## Node 26.15.0 refresh, 2026-12-11
 
 This partial refresh for [#2684 Framework CI and every Node benchmark image pin Node 26.13.1 while 26.14.0, the newest LTS release, has had official images since 2026-12-01](https://github.com/corten-run/corten/issues/2684)
@@ -34,8 +49,8 @@ the app and upstream pins are unchanged.
 Fullstack Browser builds Astro, Next.js, Nuxt, React Router, SvelteKit Marketplace,
 TanStack Start, and Laravel from their shared Fullstack app recipes. Those Dockerfiles,
 the companion SvelteKit Dockerfile, their standalone build toolchains, and Browser's
-upstream stay on 26.13.1. The driver update does not change the app asset inputs.
-The rendered job still pulls
+upstream stayed on 26.13.1 in this first step. The driver update did not change
+the app asset inputs. The rendered job at that point pulled
 `node:26.13.1-trixie-slim@sha256:615a27817f7b9508f0de73eb1cc8fc8894ab122bee56c1a7a568b72cd1032067`
 for the upstream.
 Check future recipe changes with the [Browser journeys](../fullstack-browser/README.md).

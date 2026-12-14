@@ -1352,6 +1352,20 @@ impl WirePolicies {
         assert_eq!(index.issuer, self.issuer, "deferred policy belongs to another dispatch");
         &self.entries[index.slot.get() - 1]
     }
+
+    /// `lines` as one block the native writer adds to an answer that brings at most its
+    /// `Content-Type` (`crate::route::Lane`): each `name: value`, in order, as [`Wire::of`] writes a
+    /// scope's.
+    pub(crate) fn lines(&mut self, lines: &[(HeaderName, HeaderValue)]) -> PolicyIndex {
+        let mut wire = Vec::new();
+        for (name, value) in lines {
+            wire.extend_from_slice(name.as_str().as_bytes());
+            wire.extend_from_slice(b": ");
+            wire.extend_from_slice(value.as_bytes());
+            wire.extend_from_slice(b"\r\n");
+        }
+        self.push(wire)
+    }
 }
 
 pub(crate) struct DeferredPolicy(Box<[u8]>);

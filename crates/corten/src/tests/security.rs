@@ -138,7 +138,7 @@ impl Wire {
 }
 
 /// `app` served on a free port of `127.0.0.1` until its sender is used.
-async fn on_the_wire<M: crate::Middleware>(
+pub(super) async fn on_the_wire<M: crate::Middleware>(
     app: App<M>,
 ) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>, tokio::task::JoinHandle<std::io::Result<()>>) {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();

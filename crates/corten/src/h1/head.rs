@@ -848,7 +848,8 @@ pub(crate) fn write(
     // and before the first one a later stage or this writer added. The stages add
     // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; this writer adds
     // only a `Connection`. Such an answer's first field is its Content-Type, written here
-    // without the search below.
+    // without the search below. An unstaged route's lines (`crate::route::Lane`) take the
+    // same place.
     let mut fields = headers.iter();
     if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
         let (_, kind) = fields.next().expect("first field was Content-Type");

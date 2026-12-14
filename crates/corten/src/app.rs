@@ -2107,15 +2107,21 @@ impl<M: Middleware> App<M> {
             owned.push(api);
             mounts.push(mount);
         }
+        // Only the private native service can finish response fields on the wire. The public
+        // router and every outer layer must receive the ordinary, complete header map.
+        let direct = native && !dev && !self.access_log && self.layers.is_empty();
+        // The blocks the native writer adds for the stages and the lanes, one table for the router.
+        let mut policies = crate::security::WirePolicies::default();
         // The routes that say `unstaged`, each through a lane of its own in place of the stages,
         // where under the innermost API whose prefix holds it a failure is the API's JSON. An app
-        // with none has none.
+        // with none has none. Under `hsts` they share one block of their lines.
         let mut lanes = Vec::new();
         let unstaged = (!self.unstaged.0.is_empty()).then(|| {
+            let wire = (direct && shared.https_only).then(|| policies.lines(&crate::route::HSTS_LINES));
             let mut unstaged = Table::new();
             for crate::route::UnstagedRoute { written, path, methods, .. } in self.unstaged.0 {
                 let json = mounts.iter().find(|mount| mount.contains(path)).map(|mount| (mount.errors.clone(), dev));
-                let lane = crate::route::lane(hosts.clone(), json, written, shared.https_only);
+                let lane = crate::route::lane(hosts.clone(), json, written, shared.https_only, wire);
                 lanes.push(path);
                 unstaged = unstaged.unstaged(path, written, methods, lane);
             }
@@ -2150,13 +2156,16 @@ impl<M: Middleware> App<M> {
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
-        // Only the private native service can finish response fields on the wire. The public
-        // router and every outer layer must receive the ordinary, complete header map.
-        let direct = native && !dev && access.is_none() && self.layers.is_empty();
         let mut router = if plain {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct)
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct, policies)
         } else {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, direct)
+            staged(
+                table,
+                self.connect,
+                Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) },
+                direct,
+                policies,
+            )
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -4422,10 +4431,16 @@ where
 }
 
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
-/// route whose requests may be in another scope, with the one the request's path is in.
-fn staged<S: Steps>(table: Table, connect: Option<Route>, layer: Layer<S>, direct: bool) -> Router {
+/// route whose requests may be in another scope, with the one the request's path is in. `policies`
+/// holds the blocks the lanes in `table` took already; the scopes' are added to it.
+fn staged<S: Steps>(
+    table: Table,
+    connect: Option<Route>,
+    layer: Layer<S>,
+    direct: bool,
+    mut policies: crate::security::WirePolicies,
+) -> Router {
     let layer = Arc::new(layer);
-    let mut policies = crate::security::WirePolicies::default();
     let mut at = |scope: Option<&Arc<Scope>>| {
         let wire = scope.filter(|_| direct).and_then(|s| match &s.mount {
             Some(mount) if mount.origins().is_empty() => {

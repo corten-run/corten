@@ -444,6 +444,144 @@ async fn an_unstaged_handler_s_own_hsts_is_replaced_under_hsts_and_kept_without_
     }
 }
 
+#[crate::routes]
+mod lane_wire_url {
+    #[route("/lane/{kind}", get = lane_answer, unstaged)]
+    pub struct Kind<'a> {
+        pub kind: &'a str,
+    }
+
+    #[route("/page", get = unstaged_page)]
+    pub struct Page;
+}
+
+/// An unstaged answer by name: the ones a lane's block can ride on (a `200` that brings its
+/// `Content-Type` at most, with a whole body) and each kind of answer it cannot.
+async fn lane_answer(at: crate::Params<lane_wire_url::Kind<'_>>) -> crate::response::Response {
+    use crate::response::IntoResponse;
+    let own = |name: &'static str, value: &'static str| ([(name, value)], "own").into_response();
+    let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"a,b\n1,2\n"))]);
+    match &*at.kind {
+        "text" => "ok".into_response(),
+        "long" => "long ".repeat(400).into_response(),
+        "untyped" => crate::response::Response::new(Body::from(crate::http::Bytes::from_static(b"\x00\xff"))),
+        "json" => ([("content-type", "application/json")], r#"{"a":1}"#).into_response(),
+        "listed" => ([("content-type", "text/plain, text/html")], "<p>listed</p>").into_response(),
+        "nothing" => ().into_response(),
+        "stream" => crate::Media::stream("text/csv", chunks).into_response(),
+        "created" => (StatusCode::CREATED, "made").into_response(),
+        "no-content" => StatusCode::NO_CONTENT.into_response(),
+        "teapot" => (StatusCode::IM_A_TEAPOT, "short and stout").into_response(),
+        "failed" => (StatusCode::INTERNAL_SERVER_ERROR, "down").into_response(),
+        "no-store" => NoStore("code").into_response(),
+        "cookie" => own("set-cookie", "seen=1"),
+        "two" => own("x-own", "1"),
+        "nosniff" => own("x-content-type-options", "nosniff"),
+        "own-hsts" => own("strict-transport-security", "max-age=60"),
+        "own-preload" => own("strict-transport-security", "max-age=63072000; includeSubDomains; preload"),
+        "boom" => panic!("unstaged and broken"),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Under `hsts`, Corten's own connection writes an unstaged route's lines as one block, after the
+/// answer's `Content-Type`, when the answer brings nothing else: each answer's bytes are those of
+/// the lines inserted in its header map, which every other answer, every lane without `hsts`, and
+/// an app with an access log still has. Each message carries the policy's one
+/// `Strict-Transport-Security` under `hsts`, and none but a handler's own without it.
+#[tokio::test]
+async fn an_unstaged_lane_s_lines_are_identical_with_and_without_deferral() {
+    use super::h1::{statuses, undated};
+    use crate::{h1::DEFERRED, security::Policy};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let capture = async |addr, request: &str| {
+        let before = DEFERRED.get();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut bytes = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut bytes)).await.unwrap().unwrap();
+        (undated(&bytes), DEFERRED.get() - before)
+    };
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n");
+    let text = "GET /lane/text HTTP/1.1\r\nHost: shop.example\r\n\r\n";
+    let post = "POST /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\nContent-Length: 3\r\n\r\nabc";
+    let head = "HEAD /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\n\r\n";
+    let keep10 = "GET /lane/text HTTP/1.0\r\nHost: shop.example\r\nConnection: keep-alive\r\n\r\n";
+    let close10 = "GET /lane/json HTTP/1.0\r\nHost: shop.example\r\n\r\n";
+    let upgrade = "GET /lane/text HTTP/1.1\r\nHost: shop.example\r\nConnection: Upgrade, close\r\nUpgrade: websocket\r\n\r\n";
+    let other_host = "GET /lane/text HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n";
+    let ok: &[u16] = &[200];
+    let cases: [(&str, String, &[u16], usize); 27] = [
+        ("text", get("/lane/text"), ok, 1),
+        ("long text", get("/lane/long"), ok, 1),
+        ("buffer without Content-Type", get("/lane/untyped"), ok, 1),
+        ("JSON", get("/lane/json"), ok, 1),
+        ("a type read as HTML", get("/lane/listed"), ok, 1),
+        ("upgrade offered, not taken", upgrade.into(), ok, 1),
+        ("HTTP/1.0 close", close10.into(), ok, 1),
+        ("HTTP/1.0 keep-alive", format!("{keep10}{close10}"), &[200, 200], 2),
+        ("HTTP/1.1 pipeline", format!("{text}{text}{}", get("/lane/stream")), &[200, 200, 200], 2),
+        ("lane beside the stages", format!("{text}{}", get("/page")), &[200, 200], 1),
+        ("HEAD", head.into(), ok, 0),
+        ("unboxed empty body", get("/lane/nothing"), ok, 0),
+        ("stream", get("/lane/stream"), ok, 0),
+        ("buffered 201", get("/lane/created"), &[201], 0),
+        ("204", get("/lane/no-content"), &[204], 0),
+        ("418", get("/lane/teapot"), &[418], 0),
+        ("handler's 404", get("/lane/unknown"), &[404], 0),
+        ("handler's 500", get("/lane/failed"), &[500], 0),
+        ("panic", get("/lane/boom"), &[500], 0),
+        ("NoStore", get("/lane/no-store"), ok, 0),
+        ("cookie", get("/lane/cookie"), ok, 0),
+        ("header of its own", get("/lane/two"), ok, 0),
+        ("its own nosniff", get("/lane/nosniff"), ok, 0),
+        ("its own Strict-Transport-Security", get("/lane/own-hsts"), ok, 0),
+        ("its own preload", get("/lane/own-preload"), ok, 0),
+        ("another host", other_host.into(), &[421], 0),
+        ("a method no route here takes", post.into(), &[501], 0),
+    ];
+    for hsts in [false, true] {
+        for access_log in [false, true] {
+            let policy = Policy::new().host("shop.example");
+            let policy = if hsts { policy.hsts() } else { policy };
+            let app = || App::new(lane_wire_url::router()).policy(policy.clone()).access_log(access_log);
+            let (direct, stop_direct, serve_direct) = super::security::on_the_wire(app()).await;
+            let (eager, stop_eager, serve_eager) = super::security::on_the_wire(app().test_eager_policy(true)).await;
+            for (name, request, expected_statuses, deferred) in &cases {
+                let at = format!("{name} (hsts {hsts}, access log {access_log})");
+                let (actual, used) = capture(direct, request).await;
+                let (expected, eager_used) = capture(eager, request).await;
+                // The page beside the lane defers its document's lines with or without `hsts`.
+                let page = usize::from(*name == "lane beside the stages" && !access_log);
+                let deferred = if hsts && !access_log { *deferred } else { 0 } + page;
+                assert_eq!(used, deferred, "{at}: deferred answers");
+                assert_eq!(eager_used, 0, "{at}: the eager arm must not defer");
+                let wire = String::from_utf8_lossy(&actual);
+                assert_eq!(statuses(&wire).as_slice(), *expected_statuses, "{at}: {wire}");
+                assert_eq!(actual, expected, "{at}:\n{wire}\n!=\n{}", String::from_utf8_lossy(&expected));
+                let lines = wire.matches("\r\nstrict-transport-security: ").count();
+                let policy_lines = wire.matches("\r\nstrict-transport-security: max-age=31536000; includeSubDomains\r\n").count();
+                if hsts {
+                    assert_eq!((lines, policy_lines), (expected_statuses.len(), expected_statuses.len()), "{at}: {wire}");
+                } else if name.starts_with("its own") && !name.ends_with("nosniff") {
+                    assert_eq!((lines, policy_lines), (1, 0), "{at}: {wire}");
+                } else {
+                    assert_eq!(lines, 0, "{at}: {wire}");
+                }
+                if *name == "buffer without Content-Type" {
+                    let head_end = super::h1::find(&actual, b"\r\n\r\n").unwrap();
+                    assert!(super::h1::find(&actual[..head_end], b"\r\ncontent-type:").is_none(), "{wire}");
+                }
+            }
+            for (stop, serve) in [(stop_direct, serve_direct), (stop_eager, serve_eager)] {
+                stop.send(()).unwrap();
+                serve.await.unwrap().unwrap();
+            }
+        }
+    }
+}
+
 /// An unstaged route meets no stage, and the app keeps nothing for it: a file for everyone there,
 /// which a route with stages would have kept, is its handler's for every request.
 #[tokio::test]
