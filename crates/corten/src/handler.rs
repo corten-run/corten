@@ -186,7 +186,11 @@ impl<S: Send + Sync, T: FromRequestParts<S>> FromRequest<S, private::ViaParts> f
 
     fn from_request(req: Request, state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let (mut parts, _) = req.into_parts();
-        async move { T::from_request_parts(&mut parts, state).await }
+        async move {
+            let value = T::from_request_parts(&mut parts, state).await;
+            crate::h1::head::give_back_extensions(std::mem::take(&mut parts.extensions));
+            value
+        }
     }
 }
 
@@ -501,7 +505,10 @@ where
     const URL_ONLY: bool = true;
 
     #[allow(clippy::manual_async_fn)]
-    fn read(self, _: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+    fn read(self, mut req: Request, _: S, fields: crate::app::ReadOutput) -> impl Future<Output = Response> + Send + 'static {
+        // Its extension map holds the route the router matched: the next request's on this thread.
+        crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
+        drop(req);
         async move { self().await.__planned_read(fields) }
     }
 
@@ -583,6 +590,10 @@ macro_rules! handlers {
                     let matched = req.extensions().get::<crate::router::MatchedPath>().expect("a planned method matched");
                     $(let $ty = handlers!(@url $ty, matched);)*
                     let $last = handlers!(@url $last, matched);
+                    // Read whole: its extension map is the next request's on this thread, as a
+                    // last argument that reads only the parts gives it back.
+                    let mut req = req;
+                    crate::h1::head::give_back_extensions(std::mem::take(req.extensions_mut()));
                     drop(req);
                     self($($ty,)* $last,).await.__planned_read(fields)
                 }
@@ -606,6 +617,7 @@ macro_rules! handlers {
                     // The body is read: no reader needs the request's fields again. Their storage
                     // becomes the answer's, as a planned read's does.
                     let output = crate::app::ReadOutput::prepare(&mut parts.headers, fields);
+                    crate::h1::head::give_back_extensions(std::mem::take(&mut parts.extensions));
                     drop(parts);
                     self($($ty,)* $last,).await.__planned_read(output)
                 }

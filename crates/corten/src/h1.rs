@@ -947,6 +947,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         let mut body = None;
         let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
             .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
+        // The thread's spare map, which a request before this one gave back. One the head already
+        // put a value in (an HTTP/1.0 request's) keeps its own.
+        if head.parts.extensions.is_empty() {
+            head.parts.extensions = head::spare_extensions();
+        }
         // Noted for the service's call with the request alone, until it returns or unwinds.
         let _forget = Forget::note(head.names);
         if SWITCHES {
