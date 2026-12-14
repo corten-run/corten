@@ -11739,10 +11739,21 @@ rules something out.
     with the same workload and resolved A/As, then
     check attribution with a direct narrow comparison. Unresolved readings must not become
     bisect verdicts. A weaker or diffuse drift has no single culprit established by a bisect;
-    the prospective per-merge counted series helps trace the counted part and does not measure
-    cycles. A comparison against the last release in a PR's Request Cost comment is context only,
-    not a gate or a second measured run. Another prospective check audits one randomly selected counted PR per week across
-    placements; neither new workload coverage nor this audit is in the standing run today.
+    the counted table each merged pull request records against its merge base traces the
+    counted part and does not measure cycles. On 2026-12-14 four planned additions were dropped
+    because their cost was not matched by what they would show:
+
+    1. JSON, POST, pipelined and compressed workloads in the standing run. Request Cost counts
+       those requests on every pull request (`json`, `post`, `pipeline`,
+       `json-compressed-own` and their neighbours), and each workload would add hours of
+       turns to a weekly run that the trend's page already estimates at about 15 hours.
+    2. A weekly placement audit of one randomly chosen counted pull request. The row-over-row
+       comparison already reads every merge of the week together at +0.5%.
+    3. A separate per-merge Request Cost series, beside the tables pull requests already record.
+    4. A release-relative line in each pull request's Request Cost comment. It was context that
+       decided nothing, at the cost of a third build on every pull request.
+
+    Bisect stays the manual procedure above until a step needs one.
 
     The performance verdict and the decision to ship a necessary fix answer different
     questions. Under the [correctness-cost policy](../CONTRIBUTING.md#accepting-a-correctness-cost),
@@ -12312,11 +12323,13 @@ rules something out.
     row or 35 days after this policy merges, whichever comes first, new measured plans use
     `K: "pilot"` and the pilot-sized +1% gate until it is running; keep declarations already
     made. Revisit the margin when the row-over-row lower bound is
-    above +0.5% two weeks running, a bisect cannot isolate a flagged step, or more than one in
-    eight of the randomly audited counted pull requests shows a regression of at least +1%.
+    above +0.5% two weeks running, a bisect cannot isolate a flagged step, or a flagged step is
+    traced to a counted pull request whose count stayed inside the budget (then add the weekly
+    audit of a counted pull request back). Add a JSON, POST, pipelined or compressed workload
+    to the standing run when a cost on that path reaches a release after its counts passed.
     If more than about 10% of counted pull requests need the future reach-map exception, fix
-    the noisy case instead of relying on it. The audit and reach-map signals require the named
-    follow-ups before they can be observed. Also revisit when a fix accepted with a performance
+    the noisy case instead of relying on it. The reach-map signal requires its named follow-up
+    before it can be observed. Also revisit when a fix accepted with a performance
     cost is later shown to regress paths not identified in its review or to cost materially more
     than the decision allowed for;
     the kit's counts for a patch from a release tag, taken under
@@ -12390,7 +12403,8 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-13, `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
+    Last checked: 2026-12-14, the trend's run-time estimate and Request Cost's case list at
+    `902069fc4b`; 2026-12-13, `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
     timer arm or last write outside the task's polls and a split or retried reply, read the
     [PR's identical base and head probe](https://github.com/corten-run/corten/actions/runs/49141403824)
     (`sha256:3e98f3c5215dfeb49982b66e984832420ba7bdc5656d17132392df8fbd6936fe`) as three

@@ -1005,9 +1005,12 @@ establish a general ranking.
       workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
-      the period instead of attributing the sum to one merge. JSON, POST, pipelined, compressed
-      and multi-worker workloads are not in the standing weekly set. The placement kit offers
-      [`multiworker`](bench/placement/README.md#two-workers) separately. Bisect is still manual. If
+      the period instead of attributing the sum to one merge, from the counted table each merged
+      pull request records. The standing weekly set stays `plain` and `unstaged`: Request Cost
+      counts JSON, POST, pipelined and compressed requests on every pull request, and a lock or
+      atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
+      ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
+      changes). Bisect is manual, by the procedure above. If
       the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
       first, new measured plans use the pilot-sized +1% mode until it is running: declare
       `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
