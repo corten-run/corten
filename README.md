@@ -205,7 +205,12 @@ and JSDoc from its call. The script stays plain JavaScript.
 - **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
   functions in a script next to their component, called from the markup by name. No WASM, no
   virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
-  A 17.5 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)).
+  A 17.5 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). A page with only views and
+  handlers loads it all too: navigation and form handling must be ready for markup a script adds
+  and uses at once. A views-and-handlers-only entry measured 3,288 bytes against the runtime's
+  16,155 (Brotli 11, at `d0c99eda31`), but loading the rest on first use missed a form submitted
+  in the same turn, and loading it eagerly cost every other page a request and 1,116 bytes
+  ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294)).
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it
   ([Requests and forms](docs/guide/requests-and-forms.md)).
