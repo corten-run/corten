@@ -3327,18 +3327,20 @@ const fn less(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 
-#[derive(Clone, Copy)]
-struct Destination {
+// Every deferred view captures its construction owner. Read that pointer
+// alone, not a copy of the whole frame, so an immediate draw can fold it away.
+struct Scopes {
     /// The nearest root in the output, for refs and handler qualification.
-    rendering: __private::Owner,
-    into: usize,
+    rendering: Cell<__private::Owner>,
+    into: Cell<usize>,
+    /// The owner of the view building markup, which may differ from the nearest root.
+    building: Cell<__private::Owner>,
 }
 
 thread_local! {
-    // Every deferred view captures its construction owner. Keep that single
-    // pointer independent of the destination, which only a root replaces.
-    static BUILDING: Cell<__private::Owner> = const { Cell::new(&None) };
-    static DESTINATION: Cell<Destination> = const { Cell::new(Destination { rendering: &None, into: 0 }) };
+    static SCOPES: Scopes = const {
+        Scopes { rendering: Cell::new(&None), into: Cell::new(0), building: Cell::new(&None) }
+    };
     /// The script modules the page's handlers use, while a page renders.
     static MODULES: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
 }
@@ -3731,19 +3733,14 @@ pub mod __private {
     /// belong to it.
     #[inline]
     pub fn current_scope() -> Option<&'static str> {
-        *DESTINATION.get().rendering
+        SCOPES.with(|s| *s.rendering.get())
     }
 
     // Materializing a nested view (including Req::rendered) opens a different
     // destination. The active component still owns the call, not that buffer.
     #[inline]
     fn nearest(out: &String) -> Option<&'static str> {
-        let dest = DESTINATION.get();
-        if dest.into == buffer(out) {
-            *dest.rendering
-        } else {
-            None
-        }
+        SCOPES.with(|s| if s.into.get() == buffer(out) { *s.rendering.get() } else { None })
     }
 
     /// The macro supplies a promoted constant. A snapshot, including the absence of an
@@ -3752,7 +3749,7 @@ pub mod __private {
 
     #[inline]
     pub fn markup_scope() -> Owner {
-        BUILDING.get()
+        SCOPES.with(|s| s.building.get())
     }
 
     /// Restore only the construction context. Refs and relative handler addresses still
@@ -3763,17 +3760,17 @@ pub mod __private {
         impl Drop for Restore {
             #[inline]
             fn drop(&mut self) {
-                BUILDING.set(self.0);
+                SCOPES.with(|s| s.building.set(self.0));
             }
         }
         // When a component builds and renders a view together, inlining can prove
         // the owner is already installed. Equal names at distinct addresses just
         // take the guarded path. Keep one call site for the renderer either way.
-        let previous = BUILDING.get();
+        let previous = markup_scope();
         let _restore = if std::ptr::eq(owner, previous) {
             None
         } else {
-            BUILDING.set(owner);
+            SCOPES.with(|s| s.building.set(owner));
             Some(Restore(previous))
         };
         draw()
@@ -3829,20 +3826,24 @@ pub mod __private {
 
     #[inline]
     fn scoped_at<T>(scope: Owner, into: Option<usize>, f: impl FnOnce() -> T) -> T {
-        struct Restore(Destination, Owner);
+        struct Restore(Owner, usize, Owner);
         impl Drop for Restore {
             #[inline]
             fn drop(&mut self) {
-                DESTINATION.set(self.0);
-                BUILDING.set(self.1);
+                SCOPES.with(|s| {
+                    s.rendering.set(self.0);
+                    s.into.set(self.1);
+                    s.building.set(self.2);
+                });
                 #[cfg(debug_assertions)]
                 keys::leave();
             }
         }
         #[cfg(debug_assertions)]
         keys::enter(scope.expect("a component scope has a name"), into);
-        let dest = Destination { rendering: scope, into: into.unwrap_or_default() };
-        let _restore = Restore(DESTINATION.replace(dest), BUILDING.replace(scope));
+        let _restore = SCOPES.with(|s| {
+            Restore(s.rendering.replace(scope), s.into.replace(into.unwrap_or_default()), s.building.replace(scope))
+        });
         f()
     }
 
@@ -4019,7 +4020,7 @@ pub mod __private {
     }
     /// ` data-on='click:m.f(..) input:m.g(..)'`, or nothing when no handler is there. Single-quoted,
     /// so the JSON in its arguments keeps its quotes as they are (`docs/design.md#choice-data-on-single-quoted`).
-    #[inline]
+    #[inline(always)]
     pub fn data_on(out: &mut String, binds: &[(&str, &dyn Bind)]) {
         let mut first = true;
         for (event, bind) in binds {
