@@ -1,14 +1,38 @@
 // Synthetic test evidence only. Never imported by the runner or report.
-import { cpuSettings, descriptor, identity, imageLabels, k6Image, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, timedSchema, sha256, timingPlan, timedLoadCommand } from "./contract.mjs";
+import { cpuSettings, descriptor, identity, imageLabels, k6Image, nodeImage, parseArgs, participantReceipt, payloads, phases, route, runtimeContext, runtimeReceipt, timedSchema, sha256, timingPlan, timedLoadCommand, workerSnapshot } from "./contract.mjs";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { k6Provenance } from "../load-tool.mjs";
 import { recordAttemptSchema } from "../catalog/record-attempt.mjs";
 
+export const fixtureWorkerIds = Object.freeze(["coordinator", "worker-1", "worker-2"].map((role, i) => Object.freeze({ role, pid: i + 1, native: true,
+  start: "123", boot: "a".repeat(36), cgroup: "0::/" })));
+
+// The fixed workers' control answer: worker-1 serves every read, as Node's cluster may.
+export function workerControl({ epoch, status = 200, configuration = sha256(JSON.stringify({ status, override: null })), requests = {}, completed = {}, aborted = 0 }) {
+  const common = { epoch, status, configuration }, [coordinator, first, second] = fixtureWorkerIds.map(id => ({ ...id }));
+  return { requests, ...common, workers: [{ ...common, identity: first, requests, completed, aborted },
+    { ...common, identity: second, requests: {}, completed: {}, aborted: 0 }], coordinator };
+}
+
 export function observations(profile, records) {
   const p = payloads[profile.payload], ids = Object.keys(records), first = ids[0], events = [];
-  const app = (id, record, status = 200) => events.push({ kind: "application", method: "GET", path: route(profile, id), status, type: "application/json", body: JSON.stringify(record) });
-  const control = (value) => events.push({ kind: "control", method: "POST", path: `/__${p.path}/control`, value, status: 200, body: "{}" });
-  const counters = (requests) => events.push({ kind: "control", method: "GET", path: `/__${p.path}/control`, status: 200, type: "application/json", body: JSON.stringify({ requests }) });
+  let epoch = 0, status = 200, configuration, finished = {};
+  const app = (id, record, code = 200) => {
+    events.push({ kind: "application", method: "GET", path: route(profile, id), status: code, type: "application/json", body: JSON.stringify(record) });
+    if (profile.source === "api") finished[id] = code === 404 ? 404 : status;
+  };
+  const control = (value) => {
+    status = value.status ?? 200; finished = {}; epoch++;
+    const override = value.record ? { id: value.record.id, body: JSON.stringify(value.record, null, value.pretty ? 2 : undefined) } : null;
+    configuration = sha256(JSON.stringify({ status, override }));
+    events.push({ kind: "control", method: "POST", path: `/__${p.path}/control`, value, status: 200, body: JSON.stringify(workerControl({ epoch, status, configuration })) });
+  };
+  const counters = (requests) => {
+    const completed = {};
+    for (const code of Object.values(finished)) completed[code] = (completed[code] ?? 0) + 1;
+    events.push({ kind: "control", method: "GET", path: `/__${p.path}/control`, status: 200, type: "application/json",
+      body: JSON.stringify(workerControl({ epoch, status, configuration, requests, completed })) });
+  };
   control({});
   for (const id of ids) app(id, records[id]);
   if (profile.source === "api") { counters(Object.fromEntries(ids.map((id) => [id, 1]))); control({}); }
@@ -110,12 +134,14 @@ export function gateFunctional(f, app, profile) {
   raw.liveness = Object.fromEntries(["app", "upstream"].map((role) => [role, { containerId: role === "app" ? raw.runtime.containerId : raw.participants.upstream.containerId,
     startedAt: s.startedAt, status: "running", running: true, oomKilled: false, dead: false, paused: false,
     restarting: false, restartCount: 0, exitCode: 0, error: "" }]));
-  const reset = { kind: "control", method: "POST", path, value: {}, status: 200, body: "{}" };
+  // The runner's upstream answers every control with both workers' receipts; worker-1 serves the sweep.
+  const reset = (epoch) => ({ kind: "control", method: "POST", path, value: {}, status: 200, body: JSON.stringify(workerControl({ epoch })) });
   const reads = profile.source === "api" ? Object.fromEntries(ids.map((id) => [id, 1])) : {};
-  raw.events = [reset, ...requests.map((r) => ({ kind: "application", method: "GET", path: r.path, ...r.response })),
-    { kind: "control", method: "GET", path, status: 200, body: JSON.stringify({ requests: reads, status: 200 }),
-      ...(profile.source === "api" ? { sweepEnd: { upstreamReads: reads, upstreamResponses: { status: 200, completed: { 200: ids.length }, aborted: 0 } } } : {}) },
-    ...(profile.source === "api" ? [reset] : [])];
+  const counter = workerControl({ epoch: 1, requests: reads, completed: profile.source === "api" ? { 200: ids.length } : {} });
+  raw.events = [reset(1), ...requests.map((r) => ({ kind: "application", method: "GET", path: r.path, ...r.response })),
+    { kind: "control", method: "GET", path, status: 200, body: JSON.stringify(counter),
+      ...(profile.source === "api" ? { sweepEnd: workerSnapshot(counter) } : {}) },
+    ...(profile.source === "api" ? [reset(2)] : [])];
   checked.raw = f.put(raw);
   f.failure = f.put({ identity: checked.identity, attempt, clock: { startedAt: start, finishedAt: start + 3 }, exit: { code: 1, signal: null, expired: false, interrupted: false } });
   checked.failure = true;

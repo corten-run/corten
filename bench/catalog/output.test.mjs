@@ -10,6 +10,7 @@ import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { commandOutput, commandRunner, failureReceipt, killCommand, ownedContainer, releaseMs } from "./output.mjs";
 import { upstreamImage } from "./raw.mjs";
+import { loadTimeoutSlackSeconds } from "./timed.mjs";
 
 test("full raw stdout and stderr survive the bounded diagnostic tail", () => {
   const dir = mkdtempSync(join(tmpdir(), "catalog-output-"));
@@ -777,7 +778,9 @@ test("only a failed receipt command hashes its log, after it ends; timed-phase c
       assert.deepEqual(failed.lifetime.file, { offset, bytes: bytes.length - offset, sha256: sha256(bytes.subarray(offset)) });
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
-  const call = 'docker(["start", "-a", load], { timeout: (seconds + 25) * 1000, file: join(raw, `${phase}.log`) })';
+  // The timed k6 phase still opts into no receipt, with the same 25 s slack.
+  assert.equal(loadTimeoutSlackSeconds, 25);
+  const call = 'docker(["start", "-a", load], { timeout: (seconds + loadTimeoutSlackSeconds) * 1000, file: join(raw, `${phase}.log`) })';
   assert.ok(readFileSync(new URL("timed.mjs", import.meta.url), "utf8").includes(call), "timed load command changed");
 });
 

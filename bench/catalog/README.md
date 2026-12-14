@@ -449,7 +449,10 @@ Missing/late acknowledgement, worker loss, identity change, observation overflow
 or bounded administrative/request queue overflow terminates the apparatus.
 Readiness requires both listeners; shutdown closes both workers. The separate
 POST `/__catalog/observe` endpoint starts/stops bounded phase CPU observations
-without resetting or changing ordinary control state.
+without resetting or changing ordinary control state. An observation still active
+49 seconds after its requested length terminates the apparatus; the timed phase
+begins it after its CPU read, just before `docker start -a`, and sends its end as soon as
+that command settles, without waiting for its samplers.
 
 Each `*-workers.json` binds source, actual upstream container/image/lifetime and
 budget to all three roles. Identities use PID, Linux process start ticks, boot ID

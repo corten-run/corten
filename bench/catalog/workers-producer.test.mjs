@@ -4,7 +4,10 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { workerRound } from "./workers-fixture.mjs";
-import { collectLoadLimits, collectTimedPhase, verifyTimedPhase } from "./timed.mjs";
+import { collectLoadLimits, collectTimedPhase, loadTimeoutSlackSeconds, verifyTimedPhase, workerControlTimeoutMs } from "./timed.mjs";
+import { observationMaxSeconds, observationSlackSeconds } from "./upstream-workers.mjs";
+import { releaseMs } from "./output.mjs";
+import { parseArgs } from "./contract.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const failure = { app: "fastapi", source: "api", pass: 1, phase: "sat256", timeouts: 1 };
@@ -80,4 +83,51 @@ test("worker-aware producer retains native exit99, exact worker raw observations
       assert.equal(removed, true);
     } finally { Date.now = now; remove(raw); }
   }
+});
+
+test("a k6 timeout and its stop end before the workers' own observation deadline", () => {
+  // The deadline starts when the workers take "begin", up to one control timeout before
+  // `docker start -a`. That command is stopped at its timeout and settles within the release
+  // bound; "end" is sent at once, before the load-limit and sampler drains, and bounded by the
+  // control timeout. Otherwise the deadline exits the upstream every later cell shares.
+  const latestEndMs = workerControlTimeoutMs + loadTimeoutSlackSeconds * 1000 + releaseMs + workerControlTimeoutMs;
+  assert.ok(observationSlackSeconds * 1000 > latestEndMs, `${observationSlackSeconds} s deadline before a ${latestEndMs} ms end`);
+  assert.throws(() => parseArgs(["c1", "--duration", String(observationMaxSeconds + 1)], {}), /duration/);
+  const runner = readFileSync(join(here, "run.mjs"), "utf8");
+  assert.ok(runner.includes("signal: AbortSignal.timeout(workerControlTimeoutMs)"), "run.mjs no longer bounds worker control requests");
+});
+
+test("the timed phase begins the workers' observation after its CPU read and ends it before draining samplers", async () => {
+  const f = workerRound(failure), prefix = "api/fastapi/p1-page", phase = "sat256", order = [];
+  const proof = f.reader.readJson(`${prefix}/${phase}-cpu-counters.json`), boundary = f.reader.readJson(`${prefix}/${phase}-boundary.json`);
+  const worker = f.reader.readJson(`${prefix}/${phase}-workers.json`), raw = scratch(), now = Date.now;
+  let started = false, reads = 0, clock = proof.startedAt;
+  Date.now = () => clock;
+  const context = { summary: f.summary, raw, cpus: f.summary.measurement.cpus, k6Image: "synthetic", mount: [], owned: async () => {},
+    upstreamControl: async (value) => {
+      if (value?.observation) order.push(value.observation);
+      if (value?.observation === "begin") return { processes: worker.processes.map(({ identity }) => ({ identity })) };
+      if (value?.observation === "end") return { processes: worker.processes };
+      return value === undefined ? worker.after : worker.before;
+    },
+    inspect: async (name) => info(boundary[started ? "after" : "before"][name.endsWith("-k6") ? "load" : name.endsWith("-upstream") ? "upstream" : "runtime"]),
+    cpu: async () => { order.push(++reads === 1 ? "CPU before" : "CPU after"); return { ids: proof.ids, values: reads === 1 ? proof.before : proof.after }; },
+    sampleStats: () => ({ stop: async () => {
+      order.push("sampler drained");
+      for (const suffix of ["-stats.log", "-stats.log.json"]) writeFileSync(join(raw, phase + suffix), f.reader.readText(`${prefix}/${phase}${suffix}`));
+    } }),
+    docker: async (args) => {
+      if (args[0] === "start") {
+        order.push("k6 settled"); started = true; clock = proof.finishedAt; writeFileSync(join(raw, `${phase}.log`), "synthetic native exit99\n");
+        throw Object.assign(new Error("exit99"), { exit: boundary.exit });
+      }
+      writeFileSync(join(raw, `${phase}.json`), f.reader.readText(`${prefix}/${phase}.json`));
+    },
+    remove: async () => {},
+  };
+  const subject = { app: "fastapi", source: "api", target: "page", phase, seconds: f.summary.options.duration,
+    instance: f.reader.readJson(`${prefix}/container.json`) };
+  try { await collectTimedPhase(context, subject); }
+  finally { Date.now = now; remove(raw); }
+  assert.deepEqual(order, ["CPU before", "begin", "k6 settled", "end", "sampler drained", "CPU after"]);
 });
