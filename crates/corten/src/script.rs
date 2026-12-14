@@ -3545,7 +3545,11 @@ pub mod __private {
     #[inline]
     fn nearest(out: &String) -> Option<&'static str> {
         let scopes = SCOPES.get();
-        if scopes.into == buffer(out) { *scopes.rendering } else { None }
+        if scopes.into == buffer(out) {
+            *scopes.rendering
+        } else {
+            None
+        }
     }
 
     /// The macro supplies a promoted constant. A snapshot, including the absence of an
@@ -3861,8 +3865,12 @@ pub mod __private {
     #[derive(Clone, Copy)]
     pub struct SignalKw;
     impl ScopeValue {
-        pub fn capture() -> Self { Self(*markup_scope()) }
-        pub fn keyword<const LOCAL: bool>(self) -> ScopeKw<LOCAL> { ScopeKw(self) }
+        pub fn capture() -> Self {
+            Self(*markup_scope())
+        }
+        pub fn keyword<const LOCAL: bool>(self) -> ScopeKw<LOCAL> {
+            ScopeKw(self)
+        }
     }
 
     #[derive(Clone, Copy)]
@@ -3884,14 +3892,20 @@ pub mod __private {
     }
     impl<A: Arg<P>, P, Site> Argument<P, Site> for A {
         type Value = A;
-        fn checked(self) -> A { self }
-        fn write_checked(&self, ctx: &Ctx, out: &mut String) { self.write_arg(ctx, out) }
+        fn checked(self) -> A {
+            self
+        }
+        fn write_checked(&self, ctx: &Ctx, out: &mut String) {
+            self.write_arg(ctx, out)
+        }
     }
     macro_rules! scope_argument {
         ($p:ty, $site:ty, $local:literal) => {
             impl Argument<$p, $site> for ScopeKw<$local> {
                 type Value = ScopeValue;
-                fn checked(self) -> ScopeValue { self.0 }
+                fn checked(self) -> ScopeValue {
+                    self.0
+                }
                 fn write_checked(&self, ctx: &Ctx, out: &mut String) {
                     <ScopeValue as Arg<$p>>::write_arg(&self.0, ctx, out)
                 }

@@ -824,17 +824,40 @@ fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
         () => {
             #[component]
             fn Plain() -> impl Document {
-                html! { <html><head><title>"Cart"</title><Corten /></head><body><main></main></body></html> }
+                html! {
+                    <html>
+                        <head>
+                            <title>"Cart"</title>
+                            <Corten />
+                        </head>
+                        <body><main></main></body>
+                    </html>
+                }
             }
             #[component(root)]
             fn Layout() -> impl Document {
-                html! { <html><head><title>"Cart"</title><Corten /></head><body><main></main></body></html> }
+                html! {
+                    <html>
+                        <head>
+                            <title>"Cart"</title>
+                            <Corten />
+                        </head>
+                        <body><main></main></body>
+                    </html>
+                }
             }
             #[component(root)]
             fn WithHeader<'a>(calls: &'a Cell<u32>) -> impl Document {
                 html! {
-                    <html><head><title>"Cart"</title><Corten /></head>
-                        <body><Banner calls={calls} /><main><button on:click={shared::run(scope)}></button></main></body>
+                    <html>
+                        <head>
+                            <title>"Cart"</title>
+                            <Corten />
+                        </head>
+                        <body>
+                            <Banner calls={calls} />
+                            <main><button on:click={shared::run(scope)}></button></main>
+                        </body>
                     </html>
                 }
             }

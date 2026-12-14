@@ -800,7 +800,9 @@ pub struct Component {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __corten_local_root {
-    () => { true };
+    () => {
+        true
+    };
 }
 
 /// What most files need: `use corten::prelude::*;`.

@@ -3183,11 +3183,16 @@ fn first_span(tokens: &TokenStream) -> Span {
 fn retained(nodes: &[Node], out: &mut TokenStream) {
     for node in nodes {
         match node {
-            Node::Element { name, attrs, children } if name != "main" && name != "head"
-                && !attrs.iter().any(|a| matches!(a, Attr::Page(_))) => retained(children, out),
+            Node::Element { name, attrs, children }
+                if name != "main" && name != "head" && !attrs.iter().any(|a| matches!(a, Attr::Page(_))) =>
+            {
+                retained(children, out)
+            }
             Node::Component { path, children, .. } => {
-                out.extend(q("let key = ::corten::view::__private::with_boundary(key, __A0.name, *__A0.anchor);",
-                    std::slice::from_ref(path)));
+                out.extend(q(
+                    "let key = ::corten::view::__private::with_boundary(key, __A0.name, *__A0.anchor);",
+                    std::slice::from_ref(path),
+                ));
                 if let Some(children) = children {
                     retained(children, out);
                 }

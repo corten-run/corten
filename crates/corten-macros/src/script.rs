@@ -211,11 +211,14 @@ impl Module {
         home: Option<&str>,
         shared_items: Option<TokenStream>,
     ) -> TokenStream {
-        let site = q(match (&shared_items, home) {
-            (Some(_), _) => "::corten::script::__private::Shared",
-            (None, Some(_)) => "::corten::script::__private::Rooted",
-            (None, None) => "::corten::script::__private::Rootless",
-        }, &[]);
+        let site = q(
+            match (&shared_items, home) {
+                (Some(_), _) => "::corten::script::__private::Shared",
+                (None, Some(_)) => "::corten::script::__private::Rooted",
+                (None, None) => "::corten::script::__private::Rootless",
+            },
+            &[],
+        );
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
             Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),

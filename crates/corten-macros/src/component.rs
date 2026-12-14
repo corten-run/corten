@@ -370,7 +370,10 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
     // Textual macro scope reaches markup expanded by another macro and stops at
     // a nested component's own declaration. No need to find or rewrite html! calls.
-    let mut scope = q("#[allow(unused_macros)] macro_rules! __corten_local_root { () => { __A0 }; }", &[q(if scoped { "true" } else { "false" }, &[])]);
+    let mut scope = q(
+        "#[allow(unused_macros)] macro_rules! __corten_local_root { () => { __A0 }; }",
+        &[q(if scoped { "true" } else { "false" }, &[])],
+    );
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
     let mut guarded: Vec<(&str, String, bool)> = Vec::new();
@@ -474,8 +477,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
              __A0 const __A1: ::corten::view::__private::Boundary = ::corten::view::__private::Boundary {
                  name: __A2, anchor: &__A3,
              };",
-            &[stream(vis.iter().cloned()), TokenTree::Ident(name.clone()).into(), literal(&scope_name),
-              q(if scoped { "1" } else { "0" }, &[])],
+            &[
+                stream(vis.iter().cloned()),
+                TokenTree::Ident(name.clone()).into(),
+                literal(&scope_name),
+                q(if scoped { "1" } else { "0" }, &[]),
+            ],
         ));
     }
     let used = match owner {
