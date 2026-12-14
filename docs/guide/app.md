@@ -272,9 +272,10 @@ warning before closing: `cannot send response head; closing connection`, followe
 Use the `corten::h1` target to filter the warning in a subscriber; Corten's default subscriber
 omits the target and writes the event as a single line. The warning does not include header values
 or app-supplied header names. A `204` is sent without a `Content-Length`. Where no content
-follows (the answer to a `HEAD`, a `304`), a `Content-Length` says the representation's size,
-not the bytes sent, but it still has to be a decimal number, or the reply is refused the same
-way. Equal lengths there are sent once, as the first; lengths that disagree are refused.
+follows (the answer to a `HEAD`, a `304` that still carries a body), a `Content-Length` says
+the representation's size, not the bytes sent, but it still has to be a decimal number, or the
+reply is refused the same way. On HTTP/1.1 a `304` with no body drops its lengths, unchecked.
+Equal lengths there are sent once, as the first; lengths that disagree are refused.
 
 An HTTP/1.0 client receives HTTP/1.0 answers. Its connection closes by default; an exact
 `keep-alive` token in any `Connection` line opts in, unless any line says `close`. A reply

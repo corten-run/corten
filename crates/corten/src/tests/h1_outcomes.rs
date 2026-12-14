@@ -583,10 +583,11 @@ async fn a_length_where_no_content_follows_has_to_be_a_number() {
     assert!(tagged(rest, "after").is_empty(), "hyper keeps the connection: {:?}", Sent(wire.clone()));
 }
 
-/// Equal `Content-Length` values where no content follows (RFC 9112 6.3 lets a recipient take or
-/// refuse them) are written once, as the first, so the head says one length, as where content
-/// follows; the connection goes on. Values that disagree are refused with none of the head sent.
-/// The hyper reference refuses a second length on the answer to a `HEAD`, equal or not.
+/// Equal `Content-Length` values where no content follows (RFC 9110 8.6 lets a recipient reject
+/// them or replace them with one) are written once, as the first, so the head says one length,
+/// as where content follows; the connection goes on. Values that disagree are refused with none
+/// of the head sent. The hyper reference refuses a second length on the answer to a `HEAD`,
+/// equal or not.
 #[tokio::test(start_paused = true)]
 async fn equal_lengths_where_no_content_follows_are_written_once() {
     count_panics();

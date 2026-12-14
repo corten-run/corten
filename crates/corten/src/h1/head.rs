@@ -645,8 +645,8 @@ pub(crate) fn final_status(status: StatusCode, sends_101: bool) -> StatusCode {
 /// content follows (the answer to a `HEAD`, a `304`), one that is not a decimal number or that
 /// disagrees with the first. hyper writes such a value as given, which a strict client rejects
 /// with the connection, and on a `HEAD` refuses any second length, where equal ones are written
-/// here once. A `204`'s lengths, and those of another answer with no content that is not to
-/// `HEAD`, are dropped, not checked.
+/// here once. A `204`'s lengths, and those of any other answer with an empty body that is not to
+/// `HEAD` (a `304` with no body among them), are dropped, not checked.
 ///
 /// On HTTP/1.0 it is decided before any of the head is written, whatever the order of the
 /// fields: a `Content-Length` that is not a number, and, where a length is written (the answer

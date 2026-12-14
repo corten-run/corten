@@ -13429,9 +13429,11 @@ rules something out.
     encoder departs from it in three places. Where no content follows (the answer to a `HEAD`,
     a `304`), a `Content-Length` that is not a decimal number refuses the answer, as where
     content follows and on HTTP/1.0: a strict client (curl, for one) otherwise rejects the
-    answer and drops the connection. Equal lengths there are written once, as the first, which
-    [RFC 9112 section 6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) lets a recipient
-    refuse as duplicates and hyper refuses on a `HEAD`; lengths that disagree are refused. The
+    answer and drops the connection. A `304` with no body drops its lengths unchecked on
+    HTTP/1.1, as before, so none reaches the wire. Equal lengths there are written once, as the
+    first, which [RFC 9110 section 8.6](https://www.rfc-editor.org/rfc/rfc9110#section-8.6)
+    lets a recipient reject or replace with one value and hyper refuses on a `HEAD`; lengths
+    that disagree are refused. The
     empty `500` in place of an interim answer says `connection: close` on HTTP/1.1, since the
     connection ends after it ([RFC 9112 section 9.6](https://www.rfc-editor.org/rfc/rfc9112#section-9.6)):
     a client that pipelined a request behind it learns that request was not taken. An upload a
@@ -13919,7 +13921,11 @@ rules something out.
     from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
     RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
     `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
-    9.6 for the answer heads tightened past the reference); reasoned (the release waiver rests
+    9.6 and RFC 9110 section 8.6 for the answer heads tightened past the reference); reasoned
+    (a handler's own `gzip` transfer coding is kept as labelled: the encoder cannot tell a body
+    the app coded from one it only named, `chunked` stays the final coding so a wrong label
+    fails decoding at the client and not framing, and the deploy guide keeps an app's own
+    transfer coding); reasoned (the release waiver rests
     on native behavior and differential checks rather than first publishing the default);
     value (proven user performance, correctness and deliberate dependencies, with the direct
     `socket2` use already in Tokio's dependency tree).
@@ -13990,8 +13996,9 @@ rules something out.
     `a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection` records of
     hyper's connection.
 
-    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6 and the hyper 1.12.0 encoder
-    (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their outcome tests
+    Last checked: 2026-12-14, RFC 9112 sections 6.3 and 9.6, RFC 9110 section 8.6 and the hyper
+    1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
+    outcome tests
     failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
     2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
     `96bfa341e5`. At `c52a37442e`, the all-feature debug canonical run classified 50, 41,
