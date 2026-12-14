@@ -12,7 +12,8 @@ Solid 2 comparison adapter. Without that argument the build generates the
 declarations for `npx tsc -p bench/browser/jsconfig.json`.
 
 The following notes explain the [historical figures](../../docs/performance.md#client-heavy-screens).
-The older rounds measured a different workload.
+The [archived browser rounds](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/browser/results)
+measured a different workload.
 
 ## On Linux, against the most used frameworks (round browser-4)
 
