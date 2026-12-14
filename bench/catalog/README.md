@@ -592,12 +592,16 @@ code still uses the shared-input rule.
 
 The runner creates the shared upstream container with `--pull=missing`. Docker reuses
 the pinned Node image for the requested platform or downloads it within the ten-minute
-preparation deadline. The round folder retains the create output in `prepare-upstream.log`.
+preparation deadline. The runner does not retry this create. The round folder retains
+its output in `prepare-upstream.log`.
 Starting that same container has a separate 120-second deadline, followed by the
 20-second health check. The runner reports preparation and startup failures separately.
 Inspections, logs and cleanup still default to 30 seconds.
 
-The runner uses a version-matched Playwright container for browser checks. Removing its owned
+The runner uses a version-matched Playwright container for browser checks. If the image
+is missing, the runner allows ten minutes to pull it. After a timeout it tries once
+more for ten minutes only if the first client exited and the log was written and closed
+without error. Both attempts append to `pull-checker.log`. Removing its owned
 container also removes detached browser processes after a timeout or interruption. To exercise
 that Linux cleanup regression locally, run `CATALOG_DOCKER_TESTS=1 node --test
 bench/catalog/cleanup.test.mjs` in a shell that supports this environment-variable syntax (or

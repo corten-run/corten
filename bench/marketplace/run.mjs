@@ -10,7 +10,7 @@ import { afterPhase, appArgs as appContainerArgs, appUpstreamSysctls, clientSock
 import { locales, workload } from "./contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { validateMarketplace } from "./records.mjs";
-import { commandRunner, containerSetupTimeoutMs } from "../catalog/output.mjs";
+import { commandRunner, containerSetupTimeoutMs, pullChecker } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
 import { containerReceipt, evidenceVersion, imageReceipt, loadCommand, loadEnvironment, nodeImage, sourceTree, validateLocaleCounters } from "./raw-contract.mjs";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
@@ -353,7 +353,7 @@ try {
   let checker;
   try { checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0]; }
   catch {
-    await docker(["pull", checkerImage], { timeout: 10 * 60 * 1000, file: join(folder, "pull-checker.log") });
+    await pullChecker(docker, checkerImage, join(folder, "pull-checker.log"));
     checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0];
   }
   summary.tools.checker = { image: checkerImage, imageId: checker.Id, isolation: "owned PID namespace/cgroup; force-removed in finally, independent of Node/browser process groups" };

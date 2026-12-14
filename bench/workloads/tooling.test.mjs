@@ -265,14 +265,16 @@ test("Benchmark Evidence binds the exact build inputs before letting Docker read
   const calls = join(cwd, "calls"), output = join(cwd, "output");
   const base = "mcr.microsoft.com/playwright@sha256:" + "a".repeat(64);
   const env = { ...process.env, PATH: `${cwd}:${process.env.PATH}`, CALLS: calls, OUTPUT_ARCHIVE: archive,
-    GITHUB_SHA: "b".repeat(40), GITHUB_RUN_ID: "100", GITHUB_OUTPUT: output, BASE: base, PULL_STATUS: "0" };
+    GITHUB_SHA: "b".repeat(40), GITHUB_RUN_ID: "100", GITHUB_OUTPUT: output, BASE: base, PULL_STATUS: "0", RETRY_STATUS: "0" };
   writeFileSync(join(cwd, "docker"), `#!/bin/sh
 set -eu
 printf '%s\\n' "$*" >> "$CALLS"
 case "$1" in
   image) printf '%s\\n' "$BASE" ;;
   buildx) printf 'stand-in archive' > "$OUTPUT_ARCHIVE" ;;
-  pull) exit "$PULL_STATUS" ;;
+  pull)
+    if [ "$(wc -l < "$CALLS")" -eq 1 ]; then exit "$PULL_STATUS"; fi
+    exit "$RETRY_STATUS" ;;
 esac
 `, { mode: 0o700 });
   mkdirSync(artifact);
@@ -298,10 +300,22 @@ esac
   const pin = call(["base"]);
   assert.equal(pin.status, 0, pin.stderr);
   assert.equal(pin.stdout.trim(), base);
-  const beforeFailedPull = readFileSync(calls, "utf8");
-  const failedPull = call(["export", artifact], { PULL_STATUS: "124" });
-  assert.equal(failedPull.status, 124, failedPull.stderr);
-  assert.equal(readFileSync(calls, "utf8").slice(beforeFailedPull.length).trim().split("\n").length, 1);
+  const version = JSON.parse(readFileSync(join(cwd, "package-lock.json"))).packages["node_modules/@playwright/test"].version;
+  const tag = `mcr.microsoft.com/playwright:v${version}-noble`;
+  for (const [args, image] of [[["export", artifact], tag], [["cold"], tag], [reuse, base]]) {
+    for (const [first, retry, expected] of [[124, 124, 124], [124, 0, 0], [124, 1, 1], [1, 0, 1], [137, 0, 137]]) {
+      writeFileSync(calls, "");
+      const result = call(args, { PULL_STATUS: String(first), RETRY_STATUS: String(retry) });
+      assert.equal(result.status, expected, result.stderr);
+      const commands = readFileSync(calls, "utf8").trimEnd().split("\n");
+      const pulls = Array(first === 124 ? 2 : 1).fill(`pull --platform linux/amd64 ${image}`);
+      if (expected !== 0) assert.deepEqual(commands, pulls);
+      else {
+        assert.deepEqual(commands.slice(0, -1), args[0] === "export" ? [...pulls, `image inspect --format {{index .RepoDigests 0}} ${tag}`] : pulls);
+        assert.match(commands.at(-1), /^buildx? /);
+      }
+    }
+  }
   const beforeReuseBase = readFileSync(calls, "utf8");
   const reusedBase = call(["export", artifact, base], { PULL_STATUS: "124" });
   assert.equal(reusedBase.status, 0, reusedBase.stderr);
