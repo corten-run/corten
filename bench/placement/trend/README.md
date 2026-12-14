@@ -13,9 +13,9 @@ A row gates no pull request. A release from `main` uses the row for its candidat
 [Release readiness](../../../RELEASING.md#readiness-checkpoints) says which candidate it reads
 and when an unread or flagged row goes to the maintainer for a decision.
 For a workload it reads, the row compares the two trees it names, every difference between them
-together, and attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
-2026-12-03 row's head, so that row's difference need not be only what `main` merged after the
-release.
+together, and attributes a cost to none of them. Neither `v0.3.1` nor `v0.3.2` is an ancestor
+of the heads compared with it below, so those differences need not be only what `main` merged
+after the release.
 
 | Column | What it is |
 | --- | --- |
@@ -27,7 +27,7 @@ release.
 
 "answers differ as recorded" applies only to the release pair: its base and `main` answer the workload's request
 differently, so part of the change may be what the answer now holds and not the path to it.
-Nobody reviewed that difference. The run found it before any turn, by starting each side once,
+The kit does not judge that difference. It found it before any turn, by starting each side once,
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
 recorded like any other. A pilot's or an A/A's placement has the pair's base on both sides, which
 must answer alike. A placement of the change, the base against `main`, is held to what was
@@ -56,10 +56,15 @@ recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60
 what that run read between two builds that are the same. And 2% is the figure the maintainer
 accepted on 2026-11-25, as a proposal, for what a release may carry over the one before it,
 there of the request-cost kit's counts of instructions in a case and not of cycles. Those are
-the first run's bounds, not a limit on what a run of this plan can show. The 2026-12-03 row adds
-a reading for `unstaged` only. No run shows what rise a release can carry: the threshold is a
-ruling, not a measured line. Revisit it once four weekly rows are in the table below. The
-standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
+the first run's bounds, not a limit on what a run of this plan can show.
+
+The four-row review on 2026-12-14 kept +2%. Of eight release comparisons, seven were read:
+the 2026-12-03 `plain` pilot sized no K. All seven A/As resolved. The largest upper bound
+in either direction rounded to +0.62%. All seven changes had upper bounds below zero, so
+none tests what rise a release can carry. Revisit +2% at eight rows or when a release
+comparison first has a lower bound above zero, whichever comes first.
+
+The standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
 bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
 bound. For a run past the threshold the command drafts an issue with the pull requests merged
 since the row before it, or since the release when the draft says so, and opens nothing.
@@ -70,6 +75,14 @@ second pair is `not compared`. When the newest row has the same head, the run na
 by date and records no previous-head comparison. A missing previous commit, missing K,
 unresolved A/A, unreadable report or difference in the pair's answers leaves the affected
 workload `not read`. Thresholds use the unrounded lower bound.
+
+The first such comparison, on 2026-12-14, ran both heads on the same Xeon Gold 6548N, not
+the Xeon Platinum 8358 used on 2026-12-10. It read `unstaged` directly. For `plain`, the
+client runtime changed: only its hashed URL, the shell key and the Content Security Policy
+hash of the inline import map differed between answers. That explains why the check stopped
+before the pilot. The release decision in
+[#3188 Release Corten 0.4.0](https://github.com/corten-run/corten/pull/3188#issuecomment-7705611023)
+accepted this gap and the two earlier rows' missing comparisons. None becomes a pass.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
 previous-head reading from the row after the last `main` release's candidate row, or from the

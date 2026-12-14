@@ -1034,7 +1034,9 @@ establish a general ranking.
       the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
       first, new measured plans use the pilot-sized +1% mode until it is running: declare
       `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
-      change a plan already declared.
+      change a plan already declared. The comparison ran in the fourth row (2026-12-14), so
+      this fallback did not take effect. That is separate from the release decision on the
+      unread `plain` comparison.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

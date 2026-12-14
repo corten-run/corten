@@ -334,7 +334,7 @@ gated part binds to its pilot, that the K passes, or that `build.sh`, `run.sh` a
 take a part of that size. Resolving the gated part without `DRYRUN` shows the first two and
 builds nothing. Only a run shows the third, and a part that is read is run once, so a fault met
 there is not mended by running it again. The kit has gone down that path in a test read for
-nothing and in all three trend runs, though the second sized a gated part only for `unstaged`
+nothing and in all four trend runs, though the second sized a gated part only for `unstaged`
 ([Tests](#tests) says what each was and what no kept run has shown).
 
 `sh selftest/selftest.sh <work dir>`, after `build.sh`, shows on that host that a wrong answer
@@ -906,7 +906,7 @@ probe, and nothing else.
    results held the list of files the plan names by path. The `report.mjs` of that commit reads
    its results, and this one refuses them, as it refuses any results without that list.
 
-Apart from those tests, the kit has made three [trend runs](#the-trend) that read workloads.
+Apart from those tests, the kit has made four [trend runs](#the-trend) that read workloads.
 The first, kept under `evidence/trend-2026-11-26`, read `056aba61c` against `v0.2.0`. Both
 100-placement pilots sized their gated parts, at K = 60 for `plain` and K = 28 for `unstaged`.
 Every part ended complete and both A/As resolved. So the sizing check has run on a pilot of
@@ -920,17 +920,25 @@ permutation test gave p = 0.045, below 0.05. As the [reading rules](#the-trend) 
 no K, no gated part was planned for `plain`, and the row is not a pass. The dry run exited 0
 and read nothing.
 
-The third, of 2026-12-10, read both workloads at `940e4df7f` against `v0.3.2`. Both
+The third, kept under `evidence/trend-2026-12-10`, read `940e4df7f` against `v0.3.2`. Both
 100-placement pilots sized their gated parts, at K = 62 for `plain` and K = 37 for `unstaged`.
-Every part completed and both A/As resolved. The preparation output from `setup.sh` is kept with
-the third run's evidence. The first dry run's host was also prepared by `setup.sh`; the other two
+Every part completed and both A/As resolved.
+
+The fourth, kept under `evidence/trend-2026-12-14`, read `0b961beb8` against `v0.3.2` at K = 8
+for `plain` and K = 13 for `unstaged`. It was the first to compare with the previous head as
+well. Against `940e4df7f` it read `unstaged` at K = 11. Each of the three 100-placement pilots
+sized its gated part and all three A/As resolved. The previous head and the candidate answered
+`plain` differently, so the kit ran no pilot for that pair and exited 3 with the row written.
+
+The third and fourth runs keep the preparation output from `setup.sh`.
+The first dry run's host was also prepared by `setup.sh`; the other two
 tests borrowed a host with no git. The first two trend runs' operators report that `setup.sh`
 prepared their hosts, but their tags do not keep its output.
 
 What no kept run shows:
 
 1. A gated part in which a side has code aligned beyond 16 bytes, so that each placement's
-   second pad is chosen. None of the three trend runs has such a part, the part the tests turned
+   second pad is chosen. None of the four trend runs has such a part, the part the tests turned
    had one commit on both sides and none, and the first dry run linked 18 placements with a
    second pad and turned none.
 2. A workload of Corten's own with a masked header that has a range (item 12 of

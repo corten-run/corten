@@ -11996,9 +11996,8 @@ rules something out.
     stays among the bets below. At the time nothing gated on the trend, so the ruling then
     decided what a row said and when the command drafted an issue, not what shipped. The figure is
     the plan's as it was (`threshold`, 0.02), so the row already published reads as it did.
-    The Choice decides as it did, the count gating and the trend reporting, and under Revisit
-    when the condition the ruling met gives way to the next: four weekly rows in the trend's
-    table, when the threshold is read again against what those runs resolved and read.
+    The Choice then kept the count gating and the trend reporting, and called for a review
+    of the threshold at four rows.
 
     The trend's second run. It read `main` at `380ead3e1` against the release tag `v0.3.1`,
     started 2026-12-03T18:33:28Z and ended 2026-12-04T00:17:25Z with exit 3 (tag
@@ -12020,7 +12019,40 @@ rules something out.
     The Choice stands. The row reports the `unstaged` reading and says nothing about the cost
     of `plain`. It is not a pass and cannot replace release counts. The unread workload leaves
     a gap in what accumulated costs the trend can show, not a reason to read past the kit's
-    rule or change the threshold. The next condition is under Revisit when, below.
+    rule or change the threshold.
+
+    The four-row review, 2026-12-14. Keep +2% on the release comparison's lower bound.
+    Here are the two one-sided bounds (95% nominal) on user plus kernel cycles a request,
+    rounded to two decimal places. A/A compares the release with itself, first as recorded
+    and then with the labels swapped. The last column compares the head with that release.
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-11-26 | `plain` | 60 | -0.30% to +0.62% | -0.61% to +0.31% | -6.53% to -5.77% |
+    | 2026-11-26 | `unstaged` | 28 | -0.61% to +0.47% | -0.46% to +0.61% | -1.84% to -0.96% |
+    | 2026-12-03 | `plain` | none | no gated part | no gated part | not read |
+    | 2026-12-03 | `unstaged` | 26 | -0.29% to +0.47% | -0.46% to +0.29% | -1.67% to -0.78% |
+    | 2026-12-10 | `plain` | 62 | -0.33% to +0.22% | -0.22% to +0.33% | -7.78% to -6.97% |
+    | 2026-12-10 | `unstaged` | 37 | +0.00% to +0.48% | -0.47% to -0.00% | -8.74% to -8.12% |
+    | 2026-12-14 | `plain` | 8 | -0.48% to +0.55% | -0.54% to +0.48% | -9.06% to -8.00% |
+    | 2026-12-14 | `unstaged` | 13 | -0.46% to +0.61% | -0.60% to +0.46% | -9.27% to -8.80% |
+
+    All seven A/As resolved under +1% both ways. The largest upper bound, +0.62%, is
+    still less than a third of +2%. All seven changes had upper bounds below zero. None
+    shows a rise that a lower threshold would have caught or a false alarm that a higher
+    one would have avoided. The missing pilot-sized K on December 3 would leave that
+    comparison unread at any threshold. The evidence supports keeping the ruling, not
+    treating +2% as a measured limit on what a release can carry.
+
+    The fourth row also reopened the question of missing `plain` readings. This time the
+    release pair read it. The gap was in the first comparison against the previous head.
+    Both pairs ran on a Xeon Gold 6548N, not the Xeon Platinum 8358 of
+    December 10. Against `940e4df7f`, `unstaged` read -0.84% to +0.79% (median +0.06%,
+    K = 11, A/A resolved), so its lower bound did not flag a rise above +0.5%. For `plain`
+    the new client runtime meant a different URL, shell key and CSP hash of the import map.
+    No pilot ran. Keep the matching-answer rule: unlike the release comparison, this pair
+    must not count a change of answer as a step in the cost of serving the same answer.
+    Neither a release pass nor subtracting two rows supplies that reading.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -12210,17 +12242,18 @@ rules something out.
     ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
     two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry. Three runs are kept, the first and third reading both workloads and the
-    second only `unstaged`, which does not establish that coverage; its threshold, `main` at least +2% over the
+    release can carry. Four runs are kept. Against the release all but the second read both
+    workloads; only the fourth ran the previous-head comparison, and it read only `unstaged`
+    there. This does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
+    the four rows' release A/A bounds are what the kit resolved and not what rise a
     release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
     handler add up to, though two requests to one probe do not take every path a counted change
     can cost on, and the release and `main` answer one of them differently, by a difference a
-    run records and nobody reviews, so part of what a run reads there is the answer and not
+    run records but does not judge, so part of what a run reads there may be the answer and not
     the path to it; the former resident-memory rule allowed four pages because a small RSS
     rise might reflect allocator placement, though no run established the cause. The
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
@@ -12273,12 +12306,11 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and three trend runs. The first two are kept
-    under `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their
-    A/As resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
-    at K = 26 with its A/A resolved. This does not show what the second run would have read on
-    `plain`. The 2026-12-10 row reads `940e4df7f` against `v0.3.2`: `plain` -7.78% to -6.97%
-    at K = 62 and `unstaged` -8.74% to -8.12% at K = 37, both with their A/As resolved); measured
+    [design Choice 72](#choice-placement-runs)'s; and the four trend runs in the review
+    above, kept under `evidence/trend-2026-11-26`, `evidence/trend-2026-12-03`,
+    `evidence/trend-2026-12-10` and `evidence/trend-2026-12-14`. The last two read
+    `940e4df7f` and `0b961beb8` respectively against `v0.3.2`, the last also comparing
+    those heads directly on `unstaged`); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -12346,11 +12378,10 @@ rules something out.
     allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
     prospective simulator gets the sign wrong where measured user cycles
     move by more than 1%, or does not improve over instructions alone on held-out readings;
-    leave it report-only. If the previous-head comparison is not running by the fourth weekly
-    row or 35 days after this policy merges, whichever comes first, new measured plans use
-    `K: "pilot"` and the pilot-sized +1% gate until it is running; keep declarations already
-    made. Revisit the margin when the row-over-row lower bound is
-    above +0.5% two weeks running, a bisect cannot isolate a flagged step, or a flagged step is
+    leave it report-only. The previous-head comparison ran by the fourth row, so the temporary
+    pilot-sized +1% fallback for new plans did not take effect. Revisit the margin when the
+    row-over-row lower bound is above +0.5% two weeks running, a bisect cannot isolate a
+    flagged step, or a flagged step is
     traced to a counted pull request whose count stayed inside the budget (then add the weekly
     audit of a counted pull request back). Add a JSON, POST, pipelined or compressed workload
     to the standing run when a cost on that path reaches a release after its counts passed.
@@ -12375,15 +12406,12 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; the trend's table holds four weekly rows, when its
-    threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
-    again against what those runs resolved and read, including which workloads they left
-    unread (this entry first named the trend's first run with every workload read, which the
-    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
-    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
-    met: The trend's first run and The threshold settled, above); another row leaves the same
-    workload unread, or one row leaves all workloads unread, so check what accumulated costs
-    the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
+    last release counted inside the budget; the trend reaches eight rows or a release
+    comparison first has a lower bound above zero, whichever comes first, to reconsider +2%
+    against the A/As and any measured rise; another row leaves the same workload unread, or
+    one row leaves all workloads unread, so check what accumulated costs the trend misses
+    (`plain` went unread against the release on 2026-12-03 and against the previous head
+    on 2026-12-14);
     a release from `main` ships without a candidate trend record that meets the release policy,
     so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
@@ -12432,7 +12460,11 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-14, the trend's run-time estimate and Request Cost's case list at
+    Last checked: 2026-12-14, the four-row review against the gated `results/report.json`
+    files at `d4a002f34`, `d970c2478`, `a541d90c3` and `37f18cf8e`, including the last
+    run's `previous-head/unstaged-gated` report and its separate `plain` answer check
+    for `940e4df7f` against candidate `0b961beb8`;
+    2026-12-14, the trend's run-time estimate and Request Cost's case list at
     `902069fc4b`, and the native syscall traces under Stands on, of probes `fa21a248b`
     and `1a5d029ee` with strace 6.19; 2026-12-12, the release-probe trace recorded in
     [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211), at
@@ -12491,7 +12523,7 @@ rules something out.
     for server-side close about 74. That does not resolve what varied on the hosted runner;
     2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
     against its two gated reports. No workload was unread or past the threshold, and the table
-    has three weekly rows, so the trend conditions above did not reopen the decision;
+    then had three rows, so the trend conditions above did not reopen the decision;
     2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
     and uses a native wire oracle on both probes. 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
     one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
