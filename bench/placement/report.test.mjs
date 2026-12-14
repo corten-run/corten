@@ -19,7 +19,7 @@ import { phaseDiagnostic, replay304Counts, report, sizing } from "./report.mjs";
 import { answerProof, wireProof } from "./request.mjs";
 import { schedule, shuffled, sides } from "./schedule.mjs";
 import { reading } from "./trend.mjs";
-import { workers } from "./workers.mjs";
+import { checkTurn, workers } from "./workers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const EXAMPLE = JSON.parse(readFileSync(join(here, "example", "plan.json"), "utf8"));
@@ -46,6 +46,9 @@ test("multiworker selects a separate CPU pair, ordinary change and own A/A, neve
   w.secondCpu = 0;
   assert.deepEqual(problems(p), []);
   assert.deepEqual(resolve(p, "gated", w.name).workerCpus, [0, 2]);
+  w.request.batch = 2;
+  has(problems(p), "single ordinary GET");
+  delete w.request.batch;
   p.load.connections = 1;
   has(problems(p), "two workers need");
 });
@@ -66,18 +69,22 @@ test("the resolved multiworker turn cannot drop or substitute its second CPU", (
   }
 });
 
-test("run refuses the unavailable second CPU even if the pair would be accepted", { skip: process.platform !== "linux" }, () => {
-  const work = join(tmp, "clipped"), bin = join(work, "bin");
+for (const [workload, file, missing, message] of [
+  ["multiworker", multi, 3, "multiworker unavailable: no CPU 3 to pin to"],
+  ["plain", join(here, "example", "plan.json"), 2, "no CPU 2 to pin to"],
+]) test(`run refuses an unavailable CPU for ${workload} before perf`, { skip: process.platform !== "linux" }, () => {
+  const work = join(tmp, "clipped-" + workload), bin = join(work, "bin");
   const env = { ...process.env, DRYRUN: "1", PATH: `${bin}:${process.env.PATH}` };
-  const made = spawnSync(process.execPath, [join(here, "plan.mjs"), multi, "gated", "multiworker", work], { env, encoding: "utf8" });
+  const part = workload === "plain" ? "pilot" : "gated";
+  const made = spawnSync(process.execPath, [join(here, "plan.mjs"), file, part, workload, work], { env, encoding: "utf8" });
   assert.equal(made.status, 0, made.stderr);
   const r = JSON.parse(readFileSync(join(work, "plan", "resolved.json")));
   mkdirSync(bin);
-  writeFileSync(join(bin, "built-for.txt"), `plan ${r.plan} inputs ${r.inputs} part gated workload multiworker K ${r.K} dry 1\n`);
-  writeFileSync(join(bin, "taskset"), '#!/bin/sh\n[ "$2" != 3 ]\n', { mode: 0o755 });
+  writeFileSync(join(bin, "built-for.txt"), `plan ${r.plan} inputs ${r.inputs} part ${r.part} workload ${workload} K ${r.K} dry 1\n`);
+  writeFileSync(join(bin, "taskset"), `#!/bin/sh\n[ "$2" != ${missing} ]\n`, { mode: 0o755 });
   const run = spawnSync("sh", [join(here, "run.sh"), work], { env, encoding: "utf8", timeout: 10000 });
   assert.equal(run.status, 1, run.stderr);
-  assert.match(run.stdout, /refused: multiworker unavailable: no CPU 3 to pin to/);
+  assert.equal(run.stdout, `RUN-ENDED refused: ${message}\nALL-DONE\n`);
   assert.ok(!existsSync(join(work, "results")));
 });
 
@@ -93,21 +100,33 @@ test("a fallback, clipped CPU mask, idle or replaced worker gives no turn", () =
     status(dir, mask);
     writeFileSync(join(dir, "stat"), [tid, `(${name})`, "S", ...Array(10).fill(0), ticks, 0, ...Array(6).fill(0), start, 0].join(" "));
   };
-  const check = (before) => workers(root, "2,3", before);
+  const check = (served = [0, 0]) => workers(root, "2,3", served);
   task(0, 1);
   assert.throws(() => check(), /expected two/);
   task(1, 2, "2");
   assert.throws(() => check(), /not pinned/);
   task(1, 2);
   const before = check();
+  const turn = (served = [500, 500], slot = "slot 1 base") => checkTurn(
+    Buffer.from(`slot 1 base\n${JSON.stringify(before)}\n${JSON.stringify(check(served))}\n`), "2,3", slot, 1000);
   task(0, 10);
-  assert.throws(() => check(before), /no CPU time/);
+  assert.throws(() => turn(), /no CPU time/);
   task(1, 10, "2-3", 456);
-  assert.throws(() => check(before), /changed identity/);
+  assert.throws(() => turn(), /changed identity/);
   task(1, 10);
-  assert.deepEqual(check(before).workers.map((w) => w.ticks), [10, 10]);
+  turn();
+  assert.throws(() => turn([1000, 0]), /10% request share/); // Both live and CPU-active.
+  assert.throws(() => turn([99, 901]), /10% request share/);
+  turn([100, 900]);
+  turn([164, 900]);
+  assert.throws(() => turn([163, 901]), /10% request share/);
+  assert.throws(() => turn([165, 900]), /disagree/);
+  assert.throws(() => turn([500, 499]), /disagree/);
+  assert.throws(() => turn(undefined, "slot 1 head"), /another turn/);
+  before.workers[0].served = 1;
+  assert.throws(() => turn(), /disagree/);
   status(root, "2");
-  assert.throws(() => check(before), /server is not pinned/);
+  assert.throws(() => check(), /server is not pinned/);
 });
 
 test("304 replay reconstructs the counted rows from its exact sequence of raw turns", () => {
@@ -338,11 +357,6 @@ function results({ part = "gated", change = () => 0, edit = () => {}, align = 16
     put(join(p, "answers", "verdict.txt"), "answers: same\n");
     const u = typeof x === "number" ? x : x.u, k_ = typeof x === "number" ? x : x.k;
     const line = (pair, version, on) => `${pair},${version},100000,${Math.round(3e9 * (1 + on * u))},${Math.round(1e9 * (1 + on * k_))},9000000000,2000000\n`;
-    if (r.workerCpus) {
-      const sample = (ticks) => JSON.stringify({ cpus: r.workerCpus.join(","), workers: ["12", "13"].map((tid) => ({ tid, start: "123", ticks })) });
-      for (let pair = 1; pair <= r.R; pair++) for (const side of ["base", "head"])
-        put(join(p, `turn-${pair}-${side}.perf.tools.log`), `${sample(0)}\n${sample(100)}\n`);
-    }
     put(join(p, `counts-${workload}.csv`), "pair,version,requests,cycles_u,cycles_k,instructions_u,L1_icache_load_misses_u\n" + Array.from({ length: r.R }, (_, k) => (k % 2 ? line(k + 1, "head", 1) + line(k + 1, "base", 0) : line(k + 1, "base", 0) + line(k + 1, "head", 1))).join(""));
   }
   touch(res, put, r);
@@ -390,9 +404,44 @@ const fixed = (K = "ordinary") => (p) => {
   delete p.workloads[0].sizedFrom;
 };
 
-test("multiworker reads process counts per request with its own two-direction A/A", () => {
+function workerResults() {
+  const runId = `sealed-v1-${RUN}`;
   const edit = (p) => { delete p.pilot; Object.assign(p, JSON.parse(readFileSync(multi))); };
-  const dir = results({ edit, change: (c) => c === "aa-multiworker" ? 0.001 : 0.005 });
+  const hash = (b) => createHash("sha256").update(b).digest("hex");
+  return results({ edit, runId, change: (c) => c === "aa-multiworker" ? 0.001 : 0.005, touch(res, put, r) {
+    const proof = answerProof(JSON.parse(readFileSync(multi)).workloads[0]);
+    const shas = new Map(readFileSync(join(res, "sha256.txt"), "utf8").trim().split("\n").map((l) => l.split(" ")));
+    for (const [b, sha] of shas) if (b.includes("-p")) {
+      const side = b.replace(/-p\d+$/, "");
+      put(join("verify", `${b}.log`), sameHandoff(put, join("verify", b, "answers"), proof, undefined,
+        `${runId} ${shas.get(side)} ${b} ${sha}`, undefined, r.workload));
+    }
+    for (const s of r.schedule) {
+      const p = join(s.comparison, `p${String(s.i).padStart(3, "0")}`);
+      const receipt = join(p, "placement.txt"), file = join(p, `counts-${r.workload}.csv`);
+      const original = readFileSync(join(res, receipt), "utf8");
+      const scope = hash(original.split("\n").slice(0, 6).join("\n") + "\n");
+      const confirmed = sameHandoff(put, join(p, "answers"), proof, undefined, undefined, scope, r.workload);
+      put(join(p, "answers", "confirmed.txt"), confirmed);
+      const [header, ...rows] = readFileSync(join(res, file), "utf8").trim().split("\n");
+      const csv = [header + ",workers_sha256", ...rows.map((row, i) => {
+        const [pair, side] = row.split(","), id = 100 + 100 * s.seq + 2 * i;
+        const sample = (ticks) => JSON.stringify({ cpus: r.workerCpus.join(","), workers: [0, 1].map((j) =>
+          ({ tid: String(id + j), start: String(id), ticks, served: ticks ? 50000 : 0 })) });
+        const log = `${scope} ${pair} ${side}\n${sample(0)}\n${sample(100)}\n`;
+        put(join(p, `turn-${pair}-${side}.perf.tools.log`), log);
+        return row + "," + hash(log);
+      })].join("\n") + "\n";
+      put(file, csv);
+      const answer = confirmed.trim().slice(-64);
+      const counts = hash(`placement-counts/v1\n${scope}\n${answer}\n${hash(csv)}\n`);
+      put(receipt, original.replace(/^ended /m, `answers sha256 ${answer}\ncounts sha256 ${counts}\nended `));
+    }
+  } });
+}
+
+test("multiworker reads process counts per request with its own two-direction A/A", () => {
+  const dir = workerResults();
   const r = report(dir);
   assert.equal(r.exit, 0, r.md);
   assert.match(r.md, /Two per-core workers share CPUs 2, 3/);
@@ -400,11 +449,25 @@ test("multiworker reads process counts per request with its own two-direction A/
   near(r.json.gated.aaBound, 0.001);
   near(r.json.gated.aaBoundSwapped, 1 / 1.001 - 1);
   near(r.json.gated.changeBound, 0.005);
-  writeFileSync(join(dir, "aa-multiworker", "p001", "turn-1-base.perf.tools.log"), "");
-  const missing = report(dir);
-  assert.equal(missing.exit, 1);
-  assert.equal(missing.json.gated.aaBound, null);
-  assert.match(missing.md, /missing two-worker observations/);
+  const log = (p, turn) => join(dir, "aa-multiworker", p, `turn-${turn}.perf.tools.log`);
+  const target = log("p001", "1-base"), saved = readFileSync(target, "utf8");
+  for (const other of [log("p001", "1-head"), log("p001", "2-base"), log("p002", "1-base")]) {
+    const foreign = readFileSync(other, "utf8");
+    assert.notEqual(foreign, saved);
+    writeFileSync(target, foreign);
+    const swapped = report(dir);
+    assert.equal(swapped.exit, 1);
+    assert.equal(swapped.json.gated.aaBound, null);
+    assert.match(swapped.md, /worker observations do not match the sealed turn/);
+  }
+  writeFileSync(target, saved.replace('"ticks":100', '"ticks":101'));
+  assert.match(report(dir).md, /worker observations do not match the sealed turn/);
+  writeFileSync(target, "");
+  assert.match(report(dir).md, /worker observations do not match the sealed turn/);
+  writeFileSync(target, saved);
+  assert.equal(report(dir).exit, 0);
+  writeFileSync(join(dir, "run-id"), RUN + "\n");
+  assert.match(report(dir).md, /two workers require sealed placement counts/);
   const file = join(dir, "plan", "resolved.json");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), workerCpus: [2] }));
   assert.match(report(dir).md, /workerCpus is not what plan.mjs gives/);
@@ -725,12 +788,12 @@ test("new plans refuse opaque scripts; replay cannot qualify a historical custom
   has(got.json.refused, "request.script is opaque");
 });
 
-function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement) {
+function sameHandoff(put, dir, proof, digest = "1".repeat(16), verification, placement, workload = "plain") {
   const sha = (b) => createHash("sha256").update(b).digest("hex");
   const bodies = `body 12 bytes as received, sha256 ${digest} A and ${digest} B\n`;
   const seal = JSON.stringify({ outcome: "same", diff: sha(""), bodies: sha(bodies), wire: proof, verification, placement }) + "\n";
   for (const [file, data] of [["bodies.txt", bodies], ["diff.txt", ""], ["handoff.json", seal], ["verdict.txt", "answers: same\n"]]) put(join(dir, file), data);
-  return `turns: plain: handoff sha256 ${sha(seal)}\n`;
+  return `turns: ${workload}: handoff sha256 ${sha(seal)}\n`;
 }
 
 test("the runner records distinct machines and boots without exposing raw machine IDs", (t) => {

@@ -140,9 +140,22 @@ mask of `host.cpus.server` and `secondCpu`; Linux can move either worker within 
 The two load CPUs and the driver are separate. The kit tries each CPU individually because
 a combined mask can silently shrink. At readiness and after load it checks the process and
 both `corten-core-` threads' actual masks in Linux `/proc`. The same two workers must each
-accrue CPU time over the turn. The report rechecks the recorded pairs of observations in
-the turn logs. An unavailable CPU, fallback to the calling runtime, missing observation or
-idle worker leaves no reading, never a zero. Activity does not prove equal work or a lock wait.
+accrue CPU time, but CPU time alone does not show that both served requests.
+
+Each turn starts a fresh server. Only the measured GET increments a counter, one per
+worker on separate cache lines. The counts start at zero. The driver reads them from
+`/workers` before and after load, outside perf, and compares them with wrk's completed
+requests. Use a single ordinary GET with status 200, not a batch. At most one request
+per connection can still lack a counted reply. The kit refuses a shortfall or more than
+64 extra requests. Even after subtracting **all** extras from each worker in turn, each
+must account for at least 10% of completed requests. Keep this accounting in both builds
+when adapting the probe. It measures participation in one load window, not a lock wait
+or simultaneous execution at a particular instant.
+
+Each two-worker counts row includes the SHA-256 of the observations, labelled with the
+placement, pair and side. The report checks their order, the placement's counts seal and
+each worker's share again. An unavailable CPU, fallback to the calling runtime, missing
+observation or insufficient share leaves no reading, never a zero.
 
 The usual `perf stat -p` counts the server process, including its workers. Divide the totals
 by completed requests once. Compare the change against its own two-direction
@@ -714,9 +727,10 @@ those digests.
     compared for a number, and so a reviewer's to compare from the two plans and
     `results/host.txt`: the base and the head (an A/A read earlier is on an earlier base by the
     rule's design, so the base cannot be asked to match), the tree's paths, the toolchain, the
-    binary's path under the target directory (`probe.binary`), the pinned CPUs, the status the
-    answers must have, the time limit, the expected answer (an A/A has none), and what no plan
-    says: the kernel, the host's settings and its neighbours.
+    binary's path under the target directory (`probe.binary`), the pinned CPUs (except that a
+    two-worker run must match the earlier server CPU pair), the status the answers must have,
+    the time limit, the expected answer (an A/A has none), and what no plan says: the kernel,
+    the host's settings and its neighbours.
 12. It shows that a masked header differs between two starts of the base's unpadded binary, not
     of every binary. And it takes "can differ between starts" as "did differ between those two
     starts": a header with a range that can differ and did not in the two starts the kit made
@@ -727,7 +741,8 @@ those digests.
 13. `report.mjs` takes each recorded turn's counters and `wrk` result from the counts `turns.sh`
     wrote after checking them. For exact 304 workloads it also derives those counts from the raw
     turn logs and requires the counts and order to match the CSV; it does not reread raw turn
-    logs for other workloads.
+    logs for other workloads. For two workers it also reads the sealed worker observations
+    described [above](#two-workers).
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
     go in the posted plan, before the plan's first turn and before either count is taken. See the

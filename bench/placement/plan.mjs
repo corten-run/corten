@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 import { regularBytes, workerCpus } from "./answers.mjs";
 import { problems as maskProblems } from "./mask.mjs";
 import { balancedPads, coverage, pads, problems as padProblems } from "./pads.mjs";
-import { headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
+import { declarative, headerBytes, maskBytes, requestProblems, requestScript, wireStatusProblem } from "./request.mjs";
 import { comparisons, lines, PARTS, schedule } from "./schedule.mjs";
 import { MARGIN, PR_MARGIN, marginLabel, ord, upperRank } from "./stats.mjs";
 
@@ -126,6 +126,7 @@ export function problems(plan, { historical = false } = {}) {
     if (w.secondCpu !== undefined) {
       if (!Number.isSafeInteger(w.secondCpu) || w.secondCpu < 0 || cpus.includes(w.secondCpu))
         bad(`${at}: secondCpu must be a CPU distinct from server, load and driver`);
+      if (declarative(r) || w.status !== 200) bad(`${at}: two workers need a single ordinary GET with status 200`);
       if (l.threads !== 2 || l.connections !== 64 || c.load?.length !== 2)
         bad(`${at}: two workers need wrk -t2 -c64 on two load CPUs`);
     } else if (!historical && n === "multiworker") bad(`${at}: missing secondCpu`);

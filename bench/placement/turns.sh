@@ -89,6 +89,10 @@ shift 5
 status=$STATUS; warmup=$WARMUP; secs=$TURN; events=$EVENTS; cpu=$CPU_SERVER; load=$CPU_LOAD; path=$REQ_PATH
 # One command of its own, so its status is the one checked (a pipeline's is its last stage's).
 columns=$(printf '%s\n' "$events" | sed 's/[^A-Za-z0-9,]/_/g')
+case $cpu in
+    *,*) columns="$columns,workers_sha256"; scope=standalone
+         if [ "${1:-}" = --placement ]; then scope=$2; fi ;;
+esac
 mkdir -p "$out"
 csv=$out/counts-$workload.csv; raw=$out/raw-$workload.log; ans=$out/answers
 rm -rf "$ans"; mkdir -p "$ans"; : >"$raw"
@@ -236,7 +240,7 @@ ready() { # <A|B> <port>: that server answers, its process number from serve.mjs
     p=$(exec 5>&- 6>&-; cat "$out/serve-$1.pid")
     case $p in ''|*[!0-9]*) fail "serve.mjs gave no process number for $1's server: $p";; esac
     case $cpu in
-        *,*) before=$(exec 5>&- 6>&-; env -i PATH="$PATH" node "$KIT/workers.mjs" "$p" "$cpu") || exit 1 ;;
+        *,*) before=$(exec 5>&- 6>&-; env -i PATH="$PATH" node "$KIT/workers.mjs" "$p" "$cpu" "$2") || exit 1 ;;
         *)   aff=$(exec 5>&- 6>&-; taskset -cp "$p") || fail "taskset could not read the CPUs of pid $p (status $?)"
              [ "${aff##*: }" = "$cpu" ] || fail "pid $p is not on cpu $cpu" ;;
     esac
@@ -333,15 +337,17 @@ EOF
     # The supervisor records the failure. Another stderr write here could wait on the same
     # unread pipe that the helper just stopped waiting on.
     [ "$result" = 0 ] || exit 1
+    set -- "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv"
     case $cpu in
-        *,*) echo "$before" >&4
-             env -i PATH="$PATH" node "$KIT/workers.mjs" "$pid" "$cpu" "$before" 5>&- 6>&- >&4 2>&4 || exit 1 ;;
+        *,*) printf '%s\n' "$scope $pair_ $version_" "$before" >&4
+             env -i PATH="$PATH" node "$KIT/workers.mjs" "$pid" "$cpu" "$port" 5>&- 6>&- >&4 2>&4 || exit 1
+             set -- "$@" "$cpu" "$scope" ;;
     esac
     turn_cleanup=
     exec 4>&-
     # Its perf and wrk output, each read once, as bytes, by answers.mjs: it appends them to the raw
     # log as they are and, when they are a turn to record, the turn's row to the CSV.
-    answers turn "$tp" "$tw" "$events" "$pair_" "$version_" "$raw" "$csv" || exit 1
+    answers turn "$@" || exit 1
     rm -f "$tp" "$tw" 5>&- 6>&-
     if [ "$version_" = base ]; then halt A || exit 1; else halt B || exit 1; fi
 }

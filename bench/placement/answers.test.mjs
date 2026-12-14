@@ -814,6 +814,29 @@ test("a turn's perf and wrk output go to the raw log byte for byte, a NUL includ
   assert.equal(readFileSync(csv, "utf8"), "1,base,100,12345\n", "a row was recorded for a turn that is not one");
 });
 
+test("two CPU-active workers must both serve wrk before the turn and its digest are recorded", () => {
+  const dir = fresh(), perf = join(dir, "turn.perf"), wrk = join(dir, "turn.wrk"), csv = join(dir, "counts.csv");
+  writeFileSync(perf, PERF);
+  writeFileSync(wrk, RESULT);
+  const scope = "a".repeat(64);
+  const sample = (ticks, counts) => JSON.stringify({ cpus: "2,3", workers: counts.map((served, i) =>
+    ({ tid: String(i + 1), start: "123", ticks, served })) });
+  const record = (counts) => {
+    const log = `${scope} 1 base\n${sample(0, [0, 0])}\n${sample(10, counts)}\n`;
+    writeFileSync(perf + ".tools.log", log);
+    const result = spawnSync(process.execPath, [join(here, "answers.mjs"), "turn", "turns: multiworker",
+      perf, wrk, "cycles:u", "1", "base", join(dir, "raw.log"), csv, "2,3", scope], { encoding: "utf8" });
+    return { ...result, log };
+  };
+  const idle = record([100, 0]);
+  assert.equal(idle.status, 1);
+  assert.match(idle.stderr, /multiworker unavailable: corten-core-1 did not prove a 10% request share/);
+  assert.ok(!existsSync(csv));
+  const both = record([70, 30]);
+  assert.equal(both.status, 0, both.stderr);
+  assert.equal(readFileSync(csv, "utf8"), `1,base,100,12345,${sha256(both.log)}\n`);
+});
+
 test("masked: Date left out, each masked header's line its name and <masked>, whatever case it was sent in, and every other byte as received", () => {
   const raw = Buffer.from("HTTP/1.1 200 OK\r\nDate: x\r\nETag: 1\r\netag: 2\r\nx-a:\t1 \r\nx-b: caf\xe9\r\n\r\n", "latin1");
   assert.deepEqual(masked(raw, [{ header: "etag" }]), Buffer.from("HTTP/1.1 200 OK\netag: <masked>\netag: <masked>\nx-a:\t1 \nx-b: caf\xe9\n\n", "latin1"));

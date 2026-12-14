@@ -43,7 +43,7 @@
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
 //       compare, compare-wire and verified take an optional trailing --verification <run, A digest,
 //       padded binary name, B digest, as one space-separated argument> for an untimed verification.
-//   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv>
+//   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv> [<worker CPUs> <placement>]
 //       appends the turn's two outputs, byte for byte, to the raw log and then, when they hold
 //       exactly one complete RESULT line of decimal counts with no error and each event once in a
 //       complete row, a count above zero at 100%, its row to the CSV
@@ -569,10 +569,18 @@ async function main([mode, say, ...a]) {
       const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"],
         workload ? answerProof(workload) : null, { verification: verification ?? null, status: workload?.status });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
-    } else if (mode === "turn" && a.length === 7) {
-      const [perfFile, wrkFile, events, pair, version, raw, csv] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);
+    } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
+      const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);
       appendFileSync(raw, Buffer.concat([Buffer.from(`## pair ${pair} ${version}\n`), perf, wrk]));
       const t = turn(perf, wrk, events, `pair ${pair} ${version}`);
+      if (cpus !== undefined) {
+        const { checkTurn } = await import("./workers.mjs");
+        const bytes = regularBytes(`${perfFile}.tools.log`);
+        try { checkTurn(bytes, cpus, `${scope} ${pair} ${version}`, Number(t.requests)); }
+        catch (e) { refuse(`multiworker unavailable: ${e.message}`); }
+        // The placement's counts seal covers this digest in its own ordered row.
+        t.values.push(sha256(bytes));
+      }
       appendFileSync(csv, `${pair},${version},${t.requests},${t.values.join(",")}\n`);
     } else if (mode === "put" && (a.length === 1 || a.length === 2)) create(a[0], a.length === 2 ? `${a[1]}\n` : "");
     else usage();

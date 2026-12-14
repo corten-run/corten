@@ -98,7 +98,11 @@ if [ "$DRY" = 0 ] && [ -n "${PADS_HEAD:-}" ]; then
 fi
 # A combined mask can silently lose a CPU outside the host's allowed set.
 for c in $(echo "$CPU_SERVER,$CPU_LOAD" | tr ',' ' ') $CPU_DRIVER; do
-    taskset -c "$c" true 2>/dev/null || finish 1 "refused: $W unavailable: no CPU $c to pin to"
+    taskset -c "$c" true 2>/dev/null && continue
+    case $CPU_SERVER in
+        *,*) finish 1 "refused: $W unavailable: no CPU $c to pin to" ;;
+        *)   finish 1 "refused: no CPU $c to pin to" ;;
+    esac
 done
 host_id=$(record_host_id "$model") || finish 1 "refused: cannot record a valid machine and boot ID"
 RES=$WORK/results

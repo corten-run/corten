@@ -1,14 +1,38 @@
 // The example's short GET on one app shared by both workers.
 use corten::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+// One writer per cache-line-separated slot. No shared increment or lock on the
+// measured path. The driver reads both slots only before and after load.
+#[repr(align(128))]
+struct Served(AtomicU64);
+
+static SERVED: [Served; 2] = [const { Served(AtomicU64::new(0)) }; 2];
+
+thread_local! {
+    static MINE: &'static AtomicU64 = match std::thread::current().name() {
+        Some("corten-core-0") => &SERVED[0].0,
+        Some("corten-core-1") => &SERVED[1].0,
+        _ => panic!("expected a per-core worker"),
+    };
+}
 
 #[corten::routes]
 mod url {
     #[route("/unstaged", get = crate::unstaged, unstaged)]
     pub struct Unstaged;
+
+    #[route("/workers", get = crate::workers, unstaged)]
+    pub struct Workers;
 }
 
 async fn unstaged() -> &'static str {
+    MINE.with(|count| count.store(count.load(Relaxed) + 1, Relaxed));
     "ok"
+}
+
+async fn workers() -> String {
+    format!("{} {}", SERVED[0].0.load(Relaxed), SERVED[1].0.load(Relaxed))
 }
 
 /// Refuses to start unless the allocator PROBE_ALLOCATOR names is the one in use.
