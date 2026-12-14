@@ -164,8 +164,11 @@ async fn page(
     Params(at): Params<url::Seller<'_>>,
 ) -> HtmlResult {
     let feed = cluster.feed(&at.seller).await.map_err(unavailable)?.ok_or_else(Error::not_found)?;
-    let (shown, total): (Vec<Listing>, usize) = feed.read(|rows| (rows.values().take(SHOWN).cloned().collect(), rows.len()));
+    // The sequence first: the rows read after it are at least that new, so a page that says it
+    // has the write does. Read the other way round, a write between the two reads would leave the
+    // rows without it and the page no longer asking to be read again.
     let seq = feed.seq();
+    let (shown, total): (Vec<Listing>, usize) = feed.read(|rows| (rows.values().take(SHOWN).cloned().collect(), rows.len()));
     let t = req.t();
     let lines: Vec<Line> = shown.iter().map(|listing| Line::new(t, listing)).collect();
     let behind = at.after.is_some_and(|after| seq < after);

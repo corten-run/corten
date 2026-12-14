@@ -243,11 +243,19 @@ impl<T: Row> Feed<T> {
     }
 
     /// Reads the current rows (for server-rendering the first page, for example).
+    ///
+    /// The rows and [`Feed::seq`] are separate reads, and a write can land between them. To tell
+    /// whether the rows have reached a given write, read `seq` first: while the feed only moves
+    /// forward (writes, [`Feed::apply`], [`Feed::recover`]), the rows read after it are at least
+    /// that new, so `seq >= written` means they hold the write or a later change to the same rows.
+    /// [`Feed::reset`] (which a cluster uses to clear a feed it replaces with a new generation)
+    /// can install other rows at any sequence, so this holds within one generation, not across one.
     pub fn read<R>(&self, f: impl FnOnce(&BTreeMap<String, T>) -> R) -> R {
         f(&self.lock().rows)
     }
 
     /// The last committed sequence, available even if an interrupted write requires recovery.
+    /// Read it before [`Feed::read`] when the rows must hold the writes it counts.
     pub fn seq(&self) -> u64 {
         self.inner.state.lock().unwrap_or_else(|error| error.into_inner()).seq
     }
