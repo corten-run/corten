@@ -380,7 +380,9 @@ separately from `cargo test` and `corten check`; keep them in the app's CI too.
 Declare a root with `#[component(root)]`. Give it one element in the final
 `html! { .. }`. A top-level `refs()` or a component script importing `keep`
 already declares one. You can combine `root` with `js`, `css` or `view`, but
-none of those options on its own, nor a handler, adds a root.
+none of those options on its own, nor a handler, adds a root. A bare `return;`
+cannot skip a declared root. Put the condition inside the element, or decide
+at the call site whether to render the component.
 
 ```rust,ignore
 #[component(js, root)]
@@ -462,8 +464,10 @@ Keep the destination inside the named root. The compiler checks declarations,
 not where you later put the HTML.
 
 The [document key](requests-and-forms.md) includes the document's own declared
-root. A different application build invalidates the retained layout, including
-changes to nested roots in Rust-only markup. A navigation within one build
+root. When Corten can read the executable at startup, a different build invalidates
+the retained layout, including changes to nested roots in Rust-only markup.
+Give different layouts distinct [document call sites](views.md#the-document).
+A navigation within one build
 does not inspect or render skipped components. Do not vary their roots by
 request under the same layout key; send the changing part with the page instead.
 

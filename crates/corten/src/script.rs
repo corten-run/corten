@@ -372,7 +372,10 @@
 //! #[component(root)]
 //! fn Outer() -> impl Render {
 //!     #[component]
-//!     fn Inner() -> impl Render { button!() }
+//!     fn Inner() -> impl Render {
+//!         let child = button!();
+//!         html! { <div>{child}</div> }
+//!     }
 //!     html! { <section><Inner /></section> }
 //! }
 //! ```

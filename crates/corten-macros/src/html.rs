@@ -2693,8 +2693,9 @@ impl Gen {
             let capture = if moving { "move " } else { "" };
             let scope = scope_var(Span::call_site());
             let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String, __A1| {{ __A0 }}"), &[body, scope.clone()]);
-            // Keep the closure type visible: an opaque wrapper can outlive the
-            // locals a child borrows from the enclosing markup.
+            // Move the scope into the outer closure. The drawing closure takes
+            // it as an argument so it can still borrow props but never borrows
+            // the scope local of a block returning a lent Built.
             fields.extend(q(
                 "children: ::corten::view::Html::child({
                     let __corten_draw = __A0;
