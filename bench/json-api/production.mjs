@@ -131,9 +131,8 @@ function processPeaks(raw, identities, start, end) {
   });
 }
 
-export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream, priorTailUnobserved = false } = {}) {
+export function deriveProductionPhase(raw, expected, phase, options, tools, context, { stream } = {}) {
   same(raw.captureErrors, [], "timed capture recorded apparatus errors");
-  assert.equal(raw.priorTailUnobserved, priorTailUnobserved, "prior server-tail observation differs");
   const observed = deriveTimedObservation(raw, phase, options, { stream, source: expected.source });
   if (phase !== "fixed") assert.equal(raw.command.stdoutBytes, 0, "unexpected closed native stdout");
   same(raw.identity, expected, "wrong timed phase identity");
@@ -180,7 +179,6 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
     memoryBytes: raw.before.participants.load.memoryBytes, quota: expected.cpus.load.quota,
   });
   const reasons = [...observed.incompleteReasons];
-  if (priorTailUnobserved) reasons.push("prior-phase-application-tail-unobserved");
   if (!stats.load.loadHasHeadroom)
     reasons.push("load-generator-with-added-stock-output-lacks-observed-headroom");
   const workers = verifyWorkerControls(raw);
@@ -204,16 +202,12 @@ export function deriveProductionPhase(raw, expected, phase, options, tools, cont
   else {
     // Count observed upstream reads without claiming a per-request retry proof.
     assert.ok(reads >= observed.counts.ok && reads <= observed.requests, "failed API reads outside observed request bounds");
-    if (reads !== observed.requests) reasons.push("failed-API-request-without-observed-upstream-completion");
   }
-  // A client timeout does not observe server handler completion. Subsequent phases
-  // cannot borrow a silent interval as proof that server work has drained.
-  if (observed.counts.timeout) reasons.push("client-timeout-lacks-application-request-completion-tail-observation");
   if (phase === "warmup") assert.equal(reasons.length, 0, "warmup apparatus/source observation incomplete");
   const cpuUsec = raw.counters.app.after - raw.counters.app.before;
   return { ...observed, ...stats.app, cpuUsec, perCpuSecond: observed.requests / (cpuUsec / 1e6),
     upstream: expected.source === "api" ? { ...stats.upstream, cpuUsec: raw.counters.upstream.after - raw.counters.upstream.before } : null,
     apparatus: { load: stats.load, upstream: stats.upstream }, upstreamReads: reads,
     observationComplete: reasons.length === 0, incompleteReasons: reasons,
-    targetOutcome: reasons.length ? null : observed.loadOutcome, comparisonEligible: reasons.length || observed.failed ? null : true };
+    targetOutcome: reasons.length ? null : observed.loadOutcome, comparisonEligible: reasons.length ? null : true };
 }

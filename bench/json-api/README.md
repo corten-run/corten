@@ -70,8 +70,8 @@ burst. The runner checks the setting against the inspected load container.
 The count check uses the whole observed k6 interval; it cannot distinguish starts
 before the actual stop from time spent draining, and does not validate a nominal rate.
 Fixture warmup, all three measured phases and both upstream CPU checks are unchanged.
-API load phases verify one upstream read per measured request. Fixture cold, warmup and load
-phases require zero upstream read deltas; API cold reads must fit the successful probe's
+API load phases check upstream reads against successful and total requests. Fixture cold,
+warmup and load phases require zero upstream reads; API cold reads must fit the successful probe's
 attempt count. Both sources retain before/after counter observations, never a null placeholder.
 The timing order is pass, explicit registry profile, then app. App order rotates by
 `floor((pass - 1) * appCount / passes)`, the existing native marketplace convention; the
@@ -185,16 +185,18 @@ The native command and inspected environment, starts, iterations, requests, chec
 error counts, thresholds and normal exit 0/99 must agree. The runner computes latency
 quantiles from the complete fixed stream and checks stderr length before parsing.
 
-Normal 99 with coherent classified timeout/429/5xx evidence is saved, not automatically
-thrown away as a missing load phase. Later phases and matrix cells continue. Warmup
+Client timeouts, HTTP 429s and 5xx responses count as failed requests, not missing
+measurements. A timed phase with those failures and a matching k6 exit 99 stays in
+the comparison. The headline counts failures across all passes and loads (fixed,
+64 and 256 users) beside the 64-user rate, which includes failed requests. The
+Timed Outcomes table breaks them down by load and shows successful requests per
+second. Later phases and cells continue. Warmup
 failure, abnormal/signal/expired/interrupted exits, I/O/output/marshal faults, bad parity,
 source evidence, runtime or cleanup remain apparatus/incomplete failures, never app blame.
 The report derives pass counts, aggregates and ranges from the retained phase metrics.
-When the report-wide checks pass, a row with incomplete app attribution or a
-saved timing mismatch excludes only its app,
-as does a supported timed target failure. The report names excluded apps and lists only
-apps whose every row passed in `comparisonEligibleApps`, even if the attempt itself is
-incomplete. Report-wide problems, including load-generator or upstream evidence,
+When the report-wide checks pass, a saved timing mismatch excludes only its app.
+`comparisonEligibleApps` lists apps with complete measurements, not just those
+with zero failed requests. Report-wide problems, including load-generator or upstream evidence,
 configuration, provenance, execution continuity (including a missing window), cleanup
 or suite outcome, still make the attempt incomplete and every app incomparable.
 `--require-complete` still requires the whole group to be a baseline.
@@ -293,17 +295,14 @@ probe starts, from an earlier phase in the same epoch, may finish with 200 or ab
 it; no other status may grow, and no worker may finish more reads than the probe started
 plus those pending. Before, after and settled phase observations must
 show only completed 200s, one per cumulative read, with no abort or pending read.
-Without a completed 200 for every API request, the failed load remains observed
-but unattributed.
+An app request can fail before it makes an upstream read.
 Server-side finish is not a claim that the client received every byte.
 
 Read counters must join cold → warmup → all phases → teardown, across the actual ordered
 matrix, and to a final upstream observation. Fresh app containers, unchanged participating
 identities and no overlapping timing cells are checked, not inferred from the saved plan.
 Counter movement between phases/cases or during/after teardown invalidates the attempt.
-Client timeouts do not observe app-handler completion: their classification is retained,
-but attribution remains incomplete, as do later phases with an unresolved server tail.
-No quiet interval or favorable counter count is taken as a server-drain proof.
+A client timeout tells us the client stopped waiting, not when the handler stopped.
 A structured k6 `Request Failed` warning counts against observed timeouts only when
 its error is `request timeout` or Go's `Get "<HTTP(S) URL>": request timeout` form.
 Neither form changes the status or threshold checks, and rejection messages omit the target.

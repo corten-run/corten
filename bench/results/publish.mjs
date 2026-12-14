@@ -283,7 +283,7 @@ const publicWords = new Set([...adapterIds,
 const nativeColumns = new Set(("CPU role|Quota, cores|Logical CPU pinning|Framework|Memory page req/s|HTTP page req/s|Memory JSON req/s|HTTP JSON req/s|" +
   "Memory page successful req/s|HTTP page successful req/s|App|Profile|Phase|Passed / failed / requested passes|Successful req/s median [min, max]|" +
   "Attempted req/s median [min, max]|Failed requests median [min, max]|Drops median [min, max]|Source / response|Requests/CPU-second|" +
-  "Attempted requests/CPU-second|Peak MiB|Sampled CPU %|p95 ms|req/s range|Successful req/s range|Payload / source|Functional|Native audit|Verified passes|" +
+  "Attempted requests/CPU-second|Peak MiB|Sampled CPU %|p95 ms|req/s range|Successful req/s range|Payload / source|Functional|Native audit|Verified passes|Failed requests (all loads)|" +
   "req/s|req/CPU-s|App CPU %|Upstream CPU %|Case|Failed passes|Missing/incomplete passes|Requests min/median/max|Failed requests min/median/max|" +
   "Successful req/s min/median/max|Candidate|Result|Missing required work|First 200 from container start ms|Successful request ms|p50 ms|p99 ms|CPU %|" +
   "CPU us/request|Steady MiB|Failed %|Adapter|Source|Identity bytes|Browser-offer declared coding|Browser-offer bytes").split("|"));

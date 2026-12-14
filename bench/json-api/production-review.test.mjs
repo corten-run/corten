@@ -50,24 +50,22 @@ test("review F2: an expired native command keeps its bounded first-line cause, n
   }
 });
 
-test("review F1: a coherent timed target failure leaves only independently complete peers comparable", async (t) => {
+test("timed 429 and 503 responses count against the app without excluding it", async (t) => {
   const group = descriptor(), failure = { app: group.apps[0], key: group.cases[1].key, pass: 1, phase: "fixed", responses: ["ok", "http429", "http503"] };
   const f = await productionFixture(scratch(t, "json-v2-peers-"), { failure });
   const report = inspectJson(f.summary, { load: f.load });
   assert.equal(report.warnings.length, 0, report.warnings.slice(0, 4).join("\n"));
-  assert.equal(report.attemptComplete, true); assert.equal(report.baseline, false);
-  const peers = group.apps.filter((app) => app !== failure.app);
-  assert.deepEqual(report.comparisonEligibleApps, peers);
+  assert.equal(report.attemptComplete, true); assert.equal(report.baseline, true);
+  assert.deepEqual(report.comparisonEligibleApps, group.apps);
   assert.deepEqual(report.outcomes, group.apps.map((app) => ({ app, outcome: app === failure.app ? "failed" : "passed" })));
   for (const [app, rows] of Object.entries(report.apps)) for (const row of Object.values(rows)) {
-    assert.equal(row.comparisonEligible, app === failure.app ? null : true, app);
-    assert.equal(row.rps.unverifiedPartial, app === failure.app, app);
+    assert.equal(row.comparisonEligible, true, app);
+    assert.equal(row.rps.unverifiedPartial, false, app);
   }
   assert.equal(report.apps[failure.app][failure.key].timedOutcome, "failed");
-  assert.equal(report.status, `NOT A BASELINE: ${failure.app} excluded (failed); comparison eligible: ${peers.join(", ")}`);
-  assert.match(renderJson(report), new RegExp(`Comparison-eligible apps: ${peers.join(", ")}\\.`));
+  assert.equal(report.apps[failure.app][failure.key].failed, 2);
   // A missing observed functional artifact for any peer makes the attempt incomplete.
-  const checked = f.summary.apps[peers[0]].checks[group.cases[0].key];
+  const checked = f.summary.apps[group.apps[1]].checks[group.cases[0].key];
   delete checked.raw;
   const missing = inspectJson(f.summary, { load: f.load });
   assert.equal(missing.attemptComplete, false); assert.deepEqual(missing.comparisonEligibleApps, []);
@@ -78,27 +76,31 @@ test("review F1: a coherent timed target failure leaves only independently compl
   assert.deepEqual(missing.apps[failure.app][failure.key].projection.byPhase.fixed.failedPasses, [1]);
 });
 
-test("a FastAPI client timeout without upstream completion excludes only FastAPI", async (t) => {
+test("a FastAPI sat256 timeout with no matching upstream read stays in the headline", async (t) => {
   const group = descriptor(), app = "fastapi", key = "marketplace-v2-api-neutral-json";
   const f = await productionFixture(scratch(t, "json-v2-timeout-"), {
     failure: { app, key, pass: 1, phase: "sat256", responses: ["ok", "ok", "timeout"] },
   });
-  const report = inspectJson(f.summary, { load: f.load }), peers = group.apps.filter((id) => id !== app);
-  assert.equal(f.summary.attemptComplete, false); assert.equal(f.summary.complete, false);
-  assert.deepEqual(report.warnings, [`${app} ${key} attribution: failed-API-request-without-observed-upstream-completion; client-timeout-lacks-application-request-completion-tail-observation`]);
-  assert.equal(report.attemptComplete, false); assert.equal(report.baseline, false);
-  assert.equal(report.status, `NOT A BASELINE: fastapi excluded (incomplete); comparison eligible: ${peers.join(", ")}`);
-  assert.deepEqual(report.comparisonEligibleApps, peers);
-  assert.deepEqual(report.outcomes, group.apps.map((id) => ({ app: id, outcome: id === app ? "incomplete" : "passed" })));
-  assert.equal(report.apps.fastapi[key].timedOutcome, "incomplete");
+  const report = inspectJson(f.summary), metrics = f.summary.apps[app].runs[key][0].phases.sat256.metrics;
+  assert.equal(metrics.upstreamReads, 2);
+  assert.equal(metrics.comparisonEligible, true);
+  assert.deepEqual(report.warnings, []);
+  assert.equal(report.attemptComplete, true); assert.equal(report.baseline, true);
+  assert.equal(report.status, "COMPLETE");
+  assert.deepEqual(report.comparisonEligibleApps, group.apps);
+  assert.equal(report.apps.fastapi[key].timedOutcome, "failed");
   assert.equal(report.apps.fastapi[key].projection.byPhase.sat256.ranges.failed.max, 1);
   assert.equal(report.apps.fastapi[key].projection.byPhase.sat256.countRanges.timeout.max, 1);
-  for (const [id, rows] of Object.entries(report.apps)) for (const row of Object.values(rows)) {
-    assert.equal(row.comparisonEligible, id === app ? null : true, id);
-    assert.equal(row.rps.unverifiedPartial, id === app, id);
-  }
+  const markdown = renderJson(report);
+  assert.match(markdown, /Verified passes \| Failed requests \(all loads\) \| req\/s/);
+  assert.match(markdown, /^\| fastapi \| marketplace-v2 \/ api \| true \| 1 \| 1 \| \d/m);
+  assert.doesNotMatch(markdown, /unverified partial|excluded/);
 
-  f.summary.attemptComplete = true;
+  for (const reads of [1, 2.5, 4, 3]) {
+    metrics.upstreamReads = reads;
+    assert.equal(inspectJson(f.summary).baseline, reads === 3, `two successes in three attempts, ${reads} upstream reads`);
+  }
+  f.summary.attemptComplete = false;
   const badSuite = inspectJson(f.summary, { load: f.load });
   assert.ok(badSuite.warnings.some((w) => w.startsWith("suite outcome: runner attempt outcome differs")));
   assert.equal(badSuite.status, "INCOMPLETE: not a baseline");
@@ -132,11 +134,7 @@ test("a client timeout does not localize a k6 headroom fault in the same cell", 
     loadCpu: (stage, cell) => stage === "sat256" && cell.app === app && cell.profile.key === key ? 320 : 10,
   });
   const report = inspectJson(f.summary, { load: f.load });
-  assert.deepEqual(report.warnings, [`${app} ${key} attribution: ` + [
-    "load-generator-with-added-stock-output-lacks-observed-headroom",
-    "failed-API-request-without-observed-upstream-completion",
-    "client-timeout-lacks-application-request-completion-tail-observation",
-  ].join("; ")]);
+  assert.deepEqual(report.warnings, [`${app} ${key} attribution: load-generator-with-added-stock-output-lacks-observed-headroom`]);
   assert.equal(report.apps[app][key].projection.byPhase.sat256.countRanges.timeout.max, 1);
   assert.equal(report.status, "INCOMPLETE: not a baseline");
   assert.deepEqual(report.comparisonEligibleApps, []);

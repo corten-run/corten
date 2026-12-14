@@ -11,12 +11,6 @@ import { verifyAggregates } from "./evidence.mjs";
 import { verifyProducer } from "./production.mjs";
 import { describePlacement, recordedPlacement } from "./placement.mjs";
 
-const appAttributionReasons = new Set([
-  "failed-API-request-without-observed-upstream-completion",
-  "client-timeout-lacks-application-request-completion-tail-observation",
-  "prior-phase-application-tail-unobserved",
-]);
-
 export function inspectJson(summary, { commit } = {}) {
   assert.equal(summary.schema, timedSummarySchema, "not a json-api result schema");
   assert.deepEqual(summary.group, descriptor(), "JSON group contract/selection differs");
@@ -173,8 +167,9 @@ export function inspectJson(summary, { commit } = {}) {
                 && m.observationComplete === (m.incompleteReasons.length === 0)
                 && m.targetOutcome === (m.observationComplete ? m.loadOutcome : null)
                 && (phase !== "warmup" || m.targetOutcome === "passed"), "inconsistent timing outcome");
-              if (m.observationComplete) assert.ok(!counts.timeout && !m.dropped
-                && m.upstreamReads === (profile.source === "api" ? m.requests : 0), "incomplete responses");
+              if (m.observationComplete) assert.ok(!m.dropped && Number.isSafeInteger(m.upstreamReads)
+                && (profile.source === "api" ? m.upstreamReads >= counts.ok && m.upstreamReads <= m.requests
+                  : m.upstreamReads === 0), "incomplete responses");
             }
           }, { preparation: false, app: timingApp });
           if (resourcesValid && passValid) verified.add(run.pass);
@@ -189,18 +184,17 @@ export function inspectJson(summary, { commit } = {}) {
       row.projection ??= timedCaseProjection(derivedRuns, summary.options.passes);
       row.passes = row.projection.cells.filter(cell => verified.has(cell.pass)
         && isDeepStrictEqual(cell, entry?.projections?.[key]?.cells?.[cell.pass - 1])).length;
-      const targetFailed = derivedRuns.some((r) => Object.values(r.phases).some((o) => o.targetOutcome === "failed"));
       const observed = row.projection.loadOutcome !== "incomplete";
       const observationComplete = timing && observed;
       const producerTiming = timingExpected ? observed : timing;
       observedAttempt &&= row.functionalComplete && producerTiming;
-      observedComplete &&= row.functional && producerTiming && !targetFailed;
-      row.timedOutcome = gated ? "not-run-functional-gate" : preparation ? "not-run-check-only" : !observationComplete ? "incomplete" : targetFailed ? "failed" : "passed";
+      observedComplete &&= row.functional && producerTiming;
+      row.timedOutcome = gated ? "not-run-functional-gate" : preparation ? "not-run-check-only" : !timing ? "incomplete" : row.projection.loadOutcome;
+      if (observationComplete) row.failed = row.projection.cells.flatMap(cell => Object.values(cell.phases))
+        .reduce((sum, phase) => sum + phase.failed, 0);
       if (!observed && timingExpected) {
         const reasons = derivedRuns.flatMap((r) => Object.values(r.phases).flatMap((p) => p.incompleteReasons));
-        // Shared or new reasons block every comparison, even alongside a saved timing mismatch.
-        if (reasons.length) problem(`${app} ${key} attribution`, reasons.join("; "),
-          reasons.every((reason) => appAttributionReasons.has(reason)) ? app : undefined);
+        if (reasons.length) problem(`${app} ${key} attribution`, reasons.join("; "));
       }
       // Partial values are retained and labeled, never zero-filled or a complete comparison.
       const available = derivedRuns.map(r => r.phases.sat64).filter(Boolean);
@@ -210,7 +204,7 @@ export function inspectJson(summary, { commit } = {}) {
         row.efficiency = Object.fromEntries(["perCpuSecond", "memMaxMiB", "p95", "cpuAvgPct"].map((metric) => [metric, spread(available.map((r) => r[metric]))]));
         row.efficiency.upstreamCpuAvgPct = spread(available.map((r) => r.upstream?.cpuAvgPct));
       }
-      row.complete = row.functional && timing && !gated && observationComplete && !targetFailed;
+      row.complete = row.functional && observationComplete;
       row.attemptComplete = row.functionalComplete && timing && (gated || observationComplete);
       if (row.rps && !row.complete) row.rps.unverifiedPartial = true;
     }
@@ -231,7 +225,7 @@ export function inspectJson(summary, { commit } = {}) {
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
     : Object.values(apps[app]).some((r) => !r.functionalComplete || !r.attemptComplete) ? "incomplete" : "passed" }));
   const comparisonEligibleApps = sharedChecksPassed && !gated && !negative
-    ? outcomes.filter(({ outcome }) => outcome === "passed").map(({ app }) => app) : [];
+    ? outcomes.filter(({ outcome }) => outcome !== "incomplete").map(({ app }) => app) : [];
   const baseline = comparisonEligibleApps.length === summary.group.apps.length;
   for (const [app, rows] of Object.entries(apps)) for (const row of Object.values(rows)) {
     const eligible = comparisonEligibleApps.includes(app);
@@ -239,7 +233,7 @@ export function inspectJson(summary, { commit } = {}) {
     row.comparisonEligible = eligible ? true : null;
     if (!sharedChecksPassed && ["passed", "failed"].includes(row.timedOutcome)) row.timedOutcome = "incomplete";
   }
-  const excluded = outcomes.filter((o) => o.outcome !== "passed").map(({ app, outcome }) => `${app} excluded (${outcome})`).join(", ");
+  const excluded = outcomes.filter((o) => o.outcome === "incomplete").map(({ app, outcome }) => `${app} excluded (${outcome})`).join(", ");
   return { group: summary.group, round: summary.round, commit: summary.commit, baseline, attemptComplete, functionalAttemptComplete,
     outcomes, comparisonEligibleApps, apps, warnings,
     config: { options: summary.options, measurement: summary.measurement, timingPlan: summary.timingPlan, commitAfter: summary.commitAfter, dirty: summary.dirty, dirtyAfter: summary.dirtyAfter },
@@ -261,11 +255,11 @@ export function renderJson(report) {
     "Functional checks do not prove native serialization.",
     "Throughput is the median [min, max] of sat64 passes, not a claim of CPU saturation. Unverified partial numbers are not comparisons.",
     `Outcomes: ${report.outcomes.map((o) => `${o.app} ${o.outcome}`).join(", ")}. Comparison-eligible apps: ${report.comparisonEligibleApps.join(", ") || "none"}.`, "",
-    "| App | Payload / source | Functional | Verified passes | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"];
+    "| App | Payload / source | Functional | Verified passes | Failed requests (all loads) | req/s | req/CPU-s | Peak MiB | p95 ms | App CPU % | Upstream CPU % |", "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"];
   for (const [app, rows] of Object.entries(report.apps)) for (const profile of report.group.cases) {
     const r = rows[profile.key], rate = r.rps ? `${r.rps.median} [${r.rps.min}, ${r.rps.max}]${r.rps.unverifiedPartial ? " (unverified partial)" : ""}` : "pending";
     const metric = (key) => r.efficiency?.[key]?.median ?? "pending";
-    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.passes} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
+    lines.push(`| ${app} | ${profile.payload} / ${profile.source} | ${r.functional} | ${r.passes} | ${r.failed ?? "pending"} | ${rate} | ${metric("perCpuSecond")} | ${metric("memMaxMiB")} | ${metric("p95")} | ${metric("cpuAvgPct")} | ${metric("upstreamCpuAvgPct")} |`);
   }
   if (Object.values(report.apps).some((rows) => Object.values(rows).some((r) => r.projection))) {
     lines.push("", "## Timed Outcomes", "", "Observed request/offer extent is separate from nominal configuration. Null comparisons are not zero baselines.",
