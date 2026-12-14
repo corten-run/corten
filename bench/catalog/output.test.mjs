@@ -121,6 +121,20 @@ function alive(pid) {
   try { return !/^\d+ \(.*\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; }
 }
 
+test("attached Docker runs keep 30 seconds when the command after the image takes a detach flag", async () => {
+  const { command } = commandRunner();
+  await patched(cp, { spawn: () => () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+    queueMicrotask(() => child.emit("close", 1, null));
+    return child;
+  } }, async () => {
+    for (const args of [["run", "--rm", "image", "cmd", "-d"], ["run", "--name", "probe", "image", "cmd", "--detach"]]) {
+      const error = await failure(command("docker", args, { receipt: true }));
+      assert.equal(error.lifetime.timeoutMs, 30_000, args.join(" "));
+    }
+  });
+});
+
 test("a client that prints an ID and then hangs fails at its deadline with its lifetime", { timeout: 15000 }, async () => {
   const { command } = commandRunner({ cwd: process.cwd() });
   const error = await failure(command(...node("console.log('4f1c0ffee');setInterval(()=>{},1000)"), { timeout: 3000, receipt: true }));
