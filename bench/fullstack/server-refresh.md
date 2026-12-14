@@ -10,8 +10,9 @@ native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 Future builds use updated locks for Next.js, React Router, SvelteKit and
 TanStack Start, plus Vue in Nuxt and Node types in Astro. The Python apps
 use Uvicorn 0.56.0. FastAPI moves to 0.167.0 and Django to uvloop 0.24.0.
-Gin updates its Go networking and text modules, Phoenix its HTTP client and
-WebSocket adapter, and Rails its debug gem and locked Bundler version.
+Phoenix updates its HTTP client and WebSocket adapter, and Rails its debug
+gem and locked Bundler version. Gin keeps its Go modules until both the
+Fullstack and Live apps can move together under the shared version check.
 The Spring app, its Mixed WebFlux image and its separate disconnect probe
 use the same [Spring Boot 4.2.0 parent](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-parent/4.2.0/).
 
