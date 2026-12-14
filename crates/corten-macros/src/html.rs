@@ -120,7 +120,14 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             let root = scope.as_deref().map_or_else(TokenStream::new, |name| {
                 q("let key = ::corten::view::__private::with_root(key, __A0);", &[literal(name)])
             });
-            let draw = render_closure(inside, Some("::corten::view::Part"), gen.finish());
+            let mut body = gen.finish();
+            if scope.is_some() {
+                // A document can run a let-else before writing its first tag.
+                // Require the part itself to finish, not just its caller.
+                let done = TokenTree::Ident(Ident::new("__corten_done", Span::mixed_site())).into();
+                body = q("::corten::view::__private::draw_rooted_part(|__A0| { __A1 __A0 })", &[done, body]);
+            }
+            let draw = render_closure(inside, Some("::corten::view::Part"), body);
             q(
                 "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);

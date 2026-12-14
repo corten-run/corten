@@ -2675,6 +2675,13 @@ pub mod __private {
         RootDrawn(())
     }
 
+    // A document draws each requested part in a separate closure. Only its
+    // generated tail expression can hand the completion token back.
+    #[inline]
+    pub fn draw_rooted_part(draw: impl FnOnce(RootDrawn) -> RootDrawn) {
+        draw(RootDrawn(()));
+    }
+
     pub const fn with_root(shell: u64, name: &str) -> u64 {
         crate::fnv::extend(shell, name.as_bytes())
     }
