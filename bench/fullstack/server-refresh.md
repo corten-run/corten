@@ -5,6 +5,23 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Fullstack app dependencies, 2026-12-14
+
+Future builds use updated locks for Next.js, React Router, SvelteKit and
+TanStack Start, plus Vue in Nuxt and Node types in Astro. The Python apps
+use Uvicorn 0.56.0. FastAPI moves to 0.167.0 and Django to uvloop 0.24.0.
+Gin updates its Go networking and text modules, Phoenix its HTTP client and
+WebSocket adapter, and Rails its debug gem and locked Bundler version.
+The Spring app, its Mixed WebFlux image and its separate disconnect probe
+use the same [Spring Boot 4.2.0 parent](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-starter-parent/4.2.0/).
+
+Laravel pins the [Composer 2.11.3 image](https://hub.docker.com/_/composer)
+by digest instead of copying from a moving tag. Its lock now selects Laravel
+13.46.0, Octane 2.27.0 and Livewire 4.4.12. The browser asset build uses
+the same Livewire commit as the lock and keeps the existing checksum checks.
+These are new build inputs, not measurements. Earlier results stay on their
+recorded sources and images.
+
 ## Phoenix dependency security fixes, 2026-12-13
 
 Both Phoenix apps move from hpax 1.1.0 to [1.1.1](https://hex.pm/packages/hpax/1.1.1).
