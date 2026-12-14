@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { sampleStats } from "./stats.mjs";
-import { commandRunner, containerSetupTimeoutMs, failureReceipt, ownedContainer } from "./output.mjs";
+import { commandRunner, containerSetupTimeoutMs, failureReceipt, ownedContainer, pullChecker } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 import { collectTimedPhase, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
@@ -441,7 +441,7 @@ try {
   let checker;
   try { checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0]; }
   catch {
-    await docker(["pull", checkerImage], { timeout: 10 * 60 * 1000, file: join(folder, "pull-checker.log") });
+    await pullChecker(docker, checkerImage, join(folder, "pull-checker.log"));
     checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0];
   }
   summary.tools.checker = { image: checkerImage, imageId: checker.Id, execution: imageCommandEvidence(checker), isolation: "owned PID namespace/cgroup; force-removed in finally, independent of Node/browser process groups" };
