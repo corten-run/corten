@@ -397,14 +397,12 @@
 //!
 //! ```compile_fail,E0277
 //! use corten::prelude::*;
-//! # struct Options;
-//! corten::script::script!(mod shared = "script/shared.js");
+//! corten::script::script!(mod shared = "cart_line.js");
 //! #[component]
 //! fn Panel() -> impl Render {
 //!     use ::corten;
-//!     corten::html! { <button on:click={shared::run(scope)}></button> }
+//!     corten::html! { <button on:click={shared::remove(scope)}></button> }
 //! }
-//! # fn main() {}
 //! ```
 //!
 //! Both alternatives of a function pointer must accept the argument. The owner's
