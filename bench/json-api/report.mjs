@@ -224,8 +224,10 @@ export function inspectJson(summary, { commit } = {}) {
   const outcomes = summary.group.apps.map((app) => ({ app, outcome: (!sharedChecksPassed || appProblems.has(app)) ? "incomplete"
     : Object.values(apps[app]).some((r) => r.functionalComplete && !r.functional || r.timedOutcome === "failed") ? "failed"
     : Object.values(apps[app]).some((r) => !r.functionalComplete || !r.attemptComplete) ? "incomplete" : "passed" }));
+  // "failed" can mean either a failed functional check or measured request failures.
+  // Only the latter leave every row functional and fully observed.
   const comparisonEligibleApps = sharedChecksPassed && !gated && !negative
-    ? outcomes.filter(({ outcome }) => outcome !== "incomplete").map(({ app }) => app) : [];
+    ? summary.group.apps.filter(app => !appProblems.has(app) && Object.values(apps[app]).every(row => row.complete)) : [];
   const baseline = comparisonEligibleApps.length === summary.group.apps.length;
   for (const [app, rows] of Object.entries(apps)) for (const row of Object.values(rows)) {
     const eligible = comparisonEligibleApps.includes(app);
@@ -233,7 +235,8 @@ export function inspectJson(summary, { commit } = {}) {
     row.comparisonEligible = eligible ? true : null;
     if (!sharedChecksPassed && ["passed", "failed"].includes(row.timedOutcome)) row.timedOutcome = "incomplete";
   }
-  const excluded = outcomes.filter((o) => o.outcome === "incomplete").map(({ app, outcome }) => `${app} excluded (${outcome})`).join(", ");
+  const excluded = outcomes.filter(({ app }) => !comparisonEligibleApps.includes(app))
+    .map(({ app, outcome }) => `${app} excluded (${outcome})`).join(", ");
   return { group: summary.group, round: summary.round, commit: summary.commit, baseline, attemptComplete, functionalAttemptComplete,
     outcomes, comparisonEligibleApps, apps, warnings,
     config: { options: summary.options, measurement: summary.measurement, timingPlan: summary.timingPlan, commitAfter: summary.commitAfter, dirty: summary.dirty, dirtyAfter: summary.dirtyAfter },

@@ -181,6 +181,7 @@ test("fake native operations execute the full matrix, and missing builds or fail
     await executeMatrix({ ...options, checkOnly: fault === "check-only" }, io);
     assert.equal(seen.filter(([op]) => op === "prepare").length, 20);
     assert.equal(seen.filter(([op]) => op === "check").length, 40, "failures do not filter selected rows");
+    assert.deepEqual(seen.filter(([op]) => op === "gate"), [["gate", fault === null || fault === "check-only"]]);
     assert.equal(seen.filter(([op]) => op === "measure").length, fault === null ? 40 : 0);
     if (fault === null) assert.ok(seen.findIndex(([op]) => op === "measure") > seen.findIndex(([op]) => op === "gate"));
     if (fault === "missing-aot") assert.equal(failures.length, 6);
