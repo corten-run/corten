@@ -11709,9 +11709,10 @@ rules something out.
     added native syscall totals, requested and usable allocator bytes, and a two-worker
     placement workload for changes to locks or shared atomics. The syscall totals decide
     whether a count can stand, because the instruction count sees none of the kernel's work:
-    a case whose head total is at least 10 calls in 1,000 requests above base's shows a change
-    to when a system call is made, which the measured way decides, its total cycles including
-    `cycles:k`. It is a reason to measure, not a counted miss. Ten in 1,000 is a proposal, as
+    a case whose head total is at least 10 calls in 1,000 requests above base's is a reason to
+    measure, which the measured way decides, its total cycles including `cycles:k`. The report
+    counts returns on every probe thread, timing calls among them, so a rise does not show what
+    changed, and it is not a counted miss. Ten in 1,000 is a proposal, as
     the instruction budget is, not a measured threshold. It leaves room for calls whose number
     follows timing rather than the request, such as the clock thread's `clock_nanosleep`, and
     catches a net observed rise of ten, which a call added to every hundredth request makes
@@ -12416,7 +12417,8 @@ rules something out.
     is a decided miss of the margin.
 
     Last checked: 2026-12-14, the native syscall traces under Stands on, of probes `fa21a248b`
-    and `1a5d029ee` with strace 6.19; 2026-12-12, the release-probe trace recorded in #3211, at
+    and `1a5d029ee` with strace 6.19; 2026-12-12, the release-probe trace recorded in
+    [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211), at
     `1a8092cb17`; 2026-12-13,
     `parked-upload-task/v2` at `b95e1c3ba`, which also refuses a
     timer arm or last write outside the task's polls and a split or retried reply, read the

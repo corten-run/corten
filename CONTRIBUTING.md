@@ -802,7 +802,10 @@ establish a general ranking.
          one added or changed. Include the [`multiworker` workload](bench/placement/README.md#two-workers)
          with its own same-run A/A as well as the applicable controls. Use a request that
          reaches the changed lock or atomic. An unavailable CPU pair gives no reading.
-      2. A change to when a task is woken, a timer is set or a system call is made.
+      2. A change to when a task is woken, a timer is set or a system call is made. Also a change
+         whose native syscall report trips the threshold below, or that changes a connection's
+         socket handling and leaves a case without both figures. These are triggers to measure,
+         not proof that system calls changed.
       3. A change to the size or layout of a structure a request touches. A future is one only
          when its size is shown to have changed: where a change edits an `async` body, the
          description gives the stage's and the handler's for base and for head, as the test
@@ -884,9 +887,9 @@ establish a general ranking.
       report-only readings after the verdict. None adds a budget or changes a retry, and the
       hosted job decides nothing from them, but the review reads the syscall totals, since the
       count sees none of the kernel's work. A case whose head **Total** is at least 10 calls in
-      1,000 requests above base's in the same run shows a change to when a system call is made
-      (the second kind listed above), so the change takes the measured way, whose cycles include the kernel's,
-      and the measured way decides it; or a correctness fix records the cost under the
+      1,000 requests above base's in the same run is a reason to measure (the second kind listed
+      above), not proof of what changed: the change takes the measured way, whose cycles include
+      the kernel's, and the measured way decides it; or a correctness fix records the cost under the
       [correctness-cost policy](#accepting-a-correctness-cost). It is not a counted miss (the
       sixth kind). A smaller difference is left to calls that follow timing rather than the
       request, and never excuses a change the second kind already names. Identical binaries give one
