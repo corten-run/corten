@@ -934,10 +934,10 @@ establish a general ranking.
       and per-pair results as below. The plan, its addenda and its notes belong to this way
       alone; the trend's standing plan is separate. Once declared, a plan stays measured.
 
-      <a id="fixed-placement-gates"></a>**New measured plans.** Unless the temporary +1%
-      fallback below is in effect, declare the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs) before any
-      turns. State why the actual request and server work fit the class. The
+      <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
+      the fixed PR class for each affected workload from
+      [Choice 72](docs/design.md#choice-placement-runs). State why the actual request and
+      server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
@@ -968,8 +968,7 @@ establish a general ranking.
       but complete A/A; the catalog's +1% threshold and outside-band miss still bind, and a
       missing bound is still a failure. Report the affected-route, memory and waiting readings
       as applicable. The older single-build and pilot rules below are retained for already
-      declared readings, the standing trend and the temporary +1% fallback below; they do not
-      size a fixed-class gate.
+      declared readings and the standing trend; they do not size a fixed-class gate.
 
       <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
       security, privacy and reliability come before performance. Under item 2, a necessary fix
@@ -1030,13 +1029,13 @@ establish a general ranking.
       its scope, and a lock or
       atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
-      changes). Bisect is manual, by the procedure above. If
-      the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
-      first, new measured plans use the pilot-sized +1% mode until it is running: declare
-      `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
-      change a plan already declared. The comparison ran in the fourth row (2026-12-14), so
-      this fallback did not take effect. That is separate from the release decision on the
-      unread `plain` comparison.
+      changes). Bisect is manual, by the procedure above.
+
+      The temporary pilot-sized +1% fallback for new plans would have applied only if the
+      previous-head comparison missed its deadline: the fourth weekly row or 35 days after
+      the policy merged, whichever came first. The comparison ran in the fourth row
+      (2026-12-14), so the fallback never took effect. That is separate from the release
+      decision on the unread `plain` comparison. Do not change a plan already declared.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

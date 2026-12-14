@@ -11762,8 +11762,9 @@ rules something out.
        those requests on every pull request in its scope (`json`, `post`, `pipeline`,
        `json-compressed-own` and their neighbours), and each workload would add hours of
        turns to a weekly run that the trend's page already estimates at about 15 hours.
-    2. A weekly placement audit of one randomly chosen counted pull request. The row-over-row
-       comparison already reads every merge of the week together at +0.5%.
+    2. A weekly placement audit of one randomly chosen counted pull request. On each workload
+       it resolves, the previous-head comparison reads the changes between the two heads
+       together and flags a lower bound above +0.5%. The first comparison read only `unstaged`.
     3. A separate per-merge Request Cost series, beside the tables pull requests already record.
     4. A release-relative line in each pull request's Request Cost comment. It was context that
        decided nothing, at the cost of a third build on every in-scope pull request.

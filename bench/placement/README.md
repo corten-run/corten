@@ -185,9 +185,7 @@ to `plan.mjs` for a non-dry retry. It replays the first run, checks that the pla
 and records the first report's SHA-256 in the resolved retry plan. Keep both reports; review
 checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>`.
 Declaring a class does not prove the workload belongs to it; review checks the actual work.
-Previously declared plans and the standing trend keep their sizing and +1% A/A rules. If
-[item 2.1's temporary fallback](../../CONTRIBUTING.md#pull-requests) takes effect, declare new
-measured plans with `K: "pilot"` and use the same plan's pilot to size K for the +1% gate.
+Previously declared plans and the standing trend keep their sizing and +1% A/A rules.
 
 ## Balanced-phase blocks
 
