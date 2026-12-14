@@ -1914,6 +1914,22 @@ fn a_views_class_switch_is_the_sheets_class_on_the_server_and_in_the_page() {
 }
 
 #[test]
+fn only_the_class_attribute_switches_a_sheets_class_not_one_ending_in_class() {
+    #[component(css)]
+    fn DataClassBeside(hot: bool) -> impl Render {
+        // `data-class` keeps whatever `Hot` names where the markup is.
+        #[allow(non_upper_case_globals)]
+        const Hot: &str = "priority";
+        html! { <p class={hot.then_some(Hot)} data-class={hot.then_some(Hot)}>"x"</p> }
+    }
+    assert_eq!(
+        DataClassBeside { hot: true }.to_html(),
+        r#"<p class="data-class-beside__hot" data-class="priority">x</p>"#
+    );
+    assert_eq!(DataClassBeside { hot: false }.to_html(), "<p>x</p>");
+}
+
+#[test]
 fn a_view_property_named_by_a_raw_identifier_is_its_plain_name_in_the_page() {
     #[component(view)]
     fn Keyword<'a>(r#type: &'a str, r#loop: u32, r#async: bool) -> impl Render {
