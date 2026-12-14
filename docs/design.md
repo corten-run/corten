@@ -2970,7 +2970,7 @@ rules something out.
     (`Layer::secure` and `Applied::defer_document`). Its lines are what `Applied::headers` and
     `Applied::document` give that answer, compiled once from a representative of it by
     `Wire::document`, not a second list; the writer puts them before `Cache-Control`, where the
-    stages put theirs, so the order holds. A request that names a tag is left to the stages, so
+    stages put theirs, or before a `Connection` it adds itself, so the order holds. A request that names a tag is left to the stages, so
     a tag, its comparison and its `304` are made from the whole map, and so is a `HEAD`, whose
     answer drops a body's policy. `Cache-Control` is still settled in the map, so what a cookie,
     a caller or the runtime's request says of it is read as before. A public or kept page is not
@@ -3655,7 +3655,15 @@ rules something out.
     saved 333, `text` 334, `get-browser` 342, `text-browser` 34, `page` 24 and `page-browser` 16.
     `unstaged` and `pipeline` were unchanged. Allocations and idle live memory did not rise, and
     all 79 slots answered byte for byte with `Date` and `ETag` masked. See the full table in
-    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510)); value
+    [#3037 Reuse scope defaults in buffered compression](https://github.com/corten-run/corten/pull/3037#issuecomment-7572764510));
+    measured (deferring a page document's lines, `bench/request-cost`, `8953ae2692` against
+    `282ab54baa`, Callgrind 3.24.0, rustc 1.100.1, median of three counts: `page` went from
+    31,096 to 28,611 instructions a request, 2,485 fewer, and `prefill-f32` and `prefill-f64`,
+    whose pages are deferred too, saved 2,483 and 2,484. Answers that decline cost a little
+    more: `page-public` 40, `screen-json` 36, `text` 28, `json` 26, `post` 25, `get` 20,
+    `page-browser` and `get-browser` 12 and 13, `unstaged`, `pipeline` and the planned JSON
+    rows 1 to 4, none over 0.2%. Allocations were the same on all 18 rows, and the 36 answers
+    were byte for byte the same with `Date` masked); value
     (one way to do each thing, Value 5, and good defaults with easy overrides,
     Value 7; one place that says what goes around a route, the stages or an unstaged route's lane,
     for 71 to 86 instructions that keep the route inside the bound below, Value 5 within Value 1).
@@ -3749,11 +3757,15 @@ rules something out.
     answers that never defer. Revisit deferring a page's document lines if the native writer and
     the stages disagree on a page's lines or their order, a stage after `Layer::secure` comes to
     read a document line, a public or kept page is to defer (measure cache hits and invalidation
-    first), or `page` saves fewer than about 1,000 instructions a request by it (PAGE_SAVED).
+    first), or `page` saves fewer than about 1,000 instructions a request by it (2,485 at
+    `8953ae2692`, Stands on).
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, the matched URL passed to the readers at `cc84d78348` against
+    Last checked: 2026-12-13, a page document's lines deferred at `8953ae2692` against
+    `282ab54baa`, the request-cost counts Stands on gives, and
+    `a_native_page_s_policy_is_identical_with_and_without_deferral` on that head;
+    2026-12-13, the matched URL passed to the readers at `cc84d78348` against
     `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
     three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
     per request at depth 1 and 7,266 to 7,108 at depth 16. The zero-argument `json` control
