@@ -721,7 +721,10 @@ mod deferred_scope {
         let receiver = r#"<button data-on='click:shared.run($c)'></button>"#;
         let first = r#"<button data-on='click:shared.run($c/first)'></button>"#;
         let pairs: Vec<_> = page.split("<aside>").skip(1).map(|s| s.split_once("</aside>").unwrap().0).collect();
-        assert_eq!(pairs, [receiver.repeat(2), receiver.repeat(2), first.repeat(2), first.repeat(2)], "{page}");
+        // The unowned view bound its handler at Pane. In the second case the
+        // button was written into a separate string, so that address must be named.
+        let pane = r#"<button data-on='click:shared.run($c/pane)'></button>"#;
+        assert_eq!(pairs, [receiver.repeat(2), pane.repeat(2), first.repeat(2), first.repeat(2)], "{page}");
     }
 
     #[test]

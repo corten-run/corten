@@ -857,6 +857,10 @@ pub use corten_macros::html;
 /// let _ = html! { <Panel>"Sold out"</Panel> };
 /// ```
 ///
+/// `#[component(root)]` marks one element as the component's boundary even without
+/// refs or kept state. Its final `html! { .. }` must draw one root element. A
+/// handler using `scope` requires a boundary but never adds one; see [`crate::script`].
+///
 /// `#[component(css)]` gives the component the stylesheet named after it, next to it
 /// (`panel.css`), and `#[component(css = Panel)]` shares another component's; see
 /// [`crate::style`]. `#[component(js)]` gives it the script named after it, and

@@ -3177,6 +3177,7 @@ fn check_raw_text(nodes: &[Node], inside: Option<&str>) -> Result<(), Error> {
 fn first_span(tokens: &TokenStream) -> Span {
     tokens.clone().into_iter().next().map_or(Span::call_site(), |t| t.span())
 }
+
 /// Fold the declarations of retained tags into the same constant for a full
 /// document and a navigation. No props, conditions or child views are evaluated.
 fn retained(nodes: &[Node], out: &mut TokenStream) {

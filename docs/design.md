@@ -680,8 +680,8 @@ rules something out.
    (`.offer-list__row`) matches nothing an app's global stylesheet or another component wrote, so
    a component looks the same on every page; with `@scope`, the class stays `.row` and any
    global `.row` rule still applies to it. A donut limit at nested components would also need every
-   component's root marked (`data-scope` marks only those with refs, kept state or a handler
-   taking `scope`), and a scoped selector competes on specificity and proximity where a prefixed
+   component's root marked (`data-scope` marks only those with refs, kept state or an explicit
+   `root`), and a scoped selector competes on specificity and proximity where a prefixed
    class is one class. The typed class constants do not depend on the prefix. The macro would
    emit `@scope` when it gives the same isolation from global rules, at the same specificity.
 
@@ -14475,6 +14475,40 @@ rules something out.
     `9480ab38dd`, with zstd 0.14.5 (`zstd-sys` 2.2.0+zstd.1.6.0), brotli 9.1.5 and flate2 1.1.11 on
     miniz_oxide 0.9.1 as a fresh starter resolved them, `mzstd` 0.2.17, `ruzstd` 0.9.1 and
     rustc 1.100.1.
+
+84. <a id="choice-declared-roots"></a>**Declare component roots instead of inferring them from handlers.**
+    A root belongs to a component, not to a particular rendering. `#[component(root)]`,
+    top-level refs and a script importing `keep` each require exactly one local element.
+    The element always gets the existing `data-scope` mark. A component that just supplies
+    children, styles or handlers need not introduce an element.
+
+    Check `scope` at the handler call. The script function requires its own declaration,
+    or, for a shared script, the supplying component's. A part borrowing a script can have
+    a separate local root. Both requirements survive taking a function pointer. A free
+    markup factory has no component declaration of its own: keep its construction owner
+    (or the placement root for an unowned view). Rust cannot prove the eventual parent
+    of a value returned as `impl Render`. A declaration does not prove DOM ancestry.
+
+    Write the short address only under the destination in the same output string. A
+    different buffer can be placed under another root. Naming the destination there
+    uses the same browser lookup as a detached patch. For a document, mix its declared
+    root and the declarations of retained component tags in its markup into the shell
+    key at compile time. A navigation must not draw the header to learn its boundary
+    ([Choice 10](#choice-app-owns-document)). Expressions remain opaque.
+
+    Stands on: reasoned (correctness before convenience). A token scan sees a quoted
+    call and misses a macro expansion. The same erased view type can carry either
+    handler, and a button missing on the initial page can be patched in later. Neither
+    type nor one render proves the absence of a boundary. A sole child is not an
+    implicit delegate: its tag can be an alias, and a detached part cannot inspect
+    the child. This costs a source migration for owners that relied on inference.
+
+    Revisit when: Rust can check the caller of a free view factory without changing
+    how views are passed, or an app needs one-hop delegation and the child's rooted
+    identity can be proved without evaluating the child or guessing from its spelling.
+
+    Last checked: 2026-12-13, the paired programs in
+    [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
 ## Rules
 

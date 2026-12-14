@@ -36,7 +36,7 @@ pub enum JsArg {
     },
 }
 
-/// What `#[component(..)]` takes: `css` or `css = Owner`, and `js` or `js = Owner`.
+/// The declarations on `#[component(..)]`, independent of its handler calls.
 #[derive(Default)]
 pub struct Args {
     pub root: bool,
@@ -368,6 +368,8 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         &[TokenTree::Ident(name.clone()).into(), stream(generics.clone()), stream(where_clause.clone())],
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
+    // Textual macro scope reaches markup expanded by another macro and stops at
+    // a nested component's own declaration. No need to find or rewrite html! calls.
     let mut scope = q("#[allow(unused_macros)] macro_rules! __corten_local_root { () => { __A0 }; }", &[q(if scoped { "true" } else { "false" }, &[])]);
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
@@ -403,7 +405,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             // A scoped component's handlers are its own wherever they render, children a child
             // renders included, and a part's.
             scoped.then_some(scope_name.as_str()),
-            TokenStream::new(), true,
+            None,
         ));
         scope.extend(q("#[allow(unused_imports)] use __A0 as js;", &[TokenTree::Ident(module_name).into()]));
     }

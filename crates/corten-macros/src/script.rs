@@ -209,20 +209,19 @@ impl Module {
         ident: Ident,
         owner: TokenStream,
         home: Option<&str>,
-        items: TokenStream,
-        component: bool,
+        shared_items: Option<TokenStream>,
     ) -> TokenStream {
-        let site = q(match (component, home) {
-            (false, _) => "::corten::script::__private::Shared",
-            (true, Some(_)) => "::corten::script::__private::Rooted",
-            (true, None) => "::corten::script::__private::Rootless",
+        let site = q(match (&shared_items, home) {
+            (Some(_), _) => "::corten::script::__private::Shared",
+            (None, Some(_)) => "::corten::script::__private::Rooted",
+            (None, None) => "::corten::script::__private::Rootless",
         }, &[]);
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
             Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),
             None => q("::corten::script::__private::current_scope()", &[]),
         };
-        let mut fns = items;
+        let mut fns = shared_items.unwrap_or_default();
         for g in &self.groups {
             fns.extend(group(g, &self.file, &site));
         }
@@ -243,11 +242,12 @@ impl Module {
                     generics.extend(q("+ ::corten::script::Refused", &[]));
                 }
                 generics.extend(q(",", &[]));
+                let value = q("<__A0 as __A1>::Value", &[ty.clone(), bound]);
                 each_arg.push(q(
                     "::corten::script::__private::Typed::<__A0, __A1>::new(__A2.checked())",
-                    &[q("<__A0 as __A1>::Value", &[ty.clone(), bound.clone()]), path.clone(), arg.clone()],
+                    &[value.clone(), path.clone(), arg.clone()],
                 ));
-                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[q("<__A0 as __A1>::Value", &[ty.clone(), bound]), path]));
+                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[value, path]));
                 params.extend(q("__A0: __A1,", &[arg, ty]));
             }
             let args = tree(&each_arg, "::corten::script::__private::Both(__A0, __A1)");
@@ -2062,7 +2062,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     );
     // Served at `scripts/{name}.js`, as a component's script is: two with one name fail to build.
     items.extend(crate::id::guards(&name.to_string(), &[("two_scripts_are", &module.name, true)]));
-    Ok(module.module(vis, name.clone(), q("::core::option::Option::Some(&COMPONENT)", &[]), None, items, false))
+    Ok(module.module(vis, name.clone(), q("::core::option::Option::Some(&COMPONENT)", &[]), None, Some(items)))
 }
 
 #[cfg(test)]

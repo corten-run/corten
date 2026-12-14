@@ -3592,14 +3592,14 @@ pub mod __private {
             out.push('.');
             out.push_str(self.name);
             out.push('(');
-            let current = nearest(out);
+            let current = current_scope();
             self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
             // whose state `keep` gives it (the element's nearest root is the child's). Only a
             // script that keeps state needs it.
             if let (true, Some(home)) = (self.keeps, self.home) {
-                if current != Some(home) {
+                if nearest(out) != Some(home) {
                     out.push('/');
                     out.push_str(home);
                 }
@@ -3689,7 +3689,7 @@ pub mod __private {
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
         out.push_str(" data-ref=\"");
-        qualified(out, r.scope, if EXPORTED { None } else { nearest(out) });
+        qualified(out, r.scope, if EXPORTED { None } else { current_scope() });
         out.push_str(r.name);
         out.push('"');
         K::written(r.scope, r.name);
@@ -3985,7 +3985,7 @@ pub mod __private {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
             if let Some(home) = home {
-                if ctx.current != Some(home) {
+                if nearest(out) != Some(home) {
                     out.push('/');
                     out.push_str(home);
                 }

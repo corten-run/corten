@@ -181,7 +181,7 @@ component with the page in it. `corten new` writes the layout in `src/views.rs`,
 app's to change; Corten adds nothing around it.
 
 Write `<!DOCTYPE html>` before `<html>` so the browser uses standards mode rather than quirks
-mode. A document component with refs, a `scope` argument or `keep` still has one root element:
+mode. A document component with `root`, refs or `keep` still has one root element:
 the doctype is a declaration, not another root, and `data-scope` goes on `<html>`.
 
 ```rust
