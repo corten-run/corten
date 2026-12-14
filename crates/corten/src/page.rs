@@ -1690,7 +1690,7 @@ fn application_build() -> Option<u64> {
     *BUILD.get_or_init(|| {
         let build = executable_hash();
         if build.is_none() {
-            // App construction precedes serve's tracing subscriber.
+            // Stderr, not tracing: a router built without serve need not install a subscriber.
             use std::io::Write as _;
             let _ = writeln!(
                 std::io::stderr(),
