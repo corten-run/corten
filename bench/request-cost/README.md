@@ -25,9 +25,12 @@ Python 3. The syscall diagnostic also requires strace.
 | Tool | What it runs | What its count holds |
 | --- | --- | --- |
 | [`crates/corten/tests/router_cost.rs`](../../crates/corten/tests/router_cost.rs) | The router in process, called with `oneshot`: no socket, no connection | Routing, the stages, the handler and the answer's body. Not reading or parsing the request, the connection's task, timers, or writing the answer. Use it for a change inside the router. |
-| [`bench/fullstack/cost-by-crate.sh`](../fullstack/cost-by-crate.sh) and [`cost-by-default.sh`](../fullstack/cost-by-default.sh) | `examples/card-market` (or the benchmark's axum app) as a server, one keep-alive connection, under callgrind | The whole request, as this kit counts it, for the item page and its JSON, of the checkout as it is: split by crate, or with each production default removed by a patch. Use them for where an app's request spends its instructions and for what a default costs. |
-| This kit | The probe as a server under callgrind, with one kept connection or one connection a request | The whole request too: the read, the parse, the connection, the router, the write. What it adds to the two scripts above: requests whose handlers do nearly nothing, so that a change to the connection is a large part of the count, a build of any named commit beside another, the requests written 16 at a time, allocations, and the memory of an idle connection. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
+| This kit | The probe as a server under callgrind, with one kept connection or one connection a request | The whole request too: the read, the parse, the connection, the router, the write. The handlers do nearly nothing, so a connection change is a large part of the count. The kit can compare named commits, write 16 requests at a time, and measure allocations and idle connection memory. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
 | [`bench/fullstack/count.mjs`](../fullstack/count.mjs) | A catalog app's container under load, counted by `perf stat` | User and kernel instructions and cycles of the catalog's item page or JSON. Use it when the change is exercised by those routes, and for cycles. |
+
+The optional per-crate and per-default tools are retired. Use this kit for total request
+cost or the [paired counter](../fullstack/README.md#the-catalog-count-and-its-aa) for
+catalog changes. Neither isolates a crate or the cost of removing a default.
 
 Callgrind counts user-space instructions only: it does not see the kernel. A count from this kit
 reads work, not speed: it decides a change item 2 has counted, and of one it has measured

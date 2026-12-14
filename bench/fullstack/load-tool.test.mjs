@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import test from "node:test";
 import { beginCount } from "./count-admission.mjs";
 import { keepLoadTool } from "./load-tool.mjs";
 import { k6Image, k6Platform, k6Version } from "../load-tool.mjs";
-import { pack } from "./pack.mjs";
 
 const tool = { image: k6Image, imageId: `sha256:${"a".repeat(64)}`, repoDigests: [k6Image], platform: k6Platform, version: k6Version, versionOutput: "k6 v2.4.0" };
 function scratch(work) {
@@ -16,7 +13,7 @@ function scratch(work) {
   try { work(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test("new legacy rounds record tools, and identical continuation leaves metadata unchanged", () => scratch((dir) => {
+test("counts record tools, and identical continuation leaves metadata unchanged", () => scratch((dir) => {
   keepLoadTool(dir, tool);
   const before = readFileSync(join(dir, "tools.json"), "utf8");
   assert.deepEqual(JSON.parse(before), { k6: tool });
@@ -43,27 +40,3 @@ test("non-load steps do not prevent a first load-tool record", () => scratch((di
   keepLoadTool(dir, tool);
   assert.equal(JSON.parse(readFileSync(join(dir, "tools.json"), "utf8")).k6.version, k6Version);
 }));
-
-test("summarizing plain and packed raw output preserves measured tools without inventing historical tools", () => {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const round = `tool-test-${process.pid}-${Date.now()}`;
-  const dir = join(here, "results", round);
-  mkdirSync(dir);
-  const summarize = () => {
-    const result = spawnSync(process.execPath, [join(here, "summarize.mjs"), round], {
-      encoding: "utf8", windowsHide: true, timeout: 15_000, env: { ...process.env, BENCH_TIER: "defaults", BENCH_APPS: "corten" },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-  };
-  try {
-    assert.equal(summarize().tools, undefined);
-    writeFileSync(join(dir, "tools.json"), JSON.stringify({ k6: tool }));
-    assert.deepEqual(summarize().tools, { k6: tool });
-    assert.equal(pack(dir), 1);
-    assert.deepEqual(summarize().tools, { k6: tool });
-  } finally {
-    assert.equal(dirname(dir), join(here, "results"));
-    rmSync(dir, { recursive: true, force: true });
-  }
-});

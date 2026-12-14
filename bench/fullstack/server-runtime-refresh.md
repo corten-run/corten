@@ -182,27 +182,8 @@ registration and the separate Laravel live port do not belong to this patch.
 
 ### Shared recipe companion
 
-The parent-owned `bench/fullstack/builds.mjs` needs exactly these server `tools`
-values to match the frozen Dockerfiles; no Node, .NET or htmx line is part of
-this companion:
-
-| Recipe | Required `tools` value |
-| --- | --- |
-| `spring` | `maven:3.10-eclipse-temurin-27@sha256:3175c44b207d6698aecb9bbb5bf285b5b4efcf7f567d6f65d88cd218276a6ab2` |
-| `django`, `fastapi` | `python:3.15.2-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928` |
-
-Keep Rails `tools: "bb-tools-rails"` / `stage: "bench/fullstack/apps/rails"`,
-Laravel `tools: "bb-tools-laravel"` / `stage: "bench/fullstack/apps/laravel"`,
-and Phoenix `tools: "bb-tools-phoenix"` / `stage: "bench/fullstack/apps/phoenix"`.
-The builder builds each named Dockerfile's `tools` target, so those three recipes
-already inherit the pinned Ruby 4.0.9, PHP 8.5.12 and Elixir 1.20.5/OTP 29.1.2
-inputs when the runtime slices are imported. Their labels are local stage-image
-names, not external runtime tags. Spring's owned `pom.xml` also sets
-`java.version` to 27; Rails' owned `.ruby-version` is `ruby-4.0.9`.
-No dependency/build command, environment, worker policy, edit target or htmx ADD
-needs changing for this runtime companion. The direct production-build proof
-above does not establish build-benchmark recipe parity until the parent applies
-and checks these three `tools` replacements on the combined source.
+The [original companion notes](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/server-runtime-refresh.md#shared-recipe-companion)
+describe the [retired build recipes](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/builds.mjs).
 
 ## FastAPI review correction
 
