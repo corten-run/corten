@@ -24,13 +24,9 @@ on:
       - crates/**
       - Cargo.toml
       - Cargo.lock
-      # Files outside it that the site embeds with include_str!: a change to one changes a page.
+      # The one file outside them the served site embeds: its newest heading names the release. The
+      # README, docs and result reports it reads are read by its tests alone, so they ship nothing.
       - CHANGELOG.md
-      - README.md
-      - docs/design.md
-      - docs/guide/getting-started.md
-      - docs/performance.md
-      - bench/results/**
       - .github/workflows/site.yml
   workflow_dispatch:
 
