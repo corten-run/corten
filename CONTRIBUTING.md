@@ -918,13 +918,16 @@ establish a general ranking.
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
-      the counted way applies, which the review accepts. To get the original hosted table for the description, run
+      the counted way applies, which the review accepts. To get the hosted table, native syscall
+      totals and requested and usable allocator bytes for the description, run
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
-      It prints the table whether it passed or missed, without editing the PR, after checking
-      its bytes against the runner's local summary file before GitHub processes it for
-      display. It reads the merge base from the parents of the PR merge that the job
+      It prints the table whether it passed or missed and appends both reports from the same
+      attempt, without editing the PR. It checks each against the checksum of the runner's
+      summary file before GitHub processes it for display. A mismatch stops the record.
+      It notes a missing, skipped or unavailable report and points to the job summary for
+      older reports not in the log. It reads the merge base from the parents of the PR merge that the job
       actually checked out, not from the potentially older base on the run's PR link.
-      For older jobs without a checksum or
+      For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
       If there are multiple runs or attempts, report them individually rather than picking one.
       No run is taken again for its result. A run the kit refuses gave no figure, so
