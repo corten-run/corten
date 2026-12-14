@@ -1,9 +1,9 @@
 const url="./later.js"; let loadedModule, pendingModule;
-function deferred(){ return pendingModule ??= import(url).then(m=>loadedModule=m.start({get v0(){return patching}, set v0(v){patching=v},get v1(){return replacements}, set v1(v){replacements=v},get v2(){return refCache}, set v2(v){refCache=v},get v3(){return swapped}, set v3(v){swapped=v},get v4(){return drawnFor}, set v4(v){drawnFor=v},get v5(){return typedFields}, set v5(v){typedFields=v},get v6(){return typedRefs}, set v6(v){typedRefs=v},get v7(){return swappedWhole}, set v7(v){swappedWhole=v},get v8(){return shown}, set v8(v){shown=v},get v9(){return shownAt}, set v9(v){shownAt=v},get v10(){return drawingPresses}, set v10(v){drawingPresses=v},get v11(){return pageTurn}, set v11(v){pageTurn=v},get v12(){return frame}, set v12(v){frame=v},get v13(){return refVersion}, set v13(v){refVersion=v}},baseURIOf,trustedHTML,queryAll,attrOf,styleOf,modulesOf,idOf,hasAttr,parentElementOf,holds,elementOwn,localNameOf,serve,childNodesOf,markCurrent,sweep,PART_AGAIN,matchesOf,childrenOf,inPage,fromHere,readLater,queryOne,anchorOf,named,served,drawn,markupOf,stateOf,markTyped,focusOn,formCall,deferWholeRead,reload,notePart,partSent,textOf,navigation,typedIn,scrolledIn,sideways,readAgainLater,closestOf,tagsIn,outerOf,frameOf,comparable,drew,refName,attributesOf,scan,refChanges,nodeNameOf,scrollOf,NAV)); }
+function deferred(){ return pendingModule ??= import(url).then(m=>loadedModule=m.start({get v0(){return patching}, set v0(v){patching=v},get v1(){return replacements}, set v1(v){replacements=v},get v2(){return refCache}, set v2(v){refCache=v},get v3(){return swapped}, set v3(v){swapped=v},get v4(){return drawnFor}, set v4(v){drawnFor=v},get v5(){return typedFields}, set v5(v){typedFields=v},get v6(){return typedRefs}, set v6(v){typedRefs=v},get v7(){return swappedWhole}, set v7(v){swappedWhole=v},get v8(){return shown}, set v8(v){shown=v},get v9(){return shownAt}, set v9(v){shownAt=v},get v10(){return drawingPresses}, set v10(v){drawingPresses=v},get v11(){return pageTurn}, set v11(v){pageTurn=v},get v12(){return frame}, set v12(v){frame=v},get v13(){return refVersion}, set v13(v){refVersion=v}},trustedHTML,queryAll,attrOf,styleOf,modulesOf,idOf,hasAttr,parentElementOf,holds,elementOwn,localNameOf,serve,childNodesOf,markCurrent,sweep,PART_AGAIN,matchesOf,childrenOf,inPage,fromHere,readLater,queryOne,anchorOf,named,served,drawn,markupOf,stateOf,markTyped,focusOn,formCall,deferWholeRead,reload,notePart,partSent,textOf,navigation,typedIn,scrolledIn,sideways,readAgainLater,closestOf,tagsIn,outerOf,frameOf,comparable,drew,refName,attributesOf,scan,refChanges,nodeNameOf,scrollOf,NAV,liveStatus)); }
 function apply(...args){return loadedModule ? loadedModule.apply(...args) : deferred().then(m=>m.apply(...args))}
 function swapPage(...args){return loadedModule ? loadedModule.swapPage(...args) : deferred().then(m=>m.swapPage(...args))}
 function swapDocument(...args){return loadedModule ? loadedModule.swapDocument(...args) : deferred().then(m=>m.swapDocument(...args))}
-export function subscribe(...args){if(args[2]?.signal?.aborted)return; if(loadedModule)loadedModule.subscribe(...args);else deferred().then(m=>m.subscribe(...args));}
+export function subscribe(url,handlers,{signal}={}){if(signal?.aborted)return; const base=baseURIOf(document); handlers.status?.("syncing"); if(signal?.aborted)return; const begin=m=>m.subscribe(url,handlers,signal,base); if(loadedModule)begin(loadedModule);else deferred().then(begin);}
 import { parseOn } from "./on.js";
 import { getter } from "./dom.js";
 const trusted = (() => {
@@ -1514,6 +1514,10 @@ function sendAgain(form, submitter, within) {
         );
   if (by !== undefined) send(now, by, sendsAs(now, by), within);
 }
+function liveStatus(el, status) {
+  el.setAttribute("status", status);
+  el.dispatchEvent(new Event("corten-status", { bubbles: true }));
+}
 customElements.define(
   "corten-live",
   class extends HTMLElement {
@@ -1522,7 +1526,21 @@ customElements.define(
     /** Patches apply in the order they arrive, each after the modules it needs. */
     applied = Promise.resolve();
     connectedCallback() {
-      const turn = this.turn = {}; deferred().then(m => { if (this.turn === turn && this.isConnected) m.connect.call(this) });
+      const src = this.getAttribute("src");
+      if (!src) throw new Error("corten: <corten-live> needs a src attribute");
+      // `since` is the app's cursor the page was rendered at: the first connection sends it, so
+      // the server only sends what changed after it. A reconnect sends the last fragment's id as
+      // Last-Event-ID, which the server reads first.
+      const since = this.getAttribute("since");
+      const url = new URL(src, location.href);
+      if (since) url.searchParams.set("since", since);
+      // The connection shows on the element, for CSS and scripts: `status` is connecting, live,
+      // reconnecting (the browser retries), closed (it gave up) or ended (the server finished), and
+      // `stale-since` is when a live stream dropped, until it is live again. Each change of
+      // `status` dispatches `corten-status`.
+      // Its fields are written through `LiveFields`, not `this`: checked JavaScript takes a property a
+      // method sets first as declared (docs/design.md#choice-handlers-checked-where-called).
+      const turn=this.turn={}; liveStatus(this,"connecting"); const begin=m=>{if(this.turn===turn&&this.isConnected)m.connect.call(this,url)}; if(loadedModule) begin(loadedModule); else deferred().then(begin);
     }
     disconnectedCallback() {
       this.source?.close();

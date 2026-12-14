@@ -1,9 +1,7 @@
 import { patchOf, snapshotOf } from "./feed.js";
-export function start(shared,baseURIOf,trustedHTML,queryAll,attrOf,styleOf,modulesOf,idOf,hasAttr,parentElementOf,holds,elementOwn,localNameOf,serve,childNodesOf,markCurrent,sweep,PART_AGAIN,matchesOf,childrenOf,inPage,fromHere,readLater,queryOne,anchorOf,named,served,drawn,markupOf,stateOf,markTyped,focusOn,formCall,deferWholeRead,reload,notePart,partSent,textOf,navigation,typedIn,scrolledIn,sideways,readAgainLater,closestOf,tagsIn,outerOf,frameOf,comparable,drew,refName,attributesOf,scan,refChanges,nodeNameOf,scrollOf,NAV) {
-function subscribe(url, handlers, { signal } = {}) {
+export function start(shared,trustedHTML,queryAll,attrOf,styleOf,modulesOf,idOf,hasAttr,parentElementOf,holds,elementOwn,localNameOf,serve,childNodesOf,markCurrent,sweep,PART_AGAIN,matchesOf,childrenOf,inPage,fromHere,readLater,queryOne,anchorOf,named,served,drawn,markupOf,stateOf,markTyped,focusOn,formCall,deferWholeRead,reload,notePart,partSent,textOf,navigation,typedIn,scrolledIn,sideways,readAgainLater,closestOf,tagsIn,outerOf,frameOf,comparable,drew,refName,attributesOf,scan,refChanges,nodeNameOf,scrollOf,NAV,liveStatus) {
+function subscribe(url, handlers, signal, base) {
   if (signal?.aborted) return;
-  // A retained subscription must keep its feed when a same-document navigation changes the URL.
-  const base = baseURIOf(document);
   /** @type {EventSource | null} */
   let source = null;
   /** @type {AbortController | null} */
@@ -155,7 +153,7 @@ function subscribe(url, handlers, { signal } = {}) {
     });
   }
 
-  sync();
+  sync(true);
 }
 function parse(text, own = () => {}) {
   const template = document.createElement("template");
@@ -880,26 +878,7 @@ function fieldsAt(root, wanted) {
   }
   return found;
 }
-function liveStatus(el, status) {
-  el.setAttribute("status", status);
-  el.dispatchEvent(new Event("corten-status", { bubbles: true }));
-}
-function connect(){const src = this.getAttribute("src");
-      if (!src) throw new Error("corten: <corten-live> needs a src attribute");
-      // `since` is the app's cursor the page was rendered at: the first connection sends it, so
-      // the server only sends what changed after it. A reconnect sends the last fragment's id as
-      // Last-Event-ID, which the server reads first.
-      const since = this.getAttribute("since");
-      const url = new URL(src, location.href);
-      if (since) url.searchParams.set("since", since);
-      // The connection shows on the element, for CSS and scripts: `status` is connecting, live,
-      // reconnecting (the browser retries), closed (it gave up) or ended (the server finished), and
-      // `stale-since` is when a live stream dropped, until it is live again. Each change of
-      // `status` dispatches `corten-status`.
-      // Its fields are written through `LiveFields`, not `this`: checked JavaScript takes a property a
-      // method sets first as declared (docs/design.md#choice-handlers-checked-where-called).
-      const source = (/** @type {LiveFields} */ (this).source = new EventSource(url));
-      liveStatus(this, "connecting");
+function connect(url){const source = (/** @type {LiveFields} */ (this).source = new EventSource(url));
       source.addEventListener("open", () => {
         this.removeAttribute("stale-since");
         liveStatus(this, "live");
