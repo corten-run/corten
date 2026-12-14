@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { locales } from "./contract.mjs";
-import { appUpstreamSysctls } from "./run-contract.mjs";
+import { acceptEncoding, appUpstreamSysctls } from "./run-contract.mjs";
 
 export const evidenceVersion = "marketplace-raw/v3";
 export const maxStatsSamples = 1000;
 export const ownerLabel = "run.corten.marketplace";
 export const nodeImage = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
 export { k6Image } from "../load-tool.mjs";
-const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "DURATION", "MODE", "RATE", "VUS"];
+const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "ACCEPT_ENCODING", "DURATION", "MODE", "RATE", "VUS"];
 
 // Keep only the benchmark's explicit controls, never arbitrary image environment values.
 export function containerReceipt(i) {
@@ -51,7 +51,7 @@ export function loadCommand() {
   return ["run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"];
 }
 export function loadEnvironment(s, profile, phase, name) {
-  return { ...(profile.target === "page" ? { LOCALE: profile.locale } : {}), BASE: `http://${name}:8080`, TARGET: profile.target,
+  return { ...(profile.target === "page" ? { LOCALE: profile.locale } : {}), BASE: `http://${name}:8080`, TARGET: profile.target, ACCEPT_ENCODING: acceptEncoding,
     DURATION: `${phase === "warmup" ? s.options.warmup : s.options.duration}s`, MODE: phase === "fixed" ? "fixed" : "closed",
     RATE: String(s.options.rate), VUS: String(phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64) };
 }

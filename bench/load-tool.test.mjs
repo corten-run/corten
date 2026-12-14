@@ -126,7 +126,8 @@ test("actual pinned image runs the suites' load scripts with readable legacy sum
     for (const [i, script] of ["fullstack/ssr-load.js", "catalog/load.js", "marketplace/load.js", "json-api/load.js"].entries()) {
       const args = ["run", "--rm", ...labels, ...(process.platform === "linux" ? ["--network", "host"] : []),
         "-v", `${bench}:/bench:ro`, "-v", `${dir}:/out`, "-e", `BASE=${base}`, "-e", "TARGET=json", "-e", "PAYLOAD=catalog-v1",
-        "-e", "MODE=closed", "-e", "VUS=1", "-e", "DURATION=1s", "-e", "LOCALE=en-US", tool.imageId,
+        "-e", "MODE=closed", "-e", "VUS=1", "-e", "DURATION=1s",
+        ...(script === "marketplace/load.js" ? ["-e", "ACCEPT_ENCODING=gzip, deflate, br, zstd"] : ["-e", "LOCALE=en-US"]), tool.imageId,
         "run", "--quiet", "--summary-export", `/out/${i}.json`, `/bench/${script}`];
       await new Promise((resolve, reject) => execFile("docker", args, { timeout: 30_000, windowsHide: true }, (error, stdout, stderr) => error ? reject(new Error(`${script}: ${error.message}\n${stderr}`)) : resolve(stdout)));
       const raw = JSON.parse(readFileSync(join(dir, `${i}.json`), "utf8"));

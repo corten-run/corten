@@ -4,7 +4,7 @@ import { steadySampleWindow, summarizeSamples } from "../catalog/stats.mjs";
 import { apps as inventoryApps, locales, workload } from "./contract.mjs";
 import { records } from "./fixtures.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
-import { aggregateCold, appUpstreamSysctls, cpuSettings, inventory, loadPhases, parseArgs, passPlan, phases, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
+import { acceptEncoding, aggregateCold, appUpstreamSysctls, cpuSettings, inventory, loadPhases, parseArgs, passPlan, phases, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
 import { evidenceVersion, maxStatsSamples } from "./raw-contract.mjs";
 const finite = (n, min = 0) => assert.ok(Number.isFinite(n) && n >= min, "missing/invalid measurement");
 const time = (s) => { const n = Date.parse(s); assert.ok(Number.isFinite(n), "missing/invalid timestamp"); return n; };
@@ -168,7 +168,7 @@ export function validateSummary(s) {
   assert.equal(s.complete, true); assert.equal(s.checksPassed, true);
   assert.deepEqual(s.failures, []); assert.deepEqual(s.cleanupFailures, []);
   const start = time(s.startedAt), end = time(s.finishedAt); assert.ok(end > start);
-  assert.equal(s.measurement.encoding, "identity");
+  assert.equal(s.measurement.encoding, acceptEncoding);
   assert.ok(!Object.hasOwn(s.measurement, "browserAcceptEncoding"), "unexpected encoding offer");
   assert.equal(s.measurement.fixedRate, s.options.rate);
   assert.deepEqual(s.measurement.appUpstreamSysctls, appUpstreamSysctls);
@@ -206,7 +206,7 @@ export function report(s) {
     `Omitted adapters: ${inventoryApps.filter((a) => !candidates.includes(a)).join(", ") || "none"}.`, "",
     "Every number is the median [min-max] of three measured passes, not a confidence interval, except in a row marked stopped, which has fewer: of two passes each number is the lower of the two values in its column, of one pass that pass, with no range. Overlapping ranges do not establish a speed difference.",
     `Timed page requests rotate through ${locales.join("/")}; each source reports one combined result, not per-locale throughput. The cold page probe uses ${locales[0]}. JSON is locale-neutral and timed once per source/pass. Every measured adapter passes both sources and twelve browser profiles before any load.`,
-    `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s; identity encoding.`,
+    `Fixed load asks for ${s.options.rate} requests/second. Closed-loop 64/256-user results are observed throughput and latency, not proven maximum capacity. Warmup ${s.options.warmup}s; each phase ${s.options.duration}s. Every timed load request offers \`Accept-Encoding: ${acceptEncoding}\`, as current browsers do, without validators, and each app answers with the coding it chooses; the load does not record which. Feature qualification requires each measured adapter to compress pages and JSON when asked for \`br, gzip\`. The cold probe asks for identity encoding.`,
     "CPU % is sampled app-container usage (100% = one core). CPU us/request and requests/CPU-second use counted whole-container cgroup CPU, not instructions or handler-only time. CPU % and steady memory average the central 15%-95% of samples; peak memory is the sampled maximum, not an unsampled high-water mark.",
     "These load results do not measure browser interactivity, bytes, build cost or instructions.",
     "A stage marked * is the app's measured outcome under this profile: some requests got an answer other than 200 or timed out (10 s), or the fixed rate could not be started. It is recorded, not retried, and the later phases still ran. Its req/s, latency percentiles and requests/CPU-second count every request sent, failed ones included.",
@@ -231,7 +231,10 @@ export function report(s) {
   for (const locale of new Set(timedProfiles.map((p) => p.locale))) {
     lines.push("", `## ${locale === "rotating" ? `Rotating pages (${locales.join("/")})` : locale ?? "Locale-neutral JSON"}`);
     for (const { key, source } of timedProfiles.filter((p) => p.locale === locale)) {
-      lines.push("", `### ${source === "fixture" ? "Memory source" : "HTTP source"}`);
+      const sourceName = source === "fixture" ? "Memory source" : "HTTP source";
+      // The cold probe asks for identity encoding and the load offers a browser's codings; the
+      // headings carry that into published tables, which keep no prose.
+      lines.push("", `### ${sourceName} · Identity offer`);
       lines.push("", "#### Cold start", "", `Docker-host container StartedAt to first complete HTTP 200, before readiness/warmup; not process-exec or browser-interactive time.`, "",
         `| Framework | First 200 from container start ms | Successful request ms |`, `|---|---:|---:|`);
       for (const { a } of rows) {
@@ -239,6 +242,7 @@ export function report(s) {
         const mark = stoppedMark(runs.length, 3);
         lines.push(`| ${label(a.label)}${mark} | ${cell(cold.first200MsFromContainerStart)} | ${cell(cold.successfulRequestMs)} |`);
       }
+      lines.push("", `### ${sourceName} · Browser offer`);
       for (const { app, a } of rows) for (const r of a.runs[key]) if (r.warmup?.appOutcome) lines.push("", `App outcome in warmup (not measured): ${app} ${key} pass ${r.pass}: ${outcomeText(r.warmup)}.`);
       for (const phase of phases) {
         lines.push("", `#### ${phase === "fixed" ? `Fixed ${s.options.rate} req/s` : `${phase === "sat64" ? 64 : 256}-user closed loop`}`, "",

@@ -51,6 +51,7 @@ test("strict report rejects missing or duplicate JSON runs, profiles, phases and
     (v) => { v.options.duration = 301; },
     (v) => { v.runId = "marketplace-w2-0123456789"; },
     (v) => { v.measurement.browserAcceptEncoding = "gzip"; },
+    (v) => { v.measurement.encoding = "identity"; },
     (v) => { v.apps.corten.encodingSamples = {}; },
     (v) => { v.apps.corten.runs["fixture-rotating-page"][0].encoding = "browser"; },
     (v) => { v.apps.corten.runs["fixture-rotating-page"][0].phases.fixed.codingCounts = {}; },
@@ -103,8 +104,21 @@ test("report shows all phases and cost/latency ranges without locale-duplicated 
   const s = summaryFixture();
   const text = report(s);
   assert.equal(text.match(/^## Locale-neutral JSON$/gm).length, 1);
-  assert.equal(text.match(/^### (Memory|HTTP) source$/gm).length, 4);
+  assert.equal(text.match(/^### (Memory|HTTP) source · Browser offer$/gm).length, 4);
+  assert.equal(text.match(/^### (Memory|HTTP) source · Identity offer$/gm).length, 4);
   assert.equal(text.match(/^#### Cold start$/gm).length, 4);
+  // Each cold start sits under the identity heading, each load phase under the browser one.
+  for (const section of text.split(/^### /m).slice(1)) {
+    const heading = section.slice(0, section.indexOf("\n"));
+    if (/ · Identity offer$/.test(heading)) {
+      assert.match(section, /^#### Cold start$/m);
+      assert.doesNotMatch(section, /^#### (Fixed|\d+-user)/m);
+    }
+    if (/ · Browser offer$/.test(heading)) {
+      assert.doesNotMatch(section, /^#### Cold start$/m);
+      assert.match(section, /^#### Fixed 150 req\/s$/m);
+    }
+  }
   assert.ok(text.includes("First 200 from container start ms"));
   assert.ok(text.includes("1000.00 [1000.00-1000.00]"));
   assert.equal(text.match(/^#### Fixed 150 req\/s$/gm).length, 4);
@@ -191,7 +205,7 @@ test("an app whose container stops under load is that app's recorded outcome, an
   assert.doesNotMatch(text, /GiB limit/, "OOMKilled does not say whose limit was hit");
   assert.equal(pages.match(/^App stopped: nextjs /gm).length, 3, "every stage that lost a pass names the stop");
   assert.doesNotMatch(pages, /\| (corten|aspnet)[^|]*stopped/, "other apps keep their results unmarked");
-  assert.doesNotMatch(pages.split("### HTTP source\n")[1], /stopped:/, "the app's other profiles still ran");
+  assert.doesNotMatch(pages.split("### HTTP source · Browser offer\n")[1], /stopped:/, "the app's other profiles still ran");
   assert.ok(text.includes("| aspnet (stopped: 0 of 3 passes) | - | - | - | - | - | - | - | - | - | - |"), "a stage with no pass shows no number");
   assert.ok(text.includes("App stopped: aspnet api-neutral-json fixed: its container exited with code 1 during warmup in pass 1."));
   const runs = (v) => v.apps.nextjs.runs["fixture-rotating-page"];

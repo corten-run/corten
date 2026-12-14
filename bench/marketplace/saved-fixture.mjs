@@ -5,7 +5,7 @@ import { checkoutLimits } from "./report.mjs";
 import { evidenceVersion } from "./raw-contract.mjs";
 import { records } from "./fixtures.mjs";
 import { selectedApps } from "../workloads/registry.mjs";
-import { appUpstreamSysctls, cpuSettings, passPlan, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
+import { acceptEncoding, appUpstreamSysctls, cpuSettings, passPlan, resultSchema, sources, stageAggregate, timedProfiles } from "./run-contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, produceBoundedQualification } from "./feature-contract.mjs";
 import { boundedQualificationProbes } from "./qualification-fixture.mjs";
 
@@ -21,7 +21,7 @@ export function summaryFixture(commit = "a".repeat(40)) {
     tools: Object.fromEntries(["upstream", "checker", "k6"].map((k) => [k, { imageId: `sha256:${"b".repeat(64)}` }])),
     fixtureSha256: createHash("sha256").update(JSON.stringify(records())).digest("hex"),
     measurement: { profiles: timedProfiles, cpus: cpuSettings({ MARKETPLACE_APP_CPUS: "1", MARKETPLACE_API_CPUS: "2-3", MARKETPLACE_LOAD_CPUS: "4-7" }),
-      encoding: "identity", appUpstreamSysctls, fixedRate: 150, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20,
+      encoding: acceptEncoding, appUpstreamSysctls, fixedRate: 150, appMemoryBytes: 2 ** 30, upstreamMemoryBytes: 512 * 2 ** 20,
       ...checkoutLimits, coldClock: "Synthetic", featureProfile: boundedFeatureProfile,
       qualificationSettings: boundedQualificationSettings } };
   for (const app of apps) {

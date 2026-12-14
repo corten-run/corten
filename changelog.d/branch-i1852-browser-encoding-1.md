@@ -1,0 +1,2 @@
+- Localized Marketplace load now offers a browser's `Accept-Encoding: gzip, deflate, br, zstd`, so each app answers as it would a visitor; earlier load rows are not comparable.
+  [#1852 Every workload group's load sends Accept-Encoding: identity and no tag, so no comparative row measures the request a browser sends, which costs Corten about four times the instructions in process](https://github.com/corten-run/corten/issues/1852)
