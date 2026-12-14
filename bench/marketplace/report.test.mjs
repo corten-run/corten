@@ -105,7 +105,20 @@ test("report shows all phases and cost/latency ranges without locale-duplicated 
   const text = report(s);
   assert.equal(text.match(/^## Locale-neutral JSON$/gm).length, 1);
   assert.equal(text.match(/^### (Memory|HTTP) source · Browser offer$/gm).length, 4);
+  assert.equal(text.match(/^### (Memory|HTTP) source · Identity offer$/gm).length, 4);
   assert.equal(text.match(/^#### Cold start$/gm).length, 4);
+  // Each cold start sits under the identity heading, each load phase under the browser one.
+  for (const section of text.split(/^### /m).slice(1)) {
+    const heading = section.slice(0, section.indexOf("\n"));
+    if (/ · Identity offer$/.test(heading)) {
+      assert.match(section, /^#### Cold start$/m);
+      assert.doesNotMatch(section, /^#### (Fixed|\d+-user)/m);
+    }
+    if (/ · Browser offer$/.test(heading)) {
+      assert.doesNotMatch(section, /^#### Cold start$/m);
+      assert.match(section, /^#### Fixed 150 req\/s$/m);
+    }
+  }
   assert.ok(text.includes("First 200 from container start ms"));
   assert.ok(text.includes("1000.00 [1000.00-1000.00]"));
   assert.equal(text.match(/^#### Fixed 150 req\/s$/gm).length, 4);

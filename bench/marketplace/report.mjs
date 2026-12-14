@@ -231,7 +231,10 @@ export function report(s) {
   for (const locale of new Set(timedProfiles.map((p) => p.locale))) {
     lines.push("", `## ${locale === "rotating" ? `Rotating pages (${locales.join("/")})` : locale ?? "Locale-neutral JSON"}`);
     for (const { key, source } of timedProfiles.filter((p) => p.locale === locale)) {
-      lines.push("", `### ${source === "fixture" ? "Memory source" : "HTTP source"} · Browser offer`);
+      const sourceName = source === "fixture" ? "Memory source" : "HTTP source";
+      // The cold probe asks for identity encoding and the load offers a browser's codings; the
+      // headings carry that into published tables, which keep no prose.
+      lines.push("", `### ${sourceName} · Identity offer`);
       lines.push("", "#### Cold start", "", `Docker-host container StartedAt to first complete HTTP 200, before readiness/warmup; not process-exec or browser-interactive time.`, "",
         `| Framework | First 200 from container start ms | Successful request ms |`, `|---|---:|---:|`);
       for (const { a } of rows) {
@@ -240,6 +243,7 @@ export function report(s) {
         lines.push(`| ${label(a.label)}${mark} | ${cell(cold.first200MsFromContainerStart)} | ${cell(cold.successfulRequestMs)} |`);
       }
       for (const { app, a } of rows) for (const r of a.runs[key]) if (r.warmup?.appOutcome) lines.push("", `App outcome in warmup (not measured): ${app} ${key} pass ${r.pass}: ${outcomeText(r.warmup)}.`);
+      lines.push("", `### ${sourceName} · Browser offer`);
       for (const phase of phases) {
         lines.push("", `#### ${phase === "fixed" ? `Fixed ${s.options.rate} req/s` : `${phase === "sat64" ? 64 : 256}-user closed loop`}`, "",
           `| Framework | req/s | p50 ms | p95 ms | p99 ms | CPU % | CPU us/request | Steady MiB | Peak MiB | Requests/CPU-second | Failed % |`,
