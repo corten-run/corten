@@ -326,6 +326,15 @@ jobs:
             echo "::error::A dependency of corten-run with compress-rust and the other features needs cc on some target."
             exit 1
           fi
+      # The starter's separate lock excludes the library's dev-dependencies. Reuse the
+      # compress-rust build above without changing the workspace lock or its test suite.
+      - name: Check the library with its minimum Tokio
+        working-directory: ${{ runner.temp }}/app
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/no-c
+        run: |
+          cargo update -p tokio --precise 1.47.0
+          cargo check --locked -p corten-run --lib
       # Every published crate still packages and builds on its own from the .crate files, in a
       # target of its own: cargo treats a registry crate as unchanged while its version is, so the
       # cached target could hand it an earlier build of corten-run 0.1.0.

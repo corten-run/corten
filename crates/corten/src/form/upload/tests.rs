@@ -1238,7 +1238,12 @@ async fn a_whole_body_read_past_its_limit_at_the_deadline_is_the_413() {
     )
     .await;
     assert!(page.starts_with("HTTP/1.1 413"), "{page}");
-    assert_eq!(took, std::time::Duration::from_secs(30), "at the default deadline");
+    // We time through EOF. After the 413 at 30 s, unread bytes can start a 50 ms closing
+    // drain. Tokio 1.51.1 advances the paused clock even when EOF wakes the reader, to the
+    // first 64 ms timer-wheel boundary for that drain (30,016 ms), not its expiry.
+    let deadline = std::time::Duration::from_secs(30);
+    let slack = std::time::Duration::from_millis(16);
+    assert!((deadline..=deadline + slack).contains(&took), "at the default deadline: {took:?}");
 }
 
 /// A whole body whose length says it is over the limit is read past from its first piece, none
