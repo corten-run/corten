@@ -3717,7 +3717,7 @@ pub mod __private {
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
         out.push_str(" data-ref=\"");
-        qualified(out, r.scope, if EXPORTED { None } else { current_scope() });
+        qualified(out, r.scope, if EXPORTED { None } else { nearest(out) });
         out.push_str(r.name);
         out.push('"');
         K::written(r.scope, r.name);

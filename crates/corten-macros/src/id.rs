@@ -100,12 +100,6 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
 /// (E0428), which `cargo check` and an editor report, at both sites, before any code is generated:
 /// the static's clash appears only in a build, naming one site and a mangled symbol (#696).
 pub fn guards(item: &str, names: &[(&str, &str, bool)]) -> TokenStream {
-    component_guards(item, names, q("0", &[]))
-}
-
-/// Keep the anchor beside the guard module, in the declaring scope where
-/// the child tags in its constant fingerprint resolve.
-pub fn component_guards(item: &str, names: &[(&str, &str, bool)], fingerprint: TokenStream) -> TokenStream {
     let mut items = String::new();
     let mut symbols = Vec::new();
     for (what, name, versioned) in names {
@@ -133,12 +127,9 @@ pub fn component_guards(item: &str, names: &[(&str, &str, bool)], fingerprint: T
     }
     let mut args = vec![TokenTree::Ident(guard_module(item)).into()];
     args.extend(symbols);
-    let index = args.len();
-    args.push(fingerprint);
     q(
         &format!(
-            "#[doc(hidden)] #[allow(non_snake_case, dead_code)] pub(crate) mod __A0 {{ {items} }}
-             #[doc(hidden)] #[allow(non_upper_case_globals, dead_code)] static __A0: u64 = __A{index};"
+            "#[doc(hidden)] #[allow(non_snake_case, dead_code)] pub(crate) mod __A0 {{ {items} pub static ANCHOR: u8 = 0; }}"
         ),
         &args,
     )
@@ -148,9 +139,9 @@ pub fn component_guards(item: &str, names: &[(&str, &str, bool)], fingerprint: T
 /// `cfg` predicate.
 const ASM: &str = "any(target_arch = \"x86\", target_arch = \"x86_64\", target_arch = \"arm\", target_arch = \"aarch64\", target_arch = \"arm64ec\", target_arch = \"riscv32\", target_arch = \"riscv64\", target_arch = \"loongarch64\", target_arch = \"s390x\")";
 
-/// `&__corten_guard_{item}`, which the item's constant holds ([`guards`]).
+/// `&__corten_guard_{item}::ANCHOR`, which the item's constant holds ([`guards`]).
 pub fn anchor(item: &str) -> TokenStream {
-    q("&__A0", &[TokenTree::Ident(guard_module(item)).into()])
+    q("&__A0::ANCHOR", &[TokenTree::Ident(guard_module(item)).into()])
 }
 
 fn guard_module(item: &str) -> proc_macro::Ident {

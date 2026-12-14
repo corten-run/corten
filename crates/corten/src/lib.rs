@@ -794,7 +794,7 @@ pub struct Component {
     /// program: a program that uses the component loads them, so a namesake in another crate
     /// fails to link on every platform and profile. Written by the macros.
     #[doc(hidden)]
-    pub anchor: &'static u64,
+    pub anchor: &'static u8,
 }
 
 /// What most files need: `use corten::prelude::*;`.

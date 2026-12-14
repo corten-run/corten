@@ -880,7 +880,7 @@ fn an_erased_choice_changes_the_button_not_either_boundary() {
 }
 
 #[test]
-fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
+fn a_document_root_keys_the_shell_without_drawing_the_header() {
     use crate::view::{Part, SHELL};
     use std::cell::Cell;
 
@@ -928,46 +928,54 @@ fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
             }
         };
     }
-    macro_rules! compare {
-        ($($variant:ident($($root:tt)*)),*) => {$(
-            fn $variant() -> (u64, u64) {
-                #[component($($root)*)]
-                fn Toolbar() -> impl Render {
-                    html! { <nav>"Cart"</nav> }
-                }
-
-                #[component]
-                fn Banner<'a>(calls: &'a Cell<u32>) -> impl Render {
-                    calls.set(calls.get() + 1);
-                    html! { <header><Toolbar /></header> }
-                }
-
-                layouts!();
-                let calls = Cell::new(0);
-                let mut swap = String::new();
-                WithHeader { calls: &calls }.render_part(&mut swap, Part::Swap);
-                let shell = SHELL.get();
-                assert_eq!(calls.get(), 0);
-                assert!(!swap.contains("data-scope"));
-                assert!(swap.contains("shared.run($c)"));
-                let full = WithHeader { calls: &calls }.to_html();
-                assert_eq!(calls.get(), 1);
-                assert!(full.contains(r#"<html data-scope="with-header">"#), "{full}");
-                assert_eq!(full.contains(r#"<header><nav data-scope="toolbar">"#), !stringify!($($root)*).is_empty());
-                assert_eq!(SHELL.get(), shell);
-                Plain {}.to_html();
-                let plain = SHELL.get();
-                Layout {}.to_html();
-                assert_ne!(SHELL.get(), plain);
-                (plain, shell)
-            }
-        )*};
+    struct Banner<'a> {
+        calls: &'a Cell<u32>,
     }
-    compare!(marked(root), unmarked());
-    let (plain, shell) = marked();
-    let (same_plain, other_shell) = unmarked();
-    assert_eq!(plain, same_plain);
-    assert_ne!(shell, other_shell);
+
+    impl Render for Banner<'_> {
+        fn render(&self, out: &mut String) {
+            self.calls.set(self.calls.get() + 1);
+            html!(<header><Toolbar /></header>).render(out);
+        }
+    }
+
+    #[component(root)]
+    fn Toolbar() -> impl Render {
+        html! { <nav>"Cart"</nav> }
+    }
+
+    layouts!();
+    let calls = Cell::new(0);
+    let mut swap = String::new();
+    WithHeader { calls: &calls }.render_part(&mut swap, Part::Swap);
+    let shell = SHELL.get();
+    assert_eq!(calls.get(), 0);
+    assert!(!swap.contains("data-scope"));
+    assert!(swap.contains("shared.run($c)"));
+    let full = WithHeader { calls: &calls }.to_html();
+    assert_eq!(calls.get(), 1);
+    assert!(full.contains(r#"<html data-scope="with-header">"#), "{full}");
+    assert!(full.contains(r#"<header><nav data-scope="toolbar">"#), "{full}");
+    assert_eq!(SHELL.get(), shell);
+    Plain {}.to_html();
+    let plain = SHELL.get();
+    Layout {}.to_html();
+    assert_ne!(SHELL.get(), plain);
+}
+
+#[test]
+fn component_tags_need_no_metadata_and_quoted_tags_do_not_resolve() {
+    #[component]
+    fn Quote() -> impl Render {
+        stringify! { <Missing /> }
+    }
+    #[component]
+    fn Branch(depth: usize) -> impl Render {
+        html! {
+            if depth > 0 { <Branch depth={depth - 1} /> } else { <Quote /> }
+        }
+    }
+    assert!(Branch { depth: 2 }.to_html().contains("Missing"));
 }
 
 mod explicit_imports {

@@ -2670,22 +2670,8 @@ pub mod __private {
         &view.0
     }
 
-    /// The declaration beside a component with no assets. A component with
-    /// assets already has a Component constant with the same anchor.
-    pub struct Boundary {
-        pub anchor: &'static u64,
-    }
-
-    pub const fn boundary(name: &str) -> u64 {
-        crate::fnv::extend(0xcbf2_9ce4_8422_2325, name.as_bytes())
-    }
-
-    pub const fn with_boundary(shell: u64, child: u64) -> u64 {
-        if child == 0 {
-            shell
-        } else {
-            crate::fnv::extend(shell, &child.to_le_bytes())
-        }
+    pub const fn with_root(shell: u64, name: &str) -> u64 {
+        crate::fnv::extend(shell, name.as_bytes())
     }
 
     /// Which `html!` document this is, from where it is written (FNV-1a): the same in every build
