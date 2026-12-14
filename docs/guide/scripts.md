@@ -1200,7 +1200,7 @@ elements:
 
 ```rust,ignore
 #[component(view)]
-pub fn Row<'a>(id: u32, label: &'a str, #[state] selected: bool, pick: Ref<el::HTMLAnchorElement>) -> impl Render {
+pub fn Row<'a>(id: u32, label: &'a str, selected: bool, pick: Ref<el::HTMLAnchorElement>) -> impl Render {
     html! {
         <tr key={id} data-selected={selected}>
             <td>{id}</td>
@@ -1299,14 +1299,29 @@ component that takes such a ref as a prop names its type
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |
 | a parameter used any other way (`"Label: "{label}`, inside a loop, in a computed class list or in `style`), or a `Ref` | nothing: a script could not write it alone |
 
-A property that is the page's rather than the row's data (which row is selected, which is open)
-is marked `#[state]`, as `selected` is above. The server renders it from the prop as any other,
-and the view reads and writes it, but `fill`, `keyOf` and the data `push` and `replace` take leave
-it out: a row's data is `{ id, label }`, and `{ id, label, selected }` does not pass `tsc`. A row
-`push` or `replace` makes shows what the template shows (`selected={false}` there), and a row
-`replace` keeps keeps its own, so a selection survives a refresh of the labels. Only a property can
-be `#[state]`, not the key, which a new row's data gives it; on a parameter that is no hole, or on a
-component that is not a view, it does not compile.
+In the example above, `fill` writes `selected` like any other hole, so each row's data has to say
+whether it is selected (`{ id, label, selected: false }`). A property that is screen state rather
+than the row's data (which row is selected, which is open) can live on the row's element instead:
+mark it `#[local]`.
+
+```rust,ignore
+#[component(view)]
+pub fn Row<'a>(id: u32, label: &'a str, #[local] selected: bool, pick: Ref<el::HTMLAnchorElement>) -> impl Render {
+    // the same markup as above
+}
+```
+
+The server still renders it from the prop, and the view still reads and writes it
+(`row.selected = true`). `fill` does not write it, so a row's data is `{ id, label }`: `keyOf`,
+`push` and `replace` take that type, which declares `selected?: never`, so data that carries the
+field (written in the call, a model array or a `.map()` result) fails `tsc` rather than lose it
+without a word. A new row, which `push` or `replace` clones from the template, shows the template's
+value (`selected={false}` there). When `replace` keeps a row already on the page, that row holds on
+to its value, so a selection survives a refresh of the labels. The value lives on the element, so a row that
+`replace` leaves out and a later `push` or `replace` brings back is a new clone and shows the
+template's value again. Only a property can be `#[local]`, not the key, which a new row's data
+gives it; on a parameter that is no hole, on a component that is not a view, written twice or with
+arguments, it does not compile.
 
 When the stylesheet selects on `[data-selected]`, keep the example as written. For a class,
 replace `data-selected={selected}` with `class={selected.then_some(Selected)}` and declare

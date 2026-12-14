@@ -245,18 +245,25 @@ export function ladders(cells) {
   return [...list].map((cell) => cell.ladder);
 }
 
-// A #[state] property (PickedRow's `selected`, crates/corten/src/types.rs) is the page's: a script
-// reads and writes it on a row, and a row's data has none.
+// A #[local] property (PickedRow's `selected`, crates/corten/src/types.rs) lives on the row's
+// element: a script reads and writes it on a row, and a row's data refuses it.
 /** @param {import("corten/views").Holds<PickedRow, HTMLUListElement>} list @param {import("corten/views").Holds<PickedRow, HTMLTemplateElement>} template */
 export function picked(list, template) {
   const picks = rows(list, PickedRow, template);
   picks.replace([{ id: 1, label: "a" }]);
   const first = picks.get("1");
   if (first) first.selected = !first.selected;
-  // @ts-expect-error A #[state] property is not in a row's data: fill leaves it alone.
+  // @ts-expect-error A #[local] property is not in a row's data: fill leaves it alone.
   picks.push([{ id: 2, label: "b", selected: true }]);
   // @ts-expect-error Nor in fill's.
   PickedRow.fill(list, { id: 3, label: "c", selected: false });
+  // Nor in data built apart from the call (a model array, a .map() result), whose field would
+  // otherwise be dropped without a word.
+  const models = [{ id: 4, label: "d", selected: true }];
+  // @ts-expect-error A model array that carries it does not pass.
+  picks.replace(models);
+  // @ts-expect-error Nor a .map() result.
+  picks.push(models.map(({ id, label, selected }) => ({ id, label, selected })));
 }
 
 /** @param {Element} host @param {import("corten/views").Holds<Cell, HTMLTemplateElement>} template @param {HTMLTemplateElement} plain */

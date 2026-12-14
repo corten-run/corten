@@ -980,24 +980,24 @@ export {};
         }
     }
 
-    /// A row whose selection is the page's (`#[state]`), not its data's.
+    /// A row whose selection lives on its element (`#[local]`), not in its data.
     #[crate::component(view)]
     #[allow(dead_code)]
-    fn PickedRow<'a>(id: u32, label: &'a str, #[state] selected: bool) -> impl crate::Render {
+    fn PickedRow<'a>(id: u32, label: &'a str, #[local] selected: bool) -> impl crate::Render {
         crate::html! { <li key={id} data-selected={selected}>{label}</li> }
     }
 
-    /// A `#[state]` property is declared on the class, which reads and writes it, and not in the
-    /// data `fill`, `keyOf` and `rows().push` take: `scripts/typecheck-fixture.js` checks a row's
-    /// data with it does not compile.
+    /// A `#[local]` property is declared on the class, which reads and writes it, and as `never` in
+    /// the data `fill`, `keyOf` and `rows().push` take: `scripts/typecheck-fixture.js` checks a row's
+    /// data with it does not compile, written in the call or not.
     #[test]
-    fn a_state_property_is_the_class_s_and_not_the_data_s() {
+    fn a_local_property_is_the_class_s_and_not_the_data_s() {
         let types = Types::new().components(&[PickedRow]);
         let ts = types.typescript();
         assert!(ts.contains("    selected: boolean;\n"), "{ts}");
-        assert!(ts.contains("static fill(el: Element, data: { id: number; label: string }): void;"), "{ts}");
-        assert!(ts.contains("static keyOf(data: { id: number; label: string }): string;"), "{ts}");
-        types.sync(concat!(env!("CARGO_MANIFEST_DIR"), "/src/type_tests/types/state-view.d.ts"));
+        assert!(ts.contains("static fill(el: Element, data: { id: number; label: string; selected?: never }): void;"), "{ts}");
+        assert!(ts.contains("static keyOf(data: { id: number; label: string; selected?: never }): string;"), "{ts}");
+        types.sync(concat!(env!("CARGO_MANIFEST_DIR"), "/src/type_tests/types/local-view.d.ts"));
     }
 
     #[test]

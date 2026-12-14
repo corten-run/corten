@@ -2134,16 +2134,18 @@ pub struct Field {
 /// # }
 /// ```
 ///
-/// A property that is the page's rather than the data's (which row is selected) is marked
-/// `#[state]`: it keeps its getter and setter, but `fill` leaves it alone and a row's data has
-/// none, so a new row shows what the template shows and a row `replace` keeps keeps its own. The
-/// server still renders it from the prop.
+/// A property that is screen state rather than the row's data (which row is selected) is marked
+/// `#[local]`: it lives on the row's element. The server still renders it from the prop and the
+/// view keeps its getter and setter, but `fill` does not write it and the data type refuses it
+/// (`selected?: never`), so data that carries it does not compile rather than lose it. A row that
+/// `push` or `replace` makes is a clone of the template and shows the template's value; a row
+/// already on the page that `replace` keeps keeps its own.
 ///
 /// ```
 /// use corten::prelude::*;
 ///
 /// #[component(view)]
-/// pub fn Row<'a>(id: u32, label: &'a str, #[state] selected: bool) -> impl Render {
+/// pub fn Row<'a>(id: u32, label: &'a str, #[local] selected: bool) -> impl Render {
 ///     html! {
 ///         <tr key={id} class={selected.then_some("danger")}>
 ///             <td>{id}</td>
@@ -2157,19 +2159,22 @@ pub struct Field {
 /// let view = Row.view.unwrap();
 /// assert!(view.js.contains("set selected(v) {"), "{}", view.js);
 /// assert!(!view.js.contains("data.selected"), "fill leaves it alone: {}", view.js);
-/// assert!(view.ts.contains("static fill(el: Element, data: { id: number; label: string }): void;"), "{}", view.ts);
+/// let data = "{ id: number; label: string; selected?: never }";
+/// assert!(view.ts.contains(&format!("static fill(el: Element, data: {data}): void;")), "{}", view.ts);
+/// assert!(view.ts.contains(&format!("static keyOf(data: {data}): string;")), "{}", view.ts);
 /// assert!(view.ts.contains("    selected: boolean;\n"), "{}", view.ts);
 /// # }
 /// ```
 ///
-/// `#[state]` marks a property: a parameter that is no hole is refused, as is the key, which a new
-/// row's data gives it, and the attribute on a component that is not a view.
+/// `#[local]` marks a property: a parameter that is no hole is refused, as is the key, which a new
+/// row's data gives it, the attribute on a component that is not a view, the attribute written
+/// twice, and arguments to it.
 ///
 /// ```compile_fail
 /// use corten::prelude::*;
 ///
 /// #[component(view)]
-/// fn Row<'a>(id: u32, #[state] label: &'a str) -> impl Render {
+/// fn Row<'a>(id: u32, #[local] label: &'a str) -> impl Render {
 ///     html! { <tr key={id}><td>{id}</td><td>"Label: "{label}</td></tr> }
 /// }
 /// ```
@@ -2178,7 +2183,7 @@ pub struct Field {
 /// use corten::prelude::*;
 ///
 /// #[component(view)]
-/// fn Row<'a>(#[state] id: u32, label: &'a str) -> impl Render {
+/// fn Row<'a>(#[local] id: u32, label: &'a str) -> impl Render {
 ///     html! { <tr key={id}><td>{label}</td></tr> }
 /// }
 /// ```
@@ -2187,8 +2192,26 @@ pub struct Field {
 /// use corten::prelude::*;
 ///
 /// #[component]
-/// fn Row(#[state] selected: bool) -> impl Render {
+/// fn Row(#[local] selected: bool) -> impl Render {
 ///     html! { <tr data-selected={selected}></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row(id: u32, #[local] #[local] selected: bool) -> impl Render {
+///     html! { <tr key={id} data-selected={selected}></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row(id: u32, #[local(page)] selected: bool) -> impl Render {
+///     html! { <tr key={id} data-selected={selected}></tr> }
 /// }
 /// ```
 ///

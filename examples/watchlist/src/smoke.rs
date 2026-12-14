@@ -755,10 +755,10 @@ fn ChoiceRow(id: u32, selected: bool) -> impl Render {
     }
 }
 
-/// A row whose selection is the page's (`#[state]`): `fill` leaves it alone, so a new row shows
-/// the template's and a row `replace` keeps keeps its own.
+/// A row whose selection lives on its element (`#[local]`): `fill` leaves it alone, so a new row
+/// shows the template's value and a row `replace` keeps holds on to its own.
 #[component(view)]
-fn PickRow<'a>(id: u32, label: &'a str, #[state] picked: bool) -> impl Render {
+fn PickRow<'a>(id: u32, label: &'a str, #[local] picked: bool) -> impl Render {
     html! {
         <li key={id} class={picked.then_some("danger")}>
             <span>{label}</span>

@@ -9,13 +9,13 @@ declare module "corten/views" {
     readonly el: HTMLLIElement;
     id: number;
     label: string;
-    /** #[state]: the page's, not the data's. `fill` leaves it alone: a new row shows the template's, a kept row its own. */
+    /** #[local]: lives on the row's element, not in its data. `fill` leaves it alone: a new row shows the template's value, a row already on the page keeps its own. */
     selected: boolean;
-    /** Writes every hole but the #[state] ones of `el` (a PickedRow's root) from `data`. */
-    static fill(el: Element, data: { id: number; label: string }): void;
+    /** Writes every hole but the #[local] ones of `el` (a PickedRow's root) from `data`. */
+    static fill(el: Element, data: { id: number; label: string; selected?: never }): void;
     /** The key of a PickedRow's root (its key={id}). */
     static key(el: Element): string;
-    static keyOf(data: { id: number; label: string }): string;
+    static keyOf(data: { id: number; label: string; selected?: never }): string;
   }
 }
 
