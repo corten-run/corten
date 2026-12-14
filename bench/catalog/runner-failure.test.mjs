@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { upstreamImage } from "./raw.mjs";
+import { pullChecker } from "./output.mjs";
+import { checkerImage, upstreamImage } from "./raw.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
@@ -24,7 +25,19 @@ for (const [index, mode] of ["cached", "absent", "wrong platform", "daemon error
   test(`runner upstream image: ${mode}`, () => run(mode, index));
 }
 
-test("successful runner command trace", (t) => t.diagnostic(run("success", 80)));
+test("successful runner gives container setup two minutes without extending checks or cleanup", (t) => t.diagnostic(run("success", 80)));
+for (const [index, pull] of ["resumes", "times out twice", "denied"].entries()) {
+  test(`cold Playwright pull: ${pull}`, () => run("success", 94 + index, false, pull));
+}
+test("a timed-out checker pull never retries a surviving client or hides a log error", async () => {
+  const stopped = { expired: true, code: null, signal: "SIGTERM" };
+  for (const detail of [{ exit: { ...stopped, signal: null } }, { outputError: "ENOSPC" }, { outputCloseError: "EIO" }]) {
+    const error = Object.assign(new Error("pull timed out"), { exit: stopped }, detail);
+    let calls = 0;
+    await assert.rejects(pullChecker(async () => { calls++; throw error; }, checkerImage), e => e === error);
+    assert.equal(calls, 1);
+  }
+});
 test("opt-in runtime observation adds only its isolated image probe and cleanup", (t) => {
   const ordinary = run("success", 85);
   const observed = run("success", 86, true);
@@ -72,7 +85,7 @@ const stalls = {
   "app logs replaced": { ...logsStall, replace: true },
 };
 
-function run(mode, index, runtimeVersions = false) {
+function run(mode, index, runtimeVersions = false, pull = null) {
   const round = `c${Date.now()}${process.pid}${index}`;
   const folder = join(here, "results", round);
   const scratch = mkdtempSync(join(tmpdir(), "catalog-runner-errors-"));
@@ -96,6 +109,8 @@ const spawn = cp.spawn, read = fs.readFileSync, write = fs.writeFileSync, append
 const imageId = 'sha256:' + 'a'.repeat(64);
 const upstreamImage = ${JSON.stringify(upstreamImage)}, mode = ${JSON.stringify(mode)}, cleanupCanary = ${JSON.stringify(cleanupCanary)};
 const runtimeVersions = ${JSON.stringify(runtimeVersions)};
+const pull = ${JSON.stringify(pull)}, checkerImage = ${JSON.stringify(checkerImage)};
+let pulls = 0, pullDeadline;
 const stall = ${JSON.stringify(stall ? { command: stall.command, source: stall.source, ms: stall.ms, at: stall.at, startup: !!stall.startup, unwritable: !!stall.unwritable,
   replace: !!stall.replace } : null)};
 const stallScript = ${stall ? stall.script.toString() : "null"};
@@ -115,7 +130,10 @@ const localPlatform = mode === 'wrong platform' ? 'linux/arm64' : ['absent', 're
 const deadlines = [], setTimer = globalThis.setTimeout;
 let upstreamCommand;
 globalThis.setTimeout = (callback, ms, ...args) => {
-  if (dockerCommand) { commandDeadlines.push(ms); dockerCommand = false; }
+  if (dockerCommand) {
+    commandDeadlines.push(ms); dockerCommand = false;
+    if (journal.at(-1)[0] === 'pull') pullDeadline = callback;
+  }
   if (stallLookup) { ms = 100; stallLookup = false; }
   if (stallTimer) { stallDeadlines.push(ms); ms = stall.ms; stallTimer = false; }
   if (upstreamCommand) {
@@ -192,6 +210,11 @@ cp.spawn = (binary, args, options) => {
     else if (args[0] === 'image' && args[1] === 'inspect') {
       output = JSON.stringify([{ Id: imageId, Size: 1, Config: { Entrypoint: null, Cmd: [] } }]);
       if (args[2] === upstreamImage) { code = 1; error = 'unexpected separate image lookup'; }
+      if (pull && args[2] === checkerImage && !pulls) code = 1;
+    } else if (args[0] === 'pull' && args[1] === checkerImage) {
+      child.stdout.write('attempt ' + ++pulls + '\\n');
+      if (pull === 'denied') { code = 1; error = 'registry denied'; }
+      else if (pulls === 1 || pull === 'times out twice') pullDeadline();
     } else if (args[0] === 'network') {
       if (args[1] === 'create') { network = args.at(-1); runId = network.slice(0, -4); }
       else if (args[1] === 'ls') output = network ? network : '';
@@ -311,9 +334,18 @@ syncBuiltinESMExports();
     });
     const fallback = runtimeVersions === "hex name fallback";
     const probeInterrupted = typeof runtimeVersions === "string" && runtimeVersions.startsWith("interrupt ");
-    assert.equal(result.status, mode === "success" && !fallback && !probeInterrupted ? 0 : 1, result.stderr + result.stdout);
+    assert.equal(result.status, mode === "success" && !fallback && !probeInterrupted && (!pull || pull === "resumes") ? 0 : 1, result.stderr + result.stdout);
     const summary = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"));
     const trace = JSON.parse(readFileSync(journal, "utf8"));
+    if (pull) {
+      const attempts = trace.journal.flatMap((args, i) => args[0] === "pull" ? [[...args, trace.commandDeadlines[i]]] : []);
+      assert.deepEqual(attempts, Array(pull === "denied" ? 1 : 2).fill(["pull", checkerImage, 600_000]));
+      assert.equal(readFileSync(join(folder, "pull-checker.log"), "utf8"), pull === "denied" ? "attempt 1\nregistry denied" : "attempt 1\nattempt 2\n");
+      assert.equal(summary.complete, pull === "resumes");
+      if (pull === "resumes") assert.equal(summary.apps.nextjs.checks.api.jsonRecords, 500);
+      else assert.match(summary.failures[0].error, pull === "denied" ? /registry denied/ : /timeout after 600000 ms/);
+      return;
+    }
     if (mode.startsWith("interrupt")) return verifyInterrupt(mode, summary, folder, trace.journal);
     if (probeInterrupted) {
       assert.equal(summary.complete, false);
@@ -377,6 +409,13 @@ syncBuiltinESMExports();
         assert.equal(Object.hasOwn(summary.apps.nextjs, "runtimeObservation"), false);
       }
       assert.ok(trace.journal.every(args => !args.includes("--no-trunc")));
+      // Only setup, the upstream image pull and the attached browser checks exceed 30 s.
+      const longer = trace.journal.flatMap(([command], i) => trace.commandDeadlines[i] === 30_000 ? [] : [[command, trace.commandDeadlines[i]]]);
+      assert.deepEqual(longer, [
+        ["create", 600_000], ["start", 120_000],
+        ["run", 120_000], ["create", 120_000], ["start", 900_000], // fixture
+        ["run", 120_000], ["create", 120_000], ["start", 900_000], // API
+      ]);
       let normalized = JSON.stringify([trace.journal, trace.commandDeadlines]);
       for (const suffix of ["upstream", "nextjs", "nextjs-check"]) normalized = normalized.replaceAll(idOf(`${summary.runId}-${suffix}`), `ID_${suffix}`);
       normalized = normalized.replaceAll(summary.runId, "RUN_ID").replaceAll(round, "ROUND");
@@ -384,7 +423,7 @@ syncBuiltinESMExports();
     }
     if (late) return verifyLateCreate(mode, summary, folder, trace);
     const createFailed = ["daemon error", "registry error", "prepare timeout"].includes(mode);
-    assert.deepEqual(JSON.parse(readFileSync(timers, "utf8")), createFailed ? [["create", 600000]] : [["create", 600000], ["start", 30000]]);
+    assert.deepEqual(JSON.parse(readFileSync(timers, "utf8")), createFailed ? [["create", 600000]] : [["create", 600000], ["start", 120000]]);
     const preparation = readFileSync(join(folder, "prepare-upstream.log"), "utf8");
     assert.equal(summary.complete, false);
     assert.deepEqual(summary.apps.gin.checks, {}); assert.deepEqual(summary.apps.gin.runs, {});
@@ -452,7 +491,7 @@ function verifyInterrupt(mode, summary, folder, journal) {
 
 function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, commandDeadlines }) {
   const name = `${summary.runId}-gin`, id = idOf(name);
-  assert.deepEqual(stallDeadlines, [30000]);
+  assert.deepEqual(stallDeadlines, [120000]);
   assert.equal(summary.complete, false);
   const receipt = JSON.parse(readFileSync(join(folder, "fixture/gin/app-start.failure.json"), "utf8"));
   assert.equal(receipt.exit.expired, true);
@@ -462,7 +501,7 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
   assert.equal(receipt.refusal, refusal);
   assert.equal(receipt.inspect, null);
   assert.equal(receipt.events, null);
-  assert.match(summary.failures.find(row => row.source === "fixture" && row.stage === "checks").error, /timeout after 30000 ms/);
+  assert.match(summary.failures.find(row => row.source === "fixture" && row.stage === "checks").error, /timeout after 120000 ms/);
   const logs = JSON.parse(readFileSync(join(folder, "fixture/gin/app.log.failure.json"), "utf8"));
   assert.equal(logs.refusal, refusal);
   assert.equal(logs.id, null);
@@ -546,23 +585,24 @@ function verifyLateCreate(mode, summary, folder, { journal, stallDeadlines, comm
 
 function verifyStall(stall, summary, folder, { journal, stallDeadlines }) {
   const name = `${summary.runId}-gin`, id = idOf(name);
-  assert.deepEqual(stallDeadlines, [30000], "the runner keeps its 30-second command bound");
+  const timeout = stall.command === "run" ? 120_000 : 30_000;
+  assert.deepEqual(stallDeadlines, [timeout]);
   const found = summary.failures.filter((f) => f.app === "gin" && f.source === stall.source && f.stage === stall.stage);
   assert.equal(found.length, 1, JSON.stringify(summary.failures));
   // Logs are read by the owned container's immutable ID, not its name.
   assert.match(found[0].error, new RegExp(stall.command === "run" ? `docker run --name ${name}` : `docker logs ${id}:`));
   // The fake shortens only the timer; the runner still reports its configured bound.
-  assert.match(found[0].error, /timeout after 30000 ms/);
+  assert.match(found[0].error, new RegExp(`timeout after ${timeout} ms`));
   const receipt = JSON.parse(readFileSync(join(folder, stall.receipt), "utf8"));
   assert.equal(receipt.schema, "catalog-command-failure/v1");
   assert.equal(receipt.container, name);
   assert.deepEqual(receipt.exit, { code: receipt.exit.code, signal: receipt.exit.signal, expired: true, interrupted: false });
   const life = receipt.lifetime;
-  assert.equal(life.command[0], "docker"); assert.equal(life.timeoutMs, 30000); assert.equal(life.stopped, "deadline");
+  assert.equal(life.command[0], "docker"); assert.equal(life.timeoutMs, timeout); assert.equal(life.stopped, "deadline");
   assert.ok(life.stdout.bytes > 0 && life.stdout.firstMs !== null && life.stdout.lastMs <= life.stoppedMs, "output preceded the stall");
   assert.ok(life.stoppedMs >= stall.ms - 100, "stopped at the deadline");
   if (stall.held) {
-    assert.match(found[0].error, /timeout after 30000 ms; the client exited 0 at \d+ ms but its output stayed open/);
+    assert.match(found[0].error, /timeout after 120000 ms; the client exited 0 at \d+ ms but its output stayed open/);
     assert.equal(life.exitCode, 0); assert.ok(life.exitMs < life.stoppedMs, "the client exited before the deadline");
     assert.ok(life.releasedMs >= life.stoppedMs && life.settledMs >= life.releasedMs, "the runner stopped reading the held pipes");
   } else {

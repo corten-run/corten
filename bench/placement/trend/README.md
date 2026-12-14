@@ -13,9 +13,9 @@ A row gates no pull request. A release from `main` uses the row for its candidat
 [Release readiness](../../../RELEASING.md#readiness-checkpoints) says which candidate it reads
 and when an unread or flagged row goes to the maintainer for a decision.
 For a workload it reads, the row compares the two trees it names, every difference between them
-together, and attributes a cost to none of them. `v0.3.1` (made on `patch/0.3.1`) is not an ancestor of the
-2026-12-03 row's head, so that row's difference need not be only what `main` merged after the
-release.
+together, and attributes a cost to none of them. Neither `v0.3.1` nor `v0.3.2` is an ancestor
+of the heads compared with it below, so those differences need not be only what `main` merged
+after the release.
 
 | Column | What it is |
 | --- | --- |
@@ -27,7 +27,7 @@ release.
 
 "answers differ as recorded" applies only to the release pair: its base and `main` answer the workload's request
 differently, so part of the change may be what the answer now holds and not the path to it.
-Nobody reviewed that difference. The run found it before any turn, by starting each side once,
+The kit does not judge that difference. It found it before any turn, by starting each side once,
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
 recorded like any other. A pilot's or an A/A's placement has the pair's base on both sides, which
 must answer alike. A placement of the change, the base against `main`, is held to what was
@@ -56,10 +56,15 @@ recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60
 what that run read between two builds that are the same. And 2% is the figure the maintainer
 accepted on 2026-11-25, as a proposal, for what a release may carry over the one before it,
 there of the request-cost kit's counts of instructions in a case and not of cycles. Those are
-the first run's bounds, not a limit on what a run of this plan can show. The 2026-12-03 row adds
-a reading for `unstaged` only. No run shows what rise a release can carry: the threshold is a
-ruling, not a measured line. Revisit it once four weekly rows are in the table below. The
-standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
+the first run's bounds, not a limit on what a run of this plan can show.
+
+The four-row review on 2026-12-14 kept +2%. Of eight release comparisons, seven were read:
+the 2026-12-03 `plain` pilot sized no K. All seven A/As resolved. The largest upper bound
+in either direction rounded to +0.62%. All seven changes had upper bounds below zero, so
+none tests what rise a release can carry. Revisit +2% at eight rows or when a release
+comparison first has a lower bound above zero, whichever comes first.
+
+The standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
 bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
 bound. For a run past the threshold the command drafts an issue with the pull requests merged
 since the row before it, or since the release when the draft says so, and opens nothing.
@@ -70,6 +75,14 @@ second pair is `not compared`. When the newest row has the same head, the run na
 by date and records no previous-head comparison. A missing previous commit, missing K,
 unresolved A/A, unreadable report or difference in the pair's answers leaves the affected
 workload `not read`. Thresholds use the unrounded lower bound.
+
+The first such comparison, on 2026-12-14, ran both heads on the same Xeon Gold 6548N, not
+the Xeon Platinum 8358 used on 2026-12-10. It read `unstaged` directly. For `plain`, the
+client runtime changed: only its hashed URL, the shell key and the Content Security Policy
+hash of the inline import map differed between answers. That explains why the check stopped
+before the pilot. The release decision in
+[#3188 Release Corten 0.4.0](https://github.com/corten-run/corten/pull/3188#issuecomment-7705611023)
+accepted this gap and the two earlier rows' missing comparisons. None becomes a pass.
 
 At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
 previous-head reading from the row after the last `main` release's candidate row, or from the
@@ -92,6 +105,7 @@ The tag's README records the archive's download location and SHA-256, as
 
 | run | base | head | workloads: lower bound to bound, `main` against the release | reading |
 | --- | --- | --- | --- | --- |
+| 2026-12-14 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`0b961beb8`](https://github.com/corten-run/corten/commit/0b961beb8a5537f2de275a64f3bac686b011f489) | `plain` -9.06% to -8.00%, median -8.63%, K = 8, A/A resolved, answers differ as recorded; `unstaged` -9.27% to -8.80%, median -9.20%, K = 13, A/A resolved<br>Previous head (2026-12-10, [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f)): `plain` not read: answers differ from the previous head; `unstaged` -0.84% to +0.79%, median +0.06%, K = 11, A/A resolved | Release: pass: no rise of +2.00% shown<br>Previous head: not read: `plain` |
 | 2026-12-10 | v0.3.2 [`124aafa8c`](https://github.com/corten-run/corten/commit/124aafa8c937672c9bdc8f856751e51b8bb8a7ec) | [`940e4df7f`](https://github.com/corten-run/corten/commit/940e4df7f97254624cc2f5b06c687a49f13ae02f) | `plain` -7.78% to -6.97%, median -7.43%, K = 62, A/A resolved, answers differ as recorded; `unstaged` -8.74% to -8.12%, median -8.38%, K = 37, A/A resolved | pass: no rise of +2.00% shown |
 | 2026-12-03 | v0.3.1 [`907da923b`](https://github.com/corten-run/corten/commit/907da923b9088fde5f433be20d61613e41d91777) | [`380ead3e1`](https://github.com/corten-run/corten/commit/380ead3e1af3b3a5dd54561882cfe887e2ddd688) | `plain` not read: the gated part was not resolved: plain-pilot/results sizes no K for plain: the workload is not read across placements under this plan; `unstaged` -1.67% to -0.78%, median -1.26%, K = 26, A/A resolved | not read: `plain` |
 | 2026-11-26 | v0.2.0 [`a833b4e3e`](https://github.com/corten-run/corten/commit/a833b4e3e55033c5fa179f50cb9291d190aeedfb) | [`056aba61c`](https://github.com/corten-run/corten/commit/056aba61c56cce4b2672b8f299b4961e476654ef) | `plain` -6.53% to -5.77%, median -6.17%, K = 60, A/A resolved, answers differ as recorded; `unstaged` -1.84% to -0.96%, median -1.62%, K = 28, A/A resolved | pass: no rise of +2.00% shown |

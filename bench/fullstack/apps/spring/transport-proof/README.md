@@ -29,7 +29,7 @@ The timed Dockerfile copies only the ordinary `pom.xml`, `.mvn` and `src` and st
 runs `package -DskipTests`. That flag skips execution, not compilation, so **all**
 probe sources live in this separate tree. The runner adds the MVC probe and its
 fixture only to a disposable copy of the real MVC project; the WebFlux POM pins
-the same Spring Boot 4.1.2 parent and uses its own test classpath. Hosted CI
+the same Spring Boot 4.2.0 parent and uses its own test classpath. Hosted CI
 checks the clean package's test classes before running either proof.
 
 The runner prints the WebFlux test dependency tree and exports only the two

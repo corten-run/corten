@@ -2,12 +2,12 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, platform, release } from "node:os";
+import { availableParallelism, cpus as hostCpus, hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { sampleStats } from "./stats.mjs";
-import { commandRunner, failureReceipt, ownedContainer } from "./output.mjs";
+import { commandRunner, containerSetupTimeoutMs, failureReceipt, ownedContainer, pullChecker } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
 import { collectTimedPhase, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
@@ -46,7 +46,10 @@ assert.ok(options.checkOnly || options.build, "measurement requires --build");
 const plan = options.checkOnly ? [] : timingPlan(options);
 const loadLayout = process.env.CATALOG_LOAD_LAYOUT;
 if (loadLayout !== undefined) assert.equal(options.group, "catalog-page", "generator qualification requires the catalog-page group");
-const cpus = cpuSettings(process.env, loadLayout);
+// Docker uses the host's online CPUs, not the runner's possibly narrower affinity.
+const cpus = cpuSettings(process.env, loadLayout, {
+  hostCpus: hostCpus().length || availableParallelism(), workers: group ? apparatus.workers : 1,
+});
 const probeCpus = probeCpu({ cpus, loadLayout });
 const runId = `catalog-${options.round}-${randomBytes(5).toString("hex")}`;
 const network = `${runId}-net`;
@@ -90,7 +93,7 @@ const fail = (app, source, stage, error) => {
 };
 const owned = async (args, name, opts) => {
   active.add(name);
-  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], opts);
+  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], { timeout: containerSetupTimeoutMs, ...opts });
   return name;
 };
 const ownedByRun = (labels) => labels?.[label] === runId;
@@ -322,7 +325,7 @@ async function coldStart(name, source, target, image, raw) {
       if (Date.now() > deadline) throw new Error("cold sidecar did not become ready");
       await sleep(50);
     }
-    await docker(["start", name]);
+    await docker(["start", name], { timeout: containerSetupTimeoutMs });
     const exit = await docker(["wait", probe], { timeout: (options.startupTimeout + 5) * 1000 });
     const output = await docker(["logs", probe]);
     writeFileSync(join(raw, "cold.log"), output);
@@ -418,7 +421,7 @@ try {
     "-v", `${fixtureDir}:/fixtures:ro`, nodeImage, ...(group ? workerCommand : ["node", "/bench/catalog/upstream.mjs"])], upstreamName,
     { timeout: 10 * 60 * 1000, file: join(folder, "prepare-upstream.log"), capture: false });
   suiteStage = "upstream startup";
-  await docker(["start", upstreamName]);
+  await docker(["start", upstreamName], { timeout: containerSetupTimeoutMs });
   const upstreamImageId = (await inspect(upstreamName)).Image;
   const upstreamImageInfo = JSON.parse(await docker(["image", "inspect", upstreamImageId]))[0];
   assert.equal(upstreamImageInfo.Id, upstreamImageId);
@@ -438,7 +441,7 @@ try {
   let checker;
   try { checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0]; }
   catch {
-    await docker(["pull", checkerImage], { timeout: 10 * 60 * 1000, file: join(folder, "pull-checker.log") });
+    await pullChecker(docker, checkerImage, join(folder, "pull-checker.log"));
     checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0];
   }
   summary.tools.checker = { image: checkerImage, imageId: checker.Id, execution: imageCommandEvidence(checker), isolation: "owned PID namespace/cgroup; force-removed in finally, independent of Node/browser process groups" };

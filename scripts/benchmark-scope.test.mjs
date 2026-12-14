@@ -978,6 +978,20 @@ test("every local module used by the Catalog harness starts the harness", async 
   assert.ok(selectScope(allApps, ["package.json"]).apps.length > 0, "Playwright's image tag input not selected");
 });
 
+test("host-network Chromium gets IPv4-only Docker links before compiled parity and the dev restart", () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  for (const [steps, check, before] of [
+    [workflow.jobs.parity.steps, "Test native compiled alert forms and independent readback", "Prepare a private Leptos builder"],
+    [jobs.smoke.steps, "watchlist under corten dev", "Playwright's image"],
+  ]) {
+    const setup = steps.find(step => step.run === "sudo sysctl -w net.ipv6.conf.default.disable_ipv6=1");
+    assert.ok(setup, check);
+    assert.equal(setup.if, steps.find(step => step.name === check).if);
+    assert.equal(setup["continue-on-error"], undefined);
+    assert.ok(steps.indexOf(setup) < steps.findIndex(step => step.name === before), before);
+  }
+});
+
 test("Catalog configures its hosted Docker Hub mirror before the browser container uses the runner daemon", () => {
   const { harness } = workflow.jobs;
   const shell = "scripts/ci-docker-hub-mirror.sh";
@@ -1829,7 +1843,7 @@ test("the workflow wires example omission only to the example jobs and accounts 
   assert.deepEqual(jobs.smoke.permissions, { contents: "read", actions: "read" });
   assert.match(example.run, /tooling=\(\.github\/workflows\/ci\.yml scripts\/ci-example-scope\.mjs scripts\/benchmark-scope\.mjs scripts\/ci-rust-scope\.mjs\)/);
   assert.match(example.run, /decision=\$\(node scripts\/ci-example-scope\.mjs\) \|\| decision=run/);
-  const guarded = ["Playwright's image", "watchlist", "watchlist under corten dev",
+  const guarded = ["Keep new container interfaces IPv4-only", "Playwright's image", "watchlist", "watchlist under corten dev",
     "card-market", "ui-gallery", "corten-site", "seller-desk", "deck-builder", "auction-room", "listings-feed"];
   assert.deepEqual(steps.filter(step => step.if?.includes("steps.example-scope.outputs.decision != 'skip'")).map(step => step.name), guarded);
   const ignored = readFileSync(new URL(".dockerignore", root), "utf8").trim().split(/\r?\n/);
@@ -2627,6 +2641,15 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.equal(bytes["continue-on-error"], true);
   assert.equal(bytes["timeout-minutes"], 6);
   assert.match(JSON.stringify(bytes.steps), /bytes\.mjs/);
+  for (const [job, label] of [[syscalls, "Syscall"], [bytes, "Allocator bytes"]]) {
+    const diagnostic = job.steps.at(-2), fallback = job.steps.at(-1);
+    assert.equal(diagnostic.shell, "bash"); // pipefail: tee must not mask a failed report.
+    assert.match(diagnostic.run, /^node bench\/request-cost\/(syscalls|bytes)\.mjs .* \| tee "\$GITHUB_STEP_SUMMARY"$/m);
+    assert.ok(diagnostic.run.endsWith('digest=$(sha256sum < "$GITHUB_STEP_SUMMARY")\n' +
+      'echo "' + label + ' report SHA-256: ${digest%% *}"\n'));
+    assert.equal(fallback.if, "failure()");
+    assert.match(fallback.run, /unavailable\..* \| tee "\$GITHUB_STEP_SUMMARY"$/);
+  }
   for (const name of ["prepare", "read", "request-cost"]) {
     assert.doesNotMatch(JSON.stringify(requestCost.jobs[name]), /bytes\.mjs|requested-bytes|PROBE_REQUESTED_BYTES/);
   }

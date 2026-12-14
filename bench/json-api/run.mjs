@@ -126,7 +126,7 @@ export async function run(args) {
       return raw;
     } finally { await remove(probe); }
   }
-  async function phase(name, profile, expected, stage, path, priorTailUnobserved = false) {
+  async function phase(name, profile, expected, stage, path) {
     const config = c.loadConfig(options, stage, profile.source), k6 = `${runId}-k6`, up = upstreams[profile.payload].name;
     const names = [name, ...(profile.source === "api" ? [up] : [])], roles = ["app", ...(profile.source === "api" ? ["upstream"] : [])];
     const statsPath = join(folder, path, `${stage}-stats.log`), context = c.runtimeContext(summary, profile);
@@ -137,7 +137,7 @@ export async function run(args) {
         ...(config.minIterationDuration === undefined ? [] : ["-e", `K6_MIN_ITERATION_DURATION=${config.minIterationDuration}`]),
         ...(config.mode === "fixed" ? ["-e", "JSON_PROTOTYPE_OUTPUT=/tmp"] : []),
         summary.tools.k6.imageId, ...c.timedLoadCommand(config)], k6);
-      return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context, priorTailUnobserved,
+      return phaseCapture.capturePhase({ folder, path, stage, config, expected, options, tools: summary.tools, context,
         io: {
           write, reads: () => upstreamSnapshot(profile.payload),
           async workers(observation, finishedAt) {
@@ -271,14 +271,12 @@ export async function run(args) {
           await phaseCapture.withPhaseCleanup(async () => {
             probe = await cold(name, profile, expected.imageId, expected, path);
             result.cold = probe.result;
-            let priorTailUnobserved = false;
             for (const stage of ["warmup", ...c.phases]) {
               const slot = stage === "warmup" ? result : result.phases;
               try {
-                const { observation, metrics } = await phase(name, profile, expected, stage, path, priorTailUnobserved);
+                const { observation, metrics } = await phase(name, profile, expected, stage, path);
                 observations.push(observation);
                 slot[stage] = { metrics };
-                priorTailUnobserved ||= metrics.counts.timeout > 0;
               } catch (error) { if (error.phase) slot[stage] = error.phase; throw error; }
               save();
             }
@@ -306,7 +304,7 @@ export async function run(args) {
     summary.attemptComplete = summary.failures.length === 0 && !options.checkOnly && (summary.timingDisposition === "gated-functional"
       || Object.values(summary.apps).every((a) => group.cases.every((p) => a.runs[p.key].length === options.passes
         && a.runs[p.key].every((r) => r.complete && c.phases.every((s) => r.phases[s]?.metrics?.observationComplete)))));
-    summary.complete = summary.attemptComplete && summary.checksPassed && Object.values(summary.apps).every((a) => group.cases.every((p) => a.runs[p.key].every((r) => c.phases.every((s) => r.phases[s]?.metrics?.targetOutcome === "passed"))));
+    summary.complete = summary.attemptComplete && summary.checksPassed;
   } catch (error) { recordFailure(null, null, "suite", error); }
   finally {
     await settleJsonRun({

@@ -201,6 +201,15 @@ The complete `tag@sha256` references are committed, not floating major tags.
 
 ## Babel 8 is blocked
 
+Rechecked 2026-12-14 for [Client Heavy](../client-heavy/README.md#browser-inputs).
+The historical Solid 1.9.19 build now calls
+[`babel-plugin-jsx-dom-expressions` 0.40.14](https://registry.npmjs.org/babel-plugin-jsx-dom-expressions/0.40.14)
+directly. It requires `@babel/core ^7.20.12`, so the install keeps 7.29.13
+rather than 8.1.7. Revisit when the plugin accepts Babel 8 or the historical
+build is retired. The Solid 2 adapter uses its own compiler, not Babel.
+
+### Earlier preset check
+
 Official npm `latest` metadata returned:
 
 | Direct browser input | Current stable |

@@ -195,6 +195,20 @@ function stopTree(child, { cwd, helperMs, boundMs, taskkill }) {
   });
 }
 
+// Container setup can be slow on hosted runners. Attached checks and loads keep their own bounds.
+export const containerSetupTimeoutMs = 120_000;
+
+export async function pullChecker(docker, image, file) {
+  const pull = () => docker(["pull", image], { timeout: 10 * 60 * 1000, file });
+  try { await pull(); }
+  catch (error) {
+    const exit = error.exit;
+    if (!exit?.expired || (exit.code == null && exit.signal == null)
+        || error.outputError !== undefined || error.outputCloseError !== undefined) throw error;
+    await pull();
+  }
+}
+
 // Bounded external commands. A command succeeds only on `close`: the client exited AND
 // both pipes reached end of file, so its output is complete, and nothing stopped it. A
 // command the runner stopped (deadline, interrupt, output error) or whose pipes it had to

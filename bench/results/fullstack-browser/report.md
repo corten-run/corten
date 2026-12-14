@@ -2,7 +2,7 @@
 
 Measured commit: `12de6b2574ff49873b0ce25ebfdee0931e84972d`
 
-Host: `c-8` (sfo2)
+Host: `c-8` (sfo2), CPU: `unknown`, architecture: `unknown`
 
 Started (UTC): 2026-12-13T05:03:05Z
 

@@ -20,7 +20,7 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.66.0",
     "@seriousme/openapi-schema-validator": "2.12.0",
     "esbuild": "0.28.2",
     "semver": "7.8.6",

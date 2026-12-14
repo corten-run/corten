@@ -450,7 +450,14 @@ fixture routes and the real response. Playwright bypasses the HTTP cache while t
 installed. The gate waits at most five seconds each for route setup and cleanup, without retrying
 the navigation or extending its timeout. If setup or navigation already failed, cleanup cannot
 replace that error; after a successful navigation, failed cleanup fails the smoke. Remove the gate
-when Playwright's pinned WebKit includes the upstream fix.
+when Playwright's pinned WebKit includes the upstream fix. On 2026-12-14 the
+[WebKit/WebKit #75569 \[PSON\] Late DidStartProvisionalLoadForFrame cancels COOP process-swapped navigation](https://github.com/WebKit/WebKit/pull/75569)
+was still open, so the gate stays for Playwright 1.66.0's WebKit 27.2 (revision 2405).
+
+The version alone does not identify [WebKit bug 327212](https://bugs.webkit.org/show_bug.cgi?id=327212).
+With `style-src 'self'` on Linux, one parsed and four script-created `<select>` elements logged
+five violations in revision 2370 and none in 2388 or 2405. All three report 27.2 and all three
+logged a real inline style on the select. The smokes no longer set that error aside.
 
 In Playwright 1.64.1, Firefox sometimes acknowledged a click tens of seconds late on a heavily
 loaded Windows machine, with no Corten on the page: a static form reproduces it, with or without
@@ -911,13 +918,16 @@ establish a general ranking.
       fixed 5,000 connections a runner whose page has more bytes than that leaves the reading
       not decided, a case that cannot be counted. The description gives every figure of every run for both builds, each idle run's whole line as
       `idle.mjs` printed it (its growth and settings, which decide; the hosted job's summary gives each run's before, after, growth and page size, which stands in for it), and says why
-      the counted way applies, which the review accepts. To get the original hosted table for the description, run
+      the counted way applies, which the review accepts. To get the hosted table, native syscall
+      totals and requested and usable allocator bytes for the description, run
       `node scripts/request-cost-record.mjs PR_NUMBER` with an authenticated GitHub CLI.
-      It prints the table whether it passed or missed, without editing the PR, after checking
-      its bytes against the runner's local summary file before GitHub processes it for
-      display. It reads the merge base from the parents of the PR merge that the job
+      It prints the table whether it passed or missed and appends both reports from the same
+      attempt, without editing the PR. It checks each against the checksum of the runner's
+      summary file before GitHub processes it for display. A mismatch stops the record.
+      It notes a missing, skipped or unavailable report and points to the job summary for
+      older reports not in the log. It reads the merge base from the parents of the PR merge that the job
       actually checked out, not from the potentially older base on the run's PR link.
-      For older jobs without a checksum or
+      For older verdicts without a checksum or
       when GitHub no longer links a run to its PR, copy the hosted job summary instead.
       If there are multiple runs or attempts, report them individually rather than picking one.
       No run is taken again for its result. A run the kit refuses gave no figure, so
@@ -934,10 +944,10 @@ establish a general ranking.
       and per-pair results as below. The plan, its addenda and its notes belong to this way
       alone; the trend's standing plan is separate. Once declared, a plan stays measured.
 
-      <a id="fixed-placement-gates"></a>**New measured plans.** Unless the temporary +1%
-      fallback below is in effect, declare the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs) before any
-      turns. State why the actual request and server work fit the class. The
+      <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
+      the fixed PR class for each affected workload from
+      [Choice 72](docs/design.md#choice-placement-runs). State why the actual request and
+      server work fit the class. The
       [placement kit](bench/placement/README.md#fixed-pr-classes) resolves K from the class;
       there is no separate pilot or earlier sizing result. Use four recorded pairs, three-second
       turns and the same-run A/A in both directions. Record the CPU model drawn; do not choose
@@ -968,8 +978,7 @@ establish a general ranking.
       but complete A/A; the catalog's +1% threshold and outside-band miss still bind, and a
       missing bound is still a failure. Report the affected-route, memory and waiting readings
       as applicable. The older single-build and pilot rules below are retained for already
-      declared readings, the standing trend and the temporary +1% fallback below; they do not
-      size a fixed-class gate.
+      declared readings and the standing trend; they do not size a fixed-class gate.
 
       <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
       security, privacy and reliability come before performance. Under item 2, a necessary fix
@@ -1030,11 +1039,13 @@ establish a general ranking.
       its scope, and a lock or
       atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
-      changes). Bisect is manual, by the procedure above. If
-      the previous-head comparison is not running by the fourth weekly row or 35 days after this policy merges, whichever comes
-      first, new measured plans use the pilot-sized +1% mode until it is running: declare
-      `K: "pilot"` and use this plan's pilot to size K under the existing rules below. Do not
-      change a plan already declared.
+      changes). Bisect is manual, by the procedure above.
+
+      The temporary pilot-sized +1% fallback for new plans would have applied only if the
+      previous-head comparison missed its deadline: the fourth weekly row or 35 days after
+      the policy merged, whichever came first. The comparison ran in the fourth row
+      (2026-12-14), so the fallback never took effect. That is separate from the release
+      decision on the unread `plain` comparison. Do not change a plan already declared.
 
       A reading published under the rule as it stood before this paragraph was on `main` stays
       published, is never withdrawn and is read by the rule it was made under. One that was not

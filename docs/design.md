@@ -284,7 +284,9 @@ rules something out.
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.0.2),
    or TypeScript changes the checked-JavaScript inference differences at that minimum.
 
-   Last checked: 2026-11-07, at `cdbe4392`: every parameter a handler in the repository took as
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), an image's `error` was an `Event` and `new FormData(form)` fired a `FormDataEvent`;
+   2026-11-07, at `cdbe4392`: every parameter a handler in the repository took as
    any JSON value was listed (seven: six typed events imported in a JSDoc `@import`, now each its
    `#[event]` type, and one test script's object type, now a generated declaration), and the
    fallback now refuses the call
@@ -390,7 +392,11 @@ rules something out.
    token utilities, putting spacing, layout and type in views rather than in component files; or a
    CSP can allow values set from markup without a header source for each.
 
-   Last checked: 2026-11-18, CSS rule, declaration and priority boundaries in the shared
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), `style-src 'self'` blocked an inline style and an invalid `@property` value fell back to
+   its registered initial value. All 79 `scripts/css-scan.mjs` cases passed, with Firefox now keeping
+   the two declarations with a brace-wrapped `var()` name as WebKit does;
+   2026-11-18, CSS rule, declaration and priority boundaries in the shared
    stylesheet fixture against constructed and external sheets in Chromium 159, Firefox 159
    and WebKit 27.2.
    The CSP refusing an inline `style=` and `@property` registering a type were probed on
@@ -404,9 +410,9 @@ rules something out.
    (Declarative Partial Updates, on by default since Chrome 150) places it anywhere in the page's
    own markup: a `<?start name>` processing instruction marks its place, a fallback up to `<?end>`,
    and a `<template for>` sent later replaces that. Firefox and WebKit parse the marker as a comment
-   and leave the template inert, so there the fallback stays and the part never shows; and no engine
-   lets a script parse a stream into the page as the parser does (the streaming setters,
-   `streamHTMLUnsafe`) without Chromium's experimental flag, so the runtime's navigations, which
+   and leave the template inert, so there the fallback stays and the part never shows. Only Chromium
+   lets a script parse a stream into the page as the parser does (the streaming setters, including
+   `streamHTMLUnsafe`), now without a flag. In the other two engines the runtime's navigations, which
    swap `<main>` in from a fetched answer, could not place a part that comes later without a script
    of their own doing what the parser does. Declarative shadow DOM, in all three, places it only at
    a slot: a `<slot name>` in a `<template shadowrootmode="open">` shows its fallback, and an
@@ -439,9 +445,9 @@ rules something out.
    Stands on: bet (a page's sources are fetched together and the slowest is rarely slow enough for a
    part sent later to be worth its costs); measured (an uncompressed, untagged whole item page request
    takes 47 µs of CPU in the server benchmark, median of three load passes); platform (with
-   JavaScript off, Chromium 156 applies a `<template for>` sent later to a `<?start name>` range
-   inside the page's own markup, and Firefox 157 and WebKit 27.2 do not, keeping its fallback;
-   the streaming setters are in Chromium only behind `--enable-experimental-web-platform-features`;
+   JavaScript off, Chromium 160 applies a `<template for>` sent later to a `<?start name>` range
+   inside the page's own markup, and Firefox 162 and WebKit 27.2 do not, keeping its fallback;
+   only Chromium has the streaming setters on by default;
    a slot in a declarative shadow root shows its fallback until a child of its host for it
    arrives later in the response; a shadow root keeps the document's ids, fragments and
    stylesheets out of what it holds; an element for the slot sent elsewhere is not placed);
@@ -458,7 +464,11 @@ rules something out.
    app measures a first paint that streaming would bring forward by more than a part read once
    the page is on the screen does.
 
-   Last checked: 2026-11-16 for `<template for>` and declarative shadow DOM (the whole page in the
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), `node scripts/dsd-probe.mjs` again, with the same slot, id, style and fragment results.
+   Only Chromium applied `<template for>` with scripting off. It exposed the streaming setters
+   without a flag, and writing to `streamHTMLUnsafe()` produced a paragraph;
+   2026-11-16 for `<template for>` and declarative shadow DOM (the whole page in the
    shadow root, a layout's slots, a part sent inside the page's cell), in Chromium 156 with and
    without `--enable-experimental-web-platform-features`, Firefox 157 and WebKit 27.2 (Playwright
    1.64.1, JavaScript off for placing the part, on for the rest), by `node scripts/dsd-probe.mjs`
@@ -664,7 +674,10 @@ rules something out.
    Revisit when: a standard header says "part of a page" and a script may set it; or a registered
    preference says what a client can draw of an answer, which would replace `corten-draws`.
 
-   Last checked: 2026-10-30, no registered media type for a request's mode, as written at
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a `fetch` that set `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` arrived as
+   `cors` and `empty`;
+   2026-10-30, no registered media type for a request's mode, as written at
    `1e5c56e2`; 2026-11-06, a script's `Sec-Fetch-Mode` and `Sec-Fetch-Dest` replaced by the
    browser's, probed in Chromium 156, Firefox 157 and WebKit 27.2; 2026-11-15, `Prefer` weighed
    against a header of Corten's own, RFC 7240's text and its registry of preferences (`respond-async`,
@@ -712,7 +725,11 @@ rules something out.
    `fetch`; the runtime's prefetch then goes, and `Purpose: prefetch` with it, since the browser
    sends `Sec-Purpose`.
 
-   Last checked: 2026-11-06, each prefetch the engine sends and a `fetch` with `corten: nav` after
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a link prefetch in Chromium and Firefox and a Speculation Rules prefetch in Chromium,
+   neither in WebKit. With `Vary: corten`, a subsequent `fetch` with `corten: nav` reached the server
+   in every case, with the tag where there was a prefetch;
+   2026-11-06, each prefetch the engine sends and a `fetch` with `corten: nav` after
    it, probed in Chromium 156, Firefox 157 and WebKit 27.2.
 
 13. <a id="choice-prefixed-classes"></a>**Component CSS is scoped by prefixing its classes, not with `@scope`.** A prefixed class
@@ -731,7 +748,9 @@ rules something out.
    Revisit when: the macro can emit `@scope`, or another CSS feature, that keeps global rules out of
    a component at one class's specificity.
 
-   Last checked: 2026-11-06, a global rule's other properties applying inside `@scope`, probed in
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), inside `@scope` a button kept a global rule's color alongside the scoped rule's weight;
+   2026-11-06, a global rule's other properties applying inside `@scope`, probed in
    Chromium 156, Firefox 157 and WebKit 27.2.
 
 14. <a id="choice-feed-patch-rows"></a>**A feed patch is keyed `upsert` and `remove` of whole rows, not JSON Patch or Merge Patch.**
@@ -803,7 +822,10 @@ rules something out.
    Posture](https://github.com/whatwg/fetch/issues/1946), is for runtimes outside the browser and
    leaves browsers as they are.
 
-   Last checked: 2026-11-06, a 303 followed with its fragment dropped, refused across origins
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a followed 303 lost its fragment from `response.url`. A manual one gave `opaqueredirect`,
+   status 0 and no `Location`;
+   2026-11-06, a 303 followed with its fragment dropped, refused across origins
    without CORS, and opaque with `redirect: "manual"`, probed in Chromium 156, Firefox 157 and
    WebKit 27.2; 2026-11-06, the Fetch Posture proposal, read at `62eb57f7`.
 
@@ -828,7 +850,10 @@ rules something out.
    shows that a component rendering its element is wanted there. No platform change in sight would
    reopen it, since the DOM's shape is the reason.
 
-   Last checked: 2026-11-06, a wrapper with `display: contents` still the button's parent for
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), a `display: contents` wrapper still broke `ul > button` and hid a wrapped summary until
+   its details opened;
+   2026-11-06, a wrapper with `display: contents` still the button's parent for
    `ul > button` and still hiding a `<summary>`, probed in Chromium 156, Firefox 157 and
    WebKit 27.2.
 
@@ -838,7 +863,7 @@ rules something out.
    takes only certain children, and a wrapper there is moved or breaks its parent: an `<x-row>`
    in a `<tbody>` is moved out of the table, and an `<x-sum>` around a `<summary>` hides the
    app's summary until its `<details>` opens, showing the browser's own label in its place
-   (measured in Chromium 156, Firefox 157 and WebKit 27.2, the engines the repository's
+   (measured in Chromium 160, Firefox 162 and WebKit 27.2, the engines the repository's
    Playwright runs). The standard's answer, a customized built-in (`<tr is="x-row">`), does not
    run in WebKit, whose standards position opposes it. Elsewhere a wrapper still changes the DOM
    ([Choice 16](#choice-looks-are-classes)), each element would be a class instance where a handler is a function ([Choice 4](#choice-plain-functions)),
@@ -859,7 +884,7 @@ rules something out.
    the compiler can check. Shadow DOM would fit a component that wants none of the app's styles,
    ids or form, which none of Corten's do.
 
-   Stands on: platform (probed in Chromium 156, Firefox 157 and WebKit 27.2: the parser moves an
+   Stands on: platform (probed in Chromium 160, Firefox 162 and WebKit 27.2: the parser moves an
    `<x-row>` out of a `<tbody>`, and a wrapper around a `<summary>` hides it; WebKit does not run
    customized built-ins); reasoned (a class instance per element, and attributes the compiler cannot
    check, [Choice 4](#choice-plain-functions) and [Choice 5](#choice-handlers-checked-where-called)).
@@ -868,7 +893,11 @@ rules something out.
    and with attributes the compiler can check. Customized built-ins in every engine would answer
    only where an element may stand.
 
-   Last checked: 2026-11-06, the `<x-row>` moved out of a `<tbody>`, the wrapped `<summary>` hidden
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), the parser moved `<x-row>` outside the table and a wrapped summary stayed hidden until its
+   details opened. Only Chromium and Firefox upgraded a `<tr is="x-built">` through
+   `customElements.define` with `extends: "tr"`;
+   2026-11-06, the `<x-row>` moved out of a `<tbody>`, the wrapped `<summary>` hidden
    until its `<details>` opens, and a customized built-in running in Chromium and Firefox but not
    WebKit, probed in Chromium 156, Firefox 157 and WebKit 27.2.
 
@@ -900,7 +929,10 @@ rules something out.
    Revisit when: browsers read `@custom-media`; the app then writes the token files' widths as rules
    and serves the names as written.
 
-   Last checked: 2026-11-06, `@custom-media` ignored by default and read in Firefox with
+   Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+   Linux), neither `@custom-media` nor `var()` in a width query matched by default. The custom media
+   query matched in Firefox with `layout.css.custom-media.enabled`;
+   2026-11-06, `@custom-media` ignored by default and read in Firefox with
    `layout.css.custom-media.enabled`, and `var()` ignored in a media query, probed in Chromium 156,
    Firefox 157 and WebKit 27.2.
 
@@ -2965,6 +2997,21 @@ rules something out.
     one order, is designed ahead of its code in
     [Router layers](router-layers.md). Missing stage context now fails and fixed text reads
     can use a startup plan, as described above; naming a subset of the stages is not built.
+    What a route's requests meet is one value when the router is built (`app::stack::Stack`):
+    the floor every route keeps (the host check's names, an API's JSON for a failure, `hsts` and
+    the lane's block), what is no stage's (whether Corten's own connection writes the answers,
+    and whether a write is counted against the answers the app keeps) and a slot for each of
+    the other seven stages, holding what that stage resolved at startup, or nothing where the
+    route goes without it. Every value of one router starts from the same base, which makes
+    each route's floor. The shape the router runs for a value is chosen there: the lane for the
+    value with every slot empty, and the stage future, with the planned reads and write where
+    the slots leave a request nothing to decide, for the one that keeps every stage. Which of
+    those a route of a full value takes is still decided where its handler is bound, by its
+    path and its handler's types. No route has a value between the two, and starting an app
+    stops if one were built. A request reads none of it: each shape is a future of its own
+    over the steps it shares with the others, since one more value read in the lane costs it
+    half its budget (Last checked, the lane's block under `hsts`). It adds no surface and
+    changes no answer.
     The lean catalog page met the old Revisit-when in letter: it needed the host
     check and the document's headers, but not a tag or a cache rule that looks for a caller's
     credentials. Nearly all the cost of the work it did not need was the tag. The tag is now
@@ -2994,7 +3041,8 @@ rules something out.
     keep the ordinary path; HTTP/1.0 and HTTP/1.1 requests can both defer. The eligibility gate
     is the code, a closed list kept by hand, and the exact rule is read there: `App::build_router`
     (the native server, without layers, access logging or `corten dev`), `staged`,
-    `ReadPlans::for_scope` (the ordinary stages a declined planned read or write takes) and
+    `Stack::of` and `Stack::staged` (a scope's stack, and the ordinary stages a declined planned
+    read or write takes) and
     `Wire::of` (a scope fixed for the route, not found by the request's path, whose lines compile),
     `Layer::secure`, which `At::run` calls (method, coding, status, personal mark and submit key),
     `Applied::ready` (the header count) and `Applied::give` (the header name, the cache mark and,
@@ -3642,7 +3690,7 @@ rules something out.
     text and a 12 KB page cost 1,791, 1,752 and 2,009 fewer instructions at `66fa66c49` than at
     its base with the first of the three lines, and 993, 954 and 1,212 fewer with curl's
     `deflate, gzip, br, zstd`, which is not one of them, callgrind over a socket, three runs a
-    case); platform (the three lines are the ones Playwright 1.65.1's Chromium 159, Firefox 159
+    case); platform (the three lines are the ones Playwright 1.66.0's Chromium 160, Firefox 162
     and WebKit 27.2 sent on Linux, over HTTP and HTTPS: `gzip, deflate, br, zstd`,
     `gzip, deflate, br` and `gzip, deflate`; Playwright's WebKit on Windows sends
     `deflate, gzip, br` ([Choice 32](#choice-stream-coding)), which is not in the list and is
@@ -3650,11 +3698,11 @@ rules something out.
     it; behind a proxy that rewrites `Accept-Encoding` the list matches nothing and a request
     pays its three comparisons before the parse, which was not checked behind one); bet (most
     requests reach the app with `Host` their first header line, where RFC 9110 7.2 says a user
-    agent should write it: Playwright 1.65.1's Chromium 159 and Firefox 159 on Linux write it
+    agent should write it: Playwright 1.66.0's Chromium 160 and Firefox 162 on Linux write it
     first, a navigation and a `fetch` alike, and so does curl 8.5.0; its WebKit 27.2 there
-    writes it seventh of ten lines and tenth of thirteen, so its requests, and any behind a
+    writes it later (sixth or seventh), so its requests, and any behind a
     proxy that writes its own lines first, pay the search they paid before and a look at each name
-    before `Host`, the 17 to 54 counted; Safari and a proxy that writes its own lines were not
+    before `Host`, the 17 to 54 counted when 1.65.1's WebKit wrote it seventh and tenth; Safari and a proxy that writes its own lines were not
     tried, and nginx as the deploy guide sets it up writes `Host` first);
     measured
     (the one pass at the last stage, callgrind, release, jemalloc, `fad2caf29` against main
@@ -3825,10 +3873,18 @@ rules something out.
     `unstaged-hsts` and `pipeline-hsts` cases, if anything between the lane and the native writer
     comes to read or change an unstaged answer's header map, or if the lane without `hsts` moves
     for it.
+    Revisit a route's stack as a value read only when the router is built when a route comes to
+    keep some stages and not others ([Router layers](router-layers.md), step 5), whose shape a
+    counted reading then decides, or when a shape and `Stack::of` come to resolve the same
+    setting of a scope in two places again.
     Reopen the buffered compression shortcut if any step between `Applied::ready` and
     `compress::finish` can add `Cache-Control: no-transform`, `Content-Encoding` or `Content-Range`.
 
-    Last checked: 2026-12-13, planned reads with credentials:
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a navigation and a `fetch` over HTTP and HTTPS gave the same three `Accept-Encoding`
+    lines as before. `Host` was first in Chromium and Firefox and sixth or seventh in WebKit
+    (seventh of ten and tenth of thirteen in the earlier Playwright 1.65.1 check);
+    2026-12-13, planned reads with credentials:
     `planned_json_read_with_credentials_matches_the_layered_service_for_each_caller` (anonymous
     traffic and two callers by cookie and by bearer token, with zones and HTTPS only or not, a
     grant changed between requests, the URL's parse, a panic and the deadline, and a `Caller`,
@@ -3854,6 +3910,25 @@ rules something out.
     `unstaged-fields` 26 to 29 more, so the way is a type (`route::LaneLines`).
     `an_unstaged_lane_s_lines_are_identical_with_and_without_deferral` compared the lane's native
     bytes with deferral on and off, with and without `hsts` and an access log;
+    2026-12-14, a route's stack as one value read only when the router is built, at
+    `b951bf87b3` against `aa37ef5d6b` (the whole local plan with the hosted job's `job.sh` and
+    `compare.mjs`, Callgrind 3.24.0, rustc 1.100.1, native HTTP/1.1, three windows of 1,000):
+    `unstaged` 10,115, `pipeline` 9,024, `get` 13,889, `text-planned` 9,794, `json-read-host`
+    9,368 and `json-write` 12,376 instructions a request on both builds, and every other row
+    within 30 of its base but `closing-drain-own`, read at 158 over its base's 26,734 (budget
+    133) with base's own three windows 215 apart. Six more readings of that case on each of the
+    same two probes, in turn, put its medians at 26,721 to 26,865 on base and 26,693 to 26,863
+    on head. Every allocation count was the same, no idle reading was above base's, and every
+    captured answer was the same byte for byte with `Date` masked but the shell key in the seven
+    page cases, which is made from the executable. `router::tests::staged_page_future_sizes`
+    printed the same sizes on both: the stage future 2,184 bytes, the handler future 760, the
+    request 240 and the planned read's stage 1,736. The probe's code grew 8,936 bytes (0.16%),
+    and no function a request runs changed size. A first head that kept the middleware slot as
+    a flag (`c78c00f4af`) grew it 98,184: the planned stage was then built for each middleware
+    tuple, one that always has a step and never plans included, so the slot is typed by the
+    tuple. No test holds that size: a measurement by hand found it. `7207148011` then moved
+    what is no stage's out of the slots and the lane's floor into the value, read only when the
+    router is built: the suites and the sizes were run again there, and the plan was not;
     2026-12-13, the matched URL passed to the readers at `cc84d78348` against
     `30414d0189`. Measured with the request-cost kit (Callgrind 3.26.0, rustc 1.100.1, median of
     three windows of 1,000 requests): `json-read-host` went from 9,715 to 9,557 instructions
@@ -4270,7 +4345,7 @@ rules something out.
     bytes in a service worker, which sees the same stream.
 
     Stands on: platform (`fetch` has no upload progress, and a streamed request body is not sent
-    by every engine; read in the Fetch standard and MDN, not probed for this choice); reasoned
+    by every engine; the HTTP/1.1 probe below does not test support over HTTP/2); reasoned
     (one module only the pages that need it load keeps the cost off every other page; the
     `Response` it hands back keeps one reading of an answer).
 
@@ -4278,7 +4353,11 @@ rules something out.
     (the Fetch standard's `FetchObserver` or a successor); the module then goes, the submit is a
     `fetch` again, and its redirects follow [Choice 15](#choice-corten-answer-headers).
 
-    Last checked: 2026-11-07, upload progress by `XMLHttpRequest`, probed in Chromium 156, Firefox
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `XMLHttpRequest.upload` reported all 65,536 bytes. No `FetchObserver` was exposed,
+    `fetch` read neither `observe` nor `onuploadprogress`, and a `ReadableStream` body with
+    `duplex: "half"` failed over HTTP/1.1;
+    2026-11-07, upload progress by `XMLHttpRequest`, probed in Chromium 156, Firefox
     157 and WebKit 27.2 by the watchlist smoke test (`fetch` and streamed bodies read in the Fetch
     standard and MDN, not probed).
 
@@ -4441,9 +4520,12 @@ rules something out.
     Stands on: platform (Playwright's WebKit on Windows holds back a flushed brotli event of more
     than 16 KiB and sends `deflate, gzip, br`, no zstd; its Linux build, which CI's smoke runs
     over plain HTTP, sends `gzip, deflate` there, so the smoke cannot see the holdback, and
-    sends `gzip, deflate, br` over HTTPS, where a flushed brotli event was not tried; the rule is held by
+    sends `gzip, deflate, br` over HTTPS. There a flushed brotli event over 16 KiB did arrive
+    at once, reopening this Choice, but another the size of the smoke's event did not arrive
+    within 5 s. Keep gzip for clients without zstd: the last event must arrive even when the
+    stream goes quiet. The rule is held by
     `compress.rs`'s tests and [`tests/bodies.rs`](../crates/corten/src/tests/bodies.rs); the 16 KiB edge matches libcurl's write size, the
-    Windows build's network stack, which suggests the holdback is that stack's, not measured;
+    Windows build's network stack, but that does not explain the Linux result;
     Chromium and Firefox send zstd, which arrives at once there; no WebKit that accepts zstd was
     tried, and Safari, whose network stack is not Playwright's and which caniuse lists as sending
     zstd over HTTPS from 26.3, was not tried at all); measured (bytes a redraw by `what_a_redraw_sends`, one run, the counts fixed
@@ -4454,13 +4536,21 @@ rules something out.
     sent so far decodable, so a decoder has the whole event); value (an event on time at the
     user's end before the bytes brotli saves, Values 1).
 
-    Revisit when: a WebKit that Playwright runs dispatches a flushed brotli event of more than
-    16 KiB at once, or sends zstd (then check a flushed zstd event there); Safari is tried and
-    shows a large event on time under brotli (then the holdback is the Windows build's own, and
-    brotli can come back for a client without zstd), or late under zstd or gzip; or apps send redraws
+    Revisit when: Playwright's WebKit dispatches flushed brotli events consistently on a quiet
+    stream, including the 16,385- and 52,395-byte cases below, or sends zstd (then check a
+    flushed zstd event there); Safari is tried and shows a large event late under zstd or
+    gzip, or on time under brotli (then compare it with both WebKit builds); or apps send redraws
     over 32 KB to clients without zstd often enough that gzip's bytes show in a round.
 
-    Last checked: 2026-12-11, at `960704ec3`, a held body of type `text/event-stream` kept the original bytes and digest header,
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the offers over HTTP and HTTPS again. A loopback HTTPS server wrote one `data:` event
+    with Node 26.15.0's brotli encoder, flushed it and left the stream open. In three consecutive
+    trials at the default quality with random bytes as base64, WebKit dispatched 43,700 decoded
+    bytes including framing in 90 ms, missed 5 s at 52,395 bytes and dispatched 43,700 bytes in
+    99 ms. With repeated text at quality 4, 16,385 and 52,395 bytes each missed 5 s in WebKit
+    and arrived within 44 ms in Chromium and Firefox (one pair per engine). WebKit dispatched
+    the 52,395 bytes with gzip in 10 ms (one trial). Times from opening `EventSource`;
+    2026-12-11, at `960704ec3`, a held body of type `text/event-stream` kept the original bytes and digest header,
     while the same response without a digest was gzipped and decoded to those bytes;
     2026-11-08, WebKit 27.2, Chromium 156 and Firefox 157: the late brotli event
     against `c65c10ec`'s streams and Node's encoder, by replaying a stream's captured chunks one a
@@ -4773,7 +4863,11 @@ rules something out.
     reported playing garbled after a deploy (ranges of two versions joined); a player asks for
     several ranges; or an app needs a `Media` answer, not a static file, to seek.
 
-    Last checked: 2026-11-10, Apple's guide read and the crate's asset tests on `112422cb`;
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), card-market's `condition.webm` played and sought to three seconds without
+    `Accept-Ranges`. Chromium and Firefox asked for `bytes=0-` and got 206. WebKit fetched the whole
+    clip. This seek needed no second request;
+    2026-11-10, Apple's guide read and the crate's asset tests on `112422cb`;
     2026-11-10, card-market's smoke in Playwright 1.64.1 against a build of `4ec25ef4`, on Linux
     with Chromium, Firefox and WebKit each playing and seeking the clip, and on Windows with
     Chromium and Firefox; 2026-11-10, the count on `97a63a92` and `92d38464`; 2026-11-10, the
@@ -5571,7 +5665,10 @@ rules something out.
     report of it), when the part's waiting state would be the runtime's to draw again; or Firefox and WebKit, as Chromium does, place a part
     streamed later with HTML alone inside the page's own markup ([Choice 7](#choice-whole-pages)).
 
-    Last checked: 2026-11-16, the picks read once on load and again after a navigation back, busy
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `scripts/dsd-probe.mjs` with scripting off placed the late part inside the cell with
+    `<template for>` only in Chromium;
+    2026-11-16, the picks read once on load and again after a navigation back, busy
     while their read is on its way, a patch that leaves them as they were, a failed read, an error
     page and a redirect marked with the link shown and the page left where it was, the link's page with the
     picks read in, the part module fetched once by the page with the picks and never by one
@@ -5716,7 +5813,10 @@ rules something out.
     argument either way. This Choice reopens when something outside Corten has to read `data-on`,
     which [Rule 10](#rule-standard-formats) keeps internal.
 
-    Last checked: 2026-11-12, `json_argument_cost` and the three engines' parse and value back on
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), an attribute's literal double quote and `&quot;` decoded alike. A JSON data block stayed
+    readable under `script-src 'self'`;
+    2026-11-12, `json_argument_cost` and the three engines' parse and value back on
     `7564cdc4` (Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2, Playwright 1.64.1), and the
     block's reader on `e8a3a6bd` (tag `evidence/e8a3a6bd`), which adds it to `ab020512`;
     2026-11-12, callgrind (valgrind 3.19.0) and `render_cost` on
@@ -5930,7 +6030,10 @@ rules something out.
     each is read, since a search alone misses markup split over lines. The earlier check for the
     sort and ComboBox migration is satisfied: they are now uses beyond those five.
 
-    Last checked: 2026-11-18 for the sort-header encoding (one URL per anchor suffices, with no
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `getAttribute` decoded `&amp;` and normalized CRLF to LF. A document query missed refs
+    inside a template and a scripted page's `noscript`;
+    2026-11-18 for the sort-header encoding (one URL per anchor suffices, with no
     value reader change; [#1665 Use typed refs for sort header routes](https://github.com/corten-run/corten/pull/1665)
     gives the gallery measurements). On 2026-11-15, the release cost of the key check and of all it adds to the code
     `html!` and `#[component]` write (`scoped_into` around a scoped component's and a scoped
@@ -6093,7 +6196,7 @@ rules something out.
     it fails, `style-src 'self'` allows it under the policy the document loaded with, and its
     subresources are under that policy too; the load, the failure and a second patch waiting for
     a load are checked in Chromium, Firefox and WebKit by `scripts/smoke.mjs`, and a navigation
-    waiting for a patch's load in Chromium and Firefox, WebKit having no Navigation API; a
+    waiting for a patch's load in Chromium and Firefox (the older WebKit run had no Navigation API); a
     `<template>` whose first element is a `<col>` keeps only `<col>`s and `<template>`s, the HTML
     standard's "in column group" insertion mode, checked in the three by `scripts/smoke.mjs`
     against `crates/corten/src/patch-parsing.json`); reasoned (a
@@ -6121,7 +6224,11 @@ rules something out.
     closes unmerged, when a linked component patch, whose string starts empty, keeps the 510 of
     growth and the weighing above loses its offset.
 
-    Last checked: 2026-11-13, the callgrind runs on `d1cb28f9` against `43e7e8a1`, with valgrind
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a stylesheet linked under `style-src 'self'` had applied at `load`, a 404 fired `error`,
+    and a template starting with `<col>` dropped a following `<div>`. All three exposed the
+    Navigation API on Linux;
+    2026-11-13, the callgrind runs on `d1cb28f9` against `43e7e8a1`, with valgrind
     3.19.0; 2026-11-13, the runtime's size at `bccc912f` against main `0ff569c6`; 2026-11-13, the patch's link and `sections/smoke.css` from the watchlist at `43e7e8a1`;
     2026-11-13, the patch's link loaded, failed, kept and waited for in Chromium 156.0.8078.4,
     Firefox 157.0 and WebKit 27.2 (Playwright 1.64.1) by `scripts/smoke.mjs`, and a navigation
@@ -6729,7 +6836,10 @@ rules something out.
     an attached handler during replacement, so the widget's forwarding and the core lookup
     can go.
 
-    Last checked: 2026-11-14, the smoke's dialog and `<details>` reopen checks failing with main's
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), closing a dialog removed `open`, opening details set it and `showPopover()` showed the
+    popover without adding an attribute;
+    2026-11-14, the smoke's dialog and `<details>` reopen checks failing with main's
     runtime (`e59c32c28`, the checks as at `c264af2ac`) and passing on `bf1b2eaa2`, and its
     in-flight and live checks passing on both, in Chromium 156.0.8078.4, Firefox 157.0 and WebKit
     27.2 (Playwright 1.64.1); 2026-11-14, the runtime's size on `bf1b2eaa2` against `e59c32c28`;
@@ -6848,7 +6958,10 @@ rules something out.
     page's named posts sent from another page's form, which a path of its own still serves; or an
     app needs a query parameter named `do` on a page with posts.
 
-    Last checked: 2026-11-15, instructions per request on `e69833f2c` against `dea1788d2`, three
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a multipart post used the submitter's `formaction` query and a urlencoded post kept the
+    form's `action` query. Neither encoding sent a clicked button's value in a header;
+    2026-11-15, instructions per request on `e69833f2c` against `dea1788d2`, three
     runs of each case alternating between the two; 2026-11-15, three runs of each case on
     `bd92c7435`, which decodes `do`, against those of `dea1788d2`, every run within 2 of the
     others; 2026-11-15, the watchlist and ui-gallery smokes on `bd92c7435` in Chromium 156,
@@ -7203,7 +7316,10 @@ rules something out.
     patch's top level but the two of a single start tag; or Rust can check the marked shape before
     code generation without new public bounds, when `cargo check` should report it too.
 
-    Last checked: 2026-11-19, for the whole-patch send boundary: on Rust 1.89.0 and stable 1.99.1,
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the 825 top-level cases in `patch-parsing.json` parsed in a template as expected for each
+    engine, and all 87 `scripts/markup-scan.mjs` cases passed;
+    2026-11-19, for the whole-patch send boundary: on Rust 1.89.0 and stable 1.99.1,
     a cross-crate probe with a lazy constant passed `cargo check` and reported the lost `<tr>`
     at its macro invocation under `cargo build`. A generic `Patch` caller and reference, optional,
     vector and `dyn Patch` inputs still built. `patch-parsing.json` records loss for a paragraph
@@ -7464,7 +7580,11 @@ rules something out.
     `req.screen` page's instructions a request move by more than 1%; or stable Rust gives a trait's
     associated type a default, when a `Route` written by hand need not name its `Data`.
 
-    Last checked: 2026-11-15, the runtime's size, the instruction counts and the import-map entry
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), two default-mode fetches of a tagged `private, no-cache` answer over loopback HTTP.
+    Chromium and Firefox sent `If-None-Match` on the second and got 304. WebKit sent no tag on the
+    second fetch or on a page reload;
+    2026-11-15, the runtime's size, the instruction counts and the import-map entry
     on `dea1788d2` and `4eb3d62d1`; 2026-11-15, the module's size and the smoke's read checks on
     `c74c4fa83`; 2026-11-15, the module's size and the smoke's read checks again on
     `7664551c8`, the read checks in Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2
@@ -7519,8 +7639,9 @@ rules something out.
     again; a navigation's redirect mode is `manual`, so `respondWith` takes an opaque redirect for
     it; and the engines: Chromium, Firefox and WebKit each run the generated worker with
     navigation preload on, and of them only Chromium has `InstallEvent.addRoutes`; Chromium and
-    WebKit send a navigation's preload before the worker decides, and Firefox sends none for a
-    navigation the worker declines); measured
+    WebKit send a navigation's preload before the worker decides, and Firefox sent one request
+    for a declined navigation to a new address, though a repeated one reached the server twice,
+    whether as a preload was not recorded); measured
     (card-market's browser smoke, which counts on the server the requests one navigation sends
     under the worker, run once with each worker, and a count of ten navigations of each kind in
     each engine with each worker, the requests counted by the app (`src/smoke.rs`): with the
@@ -7531,8 +7652,8 @@ rules something out.
     and a probe of each engine with each worker, logging on the server each request's
     `Service-Worker-Navigation-Preload` header: with the worker that declined, Chromium and WebKit
     sent a network-only navigation twice, the first with the header, and Firefox once, without it,
-    while the same worker's answered page had it in all three, so Firefox sends no preload for a
-    navigation the worker declines rather than reusing one; with this worker each sent it once,
+    while the same worker's answered page had it in all three, so in that probe Firefox sent no
+    preload for a declined navigation rather than reusing one; with this worker each sent it once,
     with the header. In the same probe a link to another site that redirects (302) into the
     network-only prefix, as an OAuth provider sends the user back, reached the callback once in
     all three with this worker (twice in Chromium and WebKit with the one that declined), with the
@@ -7551,14 +7672,25 @@ rules something out.
     performance: a network-only page is rendered once, from the request already in flight).
 
     Revisit when: Firefox and WebKit ship `InstallEvent.addRoutes`, so the prefixes can be routed
-    past the worker in every tested engine; Chromium and WebKit reuse a declined navigation's
-    preload, or stop sending one for it as Firefox does, so declining would send it once; Corten,
+    past the worker in every tested engine; every engine reuses a declined navigation's
+    preload or sends none for it, so declining would send it once; Corten,
     or an app's own middleware (a Fetch-Metadata policy), reads `Sec-Fetch-Site` on a `GET`
     navigation, which Firefox's preload of a cross-site one calls `same-origin`; an engine sends a
     `SameSite=Strict` cookie on the preload of a navigation whose own request would not carry it;
     or an app needs a network-only navigation the worker does not see at all.
 
-    Last checked: 2026-11-16, the Service Workers Editor's Draft of 29 October 2026, built from
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), only Chromium's install event had `addRoutes`. With navigation preload enabled, a probe
+    worker alternately declined a navigation and answered one with `preloadResponse` or
+    `fetch(request)`. For four distinct URLs each way, declining sent two requests per URL in
+    Chromium and WebKit (first with the preload header), one without the header in Firefox. Reusing
+    sent one with the header in all three. Repeating the same pair of URLs also produced duplicate
+    requests for declined navigations in Firefox. A link through a second site's 302 back to
+    the first reached the server once with the preload header. The Strict cookie went only
+    from a link on the first site in Chromium and from neither site in Firefox or WebKit, so
+    WebKit no longer sent it from both, as the measured premise above records, and the
+    Strict-cookie condition was not exercised in Firefox or WebKit;
+    2026-11-16, the Service Workers Editor's Draft of 29 October 2026, built from
     `w3c/ServiceWorker@57dfd24` (Handle Fetch, Create Fetch Event and Dispatch), read that day;
     2026-11-16, card-market's smoke and the count
     in Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2 (Playwright 1.64.1) on Windows,
@@ -7687,7 +7819,9 @@ rules something out.
     form, which is a ref's; a handler is measured spending time in the lookup; or most pages come to
     load the field module, when its bytes belong in the runtime.
 
-    Last checked: 2026-11-15, a field's bytes against a ref's and the item page's `render_cost`
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), `form.elements` listed an earlier `form=` input before the form's own inputs;
+    2026-11-15, a field's bytes against a ref's and the item page's `render_cost`
     (native release builds) on `a69607283` against `c9ed56785`; 2026-11-15, the runtime's and the field module's sizes on `0a5e18c29`
     against `1c72b0379`, and the smoke's field checks on it, the field module's loading among
     them, in Chromium 156.0.8078.4, Firefox 157.0 and WebKit 27.2 (Playwright 1.64.1), and
@@ -7865,7 +7999,10 @@ rules something out.
     a service worker passes on can be told from a frame's (a browser keeping its destination, or
     an app needing the case checked), when the known gap above closes.
 
-    Last checked: 2026-11-16, the router test
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), over loopback HTTP the server saw `navigate` and `document` for both form encodings and a
+    reload, `navigate` and `iframe` for a frame, `cors` and `empty` for `fetch`;
+    2026-11-16, the router test
     `a_patch_answering_a_browsers_plain_request_is_an_error_in_debug_builds` and its release
     counterpart (the release build's run with `--release`), on `855797ab6`; 2026-11-16, the callgrind runs on
     `4060b8b27` and, of the tests alone, on `019058f59`'s `tests.rs`; 2026-11-16, the reading of
@@ -8074,7 +8211,10 @@ rules something out.
     (`step` under a minute), which drawing to the minute would cut; or an app repeats the same
     instant bounds check on many forms, when a `Bounds` for times would earn its place.
 
-    Last checked: 2026-11-15, the HTML standard's local dates and times microsyntax, its
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a `datetime-local` input normalized a space to `T` and dropped zero seconds. One second
+    past the minute missed the default step, then matched with that value as `min`;
+    2026-11-15, the HTML standard's local dates and times microsyntax, its
     `datetime-local` state and its step base (Living Standard, last updated 14 November 2026),
     Temporal's `ZonedDateTime` documentation for `disambiguation` and its spec's
     `DisambiguatePossibleEpochNanoseconds`, and RFC 5545 section 3.3.5, read that day, against
@@ -8640,9 +8780,11 @@ rules something out.
     drawn grid must read as the same stored float. Synthesize only fixed
     decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
     and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
-    hints and can block a longer equivalent exponent spelling: with `min=1e-19`, `step=1e-18`,
-    they accept `0.009007199254740991` but block `90071992547409911e-19`, which reads as the
-    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    hints and can disagree on spellings equivalent as `f64`: with `min=1e-19`, `step=1e-18`,
+    they block `0.009007199254740991` but accept `90071992547409911e-19`, which reads as the
+    same `f64`. Firefox refuses both for this grid. That favors no exponent spelling: fixed
+    decimals stay the rule because of the exponent miscomparison at a negative maximum below.
+    The limit bounds what Corten synthesizes,
     not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
     Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
     accept both. When the drawn bounds or a point need more precision, keep the ordinary step
@@ -8721,7 +8863,13 @@ rules something out.
     Revisit when: HTML gains an attribute for exclusive number bounds, or browsers compare
     native number hints at full double precision or consistently accept longer grid spellings.
 
-    Last checked: 2026-12-13, release Callgrind 3.26.0 on `9c1f109edc` and
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), native `checkValidity()` on the precise minimum and both longer grids above. Only Firefox
+    accepted `0.0010000000000000005`. Only Chromium and WebKit accepted `2` and `2.0000000000000002`
+    on the last grid. For `min=1e-19`, `step=1e-18` the fixed spelling failed in all three and
+    the exponent spelling passed in Chromium and WebKit, also on Playwright 1.65.1's Chromium
+    159, Firefox 159 and WebKit 27.2. This corrects the example, not a change in those builds;
+    2026-12-13, release Callgrind 3.26.0 on `9c1f109edc` and
     `7cc0760f53`, one pair in each order. Rendering a field stored at zero
     with maximum `1e-9` and step `2.9e-18` went from 9,350 to 8,671 instructions
     in both pairs, with the same 928 HTML bytes. This counts the whole field,
@@ -10273,12 +10421,21 @@ rules something out.
     the older one releases the lock. Neither the body read nor the write takes that lock.
     There are 65,536 counts (256 KiB, made with the first answer the app may keep,
     so an app that makes none holds none), and a write to another path drops a
-    given kept page early once in 65,536 times, which costs that page a render. Nothing else
-    drops a page before its lifetime ends, but a write from before the counts were made
-    (below): not a change made by a task
-    or another instance, a purge at a CDN in front (which is given the kept page again with
-    its `Age`), or a request's `Cache-Control: no-cache`. How long a page stands is the app's
-    to say, and a reload is not a reason to render it.
+    given kept page early once in 65,536 times, which costs that page a render.
+    `KeptAnswers::changed` lets a handler or an opted-in app task count an explicit local
+    change after it becomes readable. It uses the same path count (or the early count when
+    the per-path counts do not exist yet), so the same checks reject a late fill. App setup
+    opts in once and passes the handle to route state or tasks; the completed router binds it
+    to its own store without making the handle keep it alive. A clone of the handle writes a
+    reference count every worker shares, and the router clones a route's whole state for each
+    request, so a handle in a state adds that write to every request of every route under it.
+    The guide gives it only to the state of the routes that write (an area's or an API's own
+    state, or `Methods::with_state`). Not chosen: a `Copy` handle, which needs an allocation
+    leaked for each app built (tests build many). It adds no request extension,
+    including on rebuilt requests, and a forwarded request does not carry the sending app's handle.
+    A change in another instance, a purge at a CDN in front, and a request's `Cache-Control: no-cache`
+    do not drop a kept answer here.
+    The lifetime still bounds what this process can give again if it is not told of a change.
 
     Not chosen: in front of the middleware, for the reasons above, though it would save the
     stages too; holding a page's whole render buffer, which is an eighth larger than the page
@@ -10306,8 +10463,8 @@ rules something out.
     fields it declares) and `Uri` already read, with which a page stays eligible to be kept; removing a written path's pages by a search of the store or
     a second index by path, which a write would pay for under the store's lock; a sweep that
     removes pages as their lifetimes end, since a page that no longer stands is replaced when it
-    is next asked for and goes when room is made; and, left for changes of their own, a call
-    that drops a page for a change no write to its path made, every `Public` body kept whatever its size
+    is next asked for and goes when room is made; and, left for changes of their own,
+    every `Public` body kept whatever its size
     (what this first did, for the 3.9% and at the price of the 13.8% below), a least size other than the one the
     compressor starts at (by instruction counts a body asked for with a coding named gains from about 350 bytes, and at 1,024 it gained nothing shown in cycles; no size under 1,024 was run), a way for a route to say its bodies are
     worth keeping (a second way to say what `Public` says, until an app shows the handler it
@@ -10450,7 +10607,7 @@ rules something out.
     (its URLs are each asked for a few times together, the spread where the simulation's
     rule loses), so which request keeps a page should be the app's to say; a crawler's
     repeated walks turn an app's store over, so a mark should age; an app must drop a page for a
-    change made by a task, another instance or a purge; the stages around the handler
+    change made by another instance or by a purge; the stages around the handler
     become most of a kept page's cost on a measured app, so a place further out is worth its
     rules; a multi-core measurement shows requests waiting on the store's lock; a count of
     cycles under jemalloc shows shrinking a page's buffer beating the copy for the page lengths
@@ -11454,7 +11611,10 @@ rules something out.
     screen (a camera scanner, a canvas of thousands of items) can justify the app writing a native
     desktop screen for it from its screen JSON; it does not reopen this Choice.
 
-    Last checked: 2026-11-24, Microsoft's WebView2 distribution guide, Apple's `WKWebView`
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the builds named in [Limit 10](#limit-tested-browsers), read from `playwright-core`'s
+    `browsers.json` and launched, not system web views;
+    2026-11-24, Microsoft's WebView2 distribution guide, Apple's `WKWebView`
     reference and webkitgtk.org's releases (WebKitGTK 2.54.3, released 2026-11-18), read at
     `966bf4a65`; 2026-11-24, Playwright 1.65.1's Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2, as `package.json` and [Limit 10](#limit-tested-browsers) give them at `966bf4a65`;
@@ -11500,8 +11660,8 @@ rules something out.
     press, and that has sent no submit itself. A count of turns tells the address: a navigation
     takes one when it draws a page for another address than the last one drawn, read from the
     address it drew (its URL, or the redirect target its address took), not from `location`. A
-    browser that changes the address as a navigation starts (WebKit; every browser for back and
-    forward) shows the new address while `<main>` still shows the page being left. A page a
+    browser that changes the address as a navigation starts (WebKit did on a push before
+    Playwright 1.66's Linux build; every browser for back and forward) shows the new address while `<main>` still shows the page being left. A page a
     submit's answer draws (a `GET` `data-patch` form's `<main>`, a write's own page) is the page
     on screen: it takes no turn and leaves that address as it is, and the form it draws is a
     successor by the same rules. So is the page at an address a script put in (`replaceState`, as
@@ -11543,8 +11703,9 @@ rules something out.
     time from the runtime of `a919f7e71`, one run in each of the three, only that rule's cases
     failed: the count let go on abort the eleventh, the same `action` and a successor that has sent
     nothing each its own case, and the wait while a navigation is on its way both cases where the
-    write fails before the draw); platform (WebKit 27.2 changes the address as a navigation
-    starts; Chromium 159 and Firefox 159 wait for the answer, `precommitHandler`: the twelfth case,
+    write fails before the draw); platform (all three Linux builds now wait for a push's
+    `precommitHandler`, but a traversal can still change the address before the draw.
+    In the earlier run WebKit changed it as a navigation started: the twelfth case,
     a write sent from a write's own page drawn while a navigation to another address with a form
     of the same `id` is on its way, heard the failure on that address's form in WebKit and on the
     document in the other two with the runtime of `a919f7e71`, one run in each); measured (with
@@ -11592,7 +11753,10 @@ rules something out.
     and `method` with one on the page it replaces; or a standard
     gives an event on a removed element a way to reach the document.
 
-    Last checked: 2026-11-25, Playwright 1.65.1's Chromium 159.0.8154.6, Firefox 159.0 and WebKit
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a push intercepted with a held `precommitHandler` kept the old `location.pathname` until
+    release in all three. A bubbling event on a removed element did not reach the document;
+    2026-11-25, Playwright 1.65.1's Chromium 159.0.8154.6, Firefox 159.0 and WebKit
     27.2, the seventeen smoke cases in `scripts/smoke/write-failures.mjs`, the first five failing
     with the runtime of `babd52d28`, the eleventh with that of `4752cff6d`, the twelfth (in
     WebKit) and the fourteenth with that of `a919f7e71`, the seventeenth with that of
@@ -11762,8 +11926,9 @@ rules something out.
        those requests on every pull request in its scope (`json`, `post`, `pipeline`,
        `json-compressed-own` and their neighbours), and each workload would add hours of
        turns to a weekly run that the trend's page already estimates at about 15 hours.
-    2. A weekly placement audit of one randomly chosen counted pull request. The row-over-row
-       comparison already reads every merge of the week together at +0.5%.
+    2. A weekly placement audit of one randomly chosen counted pull request. On each workload
+       it resolves, the previous-head comparison reads the changes between the two heads
+       together and flags a lower bound above +0.5%. The first comparison read only `unstaged`.
     3. A separate per-merge Request Cost series, beside the tables pull requests already record.
     4. A release-relative line in each pull request's Request Cost comment. It was context that
        decided nothing, at the cost of a third build on every in-scope pull request.
@@ -11996,9 +12161,8 @@ rules something out.
     stays among the bets below. At the time nothing gated on the trend, so the ruling then
     decided what a row said and when the command drafted an issue, not what shipped. The figure is
     the plan's as it was (`threshold`, 0.02), so the row already published reads as it did.
-    The Choice decides as it did, the count gating and the trend reporting, and under Revisit
-    when the condition the ruling met gives way to the next: four weekly rows in the trend's
-    table, when the threshold is read again against what those runs resolved and read.
+    The Choice then kept the count gating and the trend reporting, and called for a review
+    of the threshold at four rows.
 
     The trend's second run. It read `main` at `380ead3e1` against the release tag `v0.3.1`,
     started 2026-12-03T18:33:28Z and ended 2026-12-04T00:17:25Z with exit 3 (tag
@@ -12020,7 +12184,40 @@ rules something out.
     The Choice stands. The row reports the `unstaged` reading and says nothing about the cost
     of `plain`. It is not a pass and cannot replace release counts. The unread workload leaves
     a gap in what accumulated costs the trend can show, not a reason to read past the kit's
-    rule or change the threshold. The next condition is under Revisit when, below.
+    rule or change the threshold.
+
+    The four-row review, 2026-12-14. Keep +2% on the release comparison's lower bound.
+    Here are the two one-sided bounds (95% nominal) on user plus kernel cycles a request,
+    rounded to two decimal places. A/A compares the release with itself, first as recorded
+    and then with the labels swapped. The last column compares the head with that release.
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-11-26 | `plain` | 60 | -0.30% to +0.62% | -0.61% to +0.31% | -6.53% to -5.77% |
+    | 2026-11-26 | `unstaged` | 28 | -0.61% to +0.47% | -0.46% to +0.61% | -1.84% to -0.96% |
+    | 2026-12-03 | `plain` | none | no gated part | no gated part | not read |
+    | 2026-12-03 | `unstaged` | 26 | -0.29% to +0.47% | -0.46% to +0.29% | -1.67% to -0.78% |
+    | 2026-12-10 | `plain` | 62 | -0.33% to +0.22% | -0.22% to +0.33% | -7.78% to -6.97% |
+    | 2026-12-10 | `unstaged` | 37 | +0.00% to +0.48% | -0.47% to -0.00% | -8.74% to -8.12% |
+    | 2026-12-14 | `plain` | 8 | -0.48% to +0.55% | -0.54% to +0.48% | -9.06% to -8.00% |
+    | 2026-12-14 | `unstaged` | 13 | -0.46% to +0.61% | -0.60% to +0.46% | -9.27% to -8.80% |
+
+    All seven A/As resolved under +1% both ways. The largest upper bound, +0.62%, is
+    still less than a third of +2%. All seven changes had upper bounds below zero. None
+    shows a rise that a lower threshold would have caught or a false alarm that a higher
+    one would have avoided. The missing pilot-sized K on December 3 would leave that
+    comparison unread at any threshold. The evidence supports keeping the ruling, not
+    treating +2% as a measured limit on what a release can carry.
+
+    The fourth row also reopened the question of missing `plain` readings. This time the
+    release pair read it. The gap was in the first comparison against the previous head.
+    Both pairs ran on a Xeon Gold 6548N, not the Xeon Platinum 8358 of
+    December 10. Against `940e4df7f`, `unstaged` read -0.84% to +0.79% (median +0.06%,
+    K = 11, A/A resolved), so its lower bound did not flag a rise above +0.5%. For `plain`
+    the new client runtime meant a different URL, shell key and CSP hash of the import map.
+    No pilot ran. Keep the matching-answer rule: unlike the release comparison, this pair
+    must not count a change of answer as a step in the cost of serving the same answer.
+    Neither a release pass nor subtracting two rows supplies that reading.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -12210,17 +12407,18 @@ rules something out.
     ([#2280 Release Corten 0.3.1 with the compatible submit-key privacy fix](https://github.com/corten-run/corten/pull/2280)),
     two tags and not every one; the
     trend is made, weekly and before a release, before counted costs add up past what a
-    release can carry. Three runs are kept, the first and third reading both workloads and the
-    second only `unstaged`, which does not establish that coverage; its threshold, `main` at least +2% over the
+    release can carry. Four runs are kept. Against the release all but the second read both
+    workloads; only the fourth ran the previous-head comparison, and it read only `unstaged`
+    there. This does not establish that coverage; its threshold, `main` at least +2% over the
     release on a workload by the lower bound of its cycles, which the maintainer settled on
     2026-11-27, is the rise worth an issue, and a smaller one is not, which no run shows:
-    the first run's A/A bounds, +0.31% to +0.62%, are what it resolved and not what rise a
+    the four rows' release A/A bounds are what the kit resolved and not what rise a
     release can carry, the 2% above being of instruction counts between
     releases; and the placement kit's example
     probe, on the two workloads the trend's plan takes from it, shows what costs around the
     handler add up to, though two requests to one probe do not take every path a counted change
     can cost on, and the release and `main` answer one of them differently, by a difference a
-    run records and nobody reviews, so part of what a run reads there is the answer and not
+    run records but does not judge, so part of what a run reads there may be the answer and not
     the path to it; the former resident-memory rule allowed four pages because a small RSS
     rise might reflect allocator placement, though no run established the cause. The
     live-byte rule keeps four pages as an initial tolerance, not as evidence that a live
@@ -12273,12 +12471,11 @@ rules something out.
     requests, read from four hosted jobs' logs and, for one reading of 4,096 and the one of
     12,288, given by two descriptions of another host and not read from a log; the
     default band and the estimate of a reading across placements, which are
-    [design Choice 72](#choice-placement-runs)'s; and three trend runs. The first two are kept
-    under `evidence/trend-2026-11-26` and `evidence/trend-2026-12-03`. Both workloads and their
-    A/As resolved in the first. In the second, only `unstaged` was read, from -1.67% to -0.78%
-    at K = 26 with its A/A resolved. This does not show what the second run would have read on
-    `plain`. The 2026-12-10 row reads `940e4df7f` against `v0.3.2`: `plain` -7.78% to -6.97%
-    at K = 62 and `unstaged` -8.74% to -8.12% at K = 37, both with their A/As resolved); measured
+    [design Choice 72](#choice-placement-runs)'s; and the four trend runs in the review
+    above, kept under `evidence/trend-2026-11-26`, `evidence/trend-2026-12-03`,
+    `evidence/trend-2026-12-10` and `evidence/trend-2026-12-14`. The last two read
+    `940e4df7f` and `0b961beb8` respectively against `v0.3.2`, the last also comparing
+    those heads directly on `unstaged`); measured
     ([#2431 Count a protocol switch and a close, one connection a request, in the request-cost kit](https://github.com/corten-run/corten/pull/2431):
     two earlier local runs of the four turnover rows of the hosted plan, three instruction windows a row
     on each side and one checksum per run. On `fa9146420`, the two sides' medians differed by
@@ -12346,11 +12543,10 @@ rules something out.
     allocations and syscalls but a usable-byte rise costing at least +1% of cycles; the
     prospective simulator gets the sign wrong where measured user cycles
     move by more than 1%, or does not improve over instructions alone on held-out readings;
-    leave it report-only. If the previous-head comparison is not running by the fourth weekly
-    row or 35 days after this policy merges, whichever comes first, new measured plans use
-    `K: "pilot"` and the pilot-sized +1% gate until it is running; keep declarations already
-    made. Revisit the margin when the row-over-row lower bound is
-    above +0.5% two weeks running, a bisect cannot isolate a flagged step, or a flagged step is
+    leave it report-only. The previous-head comparison ran by the fourth row, so the temporary
+    pilot-sized +1% fallback for new plans did not take effect. Revisit the margin when the
+    row-over-row lower bound is above +0.5% two weeks running, a bisect cannot isolate a
+    flagged step, or a flagged step is
     traced to a counted pull request whose count stayed inside the budget (then add the weekly
     audit of a counted pull request back). Add a JSON, POST, pipelined or compressed workload
     to the standing run when a cost on that path reaches a release after its counts passed.
@@ -12375,15 +12571,12 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; the trend's table holds four weekly rows, when its
-    threshold, settled at +2% on the lower bound by the maintainer on 2026-11-27, is read
-    again against what those runs resolved and read, including which workloads they left
-    unread (this entry first named the trend's first run with every workload read, which the
-    run of 2026-11-26 met, showing what a run of the plan resolves and not what rise a release
-    can carry, and then the maintainer settling the threshold, which the ruling of 2026-11-27
-    met: The trend's first run and The threshold settled, above); another row leaves the same
-    workload unread, or one row leaves all workloads unread, so check what accumulated costs
-    the trend has not been able to read (the first unread workload was `plain` on 2026-12-03);
+    last release counted inside the budget; the trend reaches eight rows or a release
+    comparison first has a lower bound above zero, whichever comes first, to reconsider +2%
+    against the A/As and any measured rise; another row leaves the same workload unread, or
+    one row leaves all workloads unread, so check what accumulated costs the trend misses
+    (`plain` went unread against the release on 2026-12-03 and against the previous head
+    on 2026-12-14);
     a release from `main` ships without a candidate trend record that meets the release policy,
     so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
@@ -12432,7 +12625,11 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-14, the trend's run-time estimate and Request Cost's case list at
+    Last checked: 2026-12-14, the four-row review against the gated `results/report.json`
+    files at `d4a002f34`, `d970c2478`, `a541d90c3` and `37f18cf8e`, including the last
+    run's `previous-head/unstaged-gated` report and its separate `plain` answer check
+    for `940e4df7f` against candidate `0b961beb8`;
+    2026-12-14, the trend's run-time estimate and Request Cost's case list at
     `902069fc4b`, and the native syscall traces under Stands on, of probes `fa21a248b`
     and `1a5d029ee` with strace 6.19; 2026-12-12, the release-probe trace recorded in
     [#3211 Report syscall totals by name per Request Cost case](https://github.com/corten-run/corten/pull/3211), at
@@ -12491,7 +12688,7 @@ rules something out.
     for server-side close about 74. That does not resolve what varied on the hosted runner;
     2026-12-10, the third trend row at `940e4df7f` against `v0.3.2`, checked
     against its two gated reports. No workload was unread or past the threshold, and the table
-    has three weekly rows, so the trend conditions above did not reopen the decision;
+    then had three rows, so the trend conditions above did not reopen the decision;
     2026-12-08, the request-cost kit's native-only mode at `211d98fd0` keeps every reading slot
     and uses a native wire oracle on both probes. 2026-12-06, the preceding entry-only parked-FIN fixture at `ecff0ec522`:
     one [hosted Request Cost job](https://github.com/corten-run/corten/actions/runs/47608763914/job/145953360332)
@@ -14047,6 +14244,9 @@ rules something out.
     1.12.0 encoder (`proto/h1/role.rs`, `Server::encode`) for the tightened answer heads: their
     outcome tests
     failed at `b7096f6be2` (main `902069fc4b` with the tests alone) and pass with the change;
+    2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), the raw HTTP/1.1 names on one loopback navigation and one `fetch` with `corten: nav` per
+    engine all matched `field_name` in `h1/head.rs`. This does not measure their frequency in apps;
     2026-12-13, RFC 9112 sections 6.1 and 6.3 and the tagged pipeline at
     `96bfa341e5`. At `c52a37442e`, the all-feature debug canonical run classified 50, 41,
     106 and 40 transfer refusals respectively, with no unclassified difference. The earlier
@@ -14375,7 +14575,11 @@ rules something out.
     `frame-ancestors`, or uses a different default referrer policy. Revisit also if Corten adds
     support for a browser with either difference.
 
-    Last checked: 2026-12-10, the framing and referrer rules, the browser compatibility sources
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), each engine refused a cross-origin frame under `frame-ancestors 'none'` alone and
+    under `X-Frame-Options: DENY` alone, and with no referrer policy set sent only the origin
+    cross-origin and the full URL same-origin (loopback HTTP, so not the HTTPS-to-HTTP case);
+    2026-12-10, the framing and referrer rules, the browser compatibility sources
     above, and the API answer before the change at `628589f586`.
 
 82. <a id="choice-request-gzip-first"></a>**A body compressed as it is sent is zstd, then gzip, then
@@ -14578,7 +14782,10 @@ rules something out.
     it shown larger as gzip by enough that its bytes show at the user's end; libdeflate's level 1
     changes in a way this coder should follow; or CloudFront stops rewriting the field.
 
-    Last checked: 2026-12-12, the codecs, the sizes and the coder's memory with `brotli` 9.1.3,
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), a loopback HTTPS navigation and `fetch` offered zstd in Chromium and Firefox. WebKit
+    offered `gzip, deflate, br` over HTTPS and `gzip, deflate` over HTTP;
+    2026-12-12, the codecs, the sizes and the coder's memory with `brotli` 9.1.3,
     `libdeflater` 1.27.1, `miniz_oxide` 0.9.1, `zlib-rs` 0.6.8, `fdeflate` 0.3.7, `libflate` 2.3.2,
     `yazi` 0.2.2 and `deflate` 1.0.0, on the coder at `c013c3c4f4`; 2026-12-12, the load on base
     `9a14402477`, the prototype `f8e993fc45` and `c013c3c4f4`; 2026-12-12, CloudFront's
@@ -14646,7 +14853,9 @@ rules something out.
     again; browsers stop offering zstd; or the starter's Dockerfile stops linking the system
     libzstd.
 
-    Last checked: 2026-12-13, the builds, codec counts and kit counts above at `51c4113a13`,
+    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
+    Linux), Chromium and Firefox still offered zstd over HTTPS and WebKit did not;
+    2026-12-13, the builds, codec counts and kit counts above at `51c4113a13`,
     except Corten's own gzip, whose codec counts are the coder [Choice 82](#choice-request-gzip-first) added and whose kit counts are at
     `9480ab38dd`, with zstd 0.14.5 (`zstd-sys` 2.2.0+zstd.1.6.0), brotli 9.1.5 and flate2 1.1.11 on
     miniz_oxide 0.9.1 as a fresh starter resolved them, `mzstd` 0.2.17, `ruzstd` 0.9.1 and
@@ -15052,7 +15261,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
    names
    ([#980 Check at startup that a listed component's styled children are served with it, so the list check runs in every build and covers areas](https://github.com/corten-run/corten/issues/980)).
 10. <a id="limit-tested-browsers"></a>`corten-ui` is tested in Playwright's builds: Chromium
-    159.0.8154.6, Firefox 159.0 and WebKit 27.2 (revision 2388) in Playwright 1.65.1.
+    160.0.8195.19 (revision 1259), Firefox 162.0 (revision 1586) and WebKit 27.2
+    (revision 2405) in Playwright 1.66.0.
     Its popups are placed by the design system's CSS with anchor positioning (Baseline since
     January 2026); a browser without it shows them where `popover` puts them by default, centered.
     Tabs are horizontal.
@@ -15106,7 +15316,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
-    and HTTP/2's extended `CONNECT` is not supported. On
+    and HTTP/2's extended `CONNECT` is not supported. Handing off on a `Server` is designed
+    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); until
+    a step of it lands, this Limit stands as written. On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
@@ -15172,7 +15384,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     the kit's pagers take as `on:link`), so written on an element of its own it accepts any
     element: `ordered::link` on a `<button>` compiles, is reported in the console, and does nothing.
 19. <a id="limit-permissions-policy"></a>The `Permissions-Policy` a document is sent (`Feature`) is enforced by Chromium-based browsers
-    (measured in Chromium 156: with the location granted, `geolocation=()` refuses it). Firefox 157
+    (measured in Chromium 160: with the location granted, `geolocation=()` refuses it). Firefox 162
     and WebKit 27.2 gave the location under the same header (probed), so in them the features it
     denies are the browser's to grant, as before. Chromium on Linux, without Web Bluetooth, logs one
     warning a page load for the `bluetooth` name.
@@ -15332,7 +15544,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
     keeping it would hold. The end-to-end times, the other counts and peak memory are in
     [#897 Upload: a file passed over does not count toward the limit; the reader's cost no longer depends on how the body is cut](https://github.com/corten-run/corten/pull/897).
 23. <a id="limit-csp-reports"></a>CSP reports (`Policy::report_to`) reach the app from Firefox and WebKit, in two shapes:
-    Firefox 157 posts a batch in the Reporting API's format (`application/reports+json`, a list)
+    Firefox 162 posts a batch in the Reporting API's format (`application/reports+json`, a list)
     with `Origin` set, and WebKit 27.2 posts each report alone as `application/csp-report` with
     `Origin: null` (probed; both say `Sec-Fetch-Site: same-origin`, so the write check lets them
     through). `security::Violations` reads both, since an app reading the Reporting API's shape
@@ -15376,8 +15588,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     It lifts when apps need the received payload in the page for their users, not their
     developers, or when Chromium's panel stops showing an event stream's messages.
 26. <a id="limit-origin-scheme"></a>Without `Policy::hsts`, a write or a WebSocket handshake that carries no `Sec-Fetch-Site`
-    (every handshake from Chromium and Firefox, and any write from a plain-http page, to which
-    browsers send none) is checked against the request-target's authority, or `Host` when the
+    (a handshake from Chromium, and any write from a plain-http page, to which browsers send
+    none; on loopback HTTP Chromium 160 sent none on a handshake and Firefox 162 and WebKit 27.2
+    sent `same-origin`, where this limit had said Firefox sent none; HTTPS handshakes were not
+    probed) is
+    checked against the request-target's authority, or `Host` when the
     target names none. Only the `Origin`'s name and port are compared, not its scheme: a
     plain-http page on the app's host passes against the app served over HTTPS
     ([#1212 A write or WebSocket handshake without Sec-Fetch-Site is checked against Host without the scheme, so a plain-HTTP page on the app's host passes against the HTTPS app](https://github.com/corten-run/corten/issues/1212)).

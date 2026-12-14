@@ -10,7 +10,7 @@ import { afterPhase, appArgs as appContainerArgs, appUpstreamSysctls, clientSock
 import { locales, workload } from "./contract.mjs";
 import { admitted, boundedFeatureProfile, boundedQualificationSettings, validateActiveQualification } from "./feature-contract.mjs";
 import { validateMarketplace } from "./records.mjs";
-import { commandRunner } from "../catalog/output.mjs";
+import { commandRunner, containerSetupTimeoutMs, pullChecker } from "../catalog/output.mjs";
 import { sampleStats } from "../catalog/stats.mjs";
 import { containerReceipt, evidenceVersion, imageReceipt, loadCommand, loadEnvironment, nodeImage, sourceTree, validateLocaleCounters } from "./raw-contract.mjs";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
@@ -80,7 +80,7 @@ const fail = (app, source, stage, error) => {
 };
 const owned = async (args, name) => {
   active.add(name);
-  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)]);
+  await docker([args[0], "--name", name, "--label", `${label}=${runId}`, ...args.slice(1)], { timeout: containerSetupTimeoutMs });
   const info = await inspect(name);
   const image = images[name.slice(runId.length + 1)];
   if (image) {
@@ -167,7 +167,7 @@ async function coldStart(name, source, target, image, raw) {
       if (Date.now() > deadline) throw new Error("cold sidecar did not become ready");
       await sleep(50);
     }
-    await docker(["start", name]);
+    await docker(["start", name], { timeout: containerSetupTimeoutMs });
     const exit = await docker(["wait", probe], { timeout: (options.startupTimeout + 5) * 1000 });
     const output = await docker(["logs", probe]);
     writeFileSync(join(raw, "cold.log"), output);
@@ -353,7 +353,7 @@ try {
   let checker;
   try { checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0]; }
   catch {
-    await docker(["pull", checkerImage], { timeout: 10 * 60 * 1000, file: join(folder, "pull-checker.log") });
+    await pullChecker(docker, checkerImage, join(folder, "pull-checker.log"));
     checker = JSON.parse(await docker(["image", "inspect", checkerImage]))[0];
   }
   summary.tools.checker = { image: checkerImage, imageId: checker.Id, isolation: "owned PID namespace/cgroup; force-removed in finally, independent of Node/browser process groups" };

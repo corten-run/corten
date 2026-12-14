@@ -237,10 +237,11 @@ test('production full official matrix retains normal99, continues and reports ou
   const report = inspectJson(f.summary, { load: f.load });
   stage('negative-report-done');
   assert.equal(report.warnings.length, 0, report.warnings.slice(0, 4).join('\n'));
-  assert.equal(report.attemptComplete, true); assert.equal(report.baseline, false);
+  assert.equal(report.attemptComplete, true); assert.equal(report.baseline, true);
   assert.equal(report.outcomes.find(o => o.app === failure.app).outcome, 'failed');
   const row = report.apps[failure.app][failure.key];
-  assert.equal(row.comparisonEligible, null);
+  assert.equal(row.comparisonEligible, true);
+  assert.equal(row.failed, 2);
   assert.equal(row.projection.byPhase.fixed.failedPasses.join(','), '2');
   assert.equal(row.projection.byPhase.fixed.ranges.failed.max, 2);
   assert.equal(row.projection.byPhase.fixed.ranges.failed.min, 0);

@@ -4,15 +4,15 @@ FROM dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73
 # uv: Reverb's event loop on libuv, which is not limited to 1,024 sockets as stream_select is.
 RUN install-php-extensions mbstring pcntl intl zip opcache uv >/dev/null \
   && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
-COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.3@sha256:7300b1d7254fa3d1db0d6b30f006f7898fc768f28db6720607cb66e59566032f /usr/bin/composer /usr/bin/composer
 
 # Rebuild only the benchmark's Livewire browser assets from the Composer release.
 FROM node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff AS livewire-assets
 WORKDIR /livewire
 RUN git init -q \
-  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git 53f6c77b796cd7eb310300875afa877cfdf86bf5 \
+  && git fetch --no-tags --depth=1 https://github.com/livewire/livewire.git 95088069cfd8f648769c4b326395a38b893bf5b0 \
   && git checkout --detach FETCH_HEAD \
-  && test "$(git rev-parse HEAD)" = 53f6c77b796cd7eb310300875afa877cfdf86bf5 \
+  && test "$(git rev-parse HEAD)" = 95088069cfd8f648769c4b326395a38b893bf5b0 \
   && npm ci --ignore-scripts --no-audit --no-fund
 COPY livewire-retirement.patch alpine-focus-retirement.patch /tmp/
 RUN printf '%s  %s\n' 6028439171d65ebd8cc7e9bcd76c7805dac955490002ee24141f72b0a83c78dd \

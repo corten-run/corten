@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { records } from "./fixtures.mjs";
+import { apparatus } from "./apparatus.mjs";
 import { catalogPeers } from "../fullstack/inventory.mjs";
 import { aggregate, articleHtml, cpuSettings, expectedArticle, filterPrefixes, parseArgs, readLoad, recordedLeanApps, representativeIds, validateCatalog, validateRecord } from "./contract.mjs";
 import { groupDescriptor } from "./group.mjs";
@@ -77,6 +78,18 @@ test("CPU placement is catalog-only, explicit, recorded, and cannot overlap pinn
   assert.equal(pinned.api.cpuset, "2-3");
   for (const env of [{ CATALOG_APP_CPUS: "2-0" }, { CATALOG_APP_CPUS: "0,0" }, { CATALOG_LOAD_CPUS: "-1" }, { CATALOG_API_CPUS: "0;stop" }, { CATALOG_APP_CPUS: "0", CATALOG_LOAD_CPUS: "0-1" }]) assert.throws(() => cpuSettings(env));
 });
+test("Catalog pins must exist on the host and leave one CPU per upstream worker", () => {
+  const onHost = (env, hostCpus, workers = apparatus.workers) => cpuSettings(env, undefined, { hostCpus, workers });
+  assert.throws(() => onHost({ CATALOG_API_CPUS: "2" }, 8), /CATALOG_API_CPUS must name at least 2 logical CPUs/);
+  assert.throws(() => onHost({}, 1), /2 upstream workers need at least 2 logical CPUs; this host has 1/);
+  for (const env of [{ CATALOG_API_CPUS: "0,8" }, { CATALOG_LOAD_CPUS: "4-8" }, { CATALOG_APP_CPUS: "8" }])
+    assert.throws(() => onHost(env, 8), /names a CPU this host does not have/);
+  for (const env of [{}, { CATALOG_API_CPUS: "0-1" }, { CATALOG_API_CPUS: "1,0" }])
+    assert.deepEqual(onHost(env, 2), cpuSettings(env));
+  const single = { CATALOG_API_CPUS: "0" };
+  assert.deepEqual(onHost(single, 1, 1), cpuSettings(single), "standalone parity uses one upstream process");
+});
+
 test("schema checks every key, record, nested string, array, and related reference", () => {
   assert.equal(Object.keys(validateCatalog(records())).length, 500);
   for (const mutate of [
