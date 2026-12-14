@@ -2576,11 +2576,17 @@ lifetime ends.
 
 If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
 the list, build the app with `App::with_kept_invalidation`, which hands its closure the handle
-to put in the routes' state: a `kept: KeptAnswers` field of the `#[derive(Clone, FromRef)]`
-state, `App::with_kept_invalidation(|kept| App::new(url::router(Shared { db, kept })))`. The
-write's handler takes `State(kept): State<KeptAnswers>` as a part of its own. Each clone of the
-handle writes a count every worker shares, and `State` clones what it takes on each request, so
-take it only in the handlers that name a change, not inside a whole state every handler takes.
+to put in the state of the routes that write, a `kept: KeptAnswers` field of a
+`#[derive(Clone, FromRef)]` state, and the write's handler takes `State(kept): State<KeptAnswers>`.
+The router clones a route's whole state for each request it serves, and each clone of the handle
+increments and then decrements a count every worker shares, so the handle costs every request of
+every route whose state holds it, whether or not that handler names a change. The app's routes
+module has one state for all its routes. To keep the cost to the writes, give the handle only to
+their state: an area's or an API's routes module with a state of its own
+(`#[corten::routes(area = Admin, state = Editing)]`, mounted with
+`.area(|area| admin::area(area, Editing { db, kept }))`), or a route mounted with
+`.with_state(..)` on its `Methods`. In the app's shared state it costs every request under that
+state; put it there only where that is acceptable.
 Once the change is visible to readers, call `kept.changed(&items::List)` using the same typed
 route as a link. That drops the path for every query and for each language `Accept-Language`
 chose there; a page whose path names its language (`/{lang}/..`, [Views](views.md#a-locale-in-the-url)) has a path

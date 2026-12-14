@@ -596,10 +596,14 @@ pub(crate) struct Answers(Arc<Store>);
 /// then held in route state or captured by a task. It is not taken from the request's extensions.
 /// Holding it does not keep the app's store alive.
 ///
-/// A clone writes a count that every worker shares, and `State` clones what a handler takes on
-/// each request. Make the handle its own part of the routes' state (a field of a
-/// `#[derive(Clone, FromRef)]` struct) and take it as `State<KeptAnswers>` only in the handlers
-/// that call [`KeptAnswers::changed`], not inside a whole state that every handler takes.
+/// A clone writes a count that every worker shares. The router clones a route's whole state for
+/// each request it serves, so a handle in that state adds one increment and one decrement of that
+/// count to every request of every route under the state, whether or not its handler calls
+/// [`KeptAnswers::changed`]. The app's own routes module has one state for all its routes; to keep
+/// the cost to the routes that name a change, give the handle only to their state: an area's or an
+/// API's routes module with a state of its own (`#[corten::routes(area = Admin, state = Editing)]`),
+/// or a route mounted with [`crate::Methods::with_state`]. In the app's shared state it costs every
+/// request under that state, so put it there only where that is acceptable.
 #[derive(Clone)]
 pub struct KeptAnswers(Arc<OnceLock<Weak<Store>>>);
 

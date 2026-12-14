@@ -1091,9 +1091,11 @@ impl App {
 
 impl<M: Middleware> App<M> {
     /// Make an app and give its setup a handle to the answers it will keep. Put the handle in
-    /// the routes' state as a part of its own, taken only by the handlers that name a change
-    /// ([`crate::KeptAnswers`] says why), or capture it in a task. It has no effect until the
-    /// router is built. Call once for the app whose answers the handle will drop.
+    /// the state of the routes that name a change, or capture it in a task. A route's whole state
+    /// is cloned for each of its requests, so a handle in the app's shared state costs every
+    /// request under it a shared count's increment and decrement ([`crate::KeptAnswers`]); here
+    /// the writes are in an area whose own state holds it. It has no effect until the router is
+    /// built. Call once for the app whose answers the handle will drop.
     ///
     /// ```
     /// use corten::{prelude::*, KeptAnswers};
@@ -1101,23 +1103,32 @@ impl<M: Middleware> App<M> {
     /// #[derive(Clone, Default)]
     /// struct Items(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
     ///
+    /// /// What the editing routes share: the items and the handle.
     /// #[derive(Clone, FromRef)]
-    /// struct Shared {
+    /// struct Editing {
     ///     items: Items,
     ///     kept: KeptAnswers,
     /// }
     ///
-    /// #[corten::routes(state = Shared)]
+    /// #[derive(Route)]
+    /// #[route("/admin")]
+    /// struct Admin;
+    ///
+    /// #[corten::routes(state = Items)]
     /// mod url {
     ///     #[route("/items", get = crate::items)]
     ///     pub struct Items;
-    ///
-    ///     #[route("/edit", post = crate::edit)]
-    ///     pub struct Edit;
     /// }
     ///
-    /// async fn items() -> Public<String> {
-    ///     Public::new(std::time::Duration::from_secs(60), "item\n".repeat(256))
+    /// #[corten::routes(area = Admin, state = Editing)]
+    /// mod admin {
+    ///     #[route("/admin/items", post = crate::edit)]
+    ///     pub struct EditItems;
+    /// }
+    ///
+    /// async fn items(State(items): State<Items>) -> Public<String> {
+    ///     let list = items.0.lock().unwrap().join("\n");
+    ///     Public::new(std::time::Duration::from_secs(60), format!("{list}\n{}", "item\n".repeat(256)))
     /// }
     ///
     /// async fn edit(State(items): State<Items>, State(kept): State<KeptAnswers>) -> corten::http::StatusCode {
@@ -1128,8 +1139,11 @@ impl<M: Middleware> App<M> {
     /// }
     ///
     /// # fn main() {
-    /// let app = App::with_kept_invalidation(|kept| App::new(url::router(Shared { items: Items::default(), kept })));
-    /// # let _ = app;
+    /// let app = App::with_kept_invalidation(|kept| {
+    ///     let items = Items::default();
+    ///     App::new(url::router(items.clone())).area(|area| admin::area(area, Editing { items, kept }))
+    /// });
+    /// # let _ = app.router();
     /// # }
     /// ```
     pub fn with_kept_invalidation(make: impl FnOnce(crate::KeptAnswers) -> Self) -> Self {
