@@ -450,7 +450,14 @@ fixture routes and the real response. Playwright bypasses the HTTP cache while t
 installed. The gate waits at most five seconds each for route setup and cleanup, without retrying
 the navigation or extending its timeout. If setup or navigation already failed, cleanup cannot
 replace that error; after a successful navigation, failed cleanup fails the smoke. Remove the gate
-when Playwright's pinned WebKit includes the upstream fix.
+when Playwright's pinned WebKit includes the upstream fix. On 2026-12-14 the
+[WebKit/WebKit #75569 \[PSON\] Late DidStartProvisionalLoadForFrame cancels COOP process-swapped navigation](https://github.com/WebKit/WebKit/pull/75569)
+was still open, so the gate stays for Playwright 1.66.0's WebKit 27.2 (revision 2405).
+
+The version alone does not identify [WebKit bug 327212](https://bugs.webkit.org/show_bug.cgi?id=327212).
+With `style-src 'self'` on Linux, one parsed and four script-created `<select>` elements logged
+five violations in revision 2370 and none in 2388 or 2405. All three report 27.2 and all three
+logged a real inline style on the select. The smokes no longer set that error aside.
 
 In Playwright 1.64.1, Firefox sometimes acknowledged a click tens of seconds late on a heavily
 loaded Windows machine, with no Corten on the page: a static form reproduces it, with or without
