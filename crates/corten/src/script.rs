@@ -3932,6 +3932,7 @@ pub mod __private {
     impl<A: super::NonScope, Site> Accepted<Site> for A {}
     impl Accepted<Shared> for ScopeKw<true> {}
 
+    #[cfg(feature = "json")]
     impl<T: crate::json::ToJson> super::NonScope for T {}
     impl<T, V, W, K, const EXPORTED: bool> super::NonScope for Ref<T, V, W, K, EXPORTED> {}
     impl<T> super::NonScope for Closest<T> {}
