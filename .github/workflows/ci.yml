@@ -263,7 +263,7 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           CARGO_BUILD_JOBS: "2"
       # Compression in Rust alone, no zstd, as an app with no C compiler builds it
-      # (docs/design.md#choice-compress-rust), with the other default features, so the tests of
+      # (docs/design.md#choice-compress-rust), with the other features, so the tests of
       # JSON, feeds and planned reads run without zstd too.
       - run: cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log
         env:
@@ -305,7 +305,9 @@ jobs:
       # The same app with `compress-rust` in place of `compress` builds with no C compiler: `CC=false`
       # fails any C compile, and `cargo check` runs every build script. Its own target directory, so
       # no build script's earlier output stands in for running it. Its dependency graph for every
-      # target has no `cc`, so no other platform's build compiles C either.
+      # target has no `cc`, so no other platform's build compiles C either, and neither has
+      # corten-run's with the features the step above tests, so a C dependency behind json, feed,
+      # agent or zones is caught too.
       - name: The starter with compress-rust builds without a C compiler
         shell: bash
         run: |
@@ -316,6 +318,12 @@ jobs:
           tree=$(cargo tree --target all --prefix none --format '{p}')
           if grep -E '^cc v' <<<"$tree"; then
             echo "::error::A dependency of the compress-rust starter needs cc on some target."
+            exit 1
+          fi
+          cd "$GITHUB_WORKSPACE"
+          tree=$(cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format '{p}')
+          if grep -E '^cc v' <<<"$tree"; then
+            echo "::error::A dependency of corten-run with compress-rust and the other features needs cc on some target."
             exit 1
           fi
       # Every published crate still packages and builds on its own from the .crate files, in a

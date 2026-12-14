@@ -789,7 +789,8 @@ pub(crate) fn encode(coding: Coding, data: &[u8], level: Level) -> Vec<u8> {
 }
 
 /// What a request accepts, read before it moves on: each coding's q-value (in thousandths, `0`:
-/// not accepted), indexed by [`Coding`]: zstd, brotli, gzip.
+/// not accepted), indexed by [`Coding`]: zstd, brotli, gzip with `compress`; without zstd
+/// (`compress-rust` alone) brotli, gzip and an unused third slot.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Accepts([u16; 3]);
 
@@ -1619,8 +1620,8 @@ mod tests {
     }
 
     /// A browser's line is found in a list, not parsed ([`BROWSER_LINES`]): each is read as the
-    /// parser reads it, weights included, alone and beside a second line that has weights.
-    #[cfg(feature = "compress")] // negotiates zstd
+    /// parser reads it, weights included, alone and beside a second line that has weights. Each
+    /// build has its own list, so this runs with and without zstd.
     #[test]
     fn a_browsers_line_is_read_as_the_parser_reads_it() {
         let read = |headers: &HeaderMap| {

@@ -24,8 +24,11 @@ const COUNTS: usize = 4 << 16;
 /// store first fills and held beside the bound too.
 const MARKS: usize = BOUND / 256;
 
-#[cfg(feature = "compress-rust")]
+#[cfg(feature = "compress")]
 const CODINGS: &[&str] = &["identity", "zstd", "br", "gzip"];
+// Without zstd (`compress-rust` alone) an offered zstd is answered as it is, so identity covers it.
+#[cfg(all(feature = "compress-rust", not(feature = "compress")))]
+const CODINGS: &[&str] = &["identity", "br", "gzip"];
 #[cfg(not(feature = "compress-rust"))]
 const CODINGS: &[&str] = &["identity"];
 

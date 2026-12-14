@@ -14168,6 +14168,8 @@ rules something out.
     sends gzip without Brotli, or ranks gzip higher, gets this gzip in place of flate2's at every
     length. Chrome, Edge, Firefox and Safari from 26.3 send zstd and still get zstd from an app they
     reach directly; a client that takes only Brotli, or ranks it above gzip, still gets Brotli 1.
+    An app built with `compress-rust` has no zstd, so to those browsers it sends what this Choice
+    sends a client that offers gzip and Brotli alike ([Choice 83](#choice-compress-rust)).
 
     The probe, the sweep, the load scripts, their outputs and their SHA-256 digests are kept under
     the tag `evidence/request-gzip-rust`, whose history also holds the prototype and coder commits
@@ -14378,7 +14380,8 @@ rules something out.
     libzstd, 13.9 s without zstd, and two each on 2 CPUs, 40.5 and 44.6 s against 35.8 and
     32.4 s; `mzstd` added 15 s, compiling for 19.8 s on the critical path; codec only, one coder a
     thread, card-market's 500 item pages: zstd 1 2,207.6 bytes and 229,174 instructions a page,
-    Brotli 1 2,378.4 and 705,313, Corten's own gzip 1 ([Choice 82](#choice-request-gzip-first)) 2,224.9 and 333,211, `mzstd`
+    Brotli 1 2,378.4 and 705,313, Corten's own gzip 1 (the coder of
+    [Choice 82](#choice-request-gzip-first), which `51c4113a13` does not have, measured beside them) 2,224.9 and 333,211, `mzstd`
     the same bytes as zstd and 301,367; a stream event of a 40-row redraw, 10,000 events, zstd 1
     33,952 instructions and gzip 3 187,697; the Request Cost kit's `page-browser`, three windows
     of 1,000 requests, medians: 786 bytes in zstd and 209,130 instructions a request at
@@ -14401,7 +14404,8 @@ rules something out.
     libzstd.
 
     Last checked: 2026-12-13, the builds, codec counts and kit counts above at `51c4113a13`,
-    and the kit counts with Corten's own gzip at `9480ab38dd`, with zstd 0.14.5 (`zstd-sys` 2.2.0+zstd.1.6.0), brotli 9.1.5 and flate2 1.1.11 on
+    except Corten's own gzip, whose codec counts are the coder [Choice 82](#choice-request-gzip-first) added and whose kit counts are at
+    `9480ab38dd`, with zstd 0.14.5 (`zstd-sys` 2.2.0+zstd.1.6.0), brotli 9.1.5 and flate2 1.1.11 on
     miniz_oxide 0.9.1 as a fresh starter resolved them, `mzstd` 0.2.17, `ruzstd` 0.9.1 and
     rustc 1.100.1.
 
