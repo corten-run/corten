@@ -406,10 +406,11 @@ pub(crate) fn build(
     // What a planned read makes of the names, as each is read, so the plan need not read them
     // again (`Head::names`, `super::names`).
     let mut names = PlannedRead::READ;
-    let last = indices.len().wrapping_sub(1);
-    for (at, &(name, name_end, value, value_end)) in indices.iter().enumerate() {
+    // Where the last field's value ends: no other field's does, so the loop knows the last by it.
+    let last = indices.last().map_or(0, |&(.., end)| end);
+    for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end], &mut names)?;
-        let value = if at == last { cut(&mut bytes, value, value_end) } else { bytes.slice(value..value_end) };
+        let value = if value_end == last { cut(&mut bytes, value, value_end) } else { bytes.slice(value..value_end) };
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
         let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
