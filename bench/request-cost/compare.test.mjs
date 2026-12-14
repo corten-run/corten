@@ -18,7 +18,7 @@ import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";
 import * as release from "./release.mjs";
 import { differences, hasHistoricalCookiePath, hasHistoricalJsonCoding, historicalPlan, releaseAnswer, sourceExpected, verifyDeclaredDifference } from "./release-differences.mjs";
-import { cases, casesFor, postReadBounds } from "./requests.mjs";
+import { HSTS, cases, casesFor, postReadBounds } from "./requests.mjs";
 import { assembleShards, buildSeconds, compilerVersion, restoreProbes, sealShard } from "./shards.mjs";
 import { FEED_CLOSE_SEQUENCE, POST_CLOSE_SEQUENCE, REFUSAL_CLOSE_SEQUENCE } from "./split-reads.mjs";
 import { discardPlan, DISCARD_SEQUENCE } from "./abandoned-upload.mjs";
@@ -207,12 +207,17 @@ const verdict = (markdown) => /** @type {string} */ (markdown.split("\n").find((
 
 const STATIC_HISTORICAL = ["static-match-range", "static-stale-range", "static-match-range-pass",
   "static-match-unsatisfiable", "static-304-zstd", "static-304-zstd-pass"];
-const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless", "cookie-path", ...STATIC_HISTORICAL];
+const HSTS_HISTORICAL = ["unstaged-hsts", "pipeline-hsts"];
+const HISTORICAL = ["prefill-f32", "prefill-f64", "options-star", "connect-tunnel", "connect-portless", "cookie-path", ...STATIC_HISTORICAL,
+  ...HSTS_HISTORICAL];
 const RELEASE = { tag: "v0.3.1", base: "907da923b9088fde5f433be20d61613e41d91777", head: "a".repeat(40),
   kit: "b".repeat(40), historical: { base: HISTORICAL, head: [] } };
 const { releaseReadings, releaseReport } = release;
 const legacy = (name) => {
   if (name === "cookie-path") return Buffer.from(answer(name).toString("utf8").replace("/caf%C3%A9", "/caf\u00e9"));
+  if (HSTS_HISTORICAL.includes(name)) {
+    return Buffer.from(answer(name).toString("latin1").replace(`strict-transport-security: ${HSTS}\r\n`, ""), "latin1");
+  }
   if (name === "static-stale-range") return answer("static-range");
   if (name === "static-match-unsatisfiable") {
     return Buffer.from(answer(name).toString("latin1").replace("vary: accept-encoding\r\n", ""), "latin1");
@@ -384,7 +389,9 @@ test("an ordinary pair selects the cookie answer on each side of the encoding co
     bindAnswer(file, bytes, false);
   };
   const compareHeads = (b, h) => compare(base, head, { sourceCommits: { base: b, head: h } });
-  // Both sides predate gzip taking a tie, so each is held to its Brotli planned JSON.
+  // Every commit here predates the unstaged hsts line and gzip taking a tie, so both sides give
+  // those rows' old answers and each is held to its Brotli planned JSON.
+  for (const dir of [base, head]) for (const name of HSTS_HISTORICAL) save(dir, legacy(name), name);
   for (const side of [base, head]) save(side, brotliJson(), "json-compressed-own");
   save(base, legacy("cookie-path"));
   const crossed = compareHeads(prior, topic);
@@ -399,6 +406,59 @@ test("an ordinary pair selects the cookie answer on each side of the encoding co
   save(head, legacy("cookie-path"));
   assert.equal(compareHeads(prior, prior).status, 0);
   assert.match(compareHeads(prior, topic).markdown, /cookie-path.*wrong or duplicate Set-Cookie/);
+});
+
+test("an ordinary pair selects the unstaged hsts answers on each side of the commit that added the line", (t) => {
+  const { base, head } = builds(t);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: kit, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const merge = "a09ef9220b8de41d035e8ecd86dfe93e3f10662f";
+  const prior = git("rev-parse", merge + "^1");
+  const topic = git("rev-parse", merge + "^2");
+  assert.deepEqual([...sourceExpected(["get", ...HSTS_HISTORICAL, "cookie-path"], prior).keys()], HSTS_HISTORICAL);
+  assert.deepEqual([...sourceExpected(HSTS_HISTORICAL, topic).keys()], []);
+  assert.deepEqual([...sourceExpected(HSTS_HISTORICAL, merge).keys()], []);
+  assert.deepEqual([...sourceExpected(["get", "unstaged"], prior).keys()], []);
+  assert.throws(() => sourceExpected(HSTS_HISTORICAL, "0".repeat(40)), /needs a commit object/);
+  const save = (dir, name, bytes) => {
+    const file = join(dir, "answers", `${name}.http`);
+    writeFileSync(file, bytes);
+    bindAnswer(file, bytes, false);
+  };
+  const compareHeads = (b, h) => compare(base, head, { sourceCommits: { base: b, head: h } });
+  // Both commits also predate gzip taking a tie, so each side is held to its Brotli planned JSON.
+  for (const dir of [base, head]) save(dir, "json-compressed-own", brotliJson());
+  for (const name of HSTS_HISTORICAL) save(base, name, legacy(name));
+  const crossed = compareHeads(prior, merge);
+  assert.equal(crossed.status, 0, crossed.markdown);
+  assert.ok(crossed.markdown.includes("The two builds answer differently in `unstaged-hsts`, `pipeline-hsts`:"), crossed.markdown);
+  assert.match(compareHeads(merge, merge).markdown, /unstaged-hsts.*wrong or duplicate Strict-Transport-Security/);
+  for (const name of HSTS_HISTORICAL) save(head, name, legacy(name));
+  assert.equal(compareHeads(prior, prior).status, 0);
+  assert.match(compareHeads(prior, merge).markdown, /pipeline-hsts.*wrong or duplicate Strict-Transport-Security/);
+});
+
+test("the declared unstaged hsts change allows only the policy's one added line", () => {
+  const markers = () => [{}, {}];
+  for (const name of HSTS_HISTORICAL) {
+    const old = legacy(name), current = answer(name);
+    const edit = (bytes, from, to) => Buffer.from(bytes.toString("latin1").replace(from, to), "latin1");
+    const line = `strict-transport-security: ${HSTS}\r\n`;
+    assert.doesNotThrow(() => verifyDeclaredDifference(name, old, current, markers));
+    for (const [base, head] of [
+      [current, current],
+      [old, edit(current, line, line + line)],
+      [old, edit(current, HSTS, `${HSTS}; preload`)],
+      [old, edit(current, line, `${line}x-other: 1\r\n`)],
+      [edit(old, "\r\ndate:", "\r\nx-other: 1\r\ndate:"), current],
+      [old, edit(current, line, "")],
+    ]) {
+      assert.throws(() => verifyDeclaredDifference(name, base, head, markers), /outside the declared wire change/, name);
+    }
+  }
 });
 
 test("an ordinary pair selects the planned JSON coding on each side of gzip taking the tie", (t) => {
@@ -485,7 +545,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 112 slots \(90 distinct configurations\)/);
+  assert.match(found.markdown, /all 114 slots \(92 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
-import { Answers, CONTINUE, FILE_TAG, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
+import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument } from "./requests.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -100,6 +100,25 @@ test("response fields require one exact encoded cookie path or raw UTF-8 redirec
     assert.equal(unexpected(name, missing), reason);
     assert.throws(() => recorded(name, missing), /^Error: an answer without Content-Length:/);
   }
+});
+
+test("an hsts case requires the policy's one Strict-Transport-Security, and a case told none refuses one", () => {
+  for (const [name, body] of [["unstaged-hsts", "3"], ["pipeline-hsts", "ok"]]) {
+    const response = (/** @type {string} */ fields) => Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n${fields}\r\n${body}`);
+    const line = `Strict-Transport-Security: ${HSTS}\r\n`;
+    assert.equal(unexpected(name, response(line)), null, name);
+    assert.equal(unexpected(name, response(line.toLowerCase().replace(HSTS.toLowerCase(), HSTS))), null, name);
+    for (const wrong of [response(""), response(line + line), response(`Strict-Transport-Security: ${HSTS}; preload\r\n`),
+      response("Strict-Transport-Security: max-age=31536000\r\n"), response("Strict-Transport-Security: max-age=60; includeSubDomains\r\n")]) {
+      assert.equal(unexpected(name, wrong), "wrong or duplicate Strict-Transport-Security", name);
+    }
+    const none = { ...cases[name], hsts: null };
+    assert.equal(unexpected(name, response(""), none), null, name);
+    assert.equal(unexpected(name, response(line), none), "unexpected Strict-Transport-Security", name);
+  }
+  // The cases without hsts do not look at the line.
+  assert.equal(cases.unstaged.hsts, undefined);
+  assert.equal(cases.pipeline.hsts, undefined);
 });
 
 test("the placement kit can load the one hashed request module without its neighbors", async t => {
@@ -439,6 +458,8 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "unstaged-any-short": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: a.test:8123\r\n\r\n", "*"],
     "unstaged-subdomain": ["api", "GET /unstaged11?a=1&b=2 HTTP/1.1\r\nHost: seller-desk.localhost:8123\r\n\r\n"],
     "unstaged-fields": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}X-Request-Id: 4bf92f3577b34da6\r\nTraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\r\n`],
+    "unstaged-hsts": ["api-hsts", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "pipeline-hsts": ["api-hsts", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
     media: ["answers", `GET /media HTTP/1.1\r\n${host}\r\n`],
     "media-stream": ["answers", `GET /media-stream HTTP/1.1\r\n${host}\r\n`],
     json: ["answers", `GET /json HTTP/1.1\r\n${host}\r\n`],

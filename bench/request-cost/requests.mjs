@@ -50,6 +50,8 @@ const BROWSER = [
 
 // The strong identity tag for the probe's fixed bytes, not a process-keyed page tag.
 export const FILE_TAG = '"0f7aa279888e1555"';
+// The `Strict-Transport-Security` an app whose policy says `hsts` sends: one year, subdomains.
+export const HSTS = "max-age=31536000; includeSubDomains";
 // Match the probe's numbered ASCII blocks: the range must identify one offset in the file.
 const FILE_BODY = Array.from({ length: 3520 }, (_, i) => {
   const at = i % 89;
@@ -186,7 +188,9 @@ export const prefill = (/** @type {RegExp} */ input) => new RegExp(PREFILL_START
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string }} Case
+ * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
+ * (`api-hsts`) sends it; `null` requires none.
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "screen" | "switch" | "answers" | "json-read" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -245,6 +249,10 @@ const off = {
   // `unstaged` with two fields a traced service client adds, names the connection leaves to
   // `http` to read and then classes for a planned read on every request.
   "unstaged-fields": { configuration: "api", request: get("/unstaged11?a=1&b=2", FIELDS), body: "3" },
+  // `unstaged` and `pipeline` to an app whose policy says `hsts`: each answer carries the
+  // policy's `Strict-Transport-Security` too.
+  "unstaged-hsts": { configuration: "api-hsts", request: get("/unstaged11?a=1&b=2"), body: "3", hsts: HSTS },
+  "pipeline-hsts": { configuration: "api-hsts", request: get("/pipeline"), body: "ok", hsts: HSTS },
   media: { configuration: "answers", request: get("/media"), type: "application/octet-stream", body: "ok" },
   "media-stream": { configuration: "answers", request: get("/media-stream"), type: "application/octet-stream", body: "st" },
   json: { configuration: "answers", request: get("/json"), type: "application/json", body: "42" },
@@ -529,9 +537,9 @@ function isImfFixdate(value) {
   return date.length === 29 && new Date(date).toUTCString() === date;
 }
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location" | "hsts"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
  * @param {{ kept?: boolean, saved?: boolean }} [options] */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, fileTag }, answer, { kept = false, saved = false } = {}) {
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, hsts, fileTag }, answer, { kept = false, saved = false } = {}) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -567,6 +575,8 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     value.split(",").some((token) => token.trim().toLowerCase() === "close"));
   if (setCookie !== undefined && !one("set-cookie:", Buffer.from(setCookie).toString("latin1"))) return "wrong or duplicate Set-Cookie";
   if (location !== undefined && !one("location:", Buffer.from(location).toString("latin1"))) return "wrong or duplicate Location";
+  if (hsts === null && fieldValues(head, "strict-transport-security:").length) return "unexpected Strict-Transport-Security";
+  if (typeof hsts === "string" && !one("strict-transport-security:", hsts)) return "wrong or duplicate Strict-Transport-Security";
   if (turnover === "switch") {
     if (!one("connection:", "upgrade", true)) return "expected a single Connection: upgrade";
     if (!one("upgrade:", "websocket", true)) return "expected a single Upgrade: websocket";
