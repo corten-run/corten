@@ -2087,14 +2087,12 @@ fn a_deferred_policy_is_written_after_the_answer_s_own_fields() {
         ),
         (&page, &[kind, vary, shell], true, &["content-type", "vary", "corten-shell", "x-policy"]),
         (&page, &[kind, vary, shell], false, &["content-type", "vary", "corten-shell", "x-policy", "connection"]),
-        (&page, &[kind, vary, shell, cache], false, &[
-            "content-type",
-            "vary",
-            "corten-shell",
-            "x-policy",
-            "cache-control",
-            "connection",
-        ]),
+        (
+            &page,
+            &[kind, vary, shell, cache],
+            false,
+            &["content-type", "vary", "corten-shell", "x-policy", "cache-control", "connection"],
+        ),
         (&page, &[kind, vary, close], true, &["content-type", "vary", "x-policy", "connection"]),
     ] {
         assert_eq!(names(lines, Some(policy), keep_alive), expected, "{lines:?}");
