@@ -128,7 +128,7 @@ pub trait IntoResponse {
     /// The response.
     fn into_response(self) -> Response;
 
-    /// Whether this conversion uses the map supplied to `into_compact_response`.
+    /// Whether this conversion answers with a small map from `into_compact_response`.
     #[doc(hidden)]
     #[inline]
     fn uses_compact_headers() -> bool
@@ -157,9 +157,8 @@ pub trait IntoResponse {
     }
 }
 
-/// Only an unstaged handler can select a small map (`false`), or an ordinary one (`true`) where it
-/// gave the request's map back for it (`crate::h1::head::give_back_headers`).
-pub struct CompactHeaders(pub(crate) bool);
+/// Only an unstaged handler can select a small map.
+pub struct CompactHeaders(pub(crate) ());
 
 /// A part of a response set on one another value makes, in a tuple before it: headers
 /// (`[(name, value)]`, a `HeaderMap`) or extensions.
@@ -315,10 +314,13 @@ fn typed_value<const COMPACT: bool>(body: Body, content_type: HeaderValue) -> Re
 /// this thread gave back, or a new one (`crate::h1::head::answer_headers`).
 #[inline]
 pub(crate) fn room_for_app_headers(headers: &mut HeaderMap) {
-    // `Response::new`'s map holds nothing and has no room (`HeaderMap::new` does not allocate):
-    // it is let go rather than dropped, an out-of-line call that would free nothing.
-    debug_assert_eq!(headers.capacity(), 0);
-    std::mem::forget(std::mem::replace(headers, crate::h1::head::answer_headers()));
+    let old = std::mem::replace(headers, crate::h1::head::answer_headers());
+    // `Response::new`'s map has no room, and `HeaderMap::new` does not allocate: it is let go
+    // rather than dropped, an out-of-line call that would free nothing. A map with room is
+    // dropped as any other.
+    if old.capacity() == 0 {
+        std::mem::forget(old);
+    }
 }
 
 /// The room a text, bytes or JSON answer's header map starts with: what an answer leaves the app
@@ -357,13 +359,8 @@ macro_rules! bodies {
             }
 
             #[inline]
-            fn into_compact_response(self, headers: CompactHeaders) -> Response {
-                let content_type = const { HeaderValue::from_static($content_type) };
-                if headers.0 {
-                    typed_value::<false>(Body::from(self), content_type)
-                } else {
-                    typed_value::<true>(Body::from(self), content_type)
-                }
+            fn into_compact_response(self, _: CompactHeaders) -> Response {
+                typed_value::<true>(Body::from(self), const { HeaderValue::from_static($content_type) })
             }
         }
     )*};

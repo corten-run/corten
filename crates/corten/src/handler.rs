@@ -450,16 +450,14 @@ impl AnswerHeaders for StandardHeaders {
 enum UnstagedHeaders {
     Compact,
     Ordinary,
-    Reuse,
 }
 
 impl AnswerHeaders for UnstagedHeaders {
     #[inline]
     fn convert(self, answer: impl IntoResponse) -> Response {
         match self {
-            Self::Compact => answer.into_compact_response(CompactHeaders(false)),
+            Self::Compact => answer.into_compact_response(CompactHeaders(())),
             Self::Ordinary => answer.into_response(),
-            Self::Reuse => answer.into_compact_response(CompactHeaders(true)),
         }
     }
 }
@@ -483,7 +481,7 @@ impl<H: Handler<T, S>, T, S> Handler<T, S> for Unstaged<H> {
             0..=6 => UnstagedHeaders::Compact,
             crate::response::APP_HEADERS if H::URL_ONLY => {
                 crate::h1::head::give_back_headers(std::mem::take(req.headers_mut()));
-                UnstagedHeaders::Reuse
+                UnstagedHeaders::Ordinary
             }
             _ => UnstagedHeaders::Ordinary,
         };
