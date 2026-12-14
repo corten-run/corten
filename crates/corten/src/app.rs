@@ -4441,7 +4441,7 @@ fn staged<S: Steps>(
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
         .map(|scope| {
-            let (stages, plan) = stack::Stack::of::<S>(&layer, scope, direct, &mut policies).staged(&layer, scope);
+            let (stages, plan) = stack::Stack::of(&*layer, scope, direct, &mut policies).staged(&layer, scope);
             (scope, stages, plan)
         })
         .collect();

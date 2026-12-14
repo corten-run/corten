@@ -42,11 +42,11 @@ struct Deadline {
     bounds: bool,
 }
 
-/// The middleware layer: whether any step runs, the app's or one of an area or API around the
-/// route.
-struct Middleware {
-    steps: bool,
-}
+/// The middleware layer: the steps of the route's scope, which run after the app's own
+/// ([`Steps::scope`]). It is typed by the app's tuple, since whether any step runs is the type's
+/// to say where it can ([`Steps::has_middleware`]): an app whose tuple always has a step is then
+/// compiled with no planned shape ([`Stack::plans`]).
+pub(super) struct Middleware<'a, S: Steps>(S::Scope<'a>);
 
 /// The error pages layer: under an API the floor's JSON for a failure, elsewhere the scope's page.
 enum ErrorPages {
@@ -81,11 +81,12 @@ struct AllowedOrigins {
 }
 
 /// One route's stack (the module's documentation): the floor, then a slot a layer in the order
-/// the layers run.
-pub(super) struct Stack<'a> {
+/// the layers run. `M` is what the middleware slot holds: [`Middleware`] over the app's tuple, or
+/// for the stack that keeps no layer nothing a value can be.
+pub(super) struct Stack<'a, M = std::convert::Infallible> {
     floor: Floor,
     deadline: Option<Deadline>,
-    middleware: Option<Middleware>,
+    middleware: Option<M>,
     error_pages: Option<ErrorPages>,
     security_headers: Option<SecurityHeaders<'a>>,
     cache_rule: Option<CacheRule>,
@@ -93,7 +94,25 @@ pub(super) struct Stack<'a> {
     allowed_origins: Option<AllowedOrigins>,
 }
 
-impl<'a> Stack<'a> {
+impl<M> Stack<'_, M> {
+    /// How many of the seven layers the route keeps.
+    fn kept(&self) -> usize {
+        [
+            self.deadline.is_some(),
+            self.middleware.is_some(),
+            self.error_pages.is_some(),
+            self.security_headers.is_some(),
+            self.cache_rule.is_some(),
+            self.compression.is_some(),
+            self.allowed_origins.is_some(),
+        ]
+        .into_iter()
+        .filter(|kept| *kept)
+        .count()
+    }
+}
+
+impl Stack<'_> {
     /// The stack that keeps no layer, a route's that says `unstaged`: `floor` with every slot
     /// empty.
     pub(super) fn unstaged(floor: Floor) -> Self {
@@ -109,12 +128,21 @@ impl<'a> Stack<'a> {
         }
     }
 
+    /// The shape of the stack with every slot empty: the floor alone around the route written
+    /// `written` ([`crate::route::Lane`]).
+    pub(super) fn lane(self, written: &'static str) -> Arc<dyn crate::router::Stages> {
+        assert!(self.kept() == 0, "corten: the route {written:?} keeps a layer and has no lane");
+        crate::route::lane(self.floor, written)
+    }
+}
+
+impl<'a, S: Steps> Stack<'a, Middleware<'a, S>> {
     /// The stack that keeps every layer, each with what `scope` sets: the one place a layer's
     /// startup half is resolved for the routes of a scope. `direct`: Corten's own connection
     /// writes the app's answers with nothing between (no layer around the app, no access log,
     /// not `corten dev`), so a line resolved here may be written from its scope's block, which is
     /// added to `policies`.
-    pub(super) fn of<S: Steps>(layer: &Layer<S>, scope: &'a Scope, direct: bool, policies: &mut WirePolicies) -> Self {
+    pub(super) fn of(layer: &'a Layer<S>, scope: &'a Scope, direct: bool, policies: &mut WirePolicies) -> Self {
         let mount = scope.mount.as_ref();
         let named = mount.is_some_and(|mount| !mount.origins().is_empty());
         let wire = match mount {
@@ -135,7 +163,7 @@ impl<'a> Stack<'a> {
                 block: None,
             },
             deadline: Some(Deadline { bounds: layer.bounds }),
-            middleware: Some(Middleware { steps: S::has_middleware(&layer.steps.scope(scope)) }),
+            middleware: Some(Middleware(layer.steps.scope(scope))),
             error_pages: Some(if mount.is_some() { ErrorPages::Json } else { ErrorPages::Page }),
             security_headers: Some(SecurityHeaders { lines: &scope.lines, direct, wire }),
             cache_rule: Some(CacheRule {
@@ -147,34 +175,11 @@ impl<'a> Stack<'a> {
         }
     }
 
-    /// How many of the seven layers the route keeps.
-    fn kept(&self) -> usize {
-        [
-            self.deadline.is_some(),
-            self.middleware.is_some(),
-            self.error_pages.is_some(),
-            self.security_headers.is_some(),
-            self.cache_rule.is_some(),
-            self.compression.is_some(),
-            self.allowed_origins.is_some(),
-        ]
-        .into_iter()
-        .filter(|kept| *kept)
-        .count()
-    }
-
-    /// The shape of the stack with every slot empty: the floor alone around the route written
-    /// `written` ([`crate::route::Lane`]).
-    pub(super) fn lane(self, written: &'static str) -> Arc<dyn crate::router::Stages> {
-        assert_eq!(self.kept(), 0, "corten: the route {written:?} keeps a layer and has no lane");
-        crate::route::lane(self.floor, written)
-    }
-
     /// The shape of the stack that keeps every layer: the app's stage future with `scope`'s
     /// settings (the scope this stack was resolved for), and the read and write plans a method
     /// of such a route may bind, where the slots allow them ([`Stack::plans`]).
-    pub(super) fn staged<S: Steps>(self, layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> (Arc<At<S, false>>, Option<ReadPlans>) {
-        assert_eq!(self.kept(), 7, "corten: a stack that keeps some layers and not others has no shape");
+    pub(super) fn staged(self, layer: &Arc<Layer<S>>, scope: &Arc<Scope>) -> (Arc<At<S, false>>, Option<ReadPlans>) {
+        assert!(self.kept() == 7, "corten: a stack that keeps some layers and not others has no shape");
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let plans = self.plans(layer, scope, wire.as_ref());
         (Arc::new(At { layer: layer.clone(), scope: Some(scope.clone()), wire }), plans)
@@ -186,11 +191,18 @@ impl<'a> Stack<'a> {
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
     /// an API allows. A write is planned only where the app counts none. `wire` is the stage
     /// future's block: a read the plan declines takes that future with the same scope.
-    fn plans<S: Steps>(&self, layer: &Arc<Layer<S>>, scope: &Arc<Scope>, wire: Option<&Deferral>) -> Option<ReadPlans> {
+    fn plans(&self, layer: &Arc<Layer<S>>, scope: &Arc<Scope>, wire: Option<&Deferral>) -> Option<ReadPlans> {
+        // The middleware first, each way out a return of its own: where the tuple's type says a
+        // step always runs, the compiler then builds no planned stage (`At<S, true>`) for the app.
+        let Some(Middleware(steps)) = &self.middleware else {
+            return None;
+        };
+        if S::has_middleware(steps) {
+            return None;
+        }
         let headers = self.security_headers.as_ref().filter(|headers| headers.direct)?;
         let fixed = matches!(self.error_pages, Some(ErrorPages::Json))
             && self.floor.json.as_ref().is_some_and(|(_, dev)| !dev)
-            && self.middleware.as_ref().is_some_and(|middleware| !middleware.steps)
             && self.allowed_origins.as_ref().is_some_and(|origins| !origins.named);
         if !fixed {
             return None;
