@@ -225,7 +225,7 @@ test("the workload guide keeps Corten and JSON checks only", () => {
 });
 
 test("the standalone paired counter does not select unrelated Catalog parity builds", () => {
-  const paths = ["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs", "round.test.mjs"]
+  const paths = ["README.md", "count-pairs.mjs", "count-perf.mjs", "count-pairs.test.mjs"]
     .map(name => "bench/fullstack/" + name);
   const expected = { apps: ["corten"], json: true };
   for (const path of paths) {
@@ -237,57 +237,6 @@ test("the standalone paired counter does not select unrelated Catalog parity bui
   assert.deepEqual(selectScope(allApps, [...paths, "changelog.d/branch-catalog-count-preflight-1.md"]), expected);
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/rails/app.rb"]), { apps: ["corten", "rails"], json: true });
   assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/native-trace-cost.mjs"]), { apps: allApps, json: true });
-});
-
-test("standalone Fullstack build tooling keep Corten parity and the evidence gates", () => {
-  const paths = ["bench/fullstack/build.mjs"];
-  const expected = { apps: ["corten"], json: true };
-  for (const path of paths) {
-    assert.deepEqual(selectScope(allApps, [path]), expected, path);
-    assert.equal(selectEvidence([path]), true, path);
-    assert.equal(selectKernel([path]), true, path);
-    assert.deepEqual(selectScope(allApps, [path + ".bak"]), { apps: allApps, json: true }, path);
-  }
-  assert.deepEqual(selectScope(allApps, paths), expected);
-  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/apps/astro/package-lock.json"]),
-    { apps: ["corten", "astro"], json: true });
-  assert.deepEqual(selectScope(allApps, [...paths, "bench/fullstack/check-app.mjs"]), { apps: allApps, json: true });
-});
-
-test("the standalone Fullstack round resume change keeps Corten, JSON and the evidence gates", () => {
-  const round = "bench/fullstack/round.mjs";
-  const resume = [round, "bench/fullstack/README.md", "bench/fullstack/round.test.mjs",
-    "changelog.d/branch-i2202-standalone-resume-log-1.md"];
-  const expected = { apps: ["corten"], json: true };
-  for (const paths of [[round], resume]) {
-    assert.deepEqual(selectScope(allApps, paths), expected);
-    assert.equal(selectEvidence(paths), true);
-    assert.equal(selectKernel(paths), true);
-    assert.equal(selectRequestCost(paths), false);
-  }
-  assert.deepEqual(selectScope(allApps, [...resume, "bench/fullstack/apps/astro/package-lock.json"]),
-    { apps: ["corten", "astro"], json: true });
-  for (const shared of ["bench/fullstack/check-app.mjs", round + ".bak"])
-    assert.deepEqual(selectScope(allApps, [...resume, shared]), { apps: allApps, json: true });
-});
-
-test("a standalone Fullstack summary change keeps Corten parity, JSON and the evidence gates", () => {
-  const summary = "bench/fullstack/summarize.mjs";
-  const roundTest = "bench/fullstack/round.test.mjs";
-  const reportChange = [summary, roundTest, "bench/fullstack/README.md",
-    "changelog.d/branch-i1321-browser-heap-1.md"];
-  for (const paths of [[summary], reportChange]) {
-    assert.deepEqual(selectScope(allApps, paths), { apps: ["corten"], json: true });
-    assert.equal(selectEvidence(paths), true);
-    assert.equal(selectKernel(paths), true);
-    assert.equal(selectRequestCost(paths), false);
-  }
-  assert.ok(packageScripts.check.split(" ").includes(roundTest));
-  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/apps/astro/package-lock.json"]),
-    { apps: ["corten", "astro"], json: true });
-  assert.deepEqual(selectScope(allApps, [...reportChange, "bench/fullstack/check-app.mjs"]),
-    { apps: allApps, json: true });
-  assert.deepEqual(selectScope(allApps, [summary + ".bak"]), { apps: allApps, json: true });
 });
 
 test("the server refresh note keeps Corten, JSON and the affected apps without widening their scope", () => {

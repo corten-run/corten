@@ -25,9 +25,12 @@ Python 3. The syscall diagnostic also requires strace.
 | Tool | What it runs | What its count holds |
 | --- | --- | --- |
 | [`crates/corten/tests/router_cost.rs`](../../crates/corten/tests/router_cost.rs) | The router in process, called with `oneshot`: no socket, no connection | Routing, the stages, the handler and the answer's body. Not reading or parsing the request, the connection's task, timers, or writing the answer. Use it for a change inside the router. |
-| [`bench/fullstack/cost-by-crate.sh`](../fullstack/cost-by-crate.sh) and [`cost-by-default.sh`](../fullstack/cost-by-default.sh) | `examples/card-market` (or the benchmark's axum app) as a server, one keep-alive connection, under callgrind | The whole request, as this kit counts it, for the item page and its JSON, of the checkout as it is: split by crate, or with each production default removed by a patch. Use them for where an app's request spends its instructions and for what a default costs. |
-| This kit | The probe as a server under callgrind, with one kept connection or one connection a request | The whole request too: the read, the parse, the connection, the router, the write. What it adds to the two scripts above: requests whose handlers do nearly nothing, so that a change to the connection is a large part of the count, a build of any named commit beside another, the requests written 16 at a time, allocations, and the memory of an idle connection. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
+| This kit | The probe as a server under callgrind, with one kept connection or one connection a request | The whole request too: the read, the parse, the connection, the router, the write. The handlers do nearly nothing, so a connection change is a large part of the count. The kit can compare named commits, write 16 requests at a time, and measure allocations and idle connection memory. Use it to compare two commits on a change to the connection or to anything a request passes on its way in or out. |
 | [`bench/fullstack/count.mjs`](../fullstack/count.mjs) | A catalog app's container under load, counted by `perf stat` | User and kernel instructions and cycles of the catalog's item page or JSON. Use it when the change is exercised by those routes, and for cycles. |
+
+The optional per-crate and per-default tools are retired. Use this kit for total request
+cost or the [paired counter](../fullstack/README.md#the-catalog-count-and-its-aa) for
+catalog changes. Neither isolates a crate or the cost of removing a default.
 
 Callgrind counts user-space instructions only: it does not see the kernel. A count from this kit
 reads work, not speed: it decides a change item 2 has counted, and of one it has measured
@@ -135,6 +138,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unstaged-any-short` | `api`, `HOSTS=*` | As `unstaged` to `Host: a.test` and the port, a name of 6 bytes | `3` |
 | `unstaged-subdomain` | `api` | As `unstaged` to `Host: seller-desk.localhost` and the port, a name under `localhost` whose 11 bytes before it are read as a name | `3` |
 | `unstaged-fields` | `api` | As `unstaged` with `X-Request-Id` and `Traceparent` after `Host`, as a traced service client sends them: two names the connection leaves to `http` to read | `3` |
+| `unstaged-hsts`, `pipeline-hsts` | `api-hsts`: `api` with `Policy::hsts` | As `unstaged` and `pipeline` | As `unstaged` and `pipeline`, with one `Strict-Transport-Security: max-age=31536000; includeSubDomains` |
 | `get-own`, `post-own`, `unstaged-own`, `pipeline-own`, `get-browser-own`, `page-browser-own`, `unstaged-any-long-own` | as the case without `-own`, with `App::own_http1(true)` | The same | The same |
 | `unstaged-any-long-split`, `unstaged-any-long-split-own` | as `unstaged-any-long`, switch off and on | The same bytes in four writes, cut at 37, 2,048 and two bytes before the end | `3` |
 | `get-handed-own` | `api`, with `App::own_http1(true)` | One uncounted `post` followed by bodiless `get` requests on the same native connection; the historical case name is unchanged | `3` |
@@ -270,6 +274,16 @@ Paired pull request runs select the cookie answer from each measured commit's an
 pre-encoding build must still send the raw UTF-8 path. For a direct comparison of a pair saved by
 `job.sh`, give `compare.mjs` the `--source-commits` flag to use the saved commit records.
 Release comparisons record that exact wire difference instead of comparing its counts.
+Each case adds one capture, three depth-one instruction windows and one allocation window per
+build to the hosted job, with no added idle or hosted depth-16 runs.
+
+`unstaged-hsts` and `pipeline-hsts` count an unstaged route's answer in an app whose policy says
+`hsts`, which carries the policy's `Strict-Transport-Security` since
+[#3219 Send Strict-Transport-Security on unstaged answers and the floor's refusals](https://github.com/corten-run/corten/pull/3219).
+Each answer must carry that line once and no other value of it. Paired pull request runs select
+the answer without the line for a measured commit before that change, as they select the cookie
+answer, and release comparisons record the added line as that exact wire difference. The kit
+has no case for a refusal at an unstaged route's path without `hsts`, so it has none with it.
 Each case adds one capture, three depth-one instruction windows and one allocation window per
 build to the hosted job, with no added idle or hosted depth-16 runs.
 

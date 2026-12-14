@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
-import { Answers, casesFor, FILE_TAG, prefill, recorded } from "./requests.mjs";
+import { Answers, casesFor, FILE_TAG, HSTS, prefill, recorded } from "./requests.mjs";
 
 const cases = casesFor(false);
 
@@ -14,6 +14,9 @@ const V032 = "124aafa8c937672c9bdc8f856751e51b8bb8a7ec";
 // First commit with the encoded answer, also on the topic branch before the merge.
 const COOKIE_PATH_ENCODING = "3821852f148ef42e227ea80e438f13a457247938";
 const RAW_COOKIE_PATH = "a=1; Path=/caf\u00e9; SameSite=Lax; HttpOnly; Secure";
+// First commit whose unstaged answers carry the policy's Strict-Transport-Security, also on the
+// topic branch before the merge.
+const UNSTAGED_HSTS = "5e35c6ef15e1042919b0864e59a730c5f28d74e1";
 // First commit that answers a per-request tie of gzip and Brotli up to 16 KiB with gzip (#3226),
 // also on the topic branch before its merges of main.
 const REQUEST_GZIP_FIRST = "508317952bec6b14627b138865a986fa718ba1df";
@@ -32,6 +35,8 @@ const wireChanges = {
   "static-match-unsatisfiable": FILE_MATCH,
   "static-304-zstd": FILE_REVALIDATE,
   "static-304-zstd-pass": FILE_REVALIDATE,
+  "unstaged-hsts": UNSTAGED_HSTS,
+  "pipeline-hsts": UNSTAGED_HSTS,
 };
 const OLD_404 = { status: 404, type: "application/problem+json", body: '{"title":"Not Found","status":404}' };
 const change = (number, title) => ({ title, url: `https://github.com/corten-run/corten/pull/${number}` });
@@ -45,6 +50,11 @@ const lateRange = {
 const codedRevalidation = {
   expected: { fileTag: FILE_TAG }, base: "304 with the strong file tag", candidate: "304 with the weak file tag",
   reason: "The 304 now keeps the validator of the selected dynamic-zstd representation.", source: fileRevalidate,
+};
+const unstagedHsts = {
+  expected: { hsts: null }, base: "200 without Strict-Transport-Security", candidate: `200 with Strict-Transport-Security: ${HSTS}`,
+  reason: "An unstaged route's answer in an app that says hsts now carries the line its staged answers carry.",
+  source: change(3219, "Send Strict-Transport-Security on unstaged answers and the floor's refusals"),
 };
 const prior = new Map([
   ["prefill-f32", {
@@ -93,6 +103,8 @@ const prior = new Map([
   }],
   ["static-304-zstd", codedRevalidation],
   ["static-304-zstd-pass", codedRevalidation],
+  ["unstaged-hsts", unstagedHsts],
+  ["pipeline-hsts", unstagedHsts],
 ]);
 const nativeRemoval = change(2959, "Serve every HTTP/1 connection with Corten's own connection and drop hyper as a runtime dependency");
 const transport = new Map([
@@ -194,6 +206,8 @@ function brotliJson(native = false) {
 const sourceChanges = new Map([
   ["cookie-path", { commit: COOKIE_PATH_ENCODING, before: (/** @type {boolean} */ native) => historicalExpected("cookie-path", native) }],
   ["json-compressed-own", { commit: REQUEST_GZIP_FIRST, before: brotliJson }],
+  ["unstaged-hsts", { commit: UNSTAGED_HSTS, before: (/** @type {boolean} */ native) => historicalExpected("unstaged-hsts", native) }],
+  ["pipeline-hsts", { commit: UNSTAGED_HSTS, before: (/** @type {boolean} */ native) => historicalExpected("pipeline-hsts", native) }],
 ]);
 
 export function historicalExpected(name, native = false) {
@@ -281,6 +295,10 @@ export function verifyDeclaredDifference(name, base, head, markers) {
           "\r\n" + body.latin1Slice();
       };
       assert.equal(normalize(base, RAW_COOKIE_PATH), normalize(head, cases[name].setCookie));
+    } else if (wireChanges[name] === UNSTAGED_HSTS) {
+      // Only the policy's line, added once; everything else, its place among the others too, is base's.
+      assert.ok(!/^strict-transport-security:/im.test(parts(base)[0]), "base already sends the line");
+      assert.equal(once(head.latin1Slice(), `\r\nstrict-transport-security: ${HSTS}\r\n`, "\r\n"), base.latin1Slice());
     } else if (name.startsWith("static-") && prior.has(name)) {
       const check = (left, right) => !left.equals(right) && staticRemainder(name, left, true) === staticRemainder(name, right, false);
       if (check(base, head)) return;

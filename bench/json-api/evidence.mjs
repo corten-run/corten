@@ -3,15 +3,31 @@ import { isDeepStrictEqual } from "node:util";
 import { jsonCheckSchema } from "../workloads/json-check.mjs";
 import { verifyRecordAttempt, verifyCheckerExit, verifyAttemptWindow } from "../catalog/record-attempt.mjs";
 import { aggregate, payloads, phases, route, sha256, upstreamReadDelta, verifyParticipants, verifyRuntime, workerSnapshot } from "./contract.mjs";
-import { successfulUpstream, verifyLife, verifyWorkerReset } from "./production.mjs";
+import { successfulUpstream, verifyLife, verifyWorkerReset, workerIdentities } from "./production.mjs";
 
 // Replay retained functional observations, not application code. In particular,
 // byte forwarding can pass this gate; the observed checks do not prove how JSON was produced.
-export function verifyFunctional(functional, events, profile, records) {
-  return functionalVerifier(profile, records)(functional, events);
+export function verifyFunctional(functional, events, profile, records, options) {
+  return functionalVerifier(profile, records, options)(functional, events);
 }
 
-export function verifyFunctionalFailure(failure, events, expected, records) {
+// A reset answers at the default configuration with no reads, finishes or aborts on any worker.
+function verifyEmptyReset(body) {
+  const ids = verifyWorkerReset(body), snapshot = workerSnapshot(body);
+  assert.ok(isDeepStrictEqual(snapshot.upstreamReads, {}) && successfulUpstream(snapshot.upstreamResponses, {}), "upstream reset not empty");
+  return ids;
+}
+
+// The configuration digest the upstream answers for a control body (bench/json-api/upstream.mjs).
+function controlConfiguration({ record, pretty, status = 200 }) {
+  const override = record ? { id: record.id, body: JSON.stringify(record, null, pretty ? 2 : undefined) } : null;
+  return { status, configuration: sha256(JSON.stringify({ status, override })) };
+}
+
+// The runner's upstream is always the fixed workers, so every control answer carries their
+// receipts. Only a test against a single-process upstream passes `{ workers: false }`, and an
+// API sweep is checked per worker even then.
+export function verifyFunctionalFailure(failure, events, expected, records, { workers = true } = {}) {
   assert.deepEqual(failure.identity, expected, "wrong failed checker identity");
   verifyCheckerExit(failure.exit);
   const p = payloads[expected.payload], attempt = failure.attempt;
@@ -41,15 +57,22 @@ export function verifyFunctionalFailure(failure, events, expected, records) {
     assert.deepEqual(counter.sweepEnd?.upstreamReads, control.requests, "failed API sweep: upstream read boundary differs or is missing");
     assert.ok(successfulUpstream(counter.sweepEnd.upstreamResponses, control.requests), "failed API sweep: not every upstream read finished with 200");
     const end = counter.sweepEnd.upstreamControl;
-    assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd)
-      && end.workers.every(w => successfulUpstream(w, w.requests)), "failed API sweep: upstream worker finishes differ");
-    verifyWorkerReset(end);
-    const initial = JSON.parse(events[0].body);
-    verifyWorkerReset(initial);
-    const empty = workerSnapshot(initial);
-    assert.ok(isDeepStrictEqual(empty.upstreamReads, {}) && successfulUpstream(empty.upstreamResponses, {}),
-      "failed API sweep: upstream reset not empty");
-    joinWorkers({ control: initial }, { control: end });
+    assert.ok(end && isDeepStrictEqual(control, end) && isDeepStrictEqual(workerSnapshot(end), counter.sweepEnd),
+      "failed API sweep: upstream worker finishes differ");
+  }
+  if (workers || expected.source === "api") {
+    // Either source on the runner's fixed workers: the opening reset is empty on every worker,
+    // and the sweep's counter comes from the same processes in the same epoch, each worker
+    // finishing every read it started. An API sweep's closing reset is the very next epoch.
+    const initial = JSON.parse(events[0].body), ids = verifyEmptyReset(initial);
+    assert.ok(isDeepStrictEqual(verifyWorkerReset(control), ids), "failed sweep: upstream workers changed");
+    joinWorkers({ control: initial }, { control });
+    assert.ok(control.workers.every(w => successfulUpstream(w, w.requests)), "failed sweep: upstream worker finishes differ");
+    if (expected.source === "api") {
+      const closing = JSON.parse(events.at(-1).body);
+      assert.ok(isDeepStrictEqual(verifyEmptyReset(closing), ids) && closing.epoch === control.epoch + 1,
+        "failed API sweep: closing reset skipped an epoch or changed workers");
+    }
   }
   if (expected.source === "api") reset(events.at(-1));
   assert.ok(events.slice(1, expected.source === "api" ? -2 : -1).every((e) => e.kind === "application"), "unexpected sweep control");
@@ -74,7 +97,8 @@ export function verifyFunctionalLiveness(raw, failure) {
 
 // Prepare immutable expected bytes once; each application's observations are
 // still checked independently. Alternate JSON formatting uses structural replay.
-export function functionalVerifier(profile, records) {
+// `workers: false` is for tests against a single-process upstream only; see verifyFunctionalFailure.
+export function functionalVerifier(profile, records, { workers = true } = {}) {
   const p = payloads[profile.payload], ids = Object.keys(records), first = ids[0], selected = new Set(ids);
   const recordsSha256 = sha256(JSON.stringify(records));
   const bodies = new Map(ids.map((id) => [id, JSON.stringify(records[id])])), firstRecord = JSON.parse(bodies.get(first));
@@ -97,13 +121,36 @@ export function functionalVerifier(profile, records) {
       assert.ok((error ? ["application/json", "application/problem+json"] : ["application/json"]).includes(e.type?.split(";")[0].trim().toLowerCase()), "raw response is not JSON");
     };
     const json = (e, error = false) => { jsonType(e, error); return JSON.parse(e.body); };
+    // Fixed workers: every control answer is checked against each worker's receipt, from the
+    // same processes throughout. Each control POST moves every worker exactly one epoch and
+    // answers empty, with the status and configuration it posted. Each counter read stays in
+    // that epoch, and every worker finished each read it started with the expected code.
+    let pool;
+    const receipt = (body, posted, code) => {
+      if (!workers) return;
+      const ids = workerIdentities(body), reset = posted !== undefined;
+      if (pool) {
+        assert.ok(isDeepStrictEqual(ids, pool.ids), "functional upstream workers changed");
+        assert.equal(body.epoch, pool.epoch + (reset ? 1 : 0), "functional upstream epoch skipped or repeated");
+      } else assert.ok(reset, "functional upstream read before its reset");
+      const expected = reset ? controlConfiguration(posted) : pool;
+      assert.ok(body.status === expected.status && body.configuration === expected.configuration,
+        "functional upstream status or configuration differs from its control");
+      for (const w of body.workers) {
+        const n = Object.values(w.requests).reduce((a, b) => a + b, 0);
+        assert.ok(w.aborted === 0 && isDeepStrictEqual(w.completed, n ? { [code]: n } : {}) && (!reset || n === 0),
+          "functional upstream worker did not finish its reads as expected");
+      }
+      pool = { ids, epoch: body.epoch, status: expected.status, configuration: expected.configuration };
+    };
     const control = (value) => {
       const e = take("control", "POST", `/__${p.path}/control`);
-      assert.deepEqual(e.value, value); assert.equal(e.status, 200); JSON.parse(e.body);
+      assert.deepEqual(e.value, value); assert.equal(e.status, 200); receipt(JSON.parse(e.body), value);
     };
-    const counters = (requests) => {
-      const e = take("control", "GET", `/__${p.path}/control`);
-      assert.equal(e.status, 200); assert.deepEqual(JSON.parse(e.body).requests, requests, "raw upstream read counts differ");
+    const counters = (requests, code = 200) => {
+      const e = take("control", "GET", `/__${p.path}/control`), body = JSON.parse(e.body);
+      assert.equal(e.status, 200); assert.deepEqual(body.requests, requests, "raw upstream read counts differ");
+      receipt(body, undefined, code);
     };
     const record = (id, expected = bodies.get(id)) => {
       const e = take("application", "GET", route(profile, id));
@@ -123,7 +170,7 @@ export function functionalVerifier(profile, records) {
     const missing = take("application", "GET", route(profile, absent));
     assert.equal(missing.status, 404); json(missing, true);
     if (profile.source === "api") {
-      counters({ [absent]: 1 });
+      counters({ [absent]: 1 }, 404);
       for (const version of [1, 2]) {
         const changed = { ...firstRecord, title: `${firstRecord.title} JSON upstream ${version}` };
         control({ record: changed, pretty: true }); record(first, JSON.stringify(changed)); counters({ [first]: 1 });
@@ -131,7 +178,7 @@ export function functionalVerifier(profile, records) {
       for (const status of p.errors) {
         control({ status });
         const e = take("application", "GET", route(profile, first));
-        assert.ok(e.status >= 500 && e.status < 600, "upstream error became JSON success/redirect"); json(e, true); counters({ [first]: 1 });
+        assert.ok(e.status >= 500 && e.status < 600, "upstream error became JSON success/redirect"); json(e, true); counters({ [first]: 1 }, status);
       }
       control({});
       assert.deepEqual(functional.upstream, { readsPerRequest: 1, completeRecordSweep: true, uncachedJson: true,
@@ -156,6 +203,30 @@ export function verifyCold(raw, expected, options, context) {
   assert.equal(c.first200MsFromContainerStart, elapsed);
   assert.equal(c.measuredBeforeReadinessOrWarmup, true);
   for (const key of ["attempts", "bytes"]) assert.ok(Number.isSafeInteger(c[key]) && c[key] > 0, `invalid cold ${key}`);
+  // Each worker's receipt at both boundaries: the same processes and epoch, no reset between.
+  const { before, after } = raw.upstreamControl ?? {};
+  assert.ok(before && after, "cold upstream worker receipts missing");
+  const total = (counts) => Object.values(counts ?? {}).reduce((a, b) => a + b, 0);
+  for (const [at, control, reads] of [["before", before, raw.upstreamReads?.before], ["after", after, raw.upstreamReads?.after]]) {
+    verifyWorkerReset(control);
+    assert.ok(control.status === 200 && isDeepStrictEqual(control.requests, reads),
+      `cold upstream worker reads or status differ ${at} the probe: status ${control.status}, ${total(control.requests)} worker reads, ${total(reads)} recorded`);
+  }
+  joinWorkers({ control: before }, { control: after });
+  // Every read the probe started finished with 200 on its worker. A read still pending at the
+  // first boundary, from an earlier phase in the same epoch, may finish (with 200, the epoch's
+  // status) or abort meanwhile; nothing else may finish.
+  for (const [i, w] of after.workers.entries()) {
+    const b = before.workers[i], pending = total(b.requests) - total(b.completed) - b.aborted;
+    const started = total(w.requests) - total(b.requests), ended = total(w.completed) + w.aborted - total(b.completed) - b.aborted;
+    const codes = new Set([...Object.keys(b.completed), ...Object.keys(w.completed)].filter((code) => code !== "200"));
+    const other = [...codes].every((code) => w.completed[code] === b.completed[code]);
+    const ok = (w.completed[200] ?? 0) - (b.completed[200] ?? 0);
+    assert.ok(w.status === 200 && pending >= 0 && other && w.aborted >= b.aborted && ok >= started
+      && ended <= started + pending, `cold upstream worker did not finish its reads with 200: worker ${i + 1} status ${w.status}, `
+      + `started ${started}, pending ${pending}, finished or aborted ${ended}, new 200s ${ok}, aborts ${b.aborted} to ${w.aborted}, `
+      + `other codes ${JSON.stringify(b.completed)} to ${JSON.stringify(w.completed)}`);
+  }
   const reads = upstreamReadDelta(raw.upstreamReads);
   if (expected.source === "fixture") assert.equal(reads, 0, "fixture cold probe must perform zero upstream reads");
   else assert.ok(reads >= 1 && reads <= c.attempts, "cold API reads must correspond to probe attempts");
@@ -196,6 +267,9 @@ export function verifyRun(cold, observations, tail, previous) {
   assert.ok(Date.parse(cold.result.containerStartedAt) >= previous.end, "overlapping timing cases");
   const previousCounters = {};
   let lastWorkers = previous.workers[payload];
+  // The cold probe's receipts sit between the previous case and this warmup, on the same workers.
+  joinWorkers(lastWorkers, { control: cold.upstreamControl.before });
+  lastWorkers = { control: cold.upstreamControl.after, samples: lastWorkers?.samples };
   let previousReads = cold.upstreamReads.after, previousEnd = Date.parse(cold.result.first200At), appId = cold.runtime.containerId;
   assert.ok(!previous.ids.has(appId), "native app reused across timing passes/cases");
   previous.ids.add(appId);
