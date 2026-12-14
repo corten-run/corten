@@ -239,7 +239,7 @@ async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
         ("GET", &[("content-length", "not-a-length")][..], false, Some("invalid Content-Length")),
         ("GET", &[("content-length", "not-a-length")][..], true, Some("invalid Content-Length")),
         ("GET", &[("content-length", "5"), ("content-length", "4")][..], true, Some("conflicting Content-Length values")),
-        ("HEAD", &[("content-length", "5"), ("content-length", "5")][..], false, Some("more than one Content-Length")),
+        ("HEAD", &[("content-length", "five")][..], false, Some("invalid Content-Length")),
         (
             "GET",
             &[("content-length", "5"), ("transfer-encoding", "chunked")][..],
@@ -301,9 +301,10 @@ async fn only_unsendable_response_heads_warn_once_and_close_without_bytes() {
 /// task the handler started holds the request's unfinished upload. The own connection's `101` to
 /// HTTP/1.0 is a switch it refuses: as for a refused switch on HTTP/1.1, the connection closes
 /// without waiting for the rest of the upload, and the task's read fails. Any other final status
-/// is replaced by the encoder as hyper's replaces it, and both connections read the rest of the
-/// upload for the task before they close (hyper ends a connection whose encoder failed only once
-/// its reading is done).
+/// is replaced by the encoder as hyper's replaces it, except that on HTTP/1.1 the own connection's
+/// `500` says `connection: close` (RFC 9112 9.6), which hyper's leaves out. Both connections read
+/// the rest of the upload for the task before they close (hyper ends a connection whose encoder
+/// failed only once its reading is done).
 #[tokio::test(start_paused = true)]
 async fn a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a_switch() {
     use http_body_util::BodyExt;
@@ -333,7 +334,8 @@ async fn a_replaced_informational_answer_waits_for_an_upload_unless_it_refuses_a
             format!("POST /case HTTP/1.{minor}\r\nhost: localhost\r\nconnection: keep-alive\r\ncontent-length: 2\r\n\r\n");
         client.get_mut().write_all(request.as_bytes()).await.unwrap();
         let written = head(&mut client).await;
-        let expected = format!("{sent} Internal Server Error\r\ncontent-length: 0\r\ndate: -\r\n\r\n");
+        let close = if own && minor == 1 { "connection: close\r\n" } else { "" };
+        let expected = format!("{sent} Internal Server Error\r\n{close}content-length: 0\r\ndate: -\r\n\r\n");
         assert_eq!(Sent(undated(&written)), Sent(expected.into_bytes()), "{scenario:?}");
         // The upload stays unfinished and the client's side open while it waits for the end.
         let mut rest = Vec::new();
@@ -457,10 +459,20 @@ async fn http10_response_length_beside_transfer_coding_is_refused_in_either_orde
 /// What follows the answer to `BEFORE` when `case` answers `CASE`, pipelined behind it with
 /// `AFTER`, all HTTP/1.1.
 async fn http11_reply_after_previous(own: bool, case: impl Fn() -> Response + Clone + Send + Sync + 'static) -> Vec<u8> {
+    reply_after_previous(own, CASE, case).await
+}
+
+/// What follows the answer to `BEFORE` when `case` answers `request` to `/case`, pipelined
+/// between `BEFORE` and `AFTER`.
+async fn reply_after_previous(
+    own: bool,
+    request: &str,
+    case: impl Fn() -> Response + Clone + Send + Sync + 'static,
+) -> Vec<u8> {
     let ran = Ledger::default();
     let panics = PANICS.get();
     let mut client = connect(app(&ran, case), own, PIPE);
-    client.write_all([BEFORE, CASE, AFTER].concat().as_bytes()).await.unwrap();
+    client.write_all([BEFORE, request, AFTER].concat().as_bytes()).await.unwrap();
     let wire = eof(&mut client).await;
     assert_eq!(PANICS.get(), panics, "own: {own}; a refusal is not a panic");
     let rest = tagged(&wire, "before");
@@ -519,6 +531,83 @@ async fn a_204_is_sent_without_its_length() {
         assert!(lengths.iter().map(|line| line.value).eq(expected.iter().copied()), "own: {own}: {head:?}");
         assert!(tagged(&wire[at..], "after").is_empty(), "own: {own}; no body, and the next answer whole");
     }
+}
+
+/// The requests whose answers carry no content: a `HEAD` on each version, kept, and a `GET`
+/// answered with `304`.
+const BODILESS: [(&str, StatusCode); 3] = [
+    ("HEAD /case HTTP/1.1\r\nhost: localhost\r\n\r\n", StatusCode::OK),
+    ("HEAD /case HTTP/1.0\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n", StatusCode::OK),
+    ("GET /case HTTP/1.1\r\nhost: localhost\r\n\r\n", StatusCode::NOT_MODIFIED),
+];
+
+/// The answer `case` with `status`, a body the connection does not send, and `lengths`.
+fn without_content(
+    status: StatusCode,
+    lengths: &'static [&'static str],
+) -> impl Fn() -> Response + Clone + Send + Sync + 'static {
+    move || {
+        let mut response = reply("case", Body::from("hello"));
+        *response.status_mut() = status;
+        for length in lengths {
+            response.headers_mut().append(header::CONTENT_LENGTH, http::HeaderValue::from_static(length));
+        }
+        response
+    }
+}
+
+/// The `Content-Length` values of a complete head with `status`, and what follows the head.
+fn lengths_of(wire: &[u8], status: StatusCode) -> (Vec<Vec<u8>>, &[u8]) {
+    let mut headers = [httparse::EMPTY_HEADER; 32];
+    let mut head = httparse::Response::new(&mut headers);
+    let httparse::Status::Complete(at) = head.parse(wire).unwrap() else { panic!("incomplete head: {:?}", Sent(wire.to_vec())) };
+    assert_eq!(head.code, Some(status.as_u16()), "{head:?}");
+    let named = head.headers.iter().filter(|line| line.name.eq_ignore_ascii_case("content-length"));
+    (named.map(|line| line.value.to_vec()).collect(), &wire[at..])
+}
+
+/// A `Content-Length` written where no content follows (the answer to a `HEAD`, a `304`) says
+/// the representation's size, so it has to be a decimal number there too: a strict client (curl,
+/// for one) rejects the answer otherwise and drops the connection. The own connection refuses
+/// such an answer with none of its head sent, on HTTP/1.1 as on HTTP/1.0, and serves nothing
+/// behind it. The hyper reference writes the value as given on HTTP/1.1 and keeps the
+/// connection.
+#[tokio::test(start_paused = true)]
+async fn a_length_where_no_content_follows_has_to_be_a_number() {
+    count_panics();
+    for (request, status) in BODILESS {
+        for lengths in [&["five"][..], &["+5"], &["-1"], &["5", "five"]] {
+            let wire = reply_after_previous(true, request, without_content(status, lengths)).await;
+            assert!(wire.is_empty(), "{request:?} {lengths:?}: {:?}", Sent(wire.clone()));
+        }
+    }
+    let wire = reply_after_previous(false, BODILESS[0].0, without_content(StatusCode::OK, &["five"])).await;
+    let (lengths, rest) = lengths_of(&wire, StatusCode::OK);
+    assert_eq!(lengths, [b"five".to_vec()], "hyper writes it as given");
+    assert!(tagged(rest, "after").is_empty(), "hyper keeps the connection: {:?}", Sent(wire.clone()));
+}
+
+/// Equal `Content-Length` values where no content follows (RFC 9112 6.3 lets a recipient take or
+/// refuse them) are written once, as the first, so the head says one length, as where content
+/// follows; the connection goes on. Values that disagree are refused with none of the head sent.
+/// The hyper reference refuses a second length on the answer to a `HEAD`, equal or not.
+#[tokio::test(start_paused = true)]
+async fn equal_lengths_where_no_content_follows_are_written_once() {
+    count_panics();
+    for (request, status) in BODILESS {
+        for lengths in [&["5", "5"][..], &["05", "5"], &["5", "005", "5"]] {
+            let wire = reply_after_previous(true, request, without_content(status, lengths)).await;
+            let (written, rest) = lengths_of(&wire, status);
+            assert_eq!(written, [lengths[0].as_bytes().to_vec()], "{request:?} {lengths:?}");
+            assert!(tagged(rest, "after").is_empty(), "{request:?} {lengths:?}; no content, and the next answer whole");
+        }
+        for lengths in [&["5", "7"][..], &["7", "5"], &["5", "5", "6"]] {
+            let wire = reply_after_previous(true, request, without_content(status, lengths)).await;
+            assert!(wire.is_empty(), "{request:?} {lengths:?}: {:?}", Sent(wire.clone()));
+        }
+    }
+    let wire = reply_after_previous(false, BODILESS[0].0, without_content(StatusCode::OK, &["5", "5"])).await;
+    assert!(wire.is_empty(), "hyper refuses a second length on a HEAD: {:?}", Sent(wire.clone()));
 }
 
 /// An IO that counts the times it is shut down, and passes everything on.
