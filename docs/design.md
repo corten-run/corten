@@ -11733,25 +11733,26 @@ rules something out.
     The runner skips the comparison when the head is unchanged; the
     [release checkpoint](../RELEASING.md#readiness-checkpoints) reads every row in the release
     interval, so a later row cannot clear an earlier flag or unread result.
-    Extra workloads remain follow-ups. For the original coverage gap, see
+    Extra workloads come back only on the condition under Revisit when. For the original coverage gap, see
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113).
     Maintainers bisect a step with a lower bound of at least +1% across first-parent merges
     with the same workload and resolved A/As, then
     check attribution with a direct narrow comparison. Unresolved readings must not become
     bisect verdicts. A weaker or diffuse drift has no single culprit established by a bisect;
-    the counted table each merged pull request records against its merge base traces the
-    counted part and does not measure cycles. On 2026-12-14 four planned additions were dropped
+    the counted tables that in-scope merged pull requests record against their merge bases
+    trace the counted part and do not measure cycles. A pull request Request Cost leaves out
+    of scope has no table, which is missing evidence, not a zero. On 2026-12-14 four planned additions were dropped
     because their cost was not matched by what they would show:
 
     1. JSON, POST, pipelined and compressed workloads in the standing run. Request Cost counts
-       those requests on every pull request (`json`, `post`, `pipeline`,
+       those requests on every pull request in its scope (`json`, `post`, `pipeline`,
        `json-compressed-own` and their neighbours), and each workload would add hours of
        turns to a weekly run that the trend's page already estimates at about 15 hours.
     2. A weekly placement audit of one randomly chosen counted pull request. The row-over-row
        comparison already reads every merge of the week together at +0.5%.
     3. A separate per-merge Request Cost series, beside the tables pull requests already record.
     4. A release-relative line in each pull request's Request Cost comment. It was context that
-       decided nothing, at the cost of a third build on every pull request.
+       decided nothing, at the cost of a third build on every in-scope pull request.
 
     Bisect stays the manual procedure above until a step needs one.
 
@@ -12327,6 +12328,8 @@ rules something out.
     traced to a counted pull request whose count stayed inside the budget (then add the weekly
     audit of a counted pull request back). Add a JSON, POST, pipelined or compressed workload
     to the standing run when a cost on that path reaches a release after its counts passed.
+    Keep a per-merge series when a diffuse drift cannot be traced from the recorded
+    pull-request tables, and a release-relative line when a decision is shown to have needed it.
     If more than about 10% of counted pull requests need the future reach-map exception, fix
     the noisy case instead of relying on it. The reach-map signal requires its named follow-up
     before it can be observed. Also revisit when a fix accepted with a performance

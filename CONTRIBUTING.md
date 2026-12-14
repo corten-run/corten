@@ -1005,9 +1005,11 @@ establish a general ranking.
       workload and a resolved A/A at each measured midpoint. Keep the run records, confirm the
       smallest narrowed interval with a direct comparison, and do not classify an unresolved
       midpoint. For smaller or diffuse drift, triage counted deltas and affected paths across
-      the period instead of attributing the sum to one merge, from the counted table each merged
-      pull request records. The standing weekly set stays `plain` and `unstaged`: Request Cost
-      counts JSON, POST, pipelined and compressed requests on every pull request, and a lock or
+      the period instead of attributing the sum to one merge, from the counted tables in-scope
+      merged pull requests record; a pull request out of Request Cost's scope has none, which is
+      missing evidence, not a zero. The standing weekly set stays `plain` and `unstaged`:
+      Request Cost counts JSON, POST, pipelined and compressed requests on every pull request in
+      its scope, and a lock or
       atomic change is measured with [`multiworker`](bench/placement/README.md#two-workers)
       ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
       changes). Bisect is manual, by the procedure above. If
