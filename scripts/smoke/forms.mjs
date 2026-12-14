@@ -51,7 +51,7 @@ export async function generatedFormViews(browser) {
   try {
     await page.goto(`${base}/smoke/views`);
     const seen = await page.evaluate(async () => {
-      const { FormNested, PastForm, FormText, ChoiceRow, rows } = await import("corten/views");
+      const { FormNested, PastForm, FormText, ChoiceRow, PickRow, rows } = await import("corten/views");
       const own = Element.prototype;
       /** @param {string} id */
       const form = (id) => /** @type {Element} */ (document.getElementById(id));
@@ -106,6 +106,26 @@ export async function generatedFormViews(browser) {
           const third = list.get("3");
           return !third.selected && !third.el.hasAttribute("class") && !third.el.firstElementChild.hasAttribute("class");
         }),
+        // PickRow's `picked` is #[state]: the page's, so rows' data has none and fill leaves it.
+        picks: run(() => {
+          const list = rows(document.querySelector("[data-picks]"), PickRow, document.querySelector("[data-pick]"));
+          const first = list.get("1");
+          const el = first.el;
+          if (!first.picked || el.className !== "danger" || first.label !== "One") return "server";
+          list.replace([{ id: 2, label: "Two" }, { id: 1, label: "Uno" }]);
+          // The kept row is filled again and keeps its own state; the new one shows the template's.
+          if (list.at(1).el !== el || first.label !== "Uno" || !first.picked || el.className !== "danger") return "kept";
+          const second = list.get("2");
+          if (second.picked || second.el.hasAttribute("class") || second.label !== "Two") return "made";
+          second.picked = true;
+          first.picked = false;
+          if (!second.picked || second.el.className !== "danger" || first.picked || el.hasAttribute("class")) return "set";
+          PickRow.fill(second.el, { id: 2, label: "Dos" });
+          if (!second.picked || second.label !== "Dos") return "fill";
+          list.push([{ id: 3, label: "Three" }]);
+          const third = list.get("3");
+          return !third.picked && !third.el.hasAttribute("class") && PickRow.keyOf({ id: 3, label: "Three" }) === "3";
+        }),
         past: run(() => {
           const read = past.note;
           past.note = "Set";
@@ -131,6 +151,7 @@ export async function generatedFormViews(browser) {
     check("a generated view reads, writes and fills a form's whole text with a control named textContent", seen.whole === "string:;string:Set:Set;Filled", seen.whole);
     check("a class hole reads past a form control named classList", seen.formClass === "true", seen.formClass);
     check("a boolean switches scoped and outside classes on server, retained and cloned rows", seen.choices === "true", seen.choices);
+    check("a #[state] property keeps a retained row's value and takes the template's on a new row, and fill leaves it alone", seen.picks === "true", seen.picks);
     check("a generated view's named form controls are left as they were", seen.controls === Array(10).fill("kept/0").join(), seen.controls);
   } finally {
     await page.context().close();

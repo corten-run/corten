@@ -8,7 +8,7 @@ import { keep, patch, subscribe } from "corten";
 import { shortcut } from "corten/keys";
 import { read, ReadError } from "corten/read";
 import { field } from "../crates/corten/js/field.js";
-import { rows, view } from "corten/views";
+import { PickedRow, rows, view } from "corten/views";
 // @ts-expect-error noUncheckedSideEffectImports: an import run only for its effects names a module that exists.
 import "./no-such-module.js";
 // @ts-expect-error The unreleased prototype name is not a second public API.
@@ -243,6 +243,20 @@ export function ladders(cells) {
   // @ts-expect-error A clone would keep what the view's markup shows outside its holes.
   list.push([{ ladder: 1 }]);
   return [...list].map((cell) => cell.ladder);
+}
+
+// A #[state] property (PickedRow's `selected`, crates/corten/src/types.rs) is the page's: a script
+// reads and writes it on a row, and a row's data has none.
+/** @param {import("corten/views").Holds<PickedRow, HTMLUListElement>} list @param {import("corten/views").Holds<PickedRow, HTMLTemplateElement>} template */
+export function picked(list, template) {
+  const picks = rows(list, PickedRow, template);
+  picks.replace([{ id: 1, label: "a" }]);
+  const first = picks.get("1");
+  if (first) first.selected = !first.selected;
+  // @ts-expect-error A #[state] property is not in a row's data: fill leaves it alone.
+  picks.push([{ id: 2, label: "b", selected: true }]);
+  // @ts-expect-error Nor in fill's.
+  PickedRow.fill(list, { id: 3, label: "c", selected: false });
 }
 
 /** @param {Element} host @param {import("corten/views").Holds<Cell, HTMLTemplateElement>} template @param {HTMLTemplateElement} plain */

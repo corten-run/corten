@@ -2134,6 +2134,64 @@ pub struct Field {
 /// # }
 /// ```
 ///
+/// A property that is the page's rather than the data's (which row is selected) is marked
+/// `#[state]`: it keeps its getter and setter, but `fill` leaves it alone and a row's data has
+/// none, so a new row shows what the template shows and a row `replace` keeps keeps its own. The
+/// server still renders it from the prop.
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// pub fn Row<'a>(id: u32, label: &'a str, #[state] selected: bool) -> impl Render {
+///     html! {
+///         <tr key={id} class={selected.then_some("danger")}>
+///             <td>{id}</td>
+///             <td>{label}</td>
+///         </tr>
+///     }
+/// }
+///
+/// # fn main() {
+/// assert_eq!(Row { id: 1, label: "a", selected: true }.to_html(), r#"<tr data-key="1" class="danger"><td>1</td><td>a</td></tr>"#);
+/// let view = Row.view.unwrap();
+/// assert!(view.js.contains("set selected(v) {"), "{}", view.js);
+/// assert!(!view.js.contains("data.selected"), "fill leaves it alone: {}", view.js);
+/// assert!(view.ts.contains("static fill(el: Element, data: { id: number; label: string }): void;"), "{}", view.ts);
+/// assert!(view.ts.contains("    selected: boolean;\n"), "{}", view.ts);
+/// # }
+/// ```
+///
+/// `#[state]` marks a property: a parameter that is no hole is refused, as is the key, which a new
+/// row's data gives it, and the attribute on a component that is not a view.
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(id: u32, #[state] label: &'a str) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td><td>"Label: "{label}</td></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn Row<'a>(#[state] id: u32, label: &'a str) -> impl Render {
+///     html! { <tr key={id}><td>{label}</td></tr> }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Row(#[state] selected: bool) -> impl Render {
+///     html! { <tr data-selected={selected}></tr> }
+/// }
+/// ```
+///
 /// `corten/views` exports one class of a name, so two views of one name in different modules of
 /// one crate fail to compile, rather than the app when it starts. `cargo check` reports it too:
 /// E0428 at both views, naming `corten__two_views_are__Row`. In two crates, the program fails to
