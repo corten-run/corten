@@ -3684,9 +3684,9 @@ rules something out.
     requests reach the app with `Host` their first header line, where RFC 9110 7.2 says a user
     agent should write it: Playwright 1.66.0's Chromium 160 and Firefox 162 on Linux write it
     first, a navigation and a `fetch` alike, and so does curl 8.5.0; its WebKit 27.2 there
-    writes it later, so its requests, and any behind a
+    writes it later (sixth or seventh), so its requests, and any behind a
     proxy that writes its own lines first, pay the search they paid before and a look at each name
-    before `Host`, the 17 to 54 counted; Safari and a proxy that writes its own lines were not
+    before `Host`, the 17 to 54 counted when 1.65.1's WebKit wrote it seventh and tenth; Safari and a proxy that writes its own lines were not
     tried, and nginx as the deploy guide sets it up writes `Host` first);
     measured
     (the one pass at the last stage, callgrind, release, jemalloc, `fad2caf29` against main
@@ -7600,8 +7600,9 @@ rules something out.
     again; a navigation's redirect mode is `manual`, so `respondWith` takes an opaque redirect for
     it; and the engines: Chromium, Firefox and WebKit each run the generated worker with
     navigation preload on, and of them only Chromium has `InstallEvent.addRoutes`; Chromium and
-    WebKit send a navigation's preload before the worker decides, and Firefox can send one
-    too on a repeated navigation the worker declines); measured
+    WebKit send a navigation's preload before the worker decides, and Firefox sent one request
+    for a declined navigation to a new address, though a repeated one reached the server twice,
+    whether as a preload was not recorded); measured
     (card-market's browser smoke, which counts on the server the requests one navigation sends
     under the worker, run once with each worker, and a count of ten navigations of each kind in
     each engine with each worker, the requests counted by the app (`src/smoke.rs`): with the
@@ -7647,7 +7648,9 @@ rules something out.
     sent one with the header in all three. Repeating the same pair of URLs also produced duplicate
     requests for declined navigations in Firefox. A link through a second site's 302 back to
     the first reached the server once with the preload header. The Strict cookie went only
-    from a link on the first site in Chromium and from neither site in Firefox or WebKit;
+    from a link on the first site in Chromium and from neither site in Firefox or WebKit, so
+    WebKit no longer sent it from both, as the measured premise above records, and the
+    Strict-cookie condition was not exercised in Firefox or WebKit;
     2026-11-16, the Service Workers Editor's Draft of 29 October 2026, built from
     `w3c/ServiceWorker@57dfd24` (Handle Fetch, Create Fetch Event and Dispatch), read that day;
     2026-11-16, card-market's smoke and the count
@@ -8738,9 +8741,11 @@ rules something out.
     drawn grid must read as the same stored float. Synthesize only fixed
     decimals: retain at most 18 fractional places and require the aligned minimum, step, point,
     and distance from the minimum to fit 18 digits. Chromium and WebKit truncate long fixed
-    hints and can disagree on equivalent spellings: with `min=1e-19`, `step=1e-18`,
+    hints and can disagree on spellings equivalent as `f64`: with `min=1e-19`, `step=1e-18`,
     they block `0.009007199254740991` but accept `90071992547409911e-19`, which reads as the
-    same `f64`. Firefox refuses both for this grid. The limit bounds what Corten synthesizes,
+    same `f64`. Firefox refuses both for this grid. That favors no exponent spelling: fixed
+    decimals stay the rule because of the exponent miscomparison at a negative maximum below.
+    The limit bounds what Corten synthesizes,
     not what every browser will submit. Within it, with `min=1.0000000000000002` and `step=1`,
     Firefox refuses both `2` and the exact grid point `2.0000000000000002`; Chromium and WebKit
     accept both. When the drawn bounds or a point need more precision, keep the ordinary step
@@ -11607,8 +11612,8 @@ rules something out.
     press, and that has sent no submit itself. A count of turns tells the address: a navigation
     takes one when it draws a page for another address than the last one drawn, read from the
     address it drew (its URL, or the redirect target its address took), not from `location`. A
-    browser that changes the address as a navigation starts (every browser for back and
-    forward) shows the new address while `<main>` still shows the page being left. A page a
+    browser that changes the address as a navigation starts (WebKit did on a push before
+    Playwright 1.66's Linux build; every browser for back and forward) shows the new address while `<main>` still shows the page being left. A page a
     submit's answer draws (a `GET` `data-patch` form's `<main>`, a write's own page) is the page
     on screen: it takes no turn and leaves that address as it is, and the form it draws is a
     successor by the same rules. So is the page at an address a script put in (`replaceState`, as
@@ -15447,9 +15452,11 @@ by design; where it is known, a limit says what would lift it or why it is so.
     It lifts when apps need the received payload in the page for their users, not their
     developers, or when Chromium's panel stops showing an event stream's messages.
 26. <a id="limit-origin-scheme"></a>Without `Policy::hsts`, a write or a WebSocket handshake that carries no `Sec-Fetch-Site`
-    (on loopback HTTP, Chromium 160 omitted it on a handshake and Firefox 162 and WebKit 27.2
-    sent `same-origin`; browsers omit it on writes to untrustworthy HTTP origins) is checked
-    against the request-target's authority, or `Host` when the
+    (a handshake from Chromium, and any write from a plain-http page, to which browsers send
+    none; on loopback HTTP Chromium 160 sent none on a handshake and Firefox 162 and WebKit 27.2
+    sent `same-origin`, where this limit had said Firefox sent none; HTTPS handshakes were not
+    probed) is
+    checked against the request-target's authority, or `Host` when the
     target names none. Only the `Origin`'s name and port are compared, not its scheme: a
     plain-http page on the app's host passes against the app served over HTTPS
     ([#1212 A write or WebSocket handshake without Sec-Fetch-Site is checked against Host without the scheme, so a plain-HTTP page on the app's host passes against the HTTPS app](https://github.com/corten-run/corten/issues/1212)).

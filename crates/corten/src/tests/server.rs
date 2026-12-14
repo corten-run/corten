@@ -3982,7 +3982,7 @@ async fn a_handshake_without_sec_fetch_site_is_held_to_the_scheme_under_hsts() {
     assert_eq!(status(https_only.clone(), "https://app.example", "app.example").await, open);
     assert_eq!(status(https_only.clone(), "https://app.example", "app.example:443").await, open, "the default port");
     assert_eq!(status(https_only.clone(), "https://app.example", "app.example:8443").await, refused, "another port");
-    // Loopback is secure over plain http, and Chromium and Firefox send no `Sec-Fetch-Site` there.
+    // Loopback is secure over plain http, and Chromium sends no `Sec-Fetch-Site` on a handshake there.
     assert_eq!(status(https_only.clone(), "http://localhost:3000", "localhost:3000").await, open, "loopback");
     assert_eq!(status(https_only.clone(), "http://192.168.1.5", "192.168.1.5").await, refused, "a LAN page");
     assert_eq!(status(https_only, "capacitor://localhost", "localhost").await, refused, "an app's own scheme");
