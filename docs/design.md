@@ -14589,7 +14589,24 @@ rules something out.
     Within a build, request-dependent changes to that header must travel with
     the page rather than depend on the key detecting a different runtime branch.
 
-    Stands on: reasoned (a token scan sees a quoted
+    Keep the construction owner, rendering root and output address in one thread-local
+    frame, but read and write each field separately. An immediately drawn view can then
+    lose the construction-owner check without losing the output check. Inline the
+    binding loop where the number of handlers is known. For a ref in the same
+    output, identical string slices need no byte comparison. Compare the names
+    by value otherwise: the same name can have two addresses.
+
+    The original [#3300 Declare component roots and check scope at the handler call](https://github.com/corten-run/corten/pull/3300)
+    cost 41.8 instructions per document and 23.5 per navigation on its small router
+    fixture (`ba7dd58f1f` to `16b3baf405`). On a reconstruction with a ref, a nested
+    root and a handler, `fa21a248b4` to `f1c1214e0a` saved 53.9 and 55.7 respectively,
+    and about 50 per render of the component alone. A separate page without a root saved
+    4.0 and 5.0. Card Market's item page includes a rooted listing sorter: it saved
+    518.3 and 506.7. These are differences of medians over six alternating Callgrind
+    pairs on x86-64 Linux. The ranges were disjoint and allocation counts unchanged.
+    These are instruction counts, not latency measurements.
+
+    Stands on: measured (the rooted and rootless renders above); reasoned (a token scan sees a quoted
     call and misses a macro expansion. The same erased view type can carry either
     handler, and a button missing on the initial page can be patched in later. Neither
     type nor one render proves the absence of a boundary. A sole child is not an
@@ -14601,7 +14618,8 @@ rules something out.
     how views are passed, or an app needs one-hop delegation and the child's rooted
     identity can be proved without evaluating the child or guessing from its spelling.
 
-    Last checked: 2026-12-14 at `c053f5ca37`, type-namespace shadowing and import controls;
+    Last checked: 2026-12-14 at `f1c1214e0a` against `fa21a248b4`, render counts and output qualification;
+    2026-12-14 at `c053f5ca37`, type-namespace shadowing and import controls;
     2026-12-14 at `27cce0a100`, early returns, nested templates and lent children;
     2026-12-14 at `edbf1c3e0c`, detached refs and nested helper resolution;
     2026-12-13 at `808e6001eb`, the paired programs in
