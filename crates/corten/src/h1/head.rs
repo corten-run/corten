@@ -372,15 +372,20 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
 /// The request whose head is `bytes` (all of it, and no more), scanned by [`scan`]. `cached`
 /// is a header map to fill, emptied by the answer before.
 /// `body` receives the framing only when the head declares a nonempty body.
+///
+/// The target and each field's value share the head's bytes. The last of them (the last field's
+/// value, or the target of a head with none) is given the head's own handle, cut to its bytes,
+/// rather than another: one count on the shared bytes fewer to take, and one fewer to give back
+/// when the head is dropped.
 pub(crate) fn build(
-    bytes: &Bytes,
+    mut bytes: Bytes,
     scanned: Scanned,
     indices: &[Indices],
     cached: &mut Option<HeaderMap>,
     body: &mut Option<Said>,
 ) -> Result<Head, Refusal> {
     let Scanned { method, target, http11, .. } = scanned;
-    let target = bytes.slice(target.0..target.1);
+    let target = if indices.is_empty() { cut(&mut bytes, target.0, target.1) } else { bytes.slice(target.0..target.1) };
     // The length is already checked. For origin-form, use the same parser as Uri without
     // moving a whole Uri through its general constructor. Leave its one-byte cases to it.
     let uri = if target.len() > 1 && target[0] == b'/' {
@@ -401,11 +406,13 @@ pub(crate) fn build(
     // What a planned read makes of the names, as each is read, so the plan need not read them
     // again (`Head::names`, `super::names`).
     let mut names = PlannedRead::READ;
-    for &(name, name_end, value, value_end) in indices {
+    let last = indices.len().wrapping_sub(1);
+    for (at, &(name, name_end, value, value_end)) in indices.iter().enumerate() {
         let name = field_name(&bytes[name..name_end], &mut names)?;
+        let value = if at == last { cut(&mut bytes, value, value_end) } else { bytes.slice(value..value_end) };
         // `httparse` let the same bytes through as `HeaderValue` does, which checks them again:
         // skipping that needs `unsafe` (hyper's `from_maybe_shared_unchecked`).
-        let value = HeaderValue::from_maybe_shared(bytes.slice(value..value_end)).map_err(|_| Refusal::Bad)?;
+        let value = HeaderValue::from_maybe_shared(value).map_err(|_| Refusal::Bad)?;
         match name {
             header::TRANSFER_ENCODING => {
                 if !http11 {
@@ -474,8 +481,21 @@ pub(crate) fn build(
         parts.extensions.insert(OwnHttp10);
         Version::HTTP_10
     };
-    parts.headers = headers;
+    // The map `Request::new` made holds nothing and has no room: `HeaderMap::new` does not
+    // allocate. It is let go rather than dropped, an out-of-line call that would free nothing.
+    debug_assert_eq!(parts.headers.capacity(), 0);
+    std::mem::forget(std::mem::replace(&mut parts.headers, headers));
     Ok(Head { parts, keep_alive, offer: may_switch.then_some(expects && framing != Framing::None), names })
+}
+
+/// `bytes[start..end]` in `bytes`'s own handle, which is left empty: the same view of the shared
+/// bytes that [`Bytes::slice`] makes, without taking another count on them.
+#[inline(always)]
+fn cut(bytes: &mut Bytes, start: usize, end: usize) -> Bytes {
+    let mut own = std::mem::take(bytes);
+    own.truncate(end);
+    bytes::Buf::advance(&mut own, start);
+    own
 }
 
 #[cold]
@@ -813,7 +833,12 @@ impl Output<'_> {
             number(out, length);
             out.extend_from_slice(b"\r\n");
         }
-        headers.clear();
+        // The map is the request's, which `ReadOutput::prepare` emptied, holding at most the two
+        // fields read above. Emptied again only where it holds one: clearing an empty map
+        // rewrites every slot of its table, and changes nothing.
+        if !headers.is_empty() {
+            headers.clear();
+        }
         out.extend_from_slice(b"date: ");
         date(out);
         out.extend_from_slice(b"\r\n\r\n");
@@ -1269,7 +1294,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             assert_eq!(indices.len(), fields.len());
-            let head = build(&bytes, scanned, &indices, &mut None, &mut None).unwrap();
+            let head = build(bytes, scanned, &indices, &mut None, &mut None).unwrap();
             assert_eq!(head.parts.headers.len(), fields.len() - skipped);
             let ordinary: Vec<_> = fields.iter().filter_map(|line| line.strip_prefix("X-Name: ")).collect();
             assert!(head.parts.headers.get_all("x-name").iter().map(|v| v.as_bytes()).eq(ordinary.iter().map(|v| v.as_bytes())));
@@ -1299,7 +1324,7 @@ mod tests {
             let bytes = Bytes::from(format!("{method} {target} HTTP/1.1\r\nHost: localhost\r\n\r\n"));
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
-            let result = build(&bytes, scanned, &indices, &mut None, &mut None);
+            let result = build(bytes, scanned, &indices, &mut None, &mut None);
             let expected = http::Uri::from_maybe_shared(Bytes::from_static(target.as_bytes())).map_err(|_| Refusal::Bad);
             let text = |uri: &http::Uri| uri.path_and_query().map(|both| both.as_str().to_owned());
             let expected = expected.map(|uri| (Method::from_bytes(method.as_bytes()).unwrap(), text(&uri), uri));
@@ -1374,7 +1399,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&bytes, 1024, &mut indices).unwrap().unwrap();
             let mut switch = None;
-            build(&bytes, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
+            build(bytes.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, tunnels);
             assert!(if tunnels {
                 matches!(switch, Some(super::super::SwitchRequest::Offered(offer)) if offer.tunnel)
             } else {
@@ -1392,7 +1417,7 @@ mod tests {
                     let mut indices = Vec::new();
                     let scanned = scan(&sent, 1024, &mut indices).unwrap().unwrap();
                     let mut switch = None;
-                    build(&sent, scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
+                    build(sent.clone(), scanned, &indices, &mut None, &mut None).unwrap().offer(&mut switch, true);
                     let offers = method == "GET" && version == "HTTP/1.1" && name != "x-upgrade";
                     assert_eq!(
                         matches!(&switch, Some(super::super::SwitchRequest::Offered(offer)) if !offer.tunnel),
@@ -1418,7 +1443,7 @@ mod tests {
             let mut indices = Vec::new();
             let scanned = scan(&head, 1 << 16, &mut indices).unwrap().unwrap();
             let mut body = None;
-            build(&head, scanned, &indices, &mut None, &mut body).map(|head| {
+            build(head, scanned, &indices, &mut None, &mut body).map(|head| {
                 let lengths = head.parts.headers.get_all(header::CONTENT_LENGTH).iter().count();
                 let (framing, expects) = body.map_or((Framing::None, false), |said| (said.framing, said.expects));
                 (framing, head.keep_alive, expects, lengths)

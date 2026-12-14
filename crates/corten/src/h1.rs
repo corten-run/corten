@@ -941,10 +941,11 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.partial = 0;
         // The next head has the whole limit again.
         self.limit += usize::from(std::mem::take(&mut self.dropped));
-        let bytes = self.inbox.take_head(scanned.len);
+        let length = scanned.len;
+        let bytes = self.inbox.take_head(length);
         let http11 = scanned.http11;
         let mut body = None;
-        let mut head = head::build(&bytes, scanned, &self.indices, &mut self.cached, &mut body)
+        let mut head = head::build(bytes, scanned, &self.indices, &mut self.cached, &mut body)
             .map_err(|refusal| refusal.after_taken_head(self.inbox.data()))?;
         // The thread's spare map, which a request before this one gave back. One the head already
         // put a value in (an HTTP/1.0 request's) keeps its own.
@@ -962,7 +963,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.http11 = http11;
         let asked = Asked { head: parts.method == Method::HEAD, http11, keep_alive };
         let answering = if let Some(said) = body {
-            service.call(self.request(parts, said, bytes.len()))
+            service.call(self.request(parts, said, length))
         } else {
             service.call(http::Request::from_parts(parts, Body::empty()))
         };
@@ -3120,7 +3121,7 @@ mod tests {
         let scanned = head::scan(conn.inbox.data(), conn.limit, &mut conn.indices).unwrap().expect("a whole head");
         let bytes = conn.inbox.take(scanned.len);
         let mut said = None;
-        let mut made = head::build(&bytes, scanned, &conn.indices, &mut None, &mut said).unwrap();
+        let mut made = head::build(bytes.clone(), scanned, &conn.indices, &mut None, &mut said).unwrap();
         made.offer(&mut conn.switch, false);
         let before = FEEDS.get();
         let request = conn.request(made.parts, said.expect("a body"), bytes.len());
