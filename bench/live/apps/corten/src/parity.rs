@@ -33,7 +33,8 @@ pub struct Shared(Arc<Mutex<Probe>>);
 struct Probe {
     feed: Feed<Listing>,
     held: bool,
-    blocked: bool,
+    /// A forced disconnect: true until `reconnect`. A stream opened meanwhile waits for it.
+    blocked: tokio::sync::watch::Sender<bool>,
     close: u64,
     readers: HashMap<u64, Reader>,
     next_reader: u64,
@@ -55,7 +56,7 @@ impl Probe {
         Self {
             feed: Feed::new(rows),
             held: false,
-            blocked: false,
+            blocked: tokio::sync::watch::Sender::new(false),
             close: 0,
             readers: HashMap::new(),
             next_reader: 0,
@@ -230,10 +231,12 @@ async fn fault(State(shared): State<Shared>, Json(input): Json<Value>) -> corten
             }
         }
         Some("disconnect") => {
-            p.blocked = true;
+            p.blocked.send_replace(true);
             p.close += 1;
         }
-        Some("reconnect") => p.blocked = false,
+        Some("reconnect") => {
+            p.blocked.send_replace(false);
+        }
         _ => return Err(bad()),
     }
     for reader in p.readers.values_mut() {
@@ -245,13 +248,18 @@ async fn fault(State(shared): State<Shared>, Json(input): Json<Value>) -> corten
 }
 
 async fn live(State(shared): State<Shared>, since: Since) -> corten::Result<corten::Relay> {
+    // Every Live adapter's client stays away from a forced disconnect until `reconnect`. The
+    // runtime reopens a dropped stream on its own, so hold that request here until then rather
+    // than refusing it, which would time the runtime's backoff instead of its resume.
+    let mut open = shared.0.lock().unwrap().blocked.subscribe();
+    let _ = open.wait_for(|blocked| !blocked).await;
     let (parts, body) = observed(shared, since)?.into_parts();
     Ok(corten::Relay::new(parts.status, parts.headers, body))
 }
 
 fn observed(shared: Shared, since: Since) -> corten::Result<Response<corten::http::Body>> {
     let mut p = shared.0.lock().unwrap();
-    if p.blocked || p.readers.len() >= 16 {
+    if *p.blocked.borrow() || p.readers.len() >= 16 {
         return Err(corten::Error::status(StatusCode::SERVICE_UNAVAILABLE));
     }
     let from = since.0.as_ref().map_or(0, |c| c.seq);
@@ -372,6 +380,19 @@ mod tests {
         assert_eq!(result["acks"][1]["seq"], 2);
         assert_eq!(result["acks"][0]["resources"]["historyEvents"], 1);
         assert_eq!(result["acks"][1]["resources"]["historyEvents"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_stream_opened_during_a_disconnect_waits_for_reconnect() {
+        let shared = Shared(Arc::new(Mutex::new(Probe::new(Vec::new()))));
+        let _ = fault(State(shared.clone()), Json(json!({"action":"disconnect"}))).await.unwrap();
+        let mut opening = std::pin::pin!(live(State(shared.clone()), Since(None)));
+        assert!(std::future::poll_fn(|cx| Poll::Ready(opening.as_mut().poll(cx).is_pending())).await);
+        assert!(shared.0.lock().unwrap().readers.is_empty(), "a held request is not a connection yet");
+        let _ = fault(State(shared.clone()), Json(json!({"action":"reconnect"}))).await.unwrap();
+        let opened = opening.await;
+        assert!(opened.is_ok());
+        assert_eq!(shared.0.lock().unwrap().readers.len(), 1);
     }
 
     #[tokio::test]
