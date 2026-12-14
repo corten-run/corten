@@ -293,8 +293,9 @@ std::thread_local! {
 /// head can start in the room left by the last, even if the last exceeded [`FIRST`].
 ///
 /// With part of a head unread the connection keeps the buffer: even one byte after a reset can
-/// hold that room (8,192 bytes after a 6,500-byte head, 16,384 after a 12,000-byte one) instead
-/// of 2,560 until more input or close.
+/// hold that room (8,192 bytes after a 6,500-byte head, 16,384 after a 12,000-byte one, and at
+/// most the smaller of the head limit and [`READ_MOST`]) instead of 2,560 until more input or
+/// close.
 pub(crate) struct Inbox {
     buf: BytesMut,
     /// How much room the next read is offered.

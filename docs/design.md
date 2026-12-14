@@ -13718,7 +13718,7 @@ rules something out.
     bound kept.
 
     A head longer than a connection's first read cost the connection more than it cost hyper's
-    ([#3187 A new client waits 9 to 14% longer under CPU-bound header floods on Corten's own connection than on hyper's](https://github.com/corten-run/corten/issues/3187)).
+    ([#3187 A new client waits about 4% longer under the redos-headers flood (heads over 8 KiB) on Corten's own connection than on v0.3.2](https://github.com/corten-run/corten/issues/3187)).
     HttpArena's header floods (`cookie-flood`, `qvalue-cpu-bomb`, `range-bomb`,
     `redos-headers`, `percent-decode-quadratic`) send heads of 6 to 12 KiB, one at a time on
     each connection, each answered before the next. A connection's read buffer grew past what a
@@ -13750,7 +13750,12 @@ rules something out.
     the empty wait and a following lone `G` keep those 6,680 bytes. After a reset, if just `G`
     arrives next and the client pauses, the buffer stays allocated: 8,192 bytes of capacity
     instead of 2,560 on the old path, 5,632 more per connection until more input or close
-    (including a head timeout, if enabled), and after a head of 8 to 16 KiB 16,384 bytes. This is buffer capacity, not an allocator or peak-memory reading.
+    (including a head timeout, if enabled). After a head longer than 8 KiB it is the power of
+    two that holds that head, up to the smaller of the head limit and `READ_MOST` (256 KiB):
+    16,384 bytes after a head of 8 to 16 KiB, and under the default 32 KiB limit 32,768 after
+    one of 16 to 32 KiB, four times the 8,192 bytes main `33b9624579` held after any long head.
+    That stays inside the read buffer the [app guide](guide/app.md#connection-budget) budgets
+    for each waiting connection, 256 KiB or the head limit, whichever is larger. This is buffer capacity, not an allocator or peak-memory reading.
     The idle readings below are for completed requests, not that pause.
 
     The first versions of this change (`bd6105b55c`, and `05e8fc00d5`,

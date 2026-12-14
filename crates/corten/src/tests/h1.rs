@@ -5324,12 +5324,30 @@ async fn repeated_cookie_heads_are_parsed_once_after_the_first_read_grows() {
 /// sends them: after the first, each is read whole in one read and parsed once, with no move,
 /// as hyper's read buffer, grown by the first, reads it. (Restarting at 8 KiB, each took two
 /// reads, a move and two parses.) A shorter head after them is still answered and gives the room
-/// back to a first read's when the connection next waits.
+/// back to a first read's when the connection next waits. Over a pipe of 64 KiB, so each head is
+/// all there, in one write, before the server reads any of it, as a socket need not deliver it.
 #[tokio::test]
 async fn heads_longer_than_hypers_first_read_are_parsed_once_after_the_first() {
     use crate::h1::{HELD, KEPT_READ, MOVED, PARSED};
-    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
-    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    /// Writes `head` and reads its answer, whose body is `hi`.
+    async fn one(client: &mut tokio::io::DuplexStream, head: &str) -> String {
+        client.write_all(head.as_bytes()).await.unwrap();
+        let mut got = Vec::new();
+        tokio::time::timeout(SOON, async {
+            while !got.ends_with(b"\r\n\r\nhi") {
+                let mut piece = [0; 1024];
+                let read = client.read(&mut piece).await.unwrap();
+                assert!(read > 0, "closed after {:?}", String::from_utf8_lossy(&got));
+                got.extend_from_slice(&piece[..read]);
+            }
+        })
+        .await
+        .expect("an answer");
+        String::from_utf8(got).unwrap()
+    }
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let app = App::new(Routes::from(Table::new().route("/", get(|| async { "hi" }))));
+    super::h1_fuzz::serve_app(app, true, 32 * 1024).send(server).unwrap();
     let run = "a".repeat(4_000);
     let ranges = vec!["0-0"; 1_000].join(",");
     let long = format!(
@@ -5337,19 +5355,15 @@ async fn heads_longer_than_hypers_first_read_are_parsed_once_after_the_first() {
     );
     assert!((KEPT_READ + 1..16_384).contains(&long.len()), "{}", long.len());
     HELD.set(0);
-    client.write_all(long.as_bytes()).await.unwrap();
-    assert_eq!(statuses(&one(&mut client).await), [200]);
+    assert_eq!(statuses(&one(&mut client, &long).await), [200]);
     assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
     PARSED.set(0);
     MOVED.set((0, 0));
     for _ in 0..8 {
-        client.write_all(long.as_bytes()).await.unwrap();
-        assert_eq!(statuses(&one(&mut client).await), [200]);
+        assert_eq!(statuses(&one(&mut client, &long).await), [200]);
     }
     assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
-    client.write_all(format!("GET / HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
-    assert_eq!(statuses(&one(&mut client).await), [200]);
-    own.stop().await;
+    assert_eq!(statuses(&one(&mut client, &format!("GET / HTTP/1.1\r\n{HOST}\r\n")).await), [200]);
 }
 
 /// A head can exceed the first read without growing past what an empty wait keeps. The next
