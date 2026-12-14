@@ -376,7 +376,8 @@ fn field_name(name: &[u8], names: &mut u8) -> Result<HeaderName, Refusal> {
 /// The target and each field's value share the head's bytes. The last of them (the last field's
 /// value, or the target of a head with none) is given the head's own handle, cut to its bytes,
 /// rather than another: one count on the shared bytes fewer to take, and one fewer to give back
-/// when the head is dropped.
+/// when the head is dropped. An empty last value is the static empty value instead, as
+/// [`Bytes::slice`] makes it, so a value the app keeps does not keep the head's bytes.
 pub(crate) fn build(
     mut bytes: Bytes,
     scanned: Scanned,
@@ -407,6 +408,7 @@ pub(crate) fn build(
     // again (`Head::names`, `super::names`).
     let mut names = PlannedRead::READ;
     // Where the last field's value ends: no other field's does, so the loop knows the last by it.
+    debug_assert!(indices.windows(2).all(|pair| pair[0].3 < pair[1].3));
     let last = indices.last().map_or(0, |&(.., end)| end);
     for &(name, name_end, value, value_end) in indices {
         let name = field_name(&bytes[name..name_end], &mut names)?;
@@ -490,9 +492,13 @@ pub(crate) fn build(
 }
 
 /// `bytes[start..end]` in `bytes`'s own handle, which is left empty: the same view of the shared
-/// bytes that [`Bytes::slice`] makes, without taking another count on them.
+/// bytes that [`Bytes::slice`] makes, without taking another count on them. An empty range is
+/// the static empty value, as `Bytes::slice` gives, and `bytes` is left as it was.
 #[inline(always)]
 fn cut(bytes: &mut Bytes, start: usize, end: usize) -> Bytes {
+    if start == end {
+        return Bytes::new();
+    }
     let mut own = std::mem::take(bytes);
     own.truncate(end);
     bytes::Buf::advance(&mut own, start);
@@ -592,6 +598,8 @@ pub(crate) fn give_back_headers(mut headers: HeaderMap) {
 pub(crate) fn answer_headers() -> HeaderMap {
     let spare = SPARE_HEADERS.try_with(std::cell::Cell::take).unwrap_or_default();
     if spare.capacity() == crate::response::APP_HEADERS {
+        #[cfg(test)]
+        TAKEN_HEADERS.with(|taken| taken.set(taken.get() + 1));
         spare
     } else {
         // None was given back: the cell's empty map has no room, so no table to free.
@@ -607,6 +615,8 @@ std::thread_local! {
     pub(crate) static KEPT_EXTENSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many header maps this thread has kept for its next answer.
     pub(crate) static KEPT_HEADERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many answers made on this thread took a kept header map.
+    pub(crate) static TAKEN_HEADERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1353,9 +1363,11 @@ mod tests {
         }
     }
 
-    /// The target and every value are views of the head's bytes, not copies, the last of them
-    /// too, which takes the head's own handle (`cut`): with no fields that is the target, and an
-    /// empty last value is an empty view. Bytes read behind the head are not in any of them.
+    /// The target and every nonempty value are views of the head's bytes, not copies, the last of
+    /// them too (with no fields, that is the target), and bytes read behind the head are in none.
+    /// An empty value is not a view of the head, so keeping it keeps none of the head's bytes.
+    /// Whether the last takes the head's own handle (`cut`) or another count on the bytes is not
+    /// seen here: the request's instruction count is what shows it.
     #[test]
     fn the_last_value_or_a_bare_target_is_a_view_of_the_head() {
         for (head, target, values) in [
@@ -1377,7 +1389,7 @@ mod tests {
             assert!(path == target && within(path.as_bytes()), "{head:?}");
             let got: Vec<_> = made.parts.headers.values().map(HeaderValue::as_bytes).collect();
             assert!(got.iter().copied().eq(values.iter().map(|value| value.as_bytes())), "{head:?}");
-            assert!(got.iter().all(|value| within(value)), "{head:?}");
+            assert!(got.iter().all(|value| within(value) != value.is_empty()), "{head:?}");
             assert_eq!(&read[..], b"GET /next HTTP/1.1\r\n");
         }
     }
