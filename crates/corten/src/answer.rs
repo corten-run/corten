@@ -120,6 +120,50 @@ pub trait Answer: IntoResponse + Sized {
     /// a page says `const PAGE: bool = true;` (or forwards its page's), or its route starts no read
     /// and its layout's places draw nothing.
     const PAGE: bool = false;
+    /// The answer keeps every stage a route's `without(..)` could take from it ([`crate::stage`]):
+    /// a document (its deadline and its error page), a live stream or a feed (which end with the
+    /// deadline stage's signal), a relay, or a protocol switch. A route that names `deadline` or
+    /// `error_pages` does not compile with such an answer. True wherever [`Answer::PAGE`] is; an
+    /// answer type of the app's own that wraps another forwards it, as it forwards `PAGE`:
+    ///
+    /// ```
+    /// use corten::{answer::Format, http::{IntoResponse, Response}, Answer, AnyAnswer};
+    ///
+    /// struct Logged<A>(A);
+    ///
+    /// impl<A: IntoResponse> IntoResponse for Logged<A> {
+    ///     fn into_response(self) -> Response {
+    ///         self.0.into_response()
+    ///     }
+    /// }
+    ///
+    /// impl<A: Answer> Answer for Logged<A> {
+    ///     const FORMAT: Format = A::FORMAT;
+    ///     const PAGE: bool = A::PAGE;
+    ///     const KEEPS_STAGES: bool = A::KEEPS_STAGES;
+    ///     type Inputs = A::Inputs;
+    ///     type Rows = A::Rows;
+    ///     type Kind = AnyAnswer;
+    /// }
+    /// ```
+    ///
+    /// A page is not the answer of a route without the deadline or the error pages:
+    ///
+    /// ```compile_fail,E0080
+    /// use corten::prelude::*;
+    ///
+    /// #[corten::routes]
+    /// mod url {
+    ///     #[route("/figure", get = figure, without(error_pages))]
+    ///     pub struct Figure;
+    /// }
+    ///
+    /// async fn figure() -> HtmlResult {
+    ///     Err(corten::Error::not_found())
+    /// }
+    /// # fn main() { let _ = App::new(url::router()).router(); }
+    /// ```
+    const KEEPS_STAGES: bool = Self::PAGE;
     /// The answer is one whole body that only the handler's inputs decide (JSON, text, a file): what the
     /// app keeps for a [`Public`] route from 1,024 bytes, as it keeps a page
     /// ([`crate::kept`]). Not a public API:
@@ -1451,6 +1495,7 @@ impl IntoResponse for JsonError {
 impl<A: Answer> Answer for std::result::Result<A, JsonError> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -1470,6 +1515,7 @@ impl<T: crate::json::ToJson> Answer for crate::Json<T> {
 impl<A: Answer> Answer for Result<A, Error> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
@@ -1586,6 +1632,8 @@ impl IntoResponse for Relay {
 
 impl Answer for Relay {
     const FORMAT: Format = Format::Html;
+    // Another app's answer, whose marks the stages read.
+    const KEEPS_STAGES: bool = true;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
     type Kind = AnyAnswer;
@@ -2058,6 +2106,8 @@ impl IntoResponse for LiveResponse {
 
 impl Answer for LiveResponse {
     const FORMAT: Format = Format::Html;
+    // It ends with the deadline stage's signal, and its fragments are drawn into a page.
+    const KEEPS_STAGES: bool = true;
     type Inputs = AnyInputs;
     type Rows = NotAFeed;
     type Kind = AnyAnswer;
@@ -2067,6 +2117,8 @@ impl Answer for LiveResponse {
 #[cfg(feature = "feed")]
 impl<T> Answer for corten_feed::FeedResponse<T> {
     const FORMAT: Format = Format::Json;
+    // A stream that ends with the deadline stage's signal.
+    const KEEPS_STAGES: bool = true;
     type Inputs = AnyInputs;
     type Rows = T;
     type Kind = AnyAnswer;
@@ -2463,6 +2515,7 @@ impl<A: Shareable> IntoResponse for Public<A> {
 impl<A: Answer + Shareable> Answer for Public<A> {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     const WHOLE: sealed::Whole = A::WHOLE;
     type Inputs = AnonymousInputs;
     type Rows = A::Rows;
@@ -2546,6 +2599,7 @@ where
 {
     const FORMAT: Format = A::FORMAT;
     const PAGE: bool = A::PAGE;
+    const KEEPS_STAGES: bool = A::KEEPS_STAGES;
     type Inputs = A::Inputs;
     type Rows = A::Rows;
     type Kind = <A::Kind as KindOf<A>>::InNoStore;
@@ -2776,6 +2830,10 @@ macro_rules! arities {
             const KEYED: bool = keyed!($($ty),*);
         }
         impl<$($ty: Unstaged,)*> AllUnstaged for ($($ty,)*) {}
+        impl<const DEADLINE: bool, const ERROR_PAGES: bool, $($ty: crate::stage::Reads<DEADLINE, ERROR_PAGES>,)*>
+            crate::stage::AllRead<DEADLINE, ERROR_PAGES> for ($($ty,)*) {}
+        // A handler's `Signature` names how its last argument is read first: from the head alone.
+        impl<M: crate::stage::FromTheHead, $($ty,)*> crate::stage::ReadsNoBody for (M, $($ty,)*) {}
 
         holds!([] [$($ty)*] [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]);
     };

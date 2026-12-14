@@ -36,7 +36,7 @@ not remove that requirement.
 | Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, at a measured cost ([below](#access-logs)) |
 | Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design.md#choice-request-gzip-first)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
 | Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design.md#choice-network-only-preload)) |
-| A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)) |
+| A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a read that goes without some ([below](#a-route-without-some-stages)) |
 | Languages | none | `.messages::<Msg>()`: `req.t()` and `req.lang()` follow `Accept-Language`, or the locale a page's URL names (a `Locale<Msg>` route field the handler gives `req.set_locale`, [Views](views.md#a-locale-in-the-url)); each page says its locale in `Content-Language` |
 | Visitors' time zones | not known: dates are UTC unless a zone is given | `.client_zone()`: the runtime keeps the browser's zone in a `corten-zone` cookie, `Option<ClientZone>` reads its name and, with the `zones` feature, `req.zone()` gives it with its rules; `.zoned_dates()` (`zones` feature) also writes dates in it ([Views](views.md)) |
 | Dev mode | when `CORTEN_DEV` is set (`corten dev` sets it): errors shown on the page, open pages reload after a rebuild, and the browser's console names a form control drawn with a value its own attributes refuse (a stored `250` under `step="100"`), which stops its form being sent, and a live region drawn inside another (`errors.form_message()` inside the kit's destructive `Alert`), which a screen reader may announce twice, and a handler given a form field its form does not have as the handler takes it (`js::fill(f.weight)` where the form draws `weight` as a select, or no `weight`), with what the form has, which the runtime would refuse when the handler runs ([Scripts](scripts.md#form-fields)), and it warns of a closed `<dialog>` or popover that a rule inside `@media` or `@container` gives a `display` (a filters rail drawn in place from a breakpoint, or an open look written without `[open]`), which the components' stylesheet keeps hidden, with the rule for each, from `/corten/dev.js` and the modules it imports, `/corten/on.js` (the `data-on` parser) and `/corten/field.js` (the field lookup), which only a dev server serves | `.dev(bool)` |
@@ -2037,6 +2037,87 @@ last head against its merge base, with names of 6, 40 and 4,096 bytes as well, a
 `localhost` in one that names its hosts. Corten's own router ([design Choice 25](../design.md#choice-axum-router), step 2) took
 1,547 of these from an unstaged request (1,476 since its checks moved to the router) and about 2,900 from one
 through the stages, against axum's router in the same app.
+
+### A route without some stages
+
+Between every stage and none, a read can name the stages it goes without, where it is declared,
+with `without(..)` in its `#[route(..)]`. Four stages have a word, each because a route that names
+it alone measured fewer cycles a request than the same route keeping it
+([Router layers](../router-layers.md#the-order-it-is-built-in), step 5):
+
+1. `deadline`: no deadline ends the handler, and it gets no `Signal`. For a handler that answers
+   at once or bounds its own wait.
+2. `error_pages`: a failure goes out as the handler made it, not as the app's error page. Outside
+   an API only, where an API's JSON for a failure is kept by every route.
+3. `compression`: the answer is never coded and the client's `Accept-Encoding` is not read.
+4. `allowed_origins`: in an API's module only. The API's allowed origins are not read for this
+   route: it sends no `Access-Control-Allow-Origin` and answers no preflight (the `OPTIONS` gets
+   the route's 405), so only a page of the app's own origin, or a client that is not a browser,
+   reads it. Such a route can take the API's planned read
+   ([design Choice 28](../design.md#choice-fixed-stages)), which an API that names an origin
+   otherwise gives none of its routes.
+
+```rust
+use corten::prelude::*;
+
+#[corten::routes(api = ApiRoot)]
+mod api {
+    #[route("/api")]
+    pub struct ApiRoot;
+
+    #[route("/api/figure", get = figure, without(allowed_origins, compression))]
+    pub struct Figure;
+}
+
+#[corten::routes]
+mod url {
+    #[route("/version", get = version, without(deadline, error_pages))]
+    pub struct Version;
+}
+
+async fn figure() -> JsonResult<u32> {
+    Ok(Json(42))
+}
+
+async fn version() -> &'static str {
+    "1.4.2"
+}
+
+let app = App::new(url::router()).api(|api| api::api(api.allow_origin("https://partner.example")));
+# let _ = app.router();
+```
+
+Every other stage is kept: the middleware, the security headers and the cache rule have no word,
+since going without them measured no saving, and nothing removes what an `unstaged` route keeps
+either (the host check, `nosniff` and `sandbox`, a panic's `500`, an API's JSON for a failure and,
+under `Policy::hsts`, `Strict-Transport-Security`). The rules, each checked when the crate
+compiles unless it says otherwise:
+
+1. Only a read names words: `get` (which `HEAD` takes too), with no other method, action or
+   `unstaged` on the route, and a handler that reads no body. `without()` with no word, a word
+   twice and a word that is not one of the four are errors too.
+2. A handler of a route without `deadline` takes only readers of the request line and head:
+   `Params`, `State`, `Method`, `Uri`, `Version`, `HeaderMap`, `Caller` and `ConnectionInfo`
+   (`corten::stage::WithoutDeadline`). One without `error_pages` takes none that a page or an
+   app's error page needs: not `Req`, `Caller`, the whole `Request`, `Upgrade`, `LiveSince` or
+   `feed::Since` (`corten::stage::WithoutErrorPages`). An extractor of the app's own takes either only if the
+   app implements that trait for it.
+3. A route without `deadline` or `error_pages` does not answer a page, a live stream, a feed, a
+   `Relay` or a protocol switch (`Answer::KEEPS_STAGES`): text, JSON, a status or a file.
+4. Outside an API, `without(deadline)` comes with `error_pages`: the app's error page answers a
+   deadline, and it is a page drawn for whoever is asking.
+5. When the app starts, a route without `deadline` refuses to run where a middleware does (the
+   app's, its area's or its API's): a middleware is given the whole request, and the deadline
+   is what ends one that waits on it. Keep the deadline, or say `unstaged`, which goes without
+   the middleware too.
+6. When the app starts, a route that names words is held where `unstaged` is (rule 3 of
+   [the section above](#a-route-outside-the-stages)): declared in the module of the innermost
+   area or API that holds its path, with no parameter that reaches another prefix, no path
+   another module routes and none that meets Corten's own.
+
+What the route answers otherwise is what it would answer with every stage, less that stage's
+work: the same security and cache lines, and a refusal Corten makes at its path (the host
+check's, a `404` or `405` there, a panic's `500`) as it makes it for any route of the scope.
 
 ## Static files
 

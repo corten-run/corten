@@ -5,10 +5,12 @@
 //! (docs/design.md#choice-fixed-stages), with what that layer resolved at startup, or nothing
 //! where the route goes without the layer. Every stack of one router starts from the same
 //! [`Base`]. The shape the router runs for a stack is chosen here: [`Stack::lane`] for the stack
-//! with every slot empty (a route that says `unstaged`), and [`Stack::staged`] for the stack that
-//! keeps every layer, with the read and write plans its slots allow. No route keeps some layers
-//! and not others, so no shape between the two exists. Which of a full stack's shapes one route
-//! takes is still decided where its handler is bound (`staged` in `app.rs`, by the route's path,
+//! with every slot empty (a route that says `unstaged`), and [`Stack::staged`] for a stack that
+//! keeps the middleware, security headers and cache rule layers, with the read and write plans its
+//! slots allow. A route that names words (`without(..)`, [`crate::stage`]) empties the slots of
+//! the deadline, error pages, compression or allowed origins layers, which the stage future then
+//! skips: no route keeps some of the other three and not the rest, since none of them has a word.
+//! Which of a stack's shapes one route takes is still decided where its handler is bound (`staged` in `app.rs`, by the route's path,
 //! and `crate::router::Endpoint::bind_read` and `bind_write`, by its handler's types).
 //!
 //! The value is read when the router is built and not by a request. Each shape is a future of its
@@ -123,6 +125,8 @@ pub(super) struct For<'a, S: Steps> {
 /// keeps no layer nothing.
 pub(super) struct Stack<'a, M = std::convert::Infallible, F = ()> {
     of: F,
+    /// The words its route names, which emptied their slots.
+    without: crate::stage::Words,
     floor: Floor,
     /// [`Base::direct`]. It is the router's and no layer's, so a stack keeps it whatever it names.
     direct: bool,
@@ -171,6 +175,7 @@ impl Stack<'_> {
         }
         Stack {
             of: (),
+            without: crate::stage::Words::NONE,
             floor: base.floor(mount, base.block),
             direct: base.direct,
             #[cfg(feature = "json")]
@@ -194,14 +199,27 @@ impl Stack<'_> {
 }
 
 impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
-    /// The stack that keeps every layer, each with what `scope` sets: the one place a layer's
-    /// startup half is resolved for the routes of a scope. Where Corten's own connection writes
-    /// the answers ([`Base::direct`]), a line resolved here may be written from its scope's block,
-    /// which is added to `policies`. The security headers layer finishes every answer of this
-    /// stack, so its floor has no block of its own.
-    pub(super) fn of(base: &Base, layer: &'a Arc<Layer<S>>, scope: &'a Arc<Scope>, policies: &mut WirePolicies) -> Self {
+    /// The stack that keeps every layer but those `without` names, each with what `scope` sets:
+    /// the one place a layer's startup half is resolved for the routes of a scope. A named word
+    /// empties its slot; the words a route may name in its scope are the macro's to hold
+    /// (`error_pages` outside an API, `allowed_origins` in one). Where Corten's own connection
+    /// writes the answers ([`Base::direct`]), a line resolved here may be written from its
+    /// scope's block, which is added to `policies`. The security headers layer finishes every
+    /// answer of this stack, so its floor has no block of its own.
+    pub(super) fn of(
+        base: &Base,
+        layer: &'a Arc<Layer<S>>,
+        scope: &'a Arc<Scope>,
+        policies: &mut WirePolicies,
+        without: crate::stage::Words,
+    ) -> Self {
+        use crate::stage::Words;
         let mount = scope.mount.as_ref();
-        let named = mount.is_some_and(|mount| !mount.origins().is_empty());
+        let allowed_origins = (!without.has(Words::ALLOWED_ORIGINS))
+            .then(|| AllowedOrigins { named: mount.is_some_and(|mount| !mount.origins().is_empty()) });
+        // The API's allowed origins add their lines per request, so its answers have no fixed
+        // block; a route that goes without them has.
+        let named = allowed_origins.as_ref().is_some_and(|origins| origins.named);
         let wire = match mount {
             _ if !base.direct => None,
             Some(_) if named => None,
@@ -212,37 +230,52 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         };
         Stack {
             of: For { layer, scope },
+            without,
             floor: base.floor(mount, None),
             direct: base.direct,
             #[cfg(feature = "json")]
             counts_writes: layer.shared.kept.is_some(),
-            deadline: Some(Deadline { bounds: layer.bounds }),
+            deadline: (!without.has(Words::DEADLINE)).then_some(Deadline { bounds: layer.bounds }),
             middleware: Some(Middleware(layer.steps.scope(scope))),
-            error_pages: Some(if mount.is_some() { ErrorPages::Json { detail: base.dev } } else { ErrorPages::Page }),
+            error_pages: (!without.has(Words::ERROR_PAGES)).then_some(if mount.is_some() {
+                ErrorPages::Json { detail: base.dev }
+            } else {
+                ErrorPages::Page
+            }),
             security_headers: Some(SecurityHeaders { lines: &scope.lines, wire }),
             cache_rule: Some(CacheRule),
-            compression: Some(Compression),
-            allowed_origins: Some(AllowedOrigins { named }),
+            compression: (!without.has(Words::COMPRESSION)).then_some(Compression),
+            allowed_origins,
         }
     }
 
-    /// The shape of the stack that keeps every layer: the app's stage future with the settings of
-    /// the scope this stack was resolved for, and the read and write plans a method of such a
-    /// route may bind, where the slots allow them ([`Stack::plans`]).
+    /// The shape of a stack that keeps the layers no word names: the app's stage future with the
+    /// settings of the scope this stack was resolved for, skipping the layers its slots leave
+    /// empty, and the read and write plans a method of such a route may bind, where the slots
+    /// allow them ([`Stack::plans`]).
     pub(super) fn staged(self) -> (Arc<At<S, false>>, Option<ReadPlans>) {
-        assert!(self.kept() == 7, "corten: a stack that keeps some layers and not others has no shape");
+        // The middleware, security headers and cache rule layers have no word, and each word
+        // empties its own slot alone: the stage future skips what `without` names.
+        let unnamed = [self.middleware.is_some(), self.security_headers.is_some(), self.cache_rule.is_some()];
+        assert!(
+            unnamed == [true; 3] && self.kept() == 7 - self.without.count(),
+            "corten: a stack keeps every layer its route does not name"
+        );
         let (layer, scope) = (self.of.layer, self.of.scope);
         let wire = self.security_headers.as_ref().and_then(|headers| headers.wire.clone());
         let plans = self.plans(wire.as_ref());
-        (Arc::new(At { layer: layer.clone(), scope: Some(scope.clone()), wire }), plans)
+        (Arc::new(At { layer: layer.clone(), scope: Some(scope.clone()), wire, without: self.without }), plans)
     }
 
     /// The planned shapes: a buffered text or JSON read's and a buffered JSON write's, each the
     /// same layers with their startup halves alone left to run. A request's half of a layer must
     /// then be nothing: no middleware step, a failure that is the floor's JSON, the security and
     /// cache lines one fixed block that nothing after the handler reads or changes, and no origin
-    /// an API allows. A write is planned only where the app counts none. `wire` is the stage
-    /// future's block: a read the plan declines takes that future with the same scope.
+    /// an API allows, or a route that goes without them. A write is planned only where the app
+    /// counts none, and on a stack that keeps every layer: a route that names words answers reads
+    /// only. The deadline and compression slots say what the plan does of each: a route without
+    /// them has no deadline and no coding. `wire` is the stage future's block: a read the plan
+    /// declines takes that future with the same scope.
     fn plans(&self, wire: Option<&Deferral>) -> Option<ReadPlans> {
         // The middleware first, each way out a return of its own: where the tuple's type says a
         // step always runs, the compiler then builds no planned stage (`At<S, true>`) for the app.
@@ -254,18 +287,20 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
         }
         let headers = self.security_headers.as_ref().filter(|_| self.direct)?;
         let fixed = matches!(self.error_pages, Some(ErrorPages::Json { detail: false }))
-            && self.allowed_origins.as_ref().is_some_and(|origins| !origins.named);
+            && self.allowed_origins.as_ref().is_none_or(|origins| !origins.named);
         if !fixed {
             return None;
         }
         let (layer, scope) = (self.of.layer, self.of.scope);
-        let bounds = self.deadline.as_ref().is_some_and(|deadline| deadline.bounds);
-        let plan = |content_type| PlannedRead::new(layer, scope, headers.lines, self.floor.hosts.clone(), bounds, content_type);
+        let deadline = self.deadline.as_ref().map_or((None, false), |deadline| (scope.deadline, deadline.bounds));
+        let code = self.compression.is_some();
+        let plan =
+            |content_type| PlannedRead::new(layer, scope, headers.lines, self.floor.hosts.clone(), deadline, code, content_type);
         #[cfg(feature = "json")]
         let json = plan(crate::api::JSON)?;
         Some(ReadPlans {
             #[cfg(feature = "json")]
-            write: (!self.counts_writes).then(|| {
+            write: (!self.counts_writes && self.without.is_empty()).then(|| {
                 Arc::new(super::PlannedWrite {
                     read: json.clone(),
                     allowed: layer.policy.allowed_origins().into(),
@@ -275,7 +310,12 @@ impl<'a, S: Steps> Stack<'a, Middleware<'a, S>, For<'a, S>> {
             #[cfg(feature = "json")]
             json,
             text: plan(crate::response::TEXT)?,
-            stages: Arc::new(At::<S, true> { layer: layer.clone(), scope: Some(scope.clone()), wire: wire.cloned() }),
+            stages: Arc::new(At::<S, true> {
+                layer: layer.clone(),
+                scope: Some(scope.clone()),
+                wire: wire.cloned(),
+                without: self.without,
+            }),
         })
     }
 }

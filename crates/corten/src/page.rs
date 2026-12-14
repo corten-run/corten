@@ -4211,6 +4211,9 @@ pub(crate) struct AsIs;
 /// has no route for it. A [`Mode::Data`] request, every request on an `api` route and every
 /// failure of a JSON route ([`crate::JsonResult`]) gets the failure as JSON instead
 /// ([`crate::api`]). A request a [`crate::Caller`] sent to sign in is redirected there.
+/// `errors` is false for a route that says `without(error_pages)`, outside an API: its answer,
+/// a failure too, goes out as its handler made it, with the floor's `500` for a panic.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const PLANNED: bool>(
     shared: &'s Arc<Shared>,
     mut pending: Inbound<'r>,
@@ -4219,11 +4222,14 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
     signal: &'g crate::Signal,
     api: Option<&'m crate::api::Mount>,
     page: &'p mut RequestPage,
+    errors: bool,
 ) -> impl Future<Output = Response> + Send + use<'s, 'n, 'g, 'm, 'r, 'p, S, PLANNED> {
     let req = pending.get();
     let (mode, _) = page.mode;
     let mut late = false;
-    if next.has_middleware() {
+    if !errors {
+        // No page is drawn for this route's answer, so no layout read is filled late.
+    } else if next.has_middleware() {
         // Middleware may change what is asked for or make the page itself, even on a patch-only
         // route. Allow late fill on a swap write with reads, but negotiate where the page is made.
         if mode != Mode::Data && api.is_none() && !matches!(*req.method(), http::Method::GET | http::Method::HEAD) {
@@ -4239,7 +4245,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
         late = !shared.layout_reads.is_empty();
         signal.mark_whole(late);
     }
-    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late)
+    errors_rendered::<S, PLANNED>(shared, pending, next, deadline, signal, api, page, late, errors)
 }
 
 // Like the enclosing security future, keep a single caller per specialization for inlining.
@@ -4253,7 +4259,12 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     api: Option<&crate::api::Mount>,
     page: &mut RequestPage,
     late: bool,
+    errors: bool,
 ) -> Response {
+    if !errors {
+        let dispatch = |pending| within_deadline::<S, PLANNED>(pending, next, deadline);
+        return run(pending, dispatch, deadline, Some(signal), &page.target).await;
+    }
     let (mode, _) = page.mode;
     let json = api.is_some() || mode == Mode::Data;
     if late && !json {

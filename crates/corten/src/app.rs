@@ -271,6 +271,7 @@ impl<P: Prefix> Area<P> {
         if let Some(companion) = methods.2 {
             self.companions.push((companion.0)(R::PATH));
         }
+        self.unstaged.named::<R, _>(&methods.0, Some(P::PREFIX));
         self.routes = crate::route::written::<R, ()>(self.routes, methods.0);
         self
     }
@@ -1166,7 +1167,7 @@ impl<M: Middleware> App<M> {
             unstaged: Default::default(),
             types: PhantomData,
         });
-        self.unstaged.0.append(&mut area.unstaged.0);
+        self.unstaged.append(&mut area.unstaged);
         let mut companions = Vec::new();
         for (path, methods) in std::mem::take(&mut area.companions) {
             self.routes = self.routes.route(&path, methods);
@@ -1223,7 +1224,7 @@ impl<M: Middleware> App<M> {
         assert!(!self.apis.iter().any(|(mount, ..)| mount.prefix == prefix), "corten: the API {prefix:?} is given twice");
         let mut api = build(Api::new());
         self.api_paths.extend(&api.written);
-        self.unstaged.0.append(&mut api.unstaged.0);
+        self.unstaged.append(&mut api.unstaged);
         let mount = Mount::new(prefix.to_string(), &api);
         // Corten's own routes for it (an MCP endpoint's metadata), outside its prefix.
         for (path, methods) in std::mem::take(&mut api.companions) {
@@ -1909,6 +1910,25 @@ impl<M: Middleware> App<M> {
                 panic!("corten: the route {written:?} says unstaged and can answer under {reached:?}, whose settings it would skip; give it a segment of its own text before the parameter");
             }
         }
+        // A route that says `without(..)` is held to the same limits (docs/router-layers.md,
+        // guarantee 9): the stages it goes without are its path's, so no other module routes its
+        // path with stages it would not see, and the scope whose stages it keeps is the one it is
+        // declared in, and the only one it can answer in.
+        for (written, declared_in, says) in self.unstaged.named_routes() {
+            let shape = routed(written);
+            if all_routed.iter().filter(|p| **p == shape).count() > 1 {
+                panic!("corten: the route {written:?} {says} and its path is routed again in another module, whose methods there would go without those stages unseen; give the route a path of its own");
+            }
+            let holder = prefixes.iter().copied().filter(|prefix| crate::api::under(prefix, written)).max_by_key(|p| p.len());
+            if holder != declared_in {
+                let declared = declared_in.map_or("the app's routes".to_string(), |prefix| format!("the module of {prefix:?}"));
+                let holder = holder.map_or("the app's routes".to_string(), |prefix| format!("the module of {prefix:?}"));
+                panic!("corten: the route {written:?} {says} and is declared in {declared}, but its path is under {holder}, whose stages it would go without unseen; declare it there");
+            }
+            if let Some(reached) = prefixes.iter().find(|prefix| crate::api::reaches(written, prefix)) {
+                panic!("corten: the route {written:?} {says} and can answer under {reached:?}, whose stages it would go without; give it a segment of its own text before the parameter");
+            }
+        }
         // An area's stylesheet is a section of the asset pipeline.
         let sections: Vec<(&str, &[crate::Component])> = self
             .areas
@@ -2014,6 +2034,19 @@ impl<M: Middleware> App<M> {
                 .or_else(|| offline.as_deref().filter(|offline| crate::route::routes_path(path, offline)));
             if let Some(corten_s) = reached {
                 panic!("corten: the route {path:?} says unstaged and can answer at {corten_s:?}, which is Corten's own; give it a first segment of its own text");
+            }
+        }
+        // Nor does a route that says `without(..)` reach them, whose stages it would take away.
+        for (path, _, says) in self.unstaged.named_routes() {
+            let reached = (own.prefixes.iter().map(|prefix| prefix.trim_end_matches('/')))
+                .find(|prefix| crate::api::under(prefix, path) || crate::api::reaches(path, prefix))
+                .or_else(|| own.exact.iter().copied().find(|exact| crate::route::routes_path(path, exact)))
+                .or_else(|| {
+                    (own.companions.iter().map(String::as_str)).find(|companion| crate::route::routes_path(path, companion))
+                })
+                .or_else(|| offline.as_deref().filter(|offline| crate::route::routes_path(path, offline)));
+            if let Some(corten_s) = reached {
+                panic!("corten: the route {path:?} {says} and can answer at {corten_s:?}, which is Corten's own; give it a first segment of its own text");
             }
         }
         routes = routes.merge(match self.ready {
@@ -3759,6 +3792,9 @@ struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
     wire: Option<crate::security::Deferral>,
+    /// The stages its routes go without (`without(..)`): none for a stack that keeps them all,
+    /// and for one whose request finds its scope by its path.
+    without: crate::stage::Words,
 }
 
 /// A scope and answer type with no response reader after the handler. Only the private native service
@@ -3804,7 +3840,9 @@ impl ReadOutput {
 }
 
 impl ReadFields {
-    fn new(lines: &crate::security::Lines, content_type: &'static str) -> Option<(Self, bool)> {
+    /// `code`: the route keeps the compression stage, so an answer of this type may be coded and
+    /// varies with `Accept-Encoding`.
+    fn new(lines: &crate::security::Lines, content_type: &'static str, code: bool) -> Option<(Self, bool)> {
         let mut fields = http::HeaderMap::new();
         fields.insert(header::CONTENT_TYPE, http::HeaderValue::from_static(content_type));
         for (name, value) in lines.iter() {
@@ -3827,9 +3865,12 @@ impl ReadFields {
         // The plan derives this from its media type and allowed scope fields once. An
         // eligible answer varies even if its particular offer or size leaves it as identity.
         #[cfg(feature = "compress-rust")]
-        let varies = crate::compress::varies(content_type, &fields);
+        let varies = code && crate::compress::varies(content_type, &fields);
         #[cfg(not(feature = "compress-rust"))]
-        let varies = false;
+        let varies = {
+            let _ = code;
+            false
+        };
         #[cfg(feature = "compress-rust")]
         if varies {
             crate::compress::vary(&mut fields);
@@ -3903,7 +3944,11 @@ pub(crate) struct PlannedRead {
     host: crate::security::HostCheck,
     // Compression eligibility uses a bit in the existing one-byte bounds field.
     flags: u8,
+    /// Its scope, whose body limit the write plan reads.
+    #[cfg(feature = "json")]
     scope: Arc<Scope>,
+    /// The scope's deadline, or none for a route that says `without(deadline)`.
+    deadline: Option<Duration>,
     failure: Box<dyn Fn(Response, ReadOffer) -> crate::router::Answering + Send + Sync>,
 }
 
@@ -3912,17 +3957,20 @@ impl PlannedRead {
     const VARIES: u8 = 2;
 
     /// The plan for answers of `content_type` in `scope`, from what its stack resolved
-    /// (`stack::Stack`): the security headers layer's `lines`, the floor's `host` check and the
-    /// deadline layer's `bounds`. None where the lines do not compile to the plan's fixed fields.
+    /// (`stack::Stack`): the security headers layer's `lines`, the floor's `host` check, the
+    /// deadline layer's `deadline` and `bounds` (none and false without it) and whether the
+    /// compression layer may `code` the answer. None where the lines do not compile to the plan's
+    /// fixed fields.
     fn new<S: Steps>(
         layer: &Arc<Layer<S>>,
         scope: &Arc<Scope>,
         lines: &crate::security::Lines,
         host: crate::security::HostCheck,
-        bounds: bool,
+        (deadline, bounds): (Option<Duration>, bool),
+        code: bool,
         content_type: &'static str,
     ) -> Option<Arc<Self>> {
-        let (fields, varies) = ReadFields::new(lines, content_type)?;
+        let (fields, varies) = ReadFields::new(lines, content_type, code)?;
         let failure = {
             let (layer, scope) = (layer.clone(), scope.clone());
             Box::new(move |res, _offer: ReadOffer| {
@@ -3944,7 +3992,9 @@ impl PlannedRead {
             fields,
             host,
             flags: (u8::from(bounds) * Self::BOUNDS) | (u8::from(varies) * Self::VARIES),
+            #[cfg(feature = "json")]
             scope: scope.clone(),
+            deadline,
             failure,
         }))
     }
@@ -4083,7 +4133,7 @@ impl PlannedRead {
         offer: ReadOffer,
         handler: impl FnOnce(Request, ReadOutput) -> F,
     ) -> Response {
-        let deadline = self.scope.deadline;
+        let deadline = self.deadline;
         if self.flags & Self::BOUNDS != 0 {
             crate::client::answering(deadline);
         }
@@ -4165,7 +4215,7 @@ impl PlannedWrite {
         PLANNED_REFUSALS.set(PLANNED_REFUSALS.get() + 1);
         let read = &*self.read;
         if read.flags & PlannedRead::BOUNDS != 0 {
-            crate::client::answering(read.scope.deadline);
+            crate::client::answering(read.deadline);
         }
         // The write plan takes only a write that offers no coding, and without a coding offer the
         // stages answer identity at any size, so its refusal is identity too.
@@ -4218,7 +4268,7 @@ impl PlannedWrite {
         #[cfg(test)]
         PLANNED_WRITE_RUNS.set(PLANNED_WRITE_RUNS.get() + 1);
         let read = &*self.read;
-        let deadline = read.scope.deadline;
+        let deadline = read.deadline;
         if read.flags & PlannedRead::BOUNDS != 0 {
             crate::client::answering(deadline);
         }
@@ -4299,6 +4349,8 @@ trait Offered {
     type Held: Copy + Send + 'static;
     /// The offer, read before the plan.
     fn read(req: &Request) -> Self::Held;
+    /// No offer, for a route that says `without(compression)`, which reads none.
+    fn none() -> Self::Held;
     /// The coding the planned writer applies, decided only once the plan admits the read.
     fn planned(held: Self::Held) -> ReadOffer;
     /// Whether the offer names a coding the stages would choose: the write plan then declines.
@@ -4312,6 +4364,8 @@ impl Offered for Offer<false> {
     type Held = ();
     #[inline(always)]
     fn read(_: &Request) {}
+    #[inline(always)]
+    fn none() {}
     #[inline(always)]
     fn planned((): ()) -> ReadOffer {
         ReadOffer::default()
@@ -4335,6 +4389,10 @@ impl Offered for Offer<true> {
         (req.headers().len() != 1).then(|| crate::compress::negotiate(req.headers()))
     }
     #[inline(always)]
+    fn none() -> Self::Held {
+        None
+    }
+    #[inline(always)]
     fn planned(held: Self::Held) -> ReadOffer {
         held.and_then(crate::compress::Accepts::winner)
     }
@@ -4354,6 +4412,8 @@ impl Offered for Offer<true> {
     type Held = ();
     #[inline(always)]
     fn read(_: &Request) {}
+    #[inline(always)]
+    fn none() {}
     #[inline(always)]
     fn planned((): ()) -> ReadOffer {
         None
@@ -4376,7 +4436,9 @@ where
         // the winning coding, and the ordinary stages reuse the offer. A name outside the plan's
         // list that the connection found as it read the head declines the read before the plan
         // reads a field, whatever coding it offers.
-        let offered = <Offer<PLANNED> as Offered>::read(&req);
+        // A route that says `without(compression)` reads no offer and codes no answer.
+        let uncoded = self.without.has(crate::stage::Words::COMPRESSION);
+        let offered = if uncoded { <Offer<PLANNED> as Offered>::none() } else { <Offer<PLANNED> as Offered>::read(&req) };
         let route = if PLANNED {
             match route.planned(&req, crate::h1::names(), <Offer<PLANNED> as Offered>::coded(offered)) {
                 Ok(answer) => return answer(req, <Offer<PLANNED> as Offered>::planned(offered)),
@@ -4393,19 +4455,26 @@ where
         Box::pin(async move {
             let mut pending = Inbound(&mut held);
             #[cfg(feature = "compress-rust")]
-            let coding = <Offer<PLANNED> as Offered>::coding(offered, pending.get());
+            let coding = if uncoded {
+                crate::compress::Accepts::only(None)
+            } else {
+                <Offer<PLANNED> as Offered>::coding(offered, pending.get())
+            };
             #[cfg(feature = "compress-rust")]
             let accepts_coding = coding.any();
             #[cfg(not(feature = "compress-rust"))]
-            let accepts_coding = cache::accepts_a_coding(pending.get().headers());
+            let accepts_coding = !uncoded && cache::accepts_a_coding(pending.get().headers());
             let Secured {
                 res,
                 asset,
                 #[cfg(feature = "compress-rust")]
                 given,
-            } = self.layer.secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref()).await;
+            } = self
+                .layer
+                .secure::<PLANNED>(pending, route, accepts_coding, self.scope.as_deref(), self.wire.as_ref(), self.without)
+                .await;
             #[cfg(feature = "compress-rust")]
-            let res = crate::compress::finish(res, coding, asset, given);
+            let res = if uncoded && asset.is_none() { res } else { crate::compress::finish(res, coding, asset, given) };
             #[cfg(not(feature = "compress-rust"))]
             let res = {
                 let mut res = res;
@@ -4432,28 +4501,54 @@ fn staged<S: Steps>(
 ) -> Router {
     let layer = Arc::new(layer);
     // One stack for each scope, which all its routes share: every layer, with what the scope
-    // sets. A declined planned read and the ordinary stages share the same scope index.
+    // sets. A declined planned read and the ordinary stages share the same scope index. Then one
+    // for each scope and set of words a route in it names (`without(..)`), which the routes that
+    // name the same words there share.
     let scopes = &layer.scopes;
-    let each: Vec<_> = [&scopes.own, &scopes.app]
+    use crate::stage::Words;
+    let mut stacks: Vec<(&Arc<Scope>, Words)> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
-        .map(|scope| {
-            let (stages, plan) = stack::Stack::of(&base, &layer, scope, &mut policies).staged();
-            (scope, stages, plan)
+        .map(|scope| (scope, Words::NONE))
+        .collect();
+    for (path, words) in table.named() {
+        // `App::router` refused a route that names words and may answer in another scope.
+        let scope = scopes.of_route(path).expect("a route that says without(..) has its scope");
+        if !stacks.iter().any(|(each, named)| Arc::ptr_eq(each, scope) && *named == words) {
+            stacks.push((scope, words));
+        }
+    }
+    let each: Vec<_> = stacks
+        .into_iter()
+        .map(|(scope, words)| {
+            // Middleware may read what the deadline guards (the request's signal, a timer of its
+            // own), and no word removes it: a route without the deadline is in a scope with none.
+            let steps = S::names(&layer.steps.scope(scope));
+            if words.has(Words::DEADLINE) && !steps.is_empty() {
+                let routes: Vec<&str> = table.named().filter(|(path, named)| *named == words && scopes.of_route(path).is_some_and(|of| Arc::ptr_eq(of, scope))).map(|(path, _)| path).collect();
+                panic!("corten: the route {:?} says without(deadline), and its requests go through middleware ({}), which runs under the deadline; keep the deadline, or say unstaged to go without the middleware too", routes.join(", "), steps.join(", "));
+            }
+            let (stages, plan) = stack::Stack::of(&base, &layer, scope, &mut policies, words).staged();
+            (scope, words, stages, plan)
         })
         .collect();
     // The tunnel endpoint has no path. Fix its scope at registration, not for every empty path:
     // the app's, whose stack it shares.
     let connect = connect.map(|route| {
-        let (_, stages, _) =
-            each.iter().find(|(scope, _, _)| Arc::ptr_eq(scope, &scopes.app)).expect("the app's scope has its stack");
+        let (_, _, stages, _) = each
+            .iter()
+            .find(|(scope, words, _, _)| Arc::ptr_eq(scope, &scopes.app) && words.is_empty())
+            .expect("the app's scope has its stack");
         (route, stages.clone() as Arc<dyn crate::router::Stages>)
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
-    let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None });
-    Router::new(table, connect, Some(by_path), policies, |path| {
+    let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: Words::NONE });
+    Router::new(table, connect, Some(by_path), policies, |path, words| {
         let scope = scopes.of_route(path)?;
-        let (_, stages, plan) = each.iter().find(|(each, _, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
+        let (_, _, stages, plan) = each
+            .iter()
+            .find(|(each, named, _, _)| Arc::ptr_eq(each, scope) && *named == words)
+            .expect("every scope has its stages");
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
         Some((stages.clone(), plan.cloned()))
     })
@@ -4495,6 +4590,9 @@ pub(crate) trait Steps: Send + Sync + 'static {
 
     fn has_middleware(scope: &Self::Scope<'_>) -> bool;
 
+    /// The type names of the steps a request in `scope` goes through, for a refusal at startup.
+    fn names(scope: &Self::Scope<'_>) -> Vec<&'static str>;
+
     fn run<'a>(
         &'a self,
         req: Request,
@@ -4514,6 +4612,14 @@ impl<M: Middleware> Steps for Plain<M> {
 
     fn has_middleware(_: &()) -> bool {
         std::any::TypeId::of::<M>() != std::any::TypeId::of::<()>()
+    }
+
+    fn names(_: &()) -> Vec<&'static str> {
+        if Self::has_middleware(&()) {
+            vec![std::any::type_name::<M>()]
+        } else {
+            Vec::new()
+        }
     }
 
     #[inline]
@@ -4540,6 +4646,12 @@ impl<M: Middleware> Steps for Scoped<M> {
 
     fn has_middleware(stack: &Self::Scope<'_>) -> bool {
         !stack.is_empty() || Plain::<M>::has_middleware(&())
+    }
+
+    fn names(stack: &Self::Scope<'_>) -> Vec<&'static str> {
+        let mut names = Plain::<M>::names(&());
+        names.extend(stack.iter().map(|step| step.name()));
+        names
     }
 
     #[inline]
@@ -4602,6 +4714,7 @@ impl<S: Steps> Layer<S> {
         accepts_coding: bool,
         scope: Option<&Scope>,
         wire: Option<&crate::security::Deferral>,
+        without: crate::stage::Words,
     ) -> Secured {
         let req = pending.get();
         // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
@@ -4631,14 +4744,19 @@ impl<S: Steps> Layer<S> {
         // The policy here, and the deadline: an area's when it sets one. An API in an area keeps
         // its own CSP but sends the area's referrer policy.
         let (csp, shell) = (&*scope.csp, scope.shell);
-        let deadline = scope.deadline;
-        if self.bounds {
+        // A route that says `without(deadline)` has none, and its connection keeps none.
+        let timed = !without.has(crate::stage::Words::DEADLINE);
+        let deadline = if timed { scope.deadline } else { None };
+        if self.bounds && timed {
             crate::client::answering(deadline);
         }
         // The body limit, the same way, carried by the request's signal.
         let body_limit = scope.body_limit;
-        let cors = mount.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
-        if let Some(mount) = mount {
+        // A route that says `without(allowed_origins)` reads none of the API's: it answers no
+        // preflight and sends no `Access-Control-Allow-Origin`.
+        let crossing = mount.filter(|_| !without.has(crate::stage::Words::ALLOWED_ORIGINS));
+        let cors = crossing.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
+        if let Some(mount) = crossing {
             if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
                 let vary = res.headers().contains_key(header::VARY);
                 self.policy.headers(&mut res, None, csp, vary);
@@ -4748,7 +4866,9 @@ impl<S: Steps> Layer<S> {
         let ends = crate::middleware::Ends { route, signal: &watch.0, asset: own.then_some(&asset), accepted_data };
         let next = Next { steps: &self.steps, scope: steps, ends: &ends };
         // The signal ends when this future is dropped, then when the response is dropped.
-        let res = page::render_errors::<S, PLANNED>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page).await;
+        let errors = !without.has(crate::stage::Words::ERROR_PAGES);
+        let res =
+            page::render_errors::<S, PLANNED>(&self.shared, pending, next, deadline, &watch.0, mount, &mut page, errors).await;
         drop(ends);
         // What a `Req` the route made with another signal was marked with, by work its handler
         // moved it to, reaches the stages' signal before it is read below.
@@ -4839,7 +4959,7 @@ impl<S: Steps> Layer<S> {
             }
         }
         // CORS adds no line that blocks coding.
-        if let Some(mount) = mount {
+        if let Some(mount) = crossing {
             mount.cors(cors, &mut res);
         }
         Secured {
@@ -4971,11 +5091,12 @@ mod tests {
         let policy = crate::security::Applied::new(crate::security::Policy::new(), "", &[]);
         let own = Own { exact: Vec::new(), prefixes: Vec::new(), companions: Vec::new() };
         let scopes = Scopes::new((Some(Duration::from_secs(5)), 1 << 10), own, &[], Vec::new(), &policy);
-        let (fields, varies) = ReadFields::new(&scopes.app.lines, crate::api::JSON).unwrap();
+        let (fields, varies) = ReadFields::new(&scopes.app.lines, crate::api::JSON, true).unwrap();
         let plan = PlannedRead {
             fields,
             host: policy.host_check(),
             flags: u8::from(varies) * PlannedRead::VARIES,
+            deadline: scopes.app.deadline,
             scope: scopes.app,
             failure: Box::new(|res, _| Box::pin(std::future::ready(res))),
         };

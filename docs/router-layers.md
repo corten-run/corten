@@ -3,9 +3,9 @@
 [Back to the README](../README.md)
 
 Missing stage context fails with its reason, fixed text reads can use a startup plan, an
-`unstaged` answer carries `Strict-Transport-Security` under `hsts`, and `App` builds each
-route's stack as one value ([Choice 28](design.md#choice-fixed-stages)). The remaining steps
-are still designs.
+`unstaged` answer carries `Strict-Transport-Security` under `hsts`, `App` builds each
+route's stack as one value, and a read names the stages it goes without, of four
+([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
 lands on its own reading, moves the
@@ -15,7 +15,8 @@ text it makes true into a Choice in the house form (and rewrites
 when its last step lands or the design is abandoned (a handoff step that waits for an app
 does not keep it: [Handoff steps](#handoff-steps)); until then its
 [Revisit when](#revisit-when) binds a change as a Choice's does
-([Review](../CONTRIBUTING.md#review)), and a route takes every stage or, with `unstaged`, none.
+([Review](../CONTRIBUTING.md#review)), and a route takes every stage, every stage but the ones
+its `without(..)` names, or, with `unstaged`, none.
 
 It answers
 [#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)
@@ -105,170 +106,177 @@ into the map as now.
 ## Naming a stack
 
 A route keeps every stage unless it names the ones it goes without, where it is declared:
-`#[route("/api/figure", get = figure, without(security_headers, cache_rule))]`. There are at
-most seven words: `deadline`, `middleware`, `error_pages`, `security_headers`, `cache_rule`,
-`compression` and `allowed_origins`. Each is added only if it passes its gate (step 5), so
-there may be fewer, and a stage with no word is one every named stack keeps.
+`#[route("/api/figure", get = figure, without(allowed_origins, compression))]`. There are four
+words, `deadline`, `error_pages`, `compression` and `allowed_origins`: the ones of the seven
+designed that passed their gate (step 5, which records each reading). `middleware`,
+`security_headers` and `cache_rule` did not, so they are not words, the macro refuses them with
+the reason, and every named stack keeps those stages.
 
 1. The route says what it goes without, not what it keeps, so a word forgotten keeps a
    protection.
 2. Only the route says it, so a route's stack is read in one place and no route has to take
-   back what its module gave away.
+   back what its module gave away. The macro is the one spelling: it hands the words to the
+   route's `Methods` (a hidden `__without`) once it has checked the handler against them. A
+   `Methods` an app builds by hand (`get(handler)` given to `Area::route` or `Api::route`) has
+   lost the handler's types those checks read, so it carries no words and its route keeps every
+   stage.
 3. `error_pages` is a word outside an API only. Under an API the stage is the API's JSON for
    a failure, which is the floor's, so the word would take nothing off and the macro refuses
    it in an API's module, as it refuses a word for anything else of the floor.
+   `allowed_origins` is a word in an API's module only, the one scope that has the setting.
 4. `unstaged` stays, with the meaning it has, and is defined by stages, not by words: the
-   stack that keeps no stage, on a route that answers reads only. A `without(...)` that would
-   leave no stage is the macro's error telling the author to write `unstaged`, so the empty
-   stack has one spelling. While any stage of the scope has no word, no `without` can leave
-   none, and nothing is refused: if an API's words turn out to be `security_headers`,
-   `cache_rule` and `compression` alone, a route that names all three still keeps the
-   deadline, the middleware and the allowed origins, takes a body and answers writes.
+   stack that keeps no stage, on a route that answers reads only. Since three stages have no
+   word, no `without(..)` can leave none, and the empty stack keeps one spelling. `without()`
+   with no word is the macro's error, which says to name a word or write `unstaged`.
 5. Settings stay where [design Rule 7](design.md#rule-app-and-areas) puts them, on `App`,
    `Area` and `Api`: a route names stages, never a setting.
 6. `App::new(routes)` is every layer with the app's settings, built through the constructors a
    router without `App` is given. A test holds the two equal: an API's module answers byte for
    byte the same mounted in an `App` and served alone with the same stack and `Policy`,
-   `Strict-Transport-Security` included, since the floor sends it in both.
+   `Strict-Transport-Security` included, since the floor sends it in both (step 7).
 
 ## What the type system holds
 
-Each guarantee is a bound the route macro's constructors carry, as `unstaged`'s are today
+Each guarantee is a bound the route macro's checks carry, as `unstaged`'s are
 (`answer::Unstaged` over `Signature::Args`, and constructors that exist for `get` alone), a
 `const` assertion, the macro's own error or, where none of those can see it, a refusal at
 startup. Each that the compiler holds has `compile_fail` doctests beside it
-([design Rule 8](design.md#rule-compile-errors)).
+([design Rule 8](design.md#rule-compile-errors)), in `corten::stage`.
 
 ### Readers
 
 The bounds are allow lists, as `answer::Unstaged` is, never lists of what to refuse. A word
-has a marker trait (`stage::WithoutDeadline`, `stage::WithoutCacheRule`,
-`stage::WithoutSecurityHeaders`, `stage::WithoutErrorPages`) that Corten implements for the
-readers a route without that stage may take, and a route that names the word requires it of
-every argument. A reader Corten adds later is on no list until its row is decided. The traits
-are public, as `answer::Unstaged` is, with the same documented obligation: an app implements
-one for an extractor of its own that reads nothing the stage protects (no body for
-`WithoutDeadline`; no caller, cookie, credential or header for `WithoutCacheRule`; no nonce
-for `WithoutSecurityHeaders`; nothing an error page answers for `WithoutErrorPages`), and an
-extractor it implements none for keeps all four stages. `answer::Unstaged` itself is not
-changed, so an `unstaged` route keeps taking the app's extractors that implement it. One trait
-a word lets its `#[diagnostic::on_unimplemented]` message name the reader, the word and the
-fix. `compression`, `middleware` and `allowed_origins` bound no reader.
+that bounds a reader has a marker trait (`stage::WithoutDeadline`, `stage::WithoutErrorPages`)
+that Corten implements for the readers a route without that stage may take, and a route that
+names the word requires it of every argument. A reader Corten adds later is on no list until
+its row is decided. The traits are public, as `answer::Unstaged` is, with the same documented
+obligation: an app implements one for an extractor of its own that reads nothing the stage
+protects (no body and nothing the stages put on the request for `WithoutDeadline`; nothing an
+error page answers for `WithoutErrorPages`), and an extractor it implements neither for keeps
+both stages. `answer::Unstaged` itself is not changed, so an `unstaged` route keeps taking the
+app's extractors that implement it. Each trait's `#[diagnostic::on_unimplemented]` message
+names the reader, the word and the fix. `compression` and `allowed_origins` bound no reader.
+Of the four traits designed, `WithoutCacheRule` and `WithoutSecurityHeaders` were not built:
+their words did not pass, and every named stack keeps those stages.
 
 A router served alone has a list of its own, `stage::Standalone`, an allow list as well: the
 table's third column. An app implements it for an extractor of its own that needs nothing an
-`App` makes.
+`App` makes (step 7, not built).
 
 Every reader Corten implements (`FromRequest`, `FromRequestParts` and
-`OptionalFromRequestParts` at `c6d973c068`), the stages a route that takes it keeps, and
-whether a `standalone` module may take it. "All four" is the most a reader can keep, since
-only four words bound a reader; in an API, where `error_pages` is no word, it is the other
-three:
+`OptionalFromRequestParts`), the stages a route that takes it keeps, and whether a
+`standalone` module may take it. "Both" is the most a reader can keep, since only two words
+bound a reader; in an API, where `error_pages` is no word, it is `deadline` alone:
 
 | Reader | Keeps | Served alone | Why |
 |---|---|---|---|
-| `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | Yes | The route, the app's state and the request line: the four `unstaged` takes today, and `Version` |
+| `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | Yes | The route, the app's state and the request line: the four `unstaged` takes, and `Version` |
+| `HeaderMap` | Nothing | Yes | It holds the cookie and `Authorization` lines, which the cache rule reads, and every named stack keeps the cache rule |
 | `Signal` | `deadline` | Yes | The stage makes it |
-| `Bytes`, `String`, `Body`, `Json<T>` | `deadline` | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)) |
-| `Form<T>`, `Upload<T>` | `deadline`, `cache_rule` | Yes | A body, and a form is one visitor's |
+| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)); until step 6 a named stack takes no body reader at all (guarantee 2) |
 | `Violations` | `deadline` | No | A body; the reports are a page's policy's |
-| `HeaderMap` | `cache_rule` | Yes | It holds the cookie and `Authorization` lines; with the rule gone nothing marks the answer personal |
-| `Request` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | Yes | The whole request: its body, its headers and every extension a stage put there |
-| `Caller<T>` | `cache_rule`; outside an API also `error_pages`, and with it (guarantee 6) `deadline` and `security_headers` | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
-| `ConnectionInfo<T>` | `cache_rule` | No, until step 7 decides it | It marks the answer personal. The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
-| `ClientIp` | `deadline`, `cache_rule` | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes, and the address is one visitor's. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
-| `ClientZone` (optional only) | `deadline`, `cache_rule` | No | `App::client_zone`, and the zone cookie is one visitor's |
-| `Nonce` | `deadline`, `security_headers`, `cache_rule` | No | The stage that makes the signal makes the nonce's slot, the header carries it, and an answer with a nonce is one visitor's |
-| `Req` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | No | A page's context: its notice cookie, nonce, layout and error page |
-| `Upgrade` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
-| `LiveSince`, `feed::Since` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
+| `Request` | Both | Yes | The whole request: its body, its headers and every extension a stage put there |
+| `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
+| `ConnectionInfo<T>` | Nothing | No, until step 7 decides it | The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
+| `ClientIp` | `deadline` | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
+| `ClientZone` (optional only) | `deadline` | No | `App::client_zone`, read from the signal |
+| `Nonce` | `deadline` | No | The stage that makes the signal makes the nonce's slot |
+| `Req` | Both | No | A page's context: its notice cookie, nonce, layout and error page |
+| `Upgrade` | Both | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
+| `LiveSince`, `feed::Since` | Both | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
 | `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | |
-| An app's own extractor | All four, unless the app implements a word's trait for it | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
+| An app's own extractor | Both, unless the app implements a word's trait for it | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
 
-A test lists the crate's `FromRequest`, `FromRequestParts` and `OptionalFromRequestParts`
-impls against the table's rows, so a reader added without a row fails `cargo test`.
+The rows that said `cache_rule` and `security_headers` before step 5 (`HeaderMap`, `Form<T>`,
+`Upload<T>`, `Caller<T>`, `ConnectionInfo<T>`, `ClientIp`, `ClientZone`, `Nonce`) lost those
+columns with their words. `tests::words` lists the crate's `FromRequest`, `FromRequestParts` and
+`OptionalFromRequestParts` impls against the table's rows and asks each row's type which word
+traits it implements, so a reader added without a row, or a row that disagrees
+with its impls, fails `cargo test`.
 
 ### Answers
 
 A reader bound cannot see what an answer is, and an app writes answer types of its own
 (`Answer` is public, and a type that wraps a page says `const PAGE: bool = true`). So what an
-answer keeps is a `const` on `Answer`, forwarded by the types that wrap another (`Public<A>`,
-`NoStore<A>`, `Result<A, Error>`, `Result<A, JsonError>`, `PageOr<A>`, and an app's wrapper
-as it forwards `PAGE` today),
-and each route constructor asserts its stack against it in a `const` block. As for readers,
-the four below are the most an answer keeps, and in an API, where `error_pages` is no word,
-they are the other three:
+answer keeps is a `const` on `Answer`, `KEEPS_STAGES`, which is `PAGE` unless the type says
+otherwise, forwarded by the types that wrap another (`Public<A>`, `NoStore<A>`,
+`Result<A, Error>`, `Result<A, JsonError>`, and an app's wrapper as it forwards `PAGE`). Only
+`deadline` and `error_pages` bound an answer, so one `const` holds both:
 
 | Answer | Keeps | Why |
 |---|---|---|
-| Text (`&'static str`, `String`), `StatusCode`, `Json<T>`, `JsonResult<T>`, `JsonResponse`, `Media`, `seo::File` | Nothing | The floor's: sent as made, sandboxed and not sniffed, as on `unstaged` today |
-| `Public<A>`, `NoStore<A>`, `Result<A, Error>`, `Result<A, JsonError>` | What `A` keeps | `Public<A>` writes its own `Cache-Control` and is allowed without the cache rule, as on `unstaged` today, where the floor's item 5 still makes it private |
-| `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | `deadline`, `error_pages`, `security_headers`, `cache_rule` | A document: its policy and nonce, its error page, and it is one visitor's |
-| `LiveResponse`, `FeedResponse<T>` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | A stream ends with the signal, is one client's, and a live fragment is drawn into a page |
-| `Relay` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | Another app's answer, whose marks the cache rule and the security headers read |
-| `upgrade::Switch` | `deadline`, `error_pages`, `security_headers`, `cache_rule` | A protocol switch, which only a route that took `Upgrade` can answer |
-| `upgrade::SwitchOr<A>` | The same four, whatever `A` keeps | It may answer the switch, so it keeps what `Switch` does: `SwitchOr<Relay>` is held as `Relay` is |
-| An app's own answer type | What it forwards; nothing if it wraps none of the above | Sent as made, as on `unstaged` today |
+| Text (`&'static str`, `String`), `StatusCode`, `Json<T>`, `JsonResult<T>`, `JsonResponse`, `Media`, `seo::File` | Nothing | The floor's: sent as made, sandboxed and not sniffed, as on `unstaged` |
+| `Public<A>`, `NoStore<A>`, `Result<A, Error>`, `Result<A, JsonError>` | What `A` keeps | `Public<A>` writes its own `Cache-Control`; the cache rule, which every named stack keeps, still settles it |
+| `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | Both | A document: its error page, and a deadline around what it draws |
+| `LiveResponse`, `FeedResponse<T>` | Both | A stream ends with the signal, and a live fragment is drawn into a page |
+| `Relay` | Both | Another app's answer, as long as its upstream takes |
+| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` can answer |
+| An app's own answer type | What it says; its `PAGE` if it says nothing | Sent as made, as on `unstaged` |
 
-A `const` assertion in a generic constructor is evaluated only when the compiler generates the
-code that mounts the route, so these fail `cargo build`, `cargo test` where something it
-builds reaches the mount, and `corten check`, and not `cargo check`, clippy or rust-analyzer:
-[design Limit 11](design.md#limit-caller-types)'s caveat, which the `patches` check already
-has. Each one's `compile_fail` doctest mounts its route in `main`. The reader bounds are
-trait bounds and fail `cargo check` too. A document is covered twice: it is made only through
-`Req`, whose row keeps the same four stages. A test lists the crate's `Answer` impls against
-this table's rows, as the readers' test does, so an answer type added without a row fails
-`cargo test`.
+The route macro checks the stack against the answer in a `const` item of the routes module
+(`const _: () = route::__private::without::<..>(&handler)`), so unlike a `const` block in a
+generic constructor it is evaluated by `cargo check`, clippy and rust-analyzer too, and fails
+there with the assertion's message. A document is covered twice: it is made only through `Req`,
+whose row keeps both. `tests::words` lists the crate's `Answer` impls against this table's rows
+and reads each row's `KEEPS_STAGES`, as the readers' test does, so an answer type added without a
+row fails `cargo test`.
 
 ### The guarantees
 
 1. A write meets the same-origin check. It is the floor's and has no word, so nothing has to
-   be bounded. `unstaged` stays reads only (today's doctests).
+   be bounded. `unstaged` stays reads only, and so does a named stack until step 6.
 2. A body is read under a deadline and a limit: the `deadline` rows of the reader table.
-   Until step 6 a route that names any word takes no body reader at all.
+   Until step 6 a route that names any word takes no body reader at all: the macro requires the
+   handler's last argument to be read from the request's head (`stage::FromTheHead`), so a body
+   reader there is a compile error that says so.
 3. A reader's context comes from the stage that makes it: the `Signal`, `Nonce`, `Req`,
    `ClientIp` and `ClientZone` rows. Where types cannot reach (a `Router` driven by another
    server or a test that skips its stages), the reader answers `500` and logs the stage that
-   was missing. This runtime part is built ([Choice 28](design.md#choice-fixed-stages)); the
-   reader bounds for the layers and standalone router come in later steps.
-4. A reader of credentials keeps the cache rule: the `cache_rule` rows. A document, `Req` and
-   `Nonce` keep it too, so no page goes out with its nonce and no `Cache-Control`.
-5. A middleware never runs without the deadline or the cache rule. A middleware is given the
-   whole `Request`, so it can read a body or a cookie that no bound on the handler's readers
-   sees, and whether a scope has one is the app's type, which a route's macro cannot see. So
-   it is a refusal at startup: a route that says `without(deadline)` or `without(cache_rule)`
-   and keeps `middleware` does not start where the app's middleware tuple, or that of any
-   area or API around the route (each one that encloses it runs, not only the innermost), is
-   not empty. The message names the route, the steps it would run without that stage (the
-   tuples' type names) and the two fixes: keep the stage, or say
-   `without(middleware)`, which means none of those steps runs for this route, whatever they
-   do there: a rate limit, a request id, a sign-in check. In a scope with no middleware the
-   route needs no third word, so naming `middleware` is never asked of a route it saves
-   nothing.
-6. Outside an API, a stack that keeps `error_pages` keeps `deadline`, `security_headers` and
-   `cache_rule`: naming any of the three without `error_pages` is the macro's error. The
-   app's error page is a document drawn for who is asking (it takes `Req` and may take
-   `Option<Caller<T>>`), and it answers a `404`, a `405`, a deadline or a handler's `Err` on a
-   route whose own readers and answer show none of that; with the cache rule or the security
-   headers gone it would go out with the viewer's name and no `Cache-Control` or policy. This
-   is also what holds the `Caller<T>` row outside an API: its refusal is that page. The rule
-   is the scope's, not the reader's: the macro knows an API's module from `api =`, where the
-   word does not exist and a failure is the floor's JSON, so `Caller<T>` needs no second
-   trait.
+   was missing. The runtime part is built ([Choice 28](design.md#choice-fixed-stages)); the
+   reader bounds for a named stack came with step 5, and the standalone router's come with
+   step 7.
+4. A reader of credentials keeps the cache rule. The cache rule has no word, so every named
+   stack keeps it and there is nothing to bound.
+5. A middleware never runs without the deadline. A middleware is given the whole `Request`,
+   so it can read a body or wait on another service where no bound on the handler's readers
+   sees it, and whether a scope has one is the app's type, which a route's macro cannot see. So
+   it is a refusal at startup: a route that says `without(deadline)` does not start where the
+   app's middleware tuple, or that of any area or API around the route (each one that encloses
+   it runs, not only the innermost), is not empty. The message names the route, the steps it
+   would run without the deadline (the tuples' type names) and the two fixes: keep the
+   deadline, or say `unstaged`, which means none of those steps runs for this route. As
+   designed it had a third fix, `without(middleware)`, and a second stage, `cache_rule`; with
+   neither a word, a named stack always runs its scope's middleware and keeps its cache rule,
+   so the deadline is what is left to pair. A route without `error_pages`, `compression` or
+   `allowed_origins` starts under middleware: what a middleware answers on such a route goes
+   out with the stages that route keeps, its failure as the middleware made it where
+   `error_pages` is named.
+6. Outside an API, a stack without `deadline` is without `error_pages` too: naming `deadline`
+   alone is the macro's error. The app's error page is a document drawn for who is asking (it
+   takes `Req` and may take `Option<Caller<T>>`), and it answers a deadline; with the
+   deadline gone and the page kept, it would be drawn for a request no stage bounds. This is
+   also what holds the `Caller<T>` row outside an API: its refusal is that page. The rule is
+   the scope's, not the reader's: the macro knows an API's module from `api =`, where
+   `error_pages` does not exist and a failure is the floor's JSON, so in an API `deadline`
+   stands alone. As designed it also tied `security_headers` and `cache_rule` to `error_pages`;
+   those have no word.
 7. A document keeps its stages: the `HtmlResponse` row of the answer table, and `Req`'s row.
    No word takes away a document's policy, which
-   [design Choice 28](design.md#choice-fixed-stages) rules out.
-8. The floor has no word. `without(host)`, `without(same_origin)`, a word not in the list, a
-   word its scope does not have, or a list that leaves the route no stage, is the macro's
-   error; the last says to write `unstaged`, and cannot happen while a stage of the scope has
-   no word. `Router::of` takes the `Policy` that names the hosts and there is no constructor
-   without one.
+   [design Choice 28](design.md#choice-fixed-stages) rules out: the security headers have no
+   word, and `deadline` and `error_pages` are refused for a document by `KEEPS_STAGES`. A page
+   may go without `compression`, which changes its bytes and not its policy.
+8. The floor has no word. `without(host)`, `without(same_origin)`, a word not in the list (the
+   three that did not pass their gate among them, each with the reason), a word twice, a word
+   its scope does not have, or `without()` with none, is the macro's error. No list can leave
+   a route no stage while three stages have no word. `Router::of` takes the `Policy` that names
+   the hosts and there is no constructor without one (step 7).
 9. A route that names any word is held to the limits an `unstaged` route has at startup
    ([design Limit 12](design.md#limit-fixed-stages)): it is declared in the module of the
    innermost area or API whose prefix holds it, its parameter or catch-all cannot reach
    another area's or API's prefix, its path is routed by no other module and does not meet
-   Corten's own. Otherwise `/{slug}` in the app's routes with `without(middleware)` would
-   answer `/shop` and skip that area's steps.
+   Corten's own. Otherwise `/{slug}` in the app's routes with `without(error_pages)` would
+   answer `/shop` and skip that area's error page. The checks are the ones `unstaged` has,
+   read for the named routes as well, each message naming the words.
 10. A router without `App` serves only what needs no app, by an allow list: a routes module
     that says `standalone` (an API's: a page needs the app's nonce, error pages, runtime and
     assets) requires `stage::Standalone` of every handler's arguments, the table's third
@@ -282,13 +290,16 @@ this table's rows, as the readers' test does, so an answer type added without a 
     them from, so `Router::of` starts from the defaults `App::new` has (30 seconds and
     2 MiB): no API served alone runs without a deadline it did not ask to remove.
 
-Doctests: one for each constructor a bound refuses (each of `post`, `put`, `patch`, `delete`,
-`trace` and `any` on `unstaged`, and on a named stack until step 6); one for each reader in
-the table against each word its row keeps, and against `standalone` where its column says no;
-one for each answer row against each word it keeps; one for each rule between words
-(guarantees 6 and 8, each of the three words of guarantee 6 alone); and one for each of
-guarantee 10's refusals. Guarantee 5 and guarantee 9 are startup refusals, each with a test
-that the app does not start.
+Doctests, in `corten::stage`: each of `post`, `put`, `patch`, `delete`, `trace` and `any`, and
+`unstaged`, beside `without`; a body reader; each word that is not one
+(`security_headers`, `cache_rule`, `middleware`, `host`, `same_origin`), a word twice and
+`without()`; `error_pages` in an API and `allowed_origins` outside one; `deadline` alone
+outside an API (guarantee 6); each reader the two traits refuse that a handler can name
+(`Signal`, `ClientIp`, `Option<ClientZone>`, `Nonce`, `Req`, `Upgrade` and `LiveSince` against
+`deadline`; `Caller<T>`, `Req`, `Upgrade` and `LiveSince` against `error_pages`), and the
+`KEEPS_STAGES` assertion for a page, with passing examples beside them. Guarantee 10's are
+step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
+app does not start, and one that a route with the other words starts under middleware.
 
 ## Typed or boxed
 
@@ -344,71 +355,44 @@ shorter, not how much each change saved. So:
 
 ## The HttpArena entry
 
-Its routes are an API's, with no middleware and no allowed origin, so its words are
+Its routes are an API's, with no middleware and no allowed origin. As designed its words were
 `deadline`, `middleware`, `security_headers`, `cache_rule`, `compression` and
-`allowed_origins`. Each route would name what it goes without, among the words that pass
-their gates (step 5); a word that does not pass is dropped from its row.
+`allowed_origins`; of those, step 5 made `deadline`, `compression` and `allowed_origins` words,
+and the last saves nothing where the API names no origin. So the composition this section
+designed (its routes without `security_headers` and `cache_rule`, which took the baseline answer
+from 391 bytes to an estimated 185) is not available, and step 5 corrected it here:
 
-| Route | Goes without | Keeps beyond the floor | Lines beyond the status line, `content-type`, `content-length` and `date` |
-|---|---|---|---|
-| `GET /pipeline` | `unstaged` | Nothing | `nosniff`, `sandbox` |
-| `GET` and `POST /baseline11`, the body a `String` | `security_headers`, `cache_rule`, `compression` | Deadline and body limit; middleware; allowed origins | `nosniff`, `sandbox` |
-| `GET /delay/{ms}` | `security_headers`, `cache_rule`, `compression` | Deadline: its handler waits; middleware; allowed origins | `nosniff`, `sandbox` |
-| `GET /json/{count}` | `security_headers`, `cache_rule` | Deadline; compression, which the compressed profile asks for; middleware; allowed origins | `nosniff`, `sandbox`, `vary: accept-encoding`, and `content-encoding` when coded |
-| `POST /echo`, the body `Bytes` | `security_headers`, `cache_rule`, `compression` | Deadline and body limit; middleware; allowed origins | `nosniff`, `sandbox` |
-| `GET`, `POST` and `OPTIONS /spec` | `security_headers`, `cache_rule`, `compression` | Deadline and body limit; middleware; allowed origins | `nosniff`, `sandbox`, and `allow` on `OPTIONS` |
-| `GET` and `POST /spec/headers`, which reads `HeaderMap` | `security_headers`, `compression` | Deadline; the cache rule (guarantee 4); middleware; allowed origins | `nosniff`, `sandbox`, `cache-control: private, no-cache` |
+| Route | Goes without | Keeps beyond the floor |
+|---|---|---|
+| `GET /pipeline` | `unstaged` | Nothing |
+| `GET` and `POST /baseline11`, the body a `String` | Nothing until step 6, since its handler reads a body | Every stage |
+| `GET /delay/{ms}` | `compression` | Every other stage: its handler waits, so it keeps the deadline |
+| `GET /json/{count}` | `deadline`, where its handler answers at once | Every other stage: compression, which the compressed profile asks for |
+| `POST /echo`, the body `Bytes`; `GET`, `POST` and `OPTIONS /spec`; `GET` and `POST /spec/headers` | Nothing until step 6 (bodies, and methods other than `GET`) | Every stage |
 
-Every route keeps the floor: the same-origin check on its writes, and the API's JSON for a
-failure, which is why `error_pages` is no word here. The two stages every route but
-`/pipeline` keeps without using cost a request nothing: the entry has no middleware (so
-guarantee 5 refuses nothing, and no route needs to say `without(middleware)`) and its API
-names no origin, and both facts are resolved at startup. Naming either word would add nothing,
-and neither is expected to pass its gate.
+Every route keeps the floor and the stages that have no word: the security headers and the
+cache rule, so every answer keeps the lines the stages give it today, less `Vary` on a route
+without `compression`. The entry has no middleware, so guarantee 5 refuses nothing.
 
 HttpArena's validation reads `Content-Type` on the text and JSON routes, `Content-Encoding` on
 the compressed profile, `Allow` on `OPTIONS /spec` and the echoed headers, and no other line
 (`http-arena/HttpArena@dad3e5792d`). The baseline answer is 391 bytes at `628589f586`
-(measured) and would be 185 (estimated from that answer's measured lines: its
-`Content-Security-Policy` 69, `Referrer-Policy` 50, `X-Frame-Options` 23,
-`Cross-Origin-Opener-Policy` 41, `Cache-Control` 34 and `Vary` 23 gone, `sandbox` 34 added),
-against 103 for the same answer from ntex 4.12.1 (measured). If
-[#3089 Send no redundant browser headers on API answers](https://github.com/corten-run/corten/pull/3089)
-merges first, the default answer is 318 and the composition still 185. Of the 82 over ntex, 67
-are the floor's two lines and 15 are `; charset=utf-8`. The target was what HttpArena checks
-and nothing more, and the floor's lines are more: the maintainer decided they stay ("Do what
-keeps it standard", 2026-12-11), since Corten cannot see from a route whether a browser reaches
-it and an answer a browser sniffs or runs is what the floor is for.
+(measured), against 103 for the same answer from ntex 4.12.1 (measured); the design's 185 is
+gone with the two words, and the bytes stay what the default stages send. The maintainer
+decided the floor's lines stay ("Do what keeps it standard", 2026-12-11), since Corten cannot
+see from a route whether a browser reaches it and an answer a browser sniffs or runs is what
+the floor is for.
 
-Whether the composition is HttpArena's Standard is HttpArena's to say, and has not been asked.
+Whether a composition is HttpArena's Standard is HttpArena's to say, and has not been asked.
 Its rule (`http-arena/HttpArena@dad3e5792d`): "Non-default configuration is allowed only if the
 framework's official production deployment guide recommends it", and not allowed are
 "Undocumented flags found by reading framework source code", "Experimental or unstable options
 that trade safety for speed" and "Settings that disable buffering, validation, or error
-handling". Corten's reading, which step 8 puts to HttpArena before the entry moves:
-
-1. The guide can recommend the composition honestly for one case: an API whose callers are
-   services, behind a gateway that owns what a browser is told. There a route goes without
-   `security_headers` (a page's policy, framing and referrer lines protect a document, and the
-   floor's two remain), without `cache_rule` where neither its handler nor a middleware reads
-   a caller, credentials or headers (guarantees 4 and 5), and without `compression` where the
-   answers are small or the gateway codes them. The guide does not recommend it for a route a
-   browser calls.
-2. The words are documented route attributes, not flags, and stable once they ship. They are
-   not on by default, and they do take protections off a route, so whether they "trade safety
-   for speed" in the rule's sense is the open question: Corten's answer is that what they take
-   off protects a browser's page and the gateway sends it, and HttpArena may read it
-   otherwise.
-3. Nothing that validates or handles errors goes: the host check, the same-origin check on
-   writes, the body limit and the handling of a panic or a failure stay on every route, and
-   the deadline on every route but `/pipeline`, which says `unstaged` and waits on nothing.
-4. The benchmark calls the entry directly, with no gateway in front, so the entry would run
-   the composition outside the case the guide recommends it for. That is the weakest point of
-   the claim and is said to HttpArena as it is.
-
-If HttpArena reads it otherwise, the entry keeps the default stages, as it does today, and
-`/pipeline` its `unstaged`. Until the guide's section exists and HttpArena has answered, the
-entry is not moved.
+handling". With the words step 5 kept, what a route of the entry could name takes no protection
+off: `compression` changes the bytes and nothing a browser is told, and `deadline` on a handler
+that answers at once ends nothing it would have ended. Step 8 still asks before the entry moves,
+and until HttpArena has answered the entry keeps the default stages and `/pipeline` its
+`unstaged`.
 
 ## Protocol handoff without `App`
 
@@ -1382,63 +1366,62 @@ Smallest first, each pull request reviewable and readable alone.
    ([Choice 28](design.md#choice-fixed-stages), Last checked, the lane's block under `hsts`).
    The floor's answers also differ between the shapes by design ([The floor](#the-floor): an
    `unstaged` route's refusals stay "each its own"), so each shared step would branch on the
-   shape as well. That function was not built or counted for this step. Step 5 adds a shape
-   for a named stack where a counted reading admits one ([Typed or boxed](#typed-or-boxed),
-   rule 2).
-5. `without(...)` on a read that takes no body, with guarantees 2 to 9, their doctests and
-   both table tests, the readers' impls and the `Answer` impls each against its table. This
-   is the pull request that rewrites
-   [design Choice 28](design.md#choice-fixed-stages) and
-   [design Limit 12](design.md#limit-fixed-stages). A word is part of it only if, measured
-   after step 3, a route that names the word alone costs fewer cycles a request under load
-   than the same route keeping it, by more than the spread of alternated rounds, read as a
-   placement gate ([design Choice 72](design.md#choice-placement-runs)). That is
-   [design Choice 28](design.md#choice-fixed-stages)'s condition for a flag, and the surface
-   waits for it, not only the guide. Bytes on the wire count through that reading and not on
-   their own: a word is not added for bytes alone. The fixture that decides each word:
+   shape as well. That function was not built or counted for this step. Step 5 was to add a
+   shape for a named stack where a counted reading admits one ([Typed or boxed](#typed-or-boxed),
+   rule 2); it added none: a named stack runs the stage future with its empty slots skipped, or
+   the planned read.
+5. Built in PRLINK:
+   `without(..)` on a read that takes no body, with guarantees 2 to 9 as the reduced set
+   leaves them, their doctests, both table tests, and the readers' impls and the `Answer`
+   impls each against its table ([Choice 28](design.md#choice-fixed-stages),
+   [Limit 12](design.md#limit-fixed-stages)). A word was to be part of it only if, measured
+   after step 3, a route that names the word alone costs fewer cycles a request under load than
+   the same route keeping it, by more than the spread of alternated rounds, read as a placement
+   gate ([design Choice 72](design.md#choice-placement-runs)). That is
+   [design Choice 28](design.md#choice-fixed-stages)'s condition for a flag. Bytes on the wire
+   count through that reading and not on their own. Each word was measured on a prototype of
+   the words (a hidden `Methods::__without` on a branch from `1c6cdb6586`, before step 4, not
+   kept), each fixture's word case against its control at the same path, at sixteen
+   connections, with the median change of cycles a request and the bound of its interval:
 
-   | Word | Fixture: the same route with and without the word |
-   |---|---|
-   | `security_headers`, `cache_rule` | The kit's `get` shape: an API's `GET /baseline11`, typed query in, a short `String` out, no middleware in scope, the request carrying only `Host` |
-   | `compression` | The same route with the `Accept-Encoding` line a browser sends, where negotiation is still a request's work after step 3 |
-   | `deadline` | The same route, whose handler is ready at its first poll, and a handler that waits once |
-   | `error_pages` | The kit's `text` shape: a text route in the app's own routes, outside an API |
-   | `middleware` | A text route in a scope with one pass-through step, as the kit's `-pass` apps have |
-   | `allowed_origins` | The `get` shape in an API that names one origin, the request carrying no `Origin` |
+   | Word | Fixture: the same route with and without the word | Reading | Decision |
+   |---|---|---|---|
+   | `allowed_origins` | The `get` shape in an API that names one origin, the request carrying no `Origin` | -14.34% cycles (upper bound -13.55%); 15,142 to 9,797 instructions and 11 to 5 allocations, since the route then takes the planned read | A word |
+   | `deadline` | The same route, whose handler waits once | -1.77% (-1.35%) | A word |
+   | `error_pages` | The kit's `text` shape: a text route in the app's own routes, outside an API | -1.25% (-0.87%) | A word, by the maintainer's decision |
+   | `compression` | The `get` shape with the `Accept-Encoding` line a browser sends, where negotiation is still a request's work after step 3 | -1.09% (-0.85%) | A word, by the maintainer's decision |
+   | `middleware` | A text route in a scope with one pass-through step, as the kit's `-pass` apps have | -0.37% (+0.12%) | No word: no saving |
+   | `security_headers`, `cache_rule` | The kit's `get` shape: an API's `GET /baseline11`, typed query in, a short `String` out, no middleware in scope, the request carrying only `Host` | 4 and 5 instructions more without the stage than with it, counted | No word: no saving by count, so no cycle gate was run |
 
-   A word that needs another to be legal (outside an API, guarantee 6's three need
-   `error_pages`) is read as the pair against `error_pages` alone. After step 3, `deadline`,
-   `allowed_origins` and `middleware` in a scope with none are expected to leave a request
-   nothing to save (estimated), so they may have no word; the HttpArena entry's rows need
-   none of them. A stage whose word is not added is kept by every named stack, and two of
-   them decide what the others can do. If `error_pages` has no word, guarantee 6 leaves no
-   route outside an API able to name `deadline`, `security_headers` or `cache_rule`: those
-   are then words of an API's routes alone, and a route of the app's own or an area's has
-   whichever of `middleware` and `compression` pass their gates, and `unstaged`
-   (`allowed_origins` is an API's setting). If `middleware` has no word, guarantee 5's
-   refusal has one fix, not two: in a scope with middleware a route keeps `deadline` and
-   `cache_rule`, or says `unstaged`. Values 4, 5 and 7: one spelling, the default unchanged,
-   each mistake a compile error. Tests: each word alone and all together against the full
-   stack's answer less that layer's lines; the doctests; the startup refusals; a smoke check
-   in `examples/card-market`. Reading: measured for each word (above); counted for routes
-   that name nothing, which must not move. Estimated benefit after step 3: what a request
-   alone decides, and bytes, 206 of the baseline answer's 391 (estimated; 133 of 318 if the
-   header change linked above merges first).
+   `error_pages` and `compression` cleared 1% at the median and not at the bound. The maintainer
+   took them on the median: "Unless it's a lot of effort to build, 1% is 1%, so I say go with
+   the median on this one." That is the maintainer's decision recorded with its bounds, not a
+   gate this page passed, and [Revisit when](#revisit-when) item 1 reads them again. `deadline`
+   was read with a handler that waits once; one ready at its first poll was not read for the
+   decision. The prototype's counts of the same fixtures (instructions a request, not cycles)
+   were 12,319 to 11,520 for `deadline`, 15,089 to 14,791 for `error_pages`, 10,915 to 10,559
+   for `compression` and 15,281 to 15,162 for `middleware`. The kit counts each kept word's case
+   on its own probe routes since this step (`words-deadline`, `words-error-pages`,
+   `words-compression`, `words-origins`), each against the same route keeping every stage on a
+   commit without words.
 
-   What step 4 left for this step to change in `app_stack.rs` and around it:
-
-   1. `Stack::of` resolves one stack for a scope, which every route of the scope shares. A
-      named stack is a route's, so the route's words must reach the value before its shape is
-      chosen.
-   2. `Stack::of` adds the scope's block to the router's table as it resolves, and
-      `Stack::staged` takes the value whole. Slots must be emptied before a block is made
-      for them, and a stack without `security_headers` must take the floor's block, which only
-      `Stack::unstaged` takes now.
-   3. Two startup assertions refuse a stack between the lane's and the full one. They go when
-      a shape runs such a stack.
-   4. The plan's gate by path in `staged` and the handler's in `Endpoint::bind_read` and
-      `bind_write` choose among a full stack's shapes outside the value. They must read the
-      route's stack, or move behind it.
+   What the smaller set changed in this design, each said where it stands: three of the seven
+   words are gone, so guarantee 4 bounds nothing, guarantee 5 pairs the deadline alone and has
+   `unstaged` as its only other fix, guarantee 6 pairs `deadline` with `error_pages` alone, and
+   guarantee 8's empty stack cannot be named. As built: a route's words reach its stack value
+   before its shape is chosen (`Stack::of` resolves one value for each scope and set of words a
+   route names, with those slots emptied before any block is made); the stage future (`At`)
+   holds the words and skips each empty slot's work where the stage runs; the two startup
+   assertions now refuse a value that keeps other than every stage less a route's words; and a
+   route without `allowed_origins` reads its plan through its own value, where step 4's gate by
+   scope gave no route of an API that names origins a plan. A planned write is made only for a
+   value that keeps every stage, which no named stack is before step 6. Tests: each word's
+   answer against the same route keeping it (`tests::words`), the doctests, the startup
+   refusals, and a route without `allowed_origins` reading its plan. The smoke check in
+   `examples/card-market` that the step named was not added: no route of that app goes without
+   a stage, and the words' answers are tested in process. Reading: counted for routes that
+   name nothing, which must not move, and for the four word cases, which fall
+   (PRLINK).
 6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
    (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
    only. Tests: the doctests; a cross-site write refused on a route without security headers,
@@ -1496,12 +1479,16 @@ Smallest first, each pull request reviewable and readable alone.
    reader nobody listed would then be allowed.
 10. Sealed word traits: `answer::Unstaged` is public and apps implement it, and a word that
     an app's own extractor could never go without would send it back to `unstaged`.
-11. Requiring `without(middleware)` beside `without(deadline)` or `without(cache_rule)` in
-    the macro: a route in a scope with no middleware would have to name a word that saves it
-    nothing, which the word's gate would never admit.
+11. Requiring a word beside `without(deadline)` in the macro for a scope with middleware: the
+    macro cannot see a scope's middleware, and a route in a scope with none would have to name
+    something that saves it nothing. As designed that word was `middleware`, which has none now.
 12. A second spelling of the empty stack: a `without` that leaves no stage is refused for
-    `unstaged`. Nor the empty stack defined by words: a scope whose every word is named may
-    still keep stages that have none.
+    `unstaged`. Nor the empty stack defined by words: a scope whose every word is named still
+    keeps stages that have none.
+13. Words for `middleware`, `security_headers` and `cache_rule`, which their fixtures measured
+    saving nothing (step 5); and words built for a stage whose gate was not read.
+14. A public `Methods::without`: a `Methods` has lost its handler's types, so the checks of
+    guarantees 2 to 7 could not be made where it is built.
 
 The page layer behind a feature, the last step of
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030),
@@ -1542,10 +1529,14 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 
 ## Revisit when
 
-1. A step's reading goes against it. The step is then not landed and this page says so: a
-   word in step 5 saves no cycles beyond the spread of alternated rounds after step 3 (the
-   word is not added); step 4 puts the `unstaged` lane or the staged `get` over
-   [design Choice 76](design.md#choice-counted-or-measured)'s budget.
+1. A step's reading goes against it. The step is then not landed and this page says so:
+   step 4 puts the `unstaged` lane or the staged `get` over
+   [design Choice 76](design.md#choice-counted-or-measured)'s budget. For step 5: a word's
+   saving falls inside the spread of alternated rounds when its stage next changes, which for
+   `compression` and `error_pages`, kept on their medians, is read with that change and puts
+   the word to the maintainer again; a stage with no word comes to save cycles beyond the spread
+   when a route goes without it; or a route that names nothing moves by more than the budget for
+   what the stage future reads of its words.
 2. An app needs a stage order this one cannot give.
 3. An API served alone needs the app's health paths, or a page.
 4. HttpArena says the composition is not Standard (the entry keeps the default stages), or
@@ -1599,3 +1590,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    for this step: what it would cost the lane is taken from the reading at `8743ad34e8`. Step
    3.3 was read in its pull request and in `PlannedWrite` and `Endpoint::bind_write` at
    `aa37ef5d6b`.
+10. 2026-12-14, step 5: the words' placement gates as their receipts give them (the prototype
+    of the words, each fixture's word case against its control, at sixteen connections), read,
+    not repeated; the maintainer's decision on `compression` and `error_pages` as given that
+    day; the readers, their word-trait impls and the `Answer` impls held to the tables by
+    `tests::words`; the build and the kit's counts in PRLINK.
