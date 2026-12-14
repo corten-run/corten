@@ -38,8 +38,12 @@ function report(jobs, read, name, label, title, step = title) {
   if (job.status !== "completed" || !job.steps.some(s => s.name === step && s.conclusion === "success")) {
     return note("Report unavailable.");
   }
-  const log = read(`actions/jobs/${job.id}/logs`).split(/\r?\n/);
-  const lines = stepLines(job, log, step, ["success"]);
+  let log;
+  // A log GitHub cannot return loses only this report; a returned log is still checked.
+  try { log = read(`actions/jobs/${job.id}/logs`); } catch {
+    return note("Log unavailable from GitHub. See the job summary.");
+  }
+  const lines = stepLines(job, log.split(/\r?\n/), step, ["success"]);
   const prefix = label + " report SHA-256:";
   const ends = lines.flatMap((line, i) => line?.startsWith(prefix) ? [i] : []);
   if (!ends.length) return note("Report not in the log. See the job summary.");

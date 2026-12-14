@@ -122,6 +122,14 @@ test("old logs without report checksums point to the job summaries, never unchec
   for (const title of [syscalls[0], bytes[0]]) assert(output.includes(title + "\n\nReport not in the log. See the job summary."));
   assert(!output.includes("121 | 128"));
 });
+for (const [id, missingTitle, kept] of [[13, () => syscalls[0], () => bytes], [14, () => bytes[0], () => syscalls]]) {
+  test(`a diagnostic log GitHub cannot return (job ${id}) keeps the verdict and the other report`, () => {
+    const output = record("1", reports(r => { delete r[`actions/jobs/${id}/logs`]; }));
+    assert(output.startsWith("[Request Cost run 4") && output.includes(table.join("\n")));
+    assert(output.includes(missingTitle() + "\n\nLog unavailable from GitHub. See the job summary."));
+    assert(output.includes(kept().join("\n") + "\n"));
+  });
+}
 test("a skipped diagnostic needs no log", () => {
   const output = record("1", reports((r, jobs) => {
     jobs[2].conclusion = "skipped";
