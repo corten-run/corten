@@ -547,7 +547,7 @@ mod deferred_scope {
 
     #[test]
     fn ref_qualification_compares_names_not_just_addresses() {
-        use script::__private::{RefAttr, new_ref, scoped_into};
+        use script::__private::{new_ref, scoped_into, RefAttr};
 
         const BOTH: &str = "xx";
         const FIRST: &str = BOTH.split_at(1).0;
