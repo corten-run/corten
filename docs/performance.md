@@ -547,7 +547,8 @@ page improvement is therefore not a like-for-like rendering speedup. JavaScript 
 13,187 to 14,392 gzip bytes (+9.1%); no other Corten regression crosses the thresholds.
 Requests a second compare only within a round, since droplets of one size differ; instruction
 counts compare across rounds. Pushing live updates
-is measured in [bench/live](../bench/live/README.md): at 10,000 open connections on one core, only
+was measured by the retired bench/live price stream ([its r3 table](https://github.com/corten-run/corten/blob/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/live/README.md#L365),
+kept at the archive commit): at 10,000 open connections on one core, only
 Corten and Leptos delivered all 100,000 messages a second.
 
 ### Historical CPU and memory per request

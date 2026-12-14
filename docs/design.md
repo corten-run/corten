@@ -1170,7 +1170,7 @@ rules something out.
    served no request took 87 to 112 ms of CPU a minute with the tuned settings (the background
    thread and a 64 KiB thread cache, as the image then set; so the tuned image below) and 83 to 91
    without them (`alloc-faults.mjs` with `IDLE_SECONDS=60`, cgroup `usage_usec`, three rounds,
-   `results/alloc-idle`), with three more threads; capping them at one (`max_background_threads:1`)
+   [`results/alloc-idle`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/results/alloc-idle)), with three more threads; capping them at one (`max_background_threads:1`)
    left one more thread and 79 to 113 ms, so the image leaves jemalloc's default. A flooded app's
    idle time, while the thread returns the flood's memory, was not measured
    ([the app guide](guide/app.md),
@@ -5032,7 +5032,7 @@ rules something out.
 
     Stands on: measured (`bench/nodelay`, two runs of each build alternated, 20 rounds of five
     streams per app and gap each, on Docker Desktop's Linux 6.18 VM on a workstation running other
-    builds, `results/before-*.json` and `results/after-*.json`, and one packet capture of 87
+    builds, [`results/before-*.json` and `results/after-*.json`](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/results), and one packet capture of 87
     bursts, observed once and not committed; callgrind on `what_a_request_over_tcp_costs` in the
     crate's tests, at 200 and 1,200 requests, two runs of each build alternated); platform (Nagle's
     algorithm holds a small write until the last is acknowledged, RFC 896; Linux, the app's and
