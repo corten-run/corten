@@ -287,8 +287,8 @@ See [#3147 A burst of new connections stalls in-flight requests on per_core() wo
   `OPTIONS *` returns `204` with the app's methods. A valid `CONNECT` without a registered handler gets `501`.
   See [#2635 Refuse what HTTP/1.1 forbids in targets, CONNECT, chunk lines and empty lines](https://github.com/corten-run/corten/pull/2635).
 
-- A malformed chunk size line fails the body. More than 32 bytes of leading empty lines get `400`.
-  A method longer than 17 bytes that fills the remaining `max_request_head` gets `501`.
+- A malformed chunk size line fails the body. More than 32 bytes of leading empty lines get `400`, or `431` once they reach `max_request_head`.
+  A method that fills what is left of `max_request_head` gets `501` when that is more than 17 bytes, longer than any method HTTP defines, and `431` otherwise.
   See [#2635 Refuse what HTTP/1.1 forbids in targets, CONNECT, chunk lines and empty lines](https://github.com/corten-run/corten/pull/2635).
 
 - A client that half-closes after complete requests gets their answers,
@@ -891,7 +891,7 @@ See [#3147 A burst of new connections stalls in-flight requests on per_core() wo
 - Custom extractors and answers can describe their media types and body schemas in OpenAPI,
   including the actual response status. [#2274 External types cannot declare their request and response media types in generated OpenAPI](https://github.com/corten-run/corten/issues/2274)
 
-- Corten's HTTP/1.1 connection skips the streaming feed for a fixed-length request body that has already arrived in full. [Retire hyper in stages](https://github.com/corten-run/corten/issues/2361)
+- Corten's HTTP/1.1 connection skips the streaming feed for an eligible fixed-length request body that has already arrived in full; one with `Expect: 100-continue`, `Upgrade` or `CONNECT` still streams. [Retire hyper in stages](https://github.com/corten-run/corten/issues/2361)
 
 - Corten's HTTP/1.1 connection reads the `Content-Length`, `Content-Type` and `Transfer-Encoding` header names by their bytes when a client writes them all in lower case or with the first letter of each word capitalized, so a request with a body takes fewer instructions. [Retire hyper in stages](https://github.com/corten-run/corten/issues/2361)
 
@@ -1111,7 +1111,7 @@ See [#3147 A burst of new connections stalls in-flight requests on per_core() wo
 - A request no longer repeats three small pieces of work: reading its `Accept` line, setting a page's `Vary`, and writing the shell key in hex; every answer is the same ([#2175 Five small pieces of work a request repeats or does for nothing: the Accept scan, Accept-Language for the built-in error page, Accept-Encoding weights, a page's Vary, the shell key's hex](https://github.com/corten-run/corten/issues/2175)).
 
 - Corten refuses a request with both `Content-Length` and `Transfer-Encoding` with `400`. A bare LF in request trailers fails the body.
-  See [request body framing](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#cortens-own-connection).
+  [#2277 Read request bodies on Corten's own HTTP/1.1 connection when an app asks (App::own_http1)](https://github.com/corten-run/corten/pull/2277)
 
 - Read `link.is_current()` alongside its item in `req.nav_of(...).links()` to label a breadcrumb from the same decision that marks the link. [#2137 NavLinks does not say which entry it marked current, so a trail or phone bar re-derives the rule](https://github.com/corten-run/corten/issues/2137)
 
@@ -1146,7 +1146,7 @@ See [#3147 A burst of new connections stalls in-flight requests on per_core() wo
 - The patch release guide now links to the framework package, `corten-run`, when checking which version to patch. [#2376 The patch release guide checks the unrelated corten crate for the newest published version](https://github.com/corten-run/corten/issues/2376).
 
 - Corten supports HTTP/1.0 keep-alive without chunks or trailers. It refuses conflicting lengths and a length beside `Transfer-Encoding` on a reply with content.
-  A final `1xx` becomes an empty `500`; a `101` closes without waiting for an upload. HTTP/1.0 cannot open a `CONNECT` tunnel.
+  A final `1xx` becomes an empty `500`, and a `101` closes without waiting for an upload. A `2xx` or `101` answering an HTTP/1.0 `CONNECT` becomes `501`.
   ([#2380 Keep HTTP/1.0 keep-alive on Corten's own connection](https://github.com/corten-run/corten/pull/2380)).
 
 - If a reply sends a body of known size, Corten refuses a mismatched `Content-Length` and closes the connection. A `204` is sent without
@@ -1168,12 +1168,13 @@ See [#3147 A burst of new connections stalls in-flight requests on per_core() wo
 - Editing the Catalog guide still checks benchmark evidence without rebuilding unrelated apps.
   [#2392 Editing only the Catalog guide schedules 19 unrelated adapter parity jobs](https://github.com/corten-run/corten/issues/2392)
 
-- Replace raw hyper upgrades with `Upgrade::websocket` or `Upgrade::switch`. Corten refuses malformed HTTP/1.1 `Upgrade` offers with `400` and starts work only for a valid final `101`.
-  See [WebSockets and relays](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#websockets-and-relays). For tunnels use `App::connect` and [`upgrade::tunnel`](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#connect-tunnels).
+- Replace raw hyper upgrades with `Upgrade::websocket` or `Upgrade::switch`; tunnels use `App::connect` and `corten::upgrade::tunnel`.
+  The `Upgrade` extractor refuses a malformed offer with `400`, a `Connection: upgrade` added by middleware makes no offer, and a `101` drops a body or framing headers middleware gave it.
+  [#2394 Switch protocols on Corten's own HTTP/1.1 connection (App::own_http1)](https://github.com/corten-run/corten/pull/2394).
 
-- A WebSocket `101` with a `Sec-WebSocket-Protocol` that is not exactly one value the client offered, including case, becomes an empty `500` and the connection closes. See [WebSockets and relays](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#websockets-and-relays).
+- A WebSocket `101` with a `Sec-WebSocket-Protocol` that is not exactly one value the client offered, including case, becomes an empty `500` and the connection closes. [#2394 Switch protocols on Corten's own HTTP/1.1 connection (App::own_http1)](https://github.com/corten-run/corten/pull/2394), [app guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#websockets-and-relays).
 
-- If middleware replaces, removes or adds the subprotocol selected by a WebSocket route, Corten returns an empty `500` and closes the connection instead of switching protocols. See [WebSockets and relays](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#websockets-and-relays).
+- If middleware replaces, removes or adds the subprotocol selected by a WebSocket route, Corten returns an empty `500` and closes the connection instead of switching protocols. [#2394 Switch protocols on Corten's own HTTP/1.1 connection (App::own_http1)](https://github.com/corten-run/corten/pull/2394), [app guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#websockets-and-relays).
 
 - The guide shows where to start a whole-request trace and where to name its matched route.
   [#1288 tower's Layer and Service are in Corten's public surface (App::layer, Router as a Service), though no app in the repository uses them and Choice 25 says the shape does not fit](https://github.com/corten-run/corten/issues/1288).
