@@ -878,18 +878,7 @@ fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
     use crate::view::{Part, SHELL};
     use std::cell::Cell;
 
-    #[component(root)]
-    fn Toolbar() -> impl Render {
-        html! { <nav>"Cart"</nav> }
-    }
-
-    #[component]
-    fn Banner<'a>(calls: &'a Cell<u32>) -> impl Render {
-        calls.set(calls.get() + 1);
-        html! { <header><Toolbar /></header> }
-    }
-
-    // All three layouts have the same file, line and column. Only a declaration differs.
+    // Both variants below expand here from the same file, line and column.
     macro_rules! layouts {
         () => {
             #[component]
@@ -933,42 +922,46 @@ fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
             }
         };
     }
-    layouts!();
-    let calls = Cell::new(0);
-    let full = WithHeader { calls: &calls }.to_html();
-    let shell = SHELL.get();
-    assert!(full.contains(r#"<html data-scope="with-header">"#), "{full}");
-    assert!(full.contains(r#"<header><nav data-scope="toolbar">"#), "{full}");
-    let mut swap = String::new();
-    WithHeader { calls: &calls }.render_part(&mut swap, Part::Swap);
-    assert_eq!(calls.get(), 1);
-    assert!(!swap.contains("data-scope"));
-    assert!(swap.contains("shared.run($c)"));
-    assert_eq!(SHELL.get(), shell);
-    Plain {}.to_html();
-    let plain = SHELL.get();
-    Layout {}.to_html();
-    assert_ne!(SHELL.get(), plain);
-    // Same layout sites, same tag names. Remove just the child's declaration.
-    {
-        #[component]
-        fn Toolbar() -> impl Render {
-            html! { <nav>"Cart"</nav> }
-        }
+    macro_rules! compare {
+        ($($variant:ident($($root:tt)*)),*) => {$(
+            fn $variant() -> (u64, u64) {
+                #[component($($root)*)]
+                fn Toolbar() -> impl Render {
+                    html! { <nav>"Cart"</nav> }
+                }
 
-        #[component]
-        fn Banner<'a>(calls: &'a Cell<u32>) -> impl Render {
-            calls.set(calls.get() + 1);
-            html! { <header><Toolbar /></header> }
-        }
+                #[component]
+                fn Banner<'a>(calls: &'a Cell<u32>) -> impl Render {
+                    calls.set(calls.get() + 1);
+                    html! { <header><Toolbar /></header> }
+                }
 
-        layouts!();
-        WithHeader { calls: &calls }.render_part(&mut String::new(), Part::Swap);
-        assert_eq!(calls.get(), 1);
-        assert_ne!(SHELL.get(), shell);
-        Plain {}.to_html();
-        assert_eq!(SHELL.get(), plain);
+                layouts!();
+                let calls = Cell::new(0);
+                let mut swap = String::new();
+                WithHeader { calls: &calls }.render_part(&mut swap, Part::Swap);
+                let shell = SHELL.get();
+                assert_eq!(calls.get(), 0);
+                assert!(!swap.contains("data-scope"));
+                assert!(swap.contains("shared.run($c)"));
+                let full = WithHeader { calls: &calls }.to_html();
+                assert_eq!(calls.get(), 1);
+                assert!(full.contains(r#"<html data-scope="with-header">"#), "{full}");
+                assert_eq!(full.contains(r#"<header><nav data-scope="toolbar">"#), !stringify!($($root)*).is_empty());
+                assert_eq!(SHELL.get(), shell);
+                Plain {}.to_html();
+                let plain = SHELL.get();
+                Layout {}.to_html();
+                assert_ne!(SHELL.get(), plain);
+                (plain, shell)
+            }
+        )*};
     }
+    compare!(marked(root), unmarked());
+    let (plain, shell) = marked();
+    let (same_plain, other_shell) = unmarked();
+    assert_eq!(plain, same_plain);
+    assert_ne!(shell, other_shell);
 }
 
 mod explicit_imports {

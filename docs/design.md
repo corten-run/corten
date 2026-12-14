@@ -14487,14 +14487,20 @@ rules something out.
     a separate local root. Both requirements survive taking a function pointer. A free
     markup factory has no component declaration of its own: keep its construction owner
     (or the placement root for an unowned view). Rust cannot prove the eventual parent
-    of a value returned as `impl Render`. A declaration does not prove DOM ancestry.
+    of a value returned as `impl Render`. A shared handler in a free helper can
+    compile even when it ends up with no ancestor root. Its caller must provide one.
 
     Write the short address only under the destination in the same output string. A
     different buffer can be placed under another root. Naming the destination there
     uses the same browser lookup as a detached patch. For a document, mix its declared
-    root and the declarations of retained component tags in its markup into the shell
-    key at compile time. A navigation must not draw the header to learn its boundary
-    ([Choice 10](#choice-app-owns-document)). Expressions remain opaque.
+    root and each retained tag's boundary fingerprint into the shell key at compile
+    time. Each component combines its own declaration with those of the tags in its
+    final markup, transitively, including both arms of a conditional. A navigation
+    must not draw the header to learn its boundary ([Choice 10](#choice-app-owns-document)).
+    The key cannot see through an opaque Rust expression, a view factory, an
+    `&dyn Render` prop or markup supplied only by another macro. Use named tags
+    for retained structure. A recursive tag graph cannot form a finite constant;
+    put the recursive step in a Rust expression.
 
     Stands on: reasoned (a token scan sees a quoted
     call and misses a macro expansion. The same erased view type can carry either
@@ -14507,7 +14513,7 @@ rules something out.
     how views are passed, or an app needs one-hop delegation and the child's rooted
     identity can be proved without evaluating the child or guessing from its spelling.
 
-    Last checked: 2026-12-13 at `b5c57baef9`, the paired programs in
+    Last checked: 2026-12-13 at `808e6001eb`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
 ## Rules

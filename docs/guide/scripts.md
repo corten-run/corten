@@ -406,6 +406,18 @@ event or the call. A pointer that might call either script needs both roots.
 A nested component declares its own. Quoting a handler, for example in
 `stringify!`, declares nothing.
 
+A free helper returning `impl Render` can use a shared handler with `scope`.
+It keeps the root where the view was built, or uses the nearest root where
+it is rendered if built outside one. This can compile **with no eventual
+root at all**. Render the result inside the intended root. The check on a
+component script's owner still applies.
+
+A helper like `fn pass<A: Arg<el::HTMLElement>>(a: A) -> A { a }` keeps
+the check on `pass(scope)`. If you implement `Arg` yourself for `Element`,
+`HTMLElement` or `unknown`, a shared handler or an owner without a root
+needs proof that the value does not use `scope`: implement
+`corten::script::NonScope` for that type. JSON values already have it.
+
 The root is where its refs and state end: `data-scope="offer-list"` marks it, and a ref
 resolves to the elements with that name inside the root and outside any nested component's root.
 Two `OfferList`s on one page never see each other's rows (a handler a component passes to a
@@ -443,6 +455,7 @@ can choose an address again. The short address `$c` means the nearest root
 in the same output buffer. Rendering a button into a separate string while
 building `First` writes `$c/first`, as does rendering it under `Pane`. A
 replacement made with `patch_or` outside its owner also names that owner.
+Ref and `closest()` arguments also name their root across output buffers.
 Keep the destination inside the named root. The compiler checks declarations,
 not where you later put the HTML.
 
