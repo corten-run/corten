@@ -48,6 +48,7 @@ export async function queuedPage(/** @type {import("@playwright/test").Browser} 
         const request = route.request();
         const url = new URL(request.url());
         if (url.pathname === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
+        if (url.pathname === "/later.js") return route.fulfill({ contentType: "text/javascript", body: await readFile(new URL("../../crates/corten/js/dist/later.js", import.meta.url)) });
         const mode = request.headers().corten;
         if (url.pathname === "/go") {
           visits.push(`${mode} ${url.pathname}`);

@@ -189,6 +189,8 @@ export async function liveRegionControls(browser, report = check) {
     const runtime = fileURLToPath(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
     await page.route("http://live-region.test/**", (route) => new URL(route.request().url()).pathname === "/corten/corten.js"
       ? route.fulfill({ path: runtime, contentType: "text/javascript" })
+      : new URL(route.request().url()).pathname === "/corten/later.js"
+      ? route.fulfill({ path: fileURLToPath(new URL("../../crates/corten/js/dist/later.js", import.meta.url)), contentType: "text/javascript" })
       : route.fulfill({
         contentType: "text/html",
         body: '<script type="module" src="/corten/corten.js"></script><div role="status"><p id="message">Before</p></div><dialog id="modal"></dialog>',

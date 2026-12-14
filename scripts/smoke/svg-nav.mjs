@@ -5,6 +5,7 @@ import { check, skip } from "./helpers.mjs";
 export async function svgNavigation(browser, report = check, bundle) {
   const origin = "http://127.0.0.1";
   const runtime = bundle ?? await readFile(new URL("../../crates/corten/js/dist/corten.js", import.meta.url));
+  const later = await readFile(new URL("../../crates/corten/js/dist/later.js", import.meta.url));
   const shell = `<title>SVG navigation</title><meta name="corten-shell" content="fixture"><script type="module" src="${origin}/runtime.js"></script>`;
   const csp = { "content-security-policy": "script-src 'self'; require-trusted-types-for 'script'; trusted-types corten" };
   const mark = (/** @type {boolean} */ on) => on ? ' aria-current="page"' : "";
@@ -38,6 +39,7 @@ export async function svgNavigation(browser, report = check, bundle) {
       const { origin: from, pathname: path } = new URL(request.url());
       if (from !== origin) return route.abort();
       if (path === "/runtime.js") return route.fulfill({ contentType: "text/javascript", body: runtime });
+      if (path === "/later.js") return route.fulfill({ contentType: "text/javascript", body: later });
       if (path === "/hidden.js") return route.fulfill({ contentType: "text/javascript", body:
         `const html = document.querySelector("#ordered a"), math = document.getElementById("owned-math");
         document.querySelector("#void-child").append(html.cloneNode(true));
