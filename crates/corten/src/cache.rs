@@ -568,9 +568,8 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
     if personal {
         // `private, no-store` if any reader could find a `no-store` in it (`no-store=1`, inside a
         // quoted value, with `must-understand`): stricter than `private, no-cache` for every
-        // reading, and `private` for a CDN that ignores `no-store`.
-        let no_store = headers.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
-        restrict(headers, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+        // reading, and `private` for a CDN that ignores `no-store`. One lookup reads and replaces it.
+        restrict_private(headers, false);
         return;
     }
     let Some(typed) = typed else { return };
@@ -600,9 +599,12 @@ pub(crate) fn settle_drawn(res: &mut Response, seen: Seen, path: &str, drew_key:
         }
     }
     if !typed.named {
-        headers.append(header::VARY, HeaderValue::from_static("cookie"));
+        headers.append(header::VARY, VARY_COOKIE);
     }
 }
+
+/// `Vary: cookie`, made at compile time: `from_static` checks its bytes when it runs.
+const VARY_COOKIE: HeaderValue = HeaderValue::from_static("cookie");
 
 /// A typed `NoStore` with its single ordinary policy line needs no rewrite by [`restrict`].
 /// The caller, nonce, credentials and cookie still count for an inline relay's [`Personal`] mark.
@@ -1328,8 +1330,32 @@ pub(crate) fn no_transform<'a>(lines: impl Iterator<Item = &'a HeaderValue>) -> 
 
 /// Keep directives starting on the first line for the browser alone. Of directives starting
 /// later only a compression opt-out survives; quoted continuations are not new directives.
+/// Written into a buffer of its exact length, measured by the same walk first: one allocation, where
+/// a growing vector is that, two reallocations and the shared record of a buffer with room.
 fn private<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a HeaderValue>) -> HeaderValue {
-    let mut out = b"private".to_vec();
+    const START: &[u8] = b"private";
+    const OPT_OUT: &[u8] = b", no-transform";
+    let mut len = START.len();
+    let (kept_opt_out, open) = browser_directives(field, first_len, |part| len += part.len());
+    // Never send a partial page with a malformed quoted value hiding later cache directives.
+    if open {
+        return HeaderValue::from_static(if kept_opt_out { "private, no-transform" } else { "private" });
+    }
+    let opted_out = !kept_opt_out && no_transform(rest);
+    let mut out = Vec::with_capacity(len + if opted_out { OPT_OUT.len() } else { 0 });
+    out.extend_from_slice(START);
+    browser_directives(field, first_len, |part| out.extend_from_slice(part));
+    if opted_out {
+        out.extend_from_slice(OPT_OUT);
+    }
+    debug_assert_eq!(out.len(), out.capacity());
+    HeaderValue::try_from(out).unwrap_or(PRIVATE)
+}
+
+/// What [`private`] keeps after its `private`, each part given to `put` in order: every directive
+/// starting on the first line but `public` and `s-maxage`, and a later line's compression opt-out
+/// where none was kept. Returns whether it kept an opt-out and whether a quoted value was left open.
+fn browser_directives(field: &[u8], first_len: usize, mut put: impl FnMut(&[u8])) -> (bool, bool) {
     let mut start = 0;
     let mut kept_opt_out = false;
     let mut quotes = Quotes::default();
@@ -1339,22 +1365,15 @@ fn private<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a He
         let directive = raw.trim_ascii();
         let name = directive_name(directive);
         if first && !directive.is_empty() && !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage") {
-            out.extend_from_slice(b", ");
-            out.extend_from_slice(directive);
+            put(b", ");
+            put(directive);
             kept_opt_out |= forbids_transform(directive);
         } else if !first && !kept_opt_out && forbids_transform(directive) {
-            out.extend_from_slice(b", no-transform");
+            put(b", no-transform");
             kept_opt_out = true;
         }
     }
-    // Never send a partial page with a malformed quoted value hiding later cache directives.
-    if quotes.open {
-        return HeaderValue::from_static(if kept_opt_out { "private, no-transform" } else { "private" });
-    }
-    if !kept_opt_out && no_transform(rest) {
-        out.extend_from_slice(b", no-transform");
-    }
-    HeaderValue::try_from(out).unwrap_or(PRIVATE)
+    (kept_opt_out, quotes.open)
 }
 
 #[cfg(test)]
@@ -1396,6 +1415,96 @@ mod tests {
             assert_eq!(headers.get_all(header::CACHE_CONTROL).iter().count(), 1);
             assert_eq!(headers[header::CACHE_CONTROL], expected);
         }
+    }
+
+    /// The `Cache-Control` shapes the two checks below read: none, one line, several, a quoted
+    /// value left open across lines, `no-store` in a value, a compression opt-out on the first line
+    /// or a later one, `must-understand`, and a byte that is not text on a later line.
+    const SHAPES: &[&[&[u8]]] = &[
+        &[],
+        &[b"public, max-age=60"],
+        &[b"private, no-cache"],
+        &[b"private, no-store"],
+        &[b"public, s-maxage=600, max-age=60, stale-while-revalidate=30"],
+        &[b"PUBLIC, Max-Age=60, NO-TRANSFORM"],
+        &[b"public, max-age=60", b"no-transform"],
+        &[b"public, max-age=60", b"must-understand, no-store"],
+        &[b"public, max-age=60, ext=\"a, no-store\""],
+        &[b"public, max-age=60, ext=\"start", b"no-transform, end\""],
+        &[b"public, max-age=60, ext=\"start", b"end\", no-transform"],
+        &[b"max-age=60, no-store=1", b"note=\"NO-STORE\""],
+        &[b"public, max-age=60", b"note=\xff\xfe"],
+        &[b", , public,,max-age=60 ,"],
+    ];
+
+    /// A personal answer's policy is read and replaced through one lookup ([`restrict_private`]),
+    /// where `settle` read it through `get_all` and replaced it through another: every field, value
+    /// and place among the answer's other fields comes out as it did.
+    #[test]
+    fn a_personal_policy_read_in_one_lookup_is_what_two_lookups_made() {
+        for &lines in SHAPES {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html"));
+            for &line in lines {
+                headers.append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+            }
+            headers.insert(header::SET_COOKIE, HeaderValue::from_static("seen=1"));
+            headers.insert(header::VARY, HeaderValue::from_static("accept"));
+            let mut before = headers.clone();
+            let no_store = before.get_all(header::CACHE_CONTROL).iter().any(|line| mentions_no_store(line.as_bytes()));
+            restrict(&mut before, if no_store { PRIVATE_NEVER } else { REVALIDATE });
+            restrict_private(&mut headers, false);
+            assert_eq!(headers.iter().collect::<Vec<_>>(), before.iter().collect::<Vec<_>>(), "{lines:?}");
+        }
+    }
+
+    /// [`private`] measures what it keeps before it writes it, into a buffer of that length; the
+    /// vector it wrote into as it grew gives the same bytes for every shape of field a partial reads.
+    #[test]
+    fn the_browser_policy_written_to_its_length_is_the_one_written_as_it_grew() {
+        fn grown<'a>(field: &[u8], first_len: usize, rest: impl Iterator<Item = &'a HeaderValue>) -> HeaderValue {
+            let mut out = b"private".to_vec();
+            let mut start = 0;
+            let mut kept_opt_out = false;
+            let mut quotes = Quotes::default();
+            for raw in field.split(|&b| quotes.separator(b, b',')) {
+                let first = start < first_len;
+                start += raw.len() + 1;
+                let directive = raw.trim_ascii();
+                let name = directive_name(directive);
+                if first && !directive.is_empty() && !name.eq_ignore_ascii_case(b"public") && !name.eq_ignore_ascii_case(b"s-maxage")
+                {
+                    out.extend_from_slice(b", ");
+                    out.extend_from_slice(directive);
+                    kept_opt_out |= forbids_transform(directive);
+                } else if !first && !kept_opt_out && forbids_transform(directive) {
+                    out.extend_from_slice(b", no-transform");
+                    kept_opt_out = true;
+                }
+            }
+            if quotes.open {
+                return HeaderValue::from_static(if kept_opt_out { "private, no-transform" } else { "private" });
+            }
+            if !kept_opt_out && no_transform(rest) {
+                out.extend_from_slice(b", no-transform");
+            }
+            HeaderValue::try_from(out).unwrap_or(PRIVATE)
+        }
+
+        let mut read = 0;
+        for &lines in SHAPES {
+            let lines: Vec<HeaderValue> = lines.iter().map(|&line| HeaderValue::from_bytes(line).unwrap()).collect();
+            // A partial reads only a first line that is text (`settle`).
+            let Some(Ok(text)) = lines.first().map(HeaderValue::to_str) else { continue };
+            let mut rest = lines[1..].iter().peekable();
+            let field = field_value(&lines[0], &mut rest);
+            let ours = private(&field, text.len(), rest);
+            let mut rest = lines[1..].iter().peekable();
+            let field = field_value(&lines[0], &mut rest);
+            assert_eq!(ours, grown(&field, text.len(), rest), "{lines:?}");
+            read += 1;
+        }
+        assert_eq!(read, SHAPES.len() - 1, "every shape with a line");
     }
 
     /// [`tag`] compares a `Cache-Control` line with the default before it searches the line for

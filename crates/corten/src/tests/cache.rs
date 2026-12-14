@@ -2942,6 +2942,127 @@ async fn typed_no_store_replaces_directives_without_changing_the_rest_of_the_ans
     }
 }
 
+/// The answers #2141 lists, behind a middleware that wrote every CDN caching header twice, a tag
+/// and a date: a page that sets a cookie, one asked for with credentials, one asked for as a
+/// client navigation (with a compression opt-out on a later line, and without), one that drew a
+/// submit key, the shared `public` page, a failure no handler answered, a refusal turned into a
+/// `200`, and an MCP answer marked for its caller. Each settles to the fields, values and order of
+/// the full settlement, as #1890 left it: only the shared page keeps a CDN header.
+#[test]
+fn each_answer_settles_to_the_headers_of_the_full_settlement() {
+    use crate::cache::{Personal, Seen};
+
+    let dressed = |cache: Option<&'static [&'static str]>| {
+        let mut res = Response::new(Body::from("answer"));
+        if cache.is_some() {
+            Cache::public(Duration::from_secs(60)).apply(&mut res);
+        }
+        let headers = res.headers_mut();
+        headers.remove(header::CACHE_CONTROL);
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+        for &line in cache.unwrap_or(&[]) {
+            headers.append(header::CACHE_CONTROL, HeaderValue::from_static(line));
+        }
+        for name in CDN_OVERRIDES {
+            headers.append(name, HeaderValue::from_static("max-age=60"));
+            headers.append(name, HeaderValue::from_static("max-age=120"));
+        }
+        headers.insert(header::ETAG, HeaderValue::from_static("\"from-middleware\""));
+        headers.insert(header::LAST_MODIFIED, HeaderValue::from_static("Mon, 30 Nov 2026 16:00:00 GMT"));
+        headers.append(header::VARY, HeaderValue::from_static("accept"));
+        res
+    };
+    let seen = |credentials, partial| Seen { credentials, caller: false, partial, nonce: false, dev: false };
+    let public: &'static [&'static str] = &["public, max-age=60"];
+    let opted_out: &'static [&'static str] = &["public, max-age=60", "no-transform"];
+
+    // The page that sets a cookie: personal, so private and without the CDN's headers.
+    let mut cookie = dressed(Some(public));
+    cookie.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("seen=1"));
+    // A failure no handler answered and a refusal turned into a `200`, with a middleware's policy.
+    let missing = crate::cache::unshared({
+        let mut res = dressed(None);
+        *res.status_mut() = StatusCode::NOT_FOUND;
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
+        res
+    });
+    let turned = crate::cache::unshared({
+        let mut res = dressed(None);
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=60"));
+        res
+    });
+    let mut mcp = dressed(None);
+    mcp.extensions_mut().insert(Personal);
+
+    type Expect = fn(&mut http::HeaderMap);
+    let cases: [(&str, Response, Seen, bool, Expect, bool); 9] = [
+        ("cookie", cookie, seen(false, false), false, |h| {
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+        }, true),
+        ("credentials", dressed(Some(public)), seen(true, false), false, |h| {
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+        }, true),
+        ("partial", dressed(Some(public)), seen(false, true), false, |h| {
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60"));
+            h.append(header::VARY, HeaderValue::from_static("cookie"));
+        }, false),
+        ("partial, opted out", dressed(Some(opted_out)), seen(false, true), false, |h| {
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=60, no-transform"));
+            h.append(header::VARY, HeaderValue::from_static("cookie"));
+        }, false),
+        ("private", dressed(None), seen(false, false), true, |h| {
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+            h.remove(header::ETAG);
+            h.remove(header::LAST_MODIFIED);
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        }, false),
+        ("public", dressed(Some(public)), seen(false, false), false, |h| {
+            h.append(header::VARY, HeaderValue::from_static("cookie"));
+        }, false),
+        ("missing", missing, seen(true, false), false, |h| {
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        }, false),
+        ("turned", turned, seen(false, false), false, |h| {
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        }, false),
+        ("mcp", mcp, seen(true, false), false, |h| {
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+            for name in CDN_OVERRIDES {
+                h.remove(name);
+            }
+        }, true),
+    ];
+    for (case, mut res, seen, drew_key, expect, personal) in cases {
+        let mut expected = res.headers().clone();
+        expect(&mut expected);
+        crate::cache::settle_drawn(&mut res, seen, "/", drew_key);
+        assert_eq!(res.headers().iter().collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>(), "{case}");
+        assert_eq!(res.extensions().get::<Personal>().is_some(), personal, "{case}");
+        let kept = CDN_OVERRIDES.iter().any(|name| res.headers().contains_key(*name));
+        assert_eq!(kept, case == "public", "{case}: only the shared page keeps a CDN header");
+    }
+}
+
 /// A `Public` page asked for as anything but its full document is the browser's alone, and goes out
 /// with none of the caching headers a CDN reads first also when a staged middleware already made
 /// its `Cache-Control` `private` or `no-store`, or took it out. A `no-store` any reader could find
@@ -8850,6 +8971,7 @@ async fn settle_unstaged_private() -> String {
 /// at a time. `SETTLE_CASE` is the page: `keyed`, a `Public` page that draws a submit key (sent
 /// `private, no-cache`); `public` (the default), the same page without the key, which the app
 /// keeps; `partial`, that page asked for as a client navigation (sent `private, max-age=60`);
+/// `credentials`, that page asked for with a session cookie (sent `private, no-cache`);
 /// `private`, the page with the key and no `Public`; `plain`, the page with neither (the default
 /// caching, the usual page); `caller`, the plain page to a request whose staged middleware read a
 /// caller; `cookie`, the page with neither, marked `public, max-age=60` and setting a cookie (sent
@@ -9062,6 +9184,8 @@ fn what_settling_a_page_costs() {
                 req = req.header("viewer", "ann");
             } else if case == "partial" {
                 req = req.header("corten", "nav");
+            } else if case == "credentials" {
+                req = req.header("cookie", "session=1");
             } else if case == "data" || case == "refused" {
                 req = req.header("accept", "application/json");
             } else if case == "unnamed" {
