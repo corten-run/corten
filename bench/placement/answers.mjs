@@ -18,7 +18,7 @@
 // For an explicit method, body or batch, request.mjs sends one declared write on one socket,
 // with the same bytes used by the generated wrk script. Each reply's headers and body are kept.
 //
-//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status> <effective path> <headers> <mask>
+//   node answers.mjs wire <say> <plan.json> <workload> <request.lua> <effective status> <effective path> <headers> <mask> [server CPUs]
 //       checks the script against the plan; prints "yes" for a declarative request, otherwise
 //       checks the effective GET inputs and prints its ordered headers for the timed turns
 //   node answers.mjs compare-wire <say> <answers dir> <A port> <B port> <plan.json> <workload> <request.lua> <expect or empty>
@@ -43,7 +43,7 @@
 //       a placement turns.sh passed: prints "<verdict>; <bodies line>" from what handoff() verifies
 //       compare, compare-wire and verified take an optional trailing --verification <run, A digest,
 //       padded binary name, B digest, as one space-separated argument> for an untimed verification.
-//   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv>
+//   node answers.mjs turn <say> <perf output> <wrk output> <events> <pair> <version> <raw log> <csv> [<worker CPUs> <placement>]
 //       appends the turn's two outputs, byte for byte, to the raw log and then, when they hold
 //       exactly one complete RESULT line of decimal counts with no error and each event once in a
 //       complete row, a count above zero at 100%, its row to the CSV
@@ -468,6 +468,10 @@ export function turn(perf, wrk, events, at) {
   return { requests: r[1], values };
 }
 
+export function workerCpus(plan, w) {
+  return w.secondCpu === undefined ? undefined : [plan.host.cpus.server, w.secondCpu].sort((a, b) => a - b);
+}
+
 async function main([mode, say, ...a]) {
   const usage = () => { console.error("usage: node answers.mjs <mode> <say> ... (see the file header for the modes)"); process.exit(2); };
   // The plan's files, read only as regular files of their own, so none can hold this process.
@@ -476,11 +480,11 @@ async function main([mode, say, ...a]) {
   const status = (s) => (/^\d{3}$/.test(s) ? Number(s) : refuse(`the planned status ${JSON.stringify(s)} is not a status`));
   const port = (p) => (/^\d+$/.test(p) && Number(p) > 0 && Number(p) < 65536 ? Number(p) : refuse(`${JSON.stringify(p)} is not a port`));
   const planned = (file, name, script) => {
-    const w = json(file)?.workloads?.find((w) => w.name === name);
+    const plan = json(file), w = plan?.workloads?.find((w) => w.name === name);
     if (!w) refuse("the plan has no such workload");
     const bad = wireStatusProblem(w.request ?? {}, w.status);
     if (bad) refuse(bad);
-    try { return { w, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
+    try { return { w, plan, wire: checkScript(w.request, regularBytes(script)) }; } catch (e) { refuse(e.message); }
   };
   const plannedGet = (w, st, path, headers, mask) => {
     try { checkGetInputs(w, path, status(st), headers, regularBytes(mask)); } catch (e) { refuse(e.message); }
@@ -499,8 +503,10 @@ async function main([mode, say, ...a]) {
       placement = a.splice(-2)[1];
       if (!/^[0-9a-f]{64}$/.test(placement)) refuse("invalid placement identity digest");
     }
-    if (mode === "wire" && a.length === 7) {
-      const [file, name, script, st, path, headers, mask] = a, { w, wire } = planned(file, name, script);
+    if (mode === "wire" && (a.length === 7 || a.length === 8)) {
+      const [file, name, script, st, path, headers, mask, cpus] = a, { w, wire, plan } = planned(file, name, script);
+      if (cpus !== undefined && (w.secondCpu !== undefined || cpus.includes(",")) && cpus !== workerCpus(plan, w)?.join(","))
+        refuse("multiworker unavailable: server CPUs differ from the plan");
       const bad = wireStatusProblem(w.request, w.status, true);
       if (bad) refuse(bad);
       if (wire) {
@@ -563,10 +569,18 @@ async function main([mode, say, ...a]) {
       const h = checkedVerdict(dir, regularBytes(log).toString("utf8"), turns, ["same", "expected"],
         workload ? answerProof(workload) : null, { verification: verification ?? null, status: workload?.status });
       process.stdout.write(`${VERDICT[h.outcome]}; ${h.bodies.line}\n`);
-    } else if (mode === "turn" && a.length === 7) {
-      const [perfFile, wrkFile, events, pair, version, raw, csv] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);
+    } else if (mode === "turn" && (a.length === 7 || a.length === 9)) {
+      const [perfFile, wrkFile, events, pair, version, raw, csv, cpus, scope] = a, perf = regularBytes(perfFile), wrk = regularBytes(wrkFile);
       appendFileSync(raw, Buffer.concat([Buffer.from(`## pair ${pair} ${version}\n`), perf, wrk]));
       const t = turn(perf, wrk, events, `pair ${pair} ${version}`);
+      if (cpus !== undefined) {
+        const { checkTurn } = await import("./workers.mjs");
+        const bytes = regularBytes(`${perfFile}.tools.log`);
+        try { checkTurn(bytes, cpus, `${scope} ${pair} ${version}`, Number(t.requests)); }
+        catch (e) { refuse(`multiworker unavailable: ${e.message}`); }
+        // The placement's counts seal covers this digest in its own ordered row.
+        t.values.push(sha256(bytes));
+      }
       appendFileSync(csv, `${pair},${version},${t.requests},${t.values.join(",")}\n`);
     } else if (mode === "put" && (a.length === 1 || a.length === 2)) create(a[0], a.length === 2 ? `${a[1]}\n` : "");
     else usage();

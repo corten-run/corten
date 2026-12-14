@@ -41,6 +41,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `placementSeconds` | The time limit of one placement; past it the placement is stopped and has failed. |
 | `pilot` | Optional: `K` of the pilot A/A, and `why` when it is not 100. |
 | `workloads[].name` | Lowercase letters. A work directory runs one workload. |
+| `workloads[].secondCpu` | Optional second server CPU, distinct from `host.cpus.server`, both load CPUs and the driver. Selects the [two-worker checks](#two-workers); required for `multiworker`. |
 | `workloads[].declared` | What the plan says of the workload; the report prints it. |
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), and `batch` (identical requests per write, 1 to 256, default 1). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
@@ -117,6 +118,51 @@ bodies were the same, and `plan.mjs` now refuses both: record it again. Kept res
 the kit they ran under compared their answers, and their `kit-sha256.txt` names that kit's
 files: results of an earlier kit were held to the bodies' lengths, or to no body when the headers
 alone differed, not to the bodies.
+
+## Two workers
+
+For a change to a lock or shared atomic, include a two-worker reading on a request that
+reaches it, **beside** the applicable controls. [The multiworker plan](multiworker/plan.json)
+uses the example's short, unstaged GET with 64 kept connections to one shared
+[`App::per_core()`](../../docs/guide/app.md#one-event-loop-per-core). The example compares
+one commit to itself. Set the base, head and CPU assignments before declaring a change.
+Adapt the probe and request if the short GET misses the changed work. This GET is
+`ordinary` (no deliberate wait, pipelining or compression); classify other work by what it does.
+
+From `bench/placement`, select it just like any other [gated part](#the-commands-in-order):
+
+```sh
+node plan.mjs multiworker/plan.json gated multiworker "$work"
+```
+
+Choose five distinct CPUs on separate cores. The two server workers share the affinity
+mask of `host.cpus.server` and `secondCpu`; Linux can move either worker within that pair.
+The two load CPUs and the driver are separate. The kit tries each CPU individually because
+a combined mask can silently shrink. At readiness and after load it checks the process and
+both `corten-core-` threads' actual masks in Linux `/proc`. The same two workers must each
+accrue CPU time, but CPU time alone does not show that both served requests.
+
+Each turn starts a fresh server. Only the measured GET increments a counter, one per
+worker on separate cache lines. The counts start at zero. The driver reads them from
+`/workers` before and after load, outside perf, and compares them with wrk's completed
+requests. Use a single ordinary GET with status 200, not a batch. At most one request
+per connection can still lack a counted reply. The kit refuses a shortfall or more than
+64 extra requests. Even after subtracting **all** extras from each worker in turn, each
+must account for at least 10% of completed requests. The 10% floor is a participation
+safeguard, not a calibrated contention threshold: it allows an uneven split and refuses a
+worker that served only a token share. Keep this accounting in both builds
+when adapting the probe. It measures participation in one load window, not a lock wait
+or simultaneous execution at a particular instant.
+
+Each two-worker counts row includes the SHA-256 of the observations, labelled with the
+placement, pair and side. The report checks their order, the placement's counts seal and
+each worker's share again. An unavailable CPU, fallback to the calling runtime, missing
+observation or insufficient share leaves no reading, never a zero.
+
+The usual `perf stat -p` counts the server process, including its workers. Divide the totals
+by completed requests once. Compare the change against its own two-direction
+`aa-multiworker`, not a single-worker A/A. The [weekly trend](#the-trend) still runs only
+`plain` and `unstaged`; it does not select this workload.
 
 ## Fixed PR classes
 
@@ -578,7 +624,7 @@ while it ran.
 | The host and the counters | `run.sh` | The plan's CPU model and CPUs, the CPU model of the A/A a K was checked from, a machine and boot record in `results/host-id.txt`, and every counter above zero and at 100% for an attached process, before any turn. |
 | The mask | `verify.sh`, `answers.mjs`, `mask.mjs` | Every masked value differs between two starts of the base's unpadded binary; one with a stated range is also within it in every compared answer (the two starts are checked for presence and difference only). Both read each answer's final response's header block, never an interim `1xx` one's header lines or a trailer `curl` writes after it, and the comparison masks a header in that block alone, comparing the others with nothing masked. Only answers of the plan's status are evidence: one of another status stops the run. A masked header the two starts send alike stops the run, with a range or without. |
 | Answers | `plan.mjs`, `verify.sh`, `turns.sh`, `answers.mjs` | Each placement answers as its unpadded binary, and a placement's two binaries alike or exactly as the plan's expected difference says, before its turns. The default GET is captured by curl; the declarative check compares every reply to the generated request batch, in order. Every fact about a reply is taken from the captured bytes, the headers' difference by the system `diff`. The kit writes `diff.txt`, `bodies.txt` and a handoff that seals the outcome and both files' SHA-256s. Anything already at a file it writes, a wrong status, a cut-short reply or a capture past 10 s fails the placement. `verify.sh` records a placement only after checking the handoff written for it. |
-| Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
+| Turns | `turns.sh`, `turn-tools.mjs`, `answers.mjs` | Every turn on a fresh start on the server's CPU or CPU pair, its `perf` and `wrk` output written to files created new for that turn and kept byte for byte. Each tool must exit within the turn's seconds plus five, measured from its own start. Failure or interruption while the tools are supervised stops the direct tools and publishes no row. A failed request, output that is not exactly one complete `RESULT` line of decimal counts and each counter once in a row that ends with a newline, or a counter that is zero or whose percentage is not `100.00` (or `100`) as written, fails the placement, and nothing is run again. |
 | The results are the plan's run | `report.mjs` | Refuses results whose plan, pads, order, binaries, records or files named by path are not what the plan gives. |
 | Eligibility and K | `pilot.mjs`, `plan.mjs --sized-from` | The A/A may size a run, on this plan's setup as far as item 11 below compares it, and the K passes under each model kept, at that K itself. A K nothing checked is said to be unchecked in every reading. |
 
@@ -683,9 +729,10 @@ those digests.
     compared for a number, and so a reviewer's to compare from the two plans and
     `results/host.txt`: the base and the head (an A/A read earlier is on an earlier base by the
     rule's design, so the base cannot be asked to match), the tree's paths, the toolchain, the
-    binary's path under the target directory (`probe.binary`), the pinned CPUs, the status the
-    answers must have, the time limit, the expected answer (an A/A has none), and what no plan
-    says: the kernel, the host's settings and its neighbours.
+    binary's path under the target directory (`probe.binary`), the pinned CPUs (except that a
+    two-worker run must match the earlier server CPU pair), the status the answers must have,
+    the time limit, the expected answer (an A/A has none), and what no plan says: the kernel,
+    the host's settings and its neighbours.
 12. It shows that a masked header differs between two starts of the base's unpadded binary, not
     of every binary. And it takes "can differ between starts" as "did differ between those two
     starts": a header with a range that can differ and did not in the two starts the kit made
@@ -696,7 +743,8 @@ those digests.
 13. `report.mjs` takes each recorded turn's counters and `wrk` result from the counts `turns.sh`
     wrote after checking them. For exact 304 workloads it also derives those counts from the raw
     turn logs and requires the counts and order to match the CSV; it does not reread raw turn
-    logs for other workloads.
+    logs for other workloads. For two workers it also reads the sealed worker observations
+    described [above](#two-workers).
 14. It neither declares nor takes the counts of the catalog's `page` and `json` that item 2 asks
     of a plan that reads a probe across placements. The plan file has no field for them, so they
     go in the posted plan, before the plan's first turn and before either count is taken. See the

@@ -49,6 +49,7 @@ import { binaryDigests, checkedCounts, placementName, placementOrderError, place
 import { EVENTS, inputs, K_MAX, K_MIN, PR_PLACEMENTS, problems, resolve, setup } from "./plan.mjs";
 import { answerProof, checkGetInputs, checkScript } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
+import { checkTurn } from "./workers.mjs";
 import { across, block, margin, MARGIN, marginLabel, median, ord, pct, phaseEffect, placement, resolution, shadowCurtailment, win } from "./stats.mjs";
 
 const COLUMNS = `pair,version,requests,${EVENTS.replace(/[^A-Za-z0-9,]/g, "_")}`;
@@ -67,11 +68,20 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const phaseReview = ["the maintainer approved this reading", "the whole plan was published before its first turn", "no prior binding reading of this comparison missed"];
 
-function readPairs(bytes) {
+function readPairs(bytes, workerCpus, dir, placement) {
   const [header, ...rest] = bytes.toString("utf8").trim().split(/\r?\n/);
-  if (header !== COLUMNS) throw new Error("not this kit's counts CSV");
-  const rows = rest.map((l) => {
+  if (header !== (workerCpus ? COLUMNS + ",workers_sha256" : COLUMNS)) throw new Error("not this kit's counts CSV");
+  const rows = rest.map((l, i) => {
     const [pair, version, ...v] = l.split(",");
+    if (workerCpus) {
+      const expected = Math.floor(i / 2) + 1;
+      const baseFirst = expected % 2 === 1;
+      if (pair !== String(expected) || version !== ((i % 2 === 0) === baseFirst ? "base" : "head"))
+        throw new Error("two-worker turns out of order");
+      const log = regularBytes(join(dir, `turn-${pair}-${version}.perf.tools.log`));
+      if (v.pop() !== hash(log)) throw new Error("worker observations do not match the sealed turn");
+      checkTurn(log, workerCpus.join(","), `${placement} ${pair} ${version}`, Number(v[0]));
+    }
     const n = v.map(Number);
     // A count of zero is a counter that counted nothing, not a turn that cost nothing.
     if (n.length !== 5 || n.some((x) => !Number.isFinite(x) || x <= 0)) throw new Error(`unusable row ${l}`);
@@ -141,7 +151,8 @@ export function read(dir) {
   if (existsSync(join(dir, "DRYRUN")) !== Boolean(dry)) refused.push("the results and their plan do not agree on whether this is a dry run");
   let r;
   try { r = resolve(plan, saved.part, saved.workload, { K: saved.declaredK === "pilot" ? saved.sized?.K : undefined, dry }); } catch (e) { return { refused: [...refused, `plan.mjs gives no run for the results' plan: ${e.message}`] }; }
-  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  for (const k of ["K", "R", "seconds", "seed", "P", "Q", "schedule", "workerCpus", "balancedPhase", "phaseFrom", "fixedK", "margin", "retry"]) if (!same(r[k], saved[k])) refused.push(`resolved.json's ${k} is not what plan.mjs gives for the plan`);
+  if (r.workerCpus && !markedAnswers) refused.push("two workers require sealed placement counts");
   if (r.fixedK && saved.sized != null) refused.push("a fixed PR class does not have a pilot sizing record");
   const retry = saved.retryAdmission;
   if (r.retry && !dry) {
@@ -238,7 +249,7 @@ export function read(dir) {
       const capture = part === "pilot" && !balancedPhase;
       try {
         const file = join(p, `counts-${W}.csv`), csv = markedAnswers ? checkedCounts(file, receipt) : regularBytes(file);
-        pairs = readPairs(csv);
+        pairs = readPairs(csv, r.workerCpus, p, receipt.placement);
         if (wire && workload.status === 304) replay304Counts(regularBytes(join(p, `raw-${W}.log`)), csv, R);
         if (capture) csvHash = hash(csv);
       } catch (e) { why.push(`${name}: ${e.message}`); continue; }
@@ -394,6 +405,7 @@ export function report(dir, { phaseFrom = null } = {}) {
   if (dry) out.push("**DRY RUN: a test of the scripts, read for nothing. No figure below is a measurement of anything.**", "");
   out.push(`Run ${run.runId}, plan sha256 ${run.planSha}, inputs sha256 ${run.inputs.sha256} (the ${run.inputs.files} files the plan names by path: the probe's, the request script and any expected answer, kept with these results); base ${run.base}${part === "gated" ? `, head ${run.head}` : ""}; CPU ${run.hostId.model ?? "?"}, kernel ${run.hostId.kernel ?? "?"}. K = ${K} ${balancedPhase ? `blocks (${run.P.length} placements per comparison)` : "placements"}, R = ${R} recorded pairs in each${balancedPhase ? " placement" : ""} after one that is not, ${run.seconds} s turns of \`wrk -t${plan.load.threads} -c${plan.load.connections}\`, every turn on a freshly started binary, the order drawn from seed ${run.seed}. ${balancedPhase ? "Figures are per request. For each repetition, average each side's costs over its four phases before taking B / A - 1; a block's statistic is the median of those changes" : "Figures are per request, B / A - 1 per pair; a placement's statistic is the median of its pairs"}; the bound is the ${ord(run.rank)} smallest of the ${K} ${unit} medians and the lower bound the ${ord(run.lowerRank)}. Every recorded turn is one in which wrk reported no failed request and every counter ran 100% of the turn.`, "");
   out.push(`The workload as the plan declares it: ${w.declared}`, "");
+  if (run.workerCpus) out.push(`Two per-core workers share CPUs ${run.workerCpus.join(", ")}. Each must serve at least 10% of completed requests per turn. Counters cover the whole server process, not the average worker.`, "");
   if (run.wire) out.push(`Answer checks use the generated ${w.request.method ?? "GET"} request: ${run.wire.replies} ${run.wire.replies === 1 ? "reply" : "replies"} in order per connection write (request.lua SHA-256 ${run.wire.script}).`, "");
   if (w.mask.length) out.push(run.wire
     ? "Replay checked the original two-start mask proof at every reply position."
