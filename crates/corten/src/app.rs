@@ -2116,19 +2116,21 @@ impl<M: Middleware> App<M> {
         let direct = native && !dev && !self.access_log && self.layers.is_empty();
         // The blocks the native writer adds for the stages and the lanes, one table for the router.
         let mut policies = crate::security::WirePolicies::default();
+        // What every route's stack starts from: the policy's part of the floor, and how the router
+        // is served.
+        let mut base = stack::Base::new(hosts, shared.https_only, dev, direct);
         // The routes that say `unstaged`, each through a lane of its own in place of the stages:
         // the stack that keeps the floor and no layer, where under the innermost API whose prefix
         // holds it a failure is the API's JSON. An app with none has none. Under `hsts` they share
         // one block of the floor's lines.
         let mut lanes = Vec::new();
         let unstaged = (!self.unstaged.0.is_empty()).then(|| {
-            let block = (direct && shared.https_only).then(|| policies.lines(&crate::route::HSTS_LINES));
             let mut unstaged = Table::new();
             for crate::route::UnstagedRoute { written, path, methods, .. } in self.unstaged.0 {
-                let json = mounts.iter().find(|mount| mount.contains(path)).map(|mount| (mount.errors.clone(), dev));
-                let floor = Floor { hosts: hosts.clone(), json, hsts: shared.https_only, block };
+                let mount = mounts.iter().find(|mount| mount.contains(path));
+                let lane = stack::Stack::unstaged(&mut base, mount, &mut policies).lane(written);
                 lanes.push(path);
-                unstaged = unstaged.unstaged(path, written, methods, stack::Stack::unstaged(floor).lane(written));
+                unstaged = unstaged.unstaged(path, written, methods, lane);
             }
             unstaged
         });
@@ -2162,15 +2164,9 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let mut router = if plain {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, direct, policies)
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, base, policies)
         } else {
-            staged(
-                table,
-                self.connect,
-                Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) },
-                direct,
-                policies,
-            )
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, base, policies)
         };
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
@@ -4424,13 +4420,14 @@ where
 }
 
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
-/// route whose requests may be in another scope, with the one the request's path is in. `policies`
-/// holds the blocks the lanes in `table` took already; the scopes' are added to it.
+/// route whose requests may be in another scope, with the one the request's path is in. `base` is
+/// what the lanes' stacks started from too, and `policies` holds the block the lanes in `table`
+/// took already; the scopes' are added to it.
 fn staged<S: Steps>(
     table: Table,
     connect: Option<Route>,
     layer: Layer<S>,
-    direct: bool,
+    base: stack::Base,
     mut policies: crate::security::WirePolicies,
 ) -> Router {
     let layer = Arc::new(layer);
@@ -4441,7 +4438,7 @@ fn staged<S: Steps>(
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
         .map(|scope| {
-            let (stages, plan) = stack::Stack::of(&*layer, scope, direct, &mut policies).staged(&layer, scope);
+            let (stages, plan) = stack::Stack::of(&base, &layer, scope, &mut policies).staged();
             (scope, stages, plan)
         })
         .collect();
