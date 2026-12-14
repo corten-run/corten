@@ -1012,6 +1012,20 @@ mod tests {
             assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
         }
         assert!(localized.lines().any(|line| line.starts_with("| Fail: ")), "no failed 256-user profile");
+        // Where it trails, by at most the largest cold-start gap between Corten and the soonest app.
+        let mut widest = 0.0_f64;
+        for (heading, heads, rows) in tables(localized) {
+            if !heading.ends_with("Cold start") {
+                continue;
+            }
+            let ours = rows.iter().find(|row| row[0] == "corten").expect("Corten's row");
+            for column in 1..heads.len() {
+                let soonest = rows.iter().map(|row| first(&row[column])).fold(f64::INFINITY, f64::min);
+                widest = widest.max(first(&ours[column]) - soonest);
+            }
+        }
+        let trails = TRAILING.iter().find(|trailing| trailing.0 == Workload::LocalizedMarketplace).expect("the group").1;
+        assert!(trails.contains(&format!("by up to {} ms", widest.round())), "widest cold-start gap {widest}");
 
         // JSON API: first in both payloads from memory and over the upstream, and who is next.
         let json = Workload::JsonApi.report();
