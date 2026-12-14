@@ -1794,7 +1794,8 @@ impl Css {
     }
 
     /// The one token a view can toggle. Resolve a constant from the same sheet as the
-    /// markup, never by guessing the CSS spelling from its Rust name.
+    /// markup, never by guessing the CSS spelling from its Rust name. The server's markup names
+    /// the same constant (`value`), so both sides switch one class.
     pub fn view_class(css: Option<&Self>, value: &TokenTree) -> Result<Option<String>, Error> {
         match value {
             TokenTree::Ident(id) => Ok(css.and_then(|sheet| sheet.class_for(&id.to_string()).map(|c| sheet.scoped(c)))),
@@ -1874,7 +1875,9 @@ impl Css {
     pub fn scope(&self, path: &TokenStream, owner: &Ident, used: &[Ident]) -> TokenStream {
         let mut module_path = path.clone();
         module_path.extend([TokenTree::Ident(module(owner))]);
-        let mut out = q("#[allow(unused_imports)] use __A0::*;", &[module_path]);
+        let mut out = q("#[allow(unused_imports)] use __A0::*;", &[module_path.clone()]);
+        // The sheet itself, for a class switch: an item named like a class does not change it.
+        out.extend(q("#[allow(unused_imports)] use __A0 as __corten_classes;", &[module_path]));
         if !used.is_empty() {
             let mut list = TokenStream::new();
             for ident in used {
@@ -1980,6 +1983,20 @@ impl Css {
             TokenTree::Ident(id) if camel(value) => names(&[id]),
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
                 let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                // `flag.then_some(Selected)`, as a view finds it: the sheet's constant, not
+                // whatever `Selected` names where the markup is, so the server shows the class
+                // the view's script reads and switches.
+                if let Some((_, TokenTree::Ident(class))) = class_switch(&inner) {
+                    if self.class_for(&class.to_string()).is_some() {
+                        let mut path = q("__corten_classes::", &[]);
+                        path.extend([TokenTree::Ident(class.clone())]);
+                        let mut args = Group::new(Delimiter::Parenthesis, path);
+                        args.set_span(class.span());
+                        let mut tokens: TokenStream = inner[..3].iter().cloned().collect();
+                        tokens.extend([TokenTree::Group(args)]);
+                        return Ok(regroup(g, tokens));
+                    }
+                }
                 match inner.as_slice() {
                     [TokenTree::Ident(id)] if camel(&inner[0]) => names(&[id]),
                     [TokenTree::Literal(lit)] => {
@@ -2047,6 +2064,19 @@ fn respan(tokens: TokenStream, span: Span) -> TokenStream {
 /// `__corten_css_OfferList`: the class constants of `OfferList`'s stylesheet.
 pub fn module(owner: &Ident) -> Ident {
     Ident::new(&format!("__corten_css_{owner}"), owner.span())
+}
+
+/// `flag.then_some(value)`, the one class value a view can switch: its flag and its value.
+pub fn class_switch(tokens: &[TokenTree]) -> Option<(Ident, TokenTree)> {
+    let [TokenTree::Ident(flag), dot, method, TokenTree::Group(args)] = tokens else { return None };
+    if !is_punct(Some(dot), '.') || !is_ident(Some(method), "then_some") || args.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let mut inner = args.stream().into_iter();
+    match (inner.next(), inner.next()) {
+        (Some(value), None) => Some((flag.clone(), value)),
+        _ => None,
+    }
 }
 
 fn regroup(g: &Group, stream: TokenStream) -> TokenTree {

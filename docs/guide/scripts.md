@@ -1253,13 +1253,17 @@ outside name, such as Bootstrap's `.danger`, use `class={selected.then_some("dan
 The literal names one class (ASCII letters, digits, hyphens and underscores), not a class of the
 component's sheet. The handler is the same: `row.selected = true` to select, `false` to clear.
 Reading the property checks membership, not whether the element has any classes. Setting it
-and filling a row leave unrelated classes alone. Only that whole `then_some` expression binds:
-a tuple of classes or `class={name}` renders on the server but gives no writable property.
+and filling a row leave unrelated classes alone; clearing the last class removes the `class`
+attribute, as the server leaves it out. `Selected` there is always the sheet's class, on the
+server as in the view, even where another item has that name. Only that whole `then_some`
+expression binds: a tuple of classes, `class={name}` or a name read at run time
+(`selected.then_some(name)`) renders on the server but gives no writable property.
 
 Holes are found when the crate compiles, on elements whose place is fixed (no loop, condition,
 expression or component before them), so the view walks straight to them. Numbers, text and
-`bool` parameters can be properties. A number property is a JavaScript number in the page, so
-debug builds stop a value past 2^53 (a 64-bit id), as they do for a handler's number argument:
+`bool` parameters can be properties, named as the parameter is (`r#type` is `type`). A number
+property is a JavaScript number in the page, so debug builds stop a value past 2^53 (a 64-bit
+id), as they do for a handler's number argument:
 make such a value a string. `corten::types` declares the classes in `corten/views` (the app's
 `types/app.d.ts`), and `rows()`, `view()` and `Holds` come with the crate (its `js/views.d.ts`, which
 `corten check` gives `tsc`), so `row.lable = "x"` or `row.label = 3` fails `tsc`. A view needs one root

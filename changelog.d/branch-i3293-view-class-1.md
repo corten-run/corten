@@ -1,2 +1,2 @@
-- A view can switch a scoped class with `class={selected.then_some(Selected)}` or a fixed outside class with `selected.then_some("danger")`. Assign `row.selected` in the handler.
+- **Breaking:** `class={on.then_some(Selected)}` (or a quoted outside name) in a view makes `on` a property: set `row.on` in a script. A view already written so must now give `on` to `fill`, `rows().replace` and `rows().push`.
   [#3293 A view cannot bind class to a parameter, so a js-framework-benchmark entry sets the selected row's class by hand and earns the manual-DOM note](https://github.com/corten-run/corten/issues/3293).

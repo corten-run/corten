@@ -1762,6 +1762,19 @@ pub struct Field {
 /// }
 /// ```
 ///
+/// Nor is a switch to a name read at run time (`on.then_some(name)`): the server renders it, but
+/// a script could not tell which class it switches, so `on` is no property. The switch is a
+/// `bool`:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component(view, css)]
+/// fn BadgeList(hot: u32, count: u32) -> impl Render {
+///     html! { <ul class={hot.then_some(Hot)}><li>{count}</li></ul> }
+/// }
+/// ```
+///
 /// A hole on a `<form>` is read and written through Element's own members, since a form's
 /// controls' names shadow its own (`<button name="remove">` is `form.remove`):
 ///

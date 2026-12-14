@@ -120,7 +120,8 @@ rules something out.
    is no component instance, lifecycle class or hydration in the browser. Rows a script changes
    often are views: generated classes that read and write the server-rendered elements.
    A boolean can switch one class with `class={selected.then_some(Selected)}`. The compiler
-   resolves the same scoped name as [the stylesheet](#choice-plain-css). A fixed outside
+   resolves `Selected` to [the stylesheet's](#choice-plain-css) class for both the server's
+   markup and the generated view, whatever else has that name there. A fixed outside
    name (`selected.then_some("danger")`) has no component constant to check, so the markup
    names it once. The handler still sees only a boolean. No writable class string or inline
    style crosses that boundary.

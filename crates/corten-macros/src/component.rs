@@ -321,9 +321,14 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     // A view's number property is a JavaScript number in the page: debug builds stop a value it
     // cannot hold exactly (a u64 past 2^53), as for a handler's number argument.
     for field in view.iter().flat_map(|v| &v.numbers) {
+        // `r#loop` is the field `r#loop` in Rust and the property `loop` in the page.
+        let (ident, shown) = match field.strip_prefix("r#") {
+            Some(plain) => (Ident::new_raw(plain, Span::call_site()), plain),
+            None => (Ident::new(field, Span::call_site()), field.as_str()),
+        };
         lets.extend(q(
             "::corten::script::__private::ViewNumber::check(&self.__A0, __A1);",
-            &[TokenTree::Ident(Ident::new(field, Span::call_site())).into(), literal(field)],
+            &[TokenTree::Ident(ident).into(), literal(shown)],
         ));
     }
     let (script, js_owner) = match args.js {

@@ -538,10 +538,13 @@ pub fn view_of(
             props.push((i, kind));
         }
     }
-    if let Some(&(i, _)) = props.iter().find(|&&(i, _)| matches!(params[i].0.as_str(), "el" | "constructor")) {
+    if let Some(&(i, _)) = props.iter().find(|&&(i, _)| matches!(js_name(&params[i].0), "el" | "constructor")) {
         return err(
             span,
-            format!("a view's property cannot be named {}: its root element is el, and a class has a constructor", params[i].0),
+            format!(
+                "a view's property cannot be named {}: its root element is el, and a class has a constructor",
+                js_name(&params[i].0)
+            ),
         );
     }
     if props.is_empty() {
@@ -616,7 +619,7 @@ pub fn view_of(
     // row when making 10,000 rows.
     let mut fill = Vec::new();
     for &(i, kind) in &props {
-        let name = &params[i].0;
+        let name = js_name(&params[i].0);
         let shown: Vec<&Hole> = holes.iter().filter(|h| h.param == i).collect();
         let first = shown[0];
         let at = access("this.el", &first.path);
@@ -647,7 +650,13 @@ pub fn view_of(
                         // after the user typed) and the attribute (what a form reset goes back to).
                         (Some(prop), ..) => format!("{prop}({at}, {value});"),
                         (None, Target::Text, _) => format!("text({at}, {value});"),
-                        (None, Target::Class(token), _) => format!("{}.toggle({token:?}, {value});", classes(&at, &h.tag)),
+                        // The server leaves out an empty class attribute, so clearing the last
+                        // class removes it too: the page matches a fresh render.
+                        (None, Target::Class(token), _) => format!(
+                            "{{ const e = {at}; const c = {}; if (!c.toggle({token:?}, {value}) && !c.length) {}; }}",
+                            classes("e", &h.tag),
+                            attr_call("e", &h.tag, "removeAttribute", "\"class\"")
+                        ),
                         (None, Target::Attribute(attr), Kind::Bool) if many => format!(
                             "if ({} !== {value}) {};",
                             attr_call(&at, &h.tag, "hasAttribute", &format!("{attr:?}")),
@@ -681,7 +690,7 @@ pub fn view_of(
     let data = format!("{{ {} }}", data.join("; "));
     ts.push_str(&format!("    /** Writes every hole of `el` (a {class}'s root) from `data`. */\n    static fill(el: Element, data: {data}): void;\n"));
     if let Some(i) = key {
-        let key = &params[i].0;
+        let key = js_name(&params[i].0);
         // Through Element's own when the row is a form, whose controls' names shadow its members.
         js.push_str(&format!(
             "  static key(el) {{ return {} ?? \"\"; }}\n",
@@ -714,17 +723,17 @@ pub struct View {
 /// Only `class={flag.then_some(Name)}` or the same with one fixed outside name.
 /// A script cannot recover a parameter from an arbitrary class list.
 fn class_hole(expr: &TokenStream, names: &[&str], css: Option<&Css>) -> Result<Option<(usize, Target)>, Error> {
-    let mut outer = expr.clone().into_iter();
-    let Some(TokenTree::Group(g)) = outer.next() else { return Ok(None) };
+    let Some(TokenTree::Group(g)) = expr.clone().into_iter().next() else { return Ok(None) };
     let tokens: Vec<_> = g.stream().into_iter().collect();
-    let [TokenTree::Ident(flag), dot, method, TokenTree::Group(args)] = tokens.as_slice() else { return Ok(None) };
-    if !is_punct(Some(dot), '.') || !is_ident(Some(method), "then_some") || args.delimiter() != Delimiter::Parenthesis {
-        return Ok(None);
-    }
+    let Some((flag, value)) = crate::style::class_switch(&tokens) else { return Ok(None) };
     let Some(param) = names.iter().position(|name| flag.to_string() == *name) else { return Ok(None) };
-    let args: Vec<_> = args.stream().into_iter().collect();
-    let [value] = args.as_slice() else { return Ok(None) };
-    Ok(Css::view_class(css, value)?.map(|name| (param, Target::Class(name))))
+    Ok(Css::view_class(css, &value)?.map(|name| (param, Target::Class(name))))
+}
+
+/// A parameter's name in the page: `r#type` is the property `type` (any name is one in
+/// JavaScript), as a field's name is in JSON.
+fn js_name(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
 }
 
 /// The holes under `node` (an element at `path`): its attributes whose value is a parameter, its

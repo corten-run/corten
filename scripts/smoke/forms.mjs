@@ -82,7 +82,8 @@ export async function generatedFormViews(browser) {
         formClass: run(() => {
           const read = nested.selected;
           nested.selected = false;
-          const cleared = !nested.selected;
+          // The server leaves out an empty class attribute; clearing the last class does too.
+          const cleared = !nested.selected && !own.hasAttribute.call(nestedForm, "class");
           FormNested.fill(nestedForm, { label: "Filled", selected: true });
           return read && cleared && own.getAttribute.call(nestedForm, "class") === "danger";
         }),
@@ -94,13 +95,16 @@ export async function generatedFormViews(browser) {
           if (!first.selected || el.className !== "styled-note__note" || span.className !== "danger") return "server";
           el.classList.add("kept");
           first.selected = false;
-          if (first.selected || el.className !== "kept" || span.className) return "clear";
+          if (first.selected || el.getAttribute("class") !== "kept" || span.hasAttribute("class")) return "clear";
           list.replace([{ id: 2, selected: true }, { id: 1, selected: true }]);
           if (list.at(1).el !== el || !first.selected || !el.classList.contains("kept") || span.className !== "danger") return "refill";
           const second = list.get("2");
           if (!second.selected || second.el.firstElementChild.className !== "danger") return "clone";
           second.selected = false;
-          return !second.selected && first.selected && !second.el.firstElementChild.className;
+          if (second.selected || !first.selected || second.el.hasAttribute("class") || second.el.firstElementChild.hasAttribute("class")) return "unset";
+          list.replace([{ id: 3, selected: false }]);
+          const third = list.get("3");
+          return !third.selected && !third.el.hasAttribute("class") && !third.el.firstElementChild.hasAttribute("class");
         }),
         past: run(() => {
           const read = past.note;
