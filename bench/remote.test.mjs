@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -40,6 +41,8 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.equal(p.run.includes("--pace-api-warmup"), group === "json-api");
     // Browser hosts keep Docker interfaces IPv4-only, before Docker creates any of them.
     const browser = ["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"].includes(group), script = job(p);
+    assert.doesNotMatch(script.slice(0, script.indexOf("set -euo pipefail")), /\bnode\b/);
+    assert.match(script, /node -e '[^']*process\.version[^']*process\.arch .*require\("node:os"\)\.cpus\(\)\[0\]\?\.model/);
     assert.equal(script.includes("sysctl -qw net.ipv6.conf.default.disable_ipv6=1"), browser);
     if (browser) assert.ok(script.indexOf("disable_ipv6") < script.indexOf("apt-get install"));
     if (group === "client-heavy") {
@@ -53,6 +56,21 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.deepEqual(wire.unpack, ["tar", "-xzf", `${p.output}/.upload/results.tgz`, "-C", `${p.output}/results`]);
     assert.match(wire.start.at(-1), /^nohup bash .*run\.log.*&$/);
   }
+});
+
+test("the guest logs its Node version even when the optional CPU record cannot be written", (t) => {
+  const root = mkdtempSync(resolve(repo, "remote-version-test-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const cwd = resolve(root, "repo"), cpu = resolve(root, "cpu");
+  mkdirSync(cwd);
+  const script = job(plan(options(["--group", "fullstack-browser"]), sha, at));
+  const version = /^node -e '([^']+)'$/m.exec(script)[1];
+  const log = () => execFileSync(process.execPath, ["-e", version], { cwd, encoding: "utf8" }).trim();
+  mkdirSync(cpu);
+  assert.equal(log(), process.version);
+  rmdirSync(cpu);
+  assert.equal(log(), process.version);
+  assert.equal(readFileSync(cpu, "utf8").split(" ")[0], process.arch);
 });
 
 test("SSH uses independent connections and the guest reaps unresponsive clients", () => {
@@ -159,10 +177,13 @@ test("dry-run prints SSH, SCP, create and exact-ID deletion without executing th
   }
 });
 
-for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "save fails", "cancel unpack"]) {
+const separators = { CR: "\r", LF: "\n", "line separator": "\u2028" };
+for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "unpack fails", "save fails", "cancel unpack",
+  ...Object.keys(separators)]) {
   const cancel = mode === "cancel", late = mode === "late", interrupted = mode === "interrupted" || late;
   const retry = mode.endsWith(" fails"), cancelUnpack = mode === "cancel unpack";
-  test(cancel ? "Ctrl-C during create waits for the ID and cleans up without starting SSH" :
+  test(separators[mode] ? `a CPU model with a ${mode} cannot block download and cleanup` :
+    cancel ? "Ctrl-C during create waits for the ID and cleans up without starting SSH" :
     cancelUnpack ? "Ctrl-C during unpack still retires the droplet" :
     retry ? `when ${mode}, the launcher keeps the host and files for --collect` :
     late ? "an expired collector checks status once and only retires after collecting a finished run" :
@@ -263,7 +284,8 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
         polls++;
         if (!late && polls === 1) throw Object.assign(new Error("disconnected"), { code: 255 });
         if (!late && polls === 2) throw Object.assign(new Error("timed out"), { code: null, timedOut: true });
-        return `1 ${start} ${end}`;
+        const suffix = separators[mode] ? separators[mode] + "unexpected" : "";
+        return `1 ${start} ${end}` + (late ? "" : "\nCPU x64 Intel(R) Xeon(R) Gold 6548N" + suffix);
       }
       if (bin === "scp") {
         const target = args.at(-1);
@@ -337,7 +359,8 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
       const receipt = JSON.parse(readFileSync(resolve(output, "remote.json")));
       assert.deepEqual(receipt, { group: "fullstack-browser", commit: sha, size: "c-8", region: "sfo2",
         name, context, dropletId: "7", ip, startedAt: start, endedAt: end, exitCode: 1,
-        summary: "results/summary.json", pollUntil });
+        summary: "results/summary.json", pollUntil,
+        ...(late || separators[mode] ? {} : { cpuModel: "Intel(R) Xeon(R) Gold 6548N", architecture: "x64" }) });
       assert.equal(readFileSync(resolve(output, "run.log"), "utf8"), "output");
       assert.equal(readFileSync(resolve(output, "results/summary.json"), "utf8"), "{}");
       assert.deepEqual(readdirSync(output).sort(), ["remote.json", "results", "run.log"]);
@@ -346,6 +369,73 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
     assert.ok(!existsSync(resolve(output, ".upload")));
   });
 }
+
+test("publication keeps the measured host, including when regenerated without the download", (t) => {
+  const dir = mkdtempSync(resolve(repo, "remote-publish-test-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const published = resolve(dir, "bench/results"), download = resolve(dir, "download");
+  mkdirSync(published, { recursive: true });
+  mkdirSync(resolve(dir, "bench/fullstack"));
+  mkdirSync(resolve(download, "results"), { recursive: true });
+  for (const path of ["bench/results/publish.mjs", "bench/results/README.md", "bench/fullstack/inventory.mjs"])
+    copyFileSync(resolve(repo, path), resolve(dir, path));
+  const gold = "Intel(R) Xeon(R) Gold 6548N", platinum = "Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz";
+  const check = (group, hardware, result, cpuModel, architecture) => {
+    const run = { group, commit: sha, size: "c-8", region: "sfo2", startedAt: at.toISOString(), exitCode: 1 };
+    writeFileSync(resolve(download, "remote.json"), JSON.stringify({ ...run, ...hardware, name: "private-name", ip: "192.0.2.1" }));
+    const file = group === "client-heavy" ? "result.json" : group === "live-delivery" ? "coverage.json" : "summary.json";
+    writeFileSync(resolve(download, "results", file), JSON.stringify(result));
+    const publish = (...args) => execFileSync(process.execPath, [resolve(published, "publish.mjs"), group, ...args]);
+    publish(download);
+    const read = (file) => readFileSync(resolve(published, group, file), "utf8");
+    const files = () => ["run.json", "summary.json", "report.md"].map(read);
+    const before = files(), expected = { ...run, cpuModel, architecture };
+    assert.deepEqual(JSON.parse(before[0]), expected);
+    assert.deepEqual(JSON.parse(before[1]).run, expected);
+    assert.ok(before[2].includes("Host: `c-8` (sfo2), CPU: `" + cpuModel + "`, architecture: `" + architecture + "`"));
+    assert.doesNotMatch(before.join(""), /private-name|192\.0\.2\.1/);
+    publish();
+    assert.deepEqual(files(), before);
+  };
+  const browser = { commit: sha, cells: {}, browser: { version: "1.2.3" } };
+  check("fullstack-browser", { cpuModel: gold, architecture: "x64" }, browser, gold, "x86_64");
+  check("fullstack-browser", { cpuModel: platinum, architecture: "x64" }, browser, platinum, "x86_64");
+  check("fullstack-browser", {}, browser, "unknown", "unknown");
+  check("fullstack-browser", { cpuModel: "private-name", architecture: "192.0.2.1" }, browser, "unknown", "unknown");
+  check("fullstack-browser", { cpuModel: gold + " private-name", architecture: "x64" }, browser, "unknown", "x86_64");
+  check("fullstack-browser", { cpuModel: gold + "\nprivate-name", architecture: "arm64" }, browser, "unknown", "aarch64");
+  const client = { schema: "client-heavy-native/v4", provenance: { commit: sha, cpu: gold },
+    effectiveWorkload: { rowCount: 100, largeRowCount: 1000 }, selectedApps: [], collection: {} };
+  check("client-heavy", {}, client, gold, "unknown");
+  check("client-heavy", { cpuModel: platinum }, client, "unknown", "unknown");
+  const interval = { endedAt: "2026-12-10T01:03:04Z" };
+  const plan = { group: "live-delivery", commit: sha, startedAt: "2026-12-10T01:03:04.999Z",
+    environment: { arch: "arm64", hostname: "private-name" } };
+  const coverage = { group: plan.group, cells: [] };
+  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, startedAt: "2026-09-01T12:00:00.000Z" }));
+  check(plan.group, interval, coverage, "unknown", "unknown");
+  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify(plan));
+  check(plan.group, interval, coverage, "unknown", "aarch64");
+  check(plan.group, {}, coverage, "unknown", "unknown");
+  check(plan.group, { endedAt: "2026-12-10T01:03:04.998Z" }, coverage, "unknown", "unknown");
+  check(plan.group, { ...interval, architecture: "x64" }, coverage, "unknown", "unknown");
+  check(plan.group, { ...interval, architecture: "aarch64" }, coverage, "unknown", "aarch64");
+  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, commit: "a".repeat(40) }));
+  check(plan.group, interval, coverage, "unknown", "unknown");
+
+  // A compact run predating both fields must still match its own summary, not a different host.
+  const group = "fullstack-browser", out = resolve(published, group);
+  const summary = JSON.parse(readFileSync(resolve(out, "summary.json")));
+  delete summary.run.cpuModel;
+  delete summary.run.architecture;
+  writeFileSync(resolve(out, "run.json"), JSON.stringify(summary.run));
+  writeFileSync(resolve(out, "summary.json"), JSON.stringify(summary));
+  const regenerate = () => execFileSync(process.execPath, [resolve(published, "publish.mjs"), group], { stdio: "pipe" });
+  regenerate();
+  assert.match(readFileSync(resolve(out, "report.md"), "utf8"), /CPU: `unknown`, architecture: `unknown`/);
+  writeFileSync(resolve(out, "run.json"), JSON.stringify({ ...summary.run, cpuModel: platinum }));
+  assert.throws(regenerate, /compact summary does not belong/);
+});
 
 test("collect refuses mismatched group or commit, and settles only a complete folder on exact-ID 404", async (t) => {
   const output = mkdtempSync(resolve(repo, "remote-collect-test-"));

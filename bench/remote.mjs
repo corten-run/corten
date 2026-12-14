@@ -221,6 +221,9 @@ if [[ \${1:-} != run ]]; then
   timeout -k 30s ${p.hours}h bash "$0" run
   code=$?
   printf '%s %s %s\\n' "$code" "$started" "$(date -u +%FT%TZ)" > ${remote}/status.tmp
+  if [[ -f ${remote}/cpu ]]; then
+    printf 'CPU %s\\n' "$(<${remote}/cpu)" >> ${remote}/status.tmp
+  fi
   mv ${remote}/status.tmp ${remote}/status
   exit "$code"
 fi
@@ -264,7 +267,14 @@ curl -fsSL --retry 3 "https://nodejs.org/dist/v$version/$node_tar" -o "../$node_
 curl -fsSL --retry 3 "https://nodejs.org/dist/v$version/SHASUMS256.txt" -o ../node-checksums
 (cd ..; awk -v file="$node_tar" '$2 == file' node-checksums | sha256sum -c -)
 tar -xf "../$node_tar" -C /usr/local --strip-components=1
-node --version
+# Keep the version log and record optional guest facts in the same invocation.
+node -e '
+  console.log(process.version);
+  try {
+    const cpu = process.arch + " " + (require("node:os").cpus()[0]?.model ?? "");
+    require("node:fs").writeFileSync("../cpu", cpu);
+  } catch { /* Hardware metadata must not decide whether the group runs. */ }
+'
 docker --version
 npm ci --no-audit --no-fund
 ${p.group === "fullstack-browser" ? `upstream=$(grep -oE 'node:[[:alnum:].-]+@sha256:[a-f0-9]{64}' bench/fullstack-browser/run.mjs | sort -u)
@@ -321,12 +331,16 @@ async function download(p, receipt, wire, signal, invoke, pause, requireStatus =
       if (error.code !== 255 && !error.timedOut) throw error;
     }
     if (status && status !== "running") {
-      const [code, start, end] = /^([0-9]{1,3}) (\S+) (\S+)$/.exec(status)?.slice(1) ?? [];
+      const [terminal, hardware, extra] = status.split("\n", 3);
+      const [code, start, end] = /^([0-9]{1,3}) (\S+) (\S+)$/.exec(terminal)?.slice(1) ?? [];
       if (!code || Number(code) > 255 || ![start, end].every((date) => Number.isFinite(Date.parse(date))))
         throw new Error("invalid remote exit status");
       receipt.exitCode = Number(code);
       receipt.startedAt = start;
       receipt.endedAt = end;
+      const cpu = extra === undefined ? /^CPU (\w+)(?: (.+))?$/.exec(hardware ?? "") : null;
+      receipt.architecture = cpu?.[1];
+      receipt.cpuModel = cpu?.[2];
       break;
     }
     if (Date.now() >= receipt.pollUntil) break;
