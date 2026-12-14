@@ -36,9 +36,10 @@ pub enum JsArg {
     },
 }
 
-/// What `#[component(..)]` takes: `css` or `css = Owner`, and `js` or `js = Owner`.
+/// The declarations on `#[component(..)]`, independent of its handler calls.
 #[derive(Default)]
 pub struct Args {
+    pub root: bool,
     pub css: Option<CssArg>,
     /// `js`: the handlers are the script next to the component, `{name}.js`; `js = Owner`:
     /// another component's, for a part of it.
@@ -50,11 +51,12 @@ pub struct Args {
 /// Parses `#[component]`, `#[component(css)]`, `#[component(css = Owner)]`, `#[component(js)]`,
 /// `#[component(view)]` or several, comma-separated.
 pub fn args(args: TokenStream) -> Result<Args, Error> {
-    let usage = "#[component] takes css (a stylesheet named after the component, next to it), css = OtherComponent or css = path::to::OtherComponent (its stylesheet, from another module of the crate), js (a script named after it), js = OtherComponent or js = path::to::OtherComponent (its handlers, for a part of it, from another module of the crate) and view (a class scripts write its holes through)";
+    let usage = "#[component] takes root (one local root element), css (a stylesheet named after the component, next to it), css = OtherComponent or css = path::to::OtherComponent (its stylesheet, from another module of the crate), js (a script named after it), js = OtherComponent or js = path::to::OtherComponent (its handlers, for a part of it, from another module of the crate) and view (a class scripts write its holes through)";
     let mut out = Args::default();
     let mut sheet = None;
     for (i, part) in split(args, ',').into_iter().enumerate() {
         match part.as_slice() {
+            [TokenTree::Ident(id)] if id.to_string() == "root" && !out.root => out.root = true,
             // `@ "/path/owner.css"`, first: put there by the owner's `__corten_sheet!`.
             [TokenTree::Punct(at), TokenTree::Literal(path)] if at.as_char() == '@' && i == 0 => {
                 sheet = crate::tokens::string_value(path);
@@ -214,6 +216,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         i += 1;
     };
 
+    check_corten_bindings(body.stream())?;
     let mut fields = TokenStream::new();
     let mut lets = TokenStream::new();
     let mut elided = false;
@@ -346,12 +349,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         None => (None, None),
     };
     let (body, has_refs, exported_refs) = refs(&body, &scope_name, &name, &vis, script.is_some())?;
-    // A script that keeps state (`keep`) keeps it on the component's root, one per instance.
-    // In a part (`js = Owner`), the `scope` its owner's handlers take is the owner's root, so they
-    // do not make the part a root; any other handler's `scope` does, as in any component.
-    let takes_scope = handlers_take_scope(&body.stream(), js_owner.as_ref().map(|_| false));
-    let scoped = has_refs || takes_scope || script.as_ref().is_some_and(|s| s.keeps);
-    let owner_scope = js_owner.is_some() && handlers_take_scope(&body.stream(), Some(true));
+    let scoped = args.root || has_refs || script.as_ref().is_some_and(|s| s.keeps);
     if returns_classes && (script.is_some() || js_owner.is_some() || view.is_some() || scoped) {
         return err(
             name.span(),
@@ -376,7 +374,13 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         &[TokenTree::Ident(name.clone()).into(), stream(generics.clone()), stream(where_clause.clone())],
     ));
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, fields))]);
-    let mut scope = TokenStream::new();
+    // Give every component body its own capability, including nested items.
+    // Unqualified corten paths still resolve to the same public API.
+    let mut scope = if scoped {
+        q("#[allow(unused_imports)] use ::corten;", &[])
+    } else {
+        q("#[allow(unused_imports)] use ::corten::__private::without_root as corten;", &[])
+    };
     let mut items = exported_refs;
     // The names this component's constant takes for the whole program (`crate::id::guards`).
     let mut guarded: Vec<(&str, String, bool)> = Vec::new();
@@ -411,8 +415,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             // A scoped component's handlers are its own wherever they render, children a child
             // renders included, and a part's.
             scoped.then_some(scope_name.as_str()),
-            // Whether it has a root, which a part's handler taking `scope` needs.
-            q(if scoped { "pub const SCOPED: bool = true;" } else { "pub const SCOPED: bool = false;" }, &[]),
+            None,
         ));
         scope.extend(q("#[allow(unused_imports)] use __A0 as js;", &[TokenTree::Ident(module_name).into()]));
     }
@@ -427,12 +430,6 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
             "#[allow(unused_imports)] use __A0 as _; #[allow(unused_imports)] use __A1 as js;",
             &[owner_path, module.clone()],
         ));
-        if owner_scope {
-            let message = format!(
-                "a handler of {owner}'s here takes scope, {owner}'s root, but {owner} has none: give {owner} a ref, a handler that takes scope, or a script that keeps state, so its markup has a root"
-            );
-            scope.extend(q("const _: () = ::core::assert!(__A0::SCOPED, __A1);", &[module, literal(&message)]));
-        }
     }
     // A part (`css = Owner`, `js = Owner`) renders as its owner, which the app lists.
     let owner = if has_constant {
@@ -531,7 +528,14 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
     let draw = if scoped {
         q(
-            &format!("::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
+            &format!(
+                "let _: ::corten::view::__private::RootDrawn = ::corten::script::__private::scoped_into(
+                    &::core::option::Option::Some(__A1), __corten_component_out,
+                    |__corten_component_out| ::corten::view::__private::draw_marked(
+                        &__A0, |root| {render_fn}(root, __corten_component_out)
+                    )
+                );"
+            ),
             &[TokenTree::Group(body).into(), literal(&scope_name)],
         )
     } else {
@@ -560,9 +564,12 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         let draw = "::corten::view::Document::render_part(&__A0, __corten_component_out, __corten_part)";
         let draw = if scoped {
             q(
-                &format!(
-                    "::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {draw});"
-                ),
+                "let _: ::corten::view::__private::RootDrawn = ::corten::script::__private::scoped_into(
+                    &::core::option::Option::Some(__A1), __corten_component_out,
+                    |__corten_component_out| ::corten::view::__private::draw_marked(
+                        &__A0, |root| ::corten::view::Document::render_part(root, __corten_component_out, __corten_part)
+                    )
+                );",
                 &[TokenTree::Group(doc_body).into(), literal(&scope_name)],
             )
         } else {
@@ -627,6 +634,49 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, render))]);
     out.extend(items);
     Ok(out)
+}
+
+// The leading segment of corten::__CORTEN_LOCAL_ROOT is in the type
+// namespace. A local variable or function named corten cannot redirect it.
+fn check_corten_bindings(body: TokenStream) -> Result<(), Error> {
+    let tokens: Vec<_> = body.into_iter().collect();
+    let mut names = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let id = match token {
+            TokenTree::Group(g) => {
+                check_corten_bindings(g.stream())?;
+                continue;
+            }
+            TokenTree::Ident(id) => id,
+            _ => continue,
+        };
+        let rest = &tokens[i + 1..];
+        let tree = match id.to_string().as_str() {
+            "use" => rest,
+            "extern" if is_ident(rest.first(), "crate") => &rest[1..],
+            "mod" | "struct" | "enum" | "union" | "type" | "trait" => {
+                if let Some(TokenTree::Ident(name)) = rest.first() {
+                    names.push(name.clone());
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        // Not an SVG <use> or an impl Trait's use<...> capture list.
+        let end = tree.iter().position(|t| match t {
+            TokenTree::Ident(_) => false,
+            TokenTree::Group(g) => g.delimiter() != Delimiter::Brace,
+            TokenTree::Punct(p) => !matches!(p.as_char(), ':' | '*'),
+            TokenTree::Literal(_) => true,
+        });
+        if let Some(end) = end.filter(|&end| is_punct(tree.get(end), ';')) {
+            crate::tokens::use_tree(&tree[..end], None, &mut names);
+        }
+    }
+    if let Some(name) = names.iter().find(|name| matches!(name.to_string().as_str(), "corten" | "r#corten")) {
+        return err(name.span(), "a component body cannot rebind `corten`; use `::corten::...` or rename the import or type");
+    }
+    Ok(())
 }
 
 /// True for the parameter attribute `#[prop]` (no longer supported).
@@ -787,50 +837,24 @@ fn ref_name(n: &Ident) -> Result<String, Error> {
     Ok(name)
 }
 
-/// True when a handler in the markup (`on:click={js::close(scope)}`) takes the keyword `scope`.
-/// A variable, field or call that happens to be named `scope` elsewhere does not count. `js`:
-/// only the calls through `js::` (`Some(true)`), only the others (`Some(false)`), or any.
-fn handlers_take_scope(tokens: &TokenStream, js: Option<bool>) -> bool {
-    let tokens: Vec<TokenTree> = tokens.clone().into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(on) if on.to_string() == "on" && is_punct(tokens.get(i + 1), ':') => {
-            // A preceding separator can belong to a macro passing the handler to html!.
-            let end = crate::html::attr_name_end(&tokens, i);
-            matches!(tokens.get(i + 2), Some(TokenTree::Ident(_)))
-                && is_punct(tokens.get(end), '=')
-                && matches!(tokens.get(end + 1), Some(TokenTree::Group(value))
-                    if crate::html::passes_keyword(value.stream(), "scope")
-                        && js.is_none_or(|js| js == through_js(&value.stream())))
-        }
-        TokenTree::Group(g) => handlers_take_scope(&g.stream(), js),
-        _ => false,
-    })
-}
-
-/// A handler written `js::name(..)`: the component's own script's, or its owner's in a part.
-fn through_js(value: &TokenStream) -> bool {
-    let tokens: Vec<TokenTree> = value.clone().into_iter().take(3).collect();
-    is_ident(tokens.first(), "js") && is_punct(tokens.get(1), ':') && is_punct(tokens.get(2), ':')
-}
-
 /// Tells the body's final `html! { .. }` to mark its root element with the component's scope.
 fn mark_root(body: &Group, scope: &str) -> Result<Group, Error> {
     let mut tokens: Vec<TokenTree> = body.stream().into_iter().collect();
     let n = tokens.len();
     let at_end = n >= 3
-        && is_ident(tokens.get(n - 3), "html")
+        && matches!(tokens.get(n - 3), Some(TokenTree::Ident(_)))
         && is_punct(tokens.get(n - 2), '!')
-        && matches!(tokens.get(n - 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace);
+        && matches!(tokens.get(n - 1), Some(TokenTree::Group(_)));
     if !at_end {
         return err(
             body.span(),
-            "a component with refs, a handler taking scope, or a script that keeps state (keep) ends with html! { <root> .. </root> }: the root element is where its refs and state end",
+            "a component with root, refs, or a script that keeps state (keep) ends with html! { <root> .. </root> }: the root element is where its refs and state end",
         );
     }
     let TokenTree::Group(g) = &tokens[n - 1] else { unreachable!() };
     let mut inner = q("@ scope __A0 ;", &[literal(scope)]);
     inner.extend(g.stream());
-    let mut marked = Group::new(Delimiter::Brace, inner);
+    let mut marked = Group::new(g.delimiter(), inner);
     marked.set_span(g.span());
     tokens[n - 1] = TokenTree::Group(marked);
     let mut copy = Group::new(Delimiter::Brace, stream(tokens));

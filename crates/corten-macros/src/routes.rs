@@ -741,7 +741,7 @@ fn used_names(body: TokenStream) -> (Vec<Ident>, Vec<Ident>) {
                     .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ';'))
                     .map_or(tokens.len(), |at| i + at);
                 if !marked {
-                    use_tree(&tokens[i + 1..end], &mut names);
+                    crate::tokens::use_tree(&tokens[i + 1..end], None, &mut names);
                 }
                 i = end;
                 marked = false;
@@ -781,41 +781,6 @@ fn names_outside_routes(body: TokenStream) -> Vec<String> {
         }
     }
     out
-}
-
-/// The names one use tree brings in: its last segment, the name after `as`, or each of a
-/// `{..}` group's (`self` in one is the segment before it). A `*` brings in names it does not
-/// list, so none are counted.
-fn use_tree(tree: &[TokenTree], names: &mut Vec<Ident>) {
-    let mut last: Option<Ident> = None;
-    let mut i = 0;
-    while i < tree.len() {
-        match &tree[i] {
-            TokenTree::Ident(id) if id.to_string() == "as" => {
-                last = match tree.get(i + 1) {
-                    Some(TokenTree::Ident(alias)) if alias.to_string() != "_" => Some(alias.clone()),
-                    _ => None,
-                };
-                break;
-            }
-            TokenTree::Ident(id) => last = Some(id.clone()),
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                for part in inner.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
-                    if matches!(part, [TokenTree::Ident(s)] if s.to_string() == "self") {
-                        names.extend(last.clone());
-                    } else {
-                        use_tree(part, names);
-                    }
-                }
-                return;
-            }
-            TokenTree::Punct(p) if p.as_char() == '*' => return,
-            _ => {}
-        }
-        i += 1;
-    }
-    names.extend(last.filter(|id| !matches!(id.to_string().as_str(), "self" | "super" | "crate")));
 }
 
 /// `path` is `prefix` or under it, a segment at a time (`/admin` holds `/admin/users`, not

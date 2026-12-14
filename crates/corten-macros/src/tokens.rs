@@ -105,6 +105,41 @@ pub fn is_ident(token: Option<&TokenTree>, name: &str) -> bool {
     matches!(token, Some(TokenTree::Ident(i)) if i.to_string() == name)
 }
 
+/// Collect the explicit bindings of a use tree. A group inherits its path
+/// prefix for `self`, even through another pair of braces. Globs name no item.
+pub fn use_tree(tree: &[TokenTree], prefix: Option<&Ident>, names: &mut Vec<Ident>) {
+    let mut last = None;
+    for (i, token) in tree.iter().enumerate() {
+        match token {
+            TokenTree::Ident(id) if id.to_string() == "as" => {
+                if let Some(TokenTree::Ident(alias)) = tree.get(i + 1) {
+                    if alias.to_string() != "_" {
+                        names.push(alias.clone());
+                    }
+                }
+                return;
+            }
+            TokenTree::Ident(id) => last = Some(id),
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                let inner: Vec<_> = g.stream().into_iter().collect();
+                for part in inner.split(|t| is_punct(Some(t), ',')) {
+                    use_tree(part, last.or(prefix), names);
+                }
+                return;
+            }
+            TokenTree::Punct(p) if p.as_char() == '*' => return,
+            _ => {}
+        }
+    }
+    if let Some(id) = last {
+        match id.to_string().as_str() {
+            "self" => names.extend(prefix.cloned()),
+            "super" | "crate" => {}
+            _ => names.push(id.clone()),
+        }
+    }
+}
+
 /// The value of a string literal (plain or raw), or `None` for any other literal.
 pub fn string_value(literal: &Literal) -> Option<String> {
     let text = literal.to_string();

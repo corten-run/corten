@@ -834,13 +834,18 @@ fn scope_button() -> impl Render {
 }
 
 #[component(js)]
-fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
+fn SharedRefsPage<'a>(req: &'a Req, instance: u32, replaced: bool) -> impl Render {
     let out = refs();
     let part: Ref<el::HTMLParagraphElement> = refs();
     let opaque = opaque_markup(html! {
         <button type="button" on:click={shared_ref_scope::run(scope)}>"Check opaque handler scope"</button>
     });
     let factory = || scope_button!("Check closure handler scope");
+    let save = refs();
+    let detached = req.rendered(html! {
+        <button type="button" ref={save} disabled>"Owner save"</button>
+        <button type="button" on:click={js::mark_save(save, scope)}>"Check detached save"</button>
+    });
     html! {
         <section>
             <output ref={out}></output>
@@ -853,6 +858,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
                     {opaque}
                     {scope_button!("Check macro handler scope")}
                     {scope_button()}
+                    {detached}
                     {factory()}
                 </PartBoundary>
             } else {
@@ -862,7 +868,7 @@ fn SharedRefsPage(instance: u32, replaced: bool) -> impl Render {
     }
 }
 
-#[component]
+#[component(root)]
 fn DocumentKey() -> impl Render {
     html! { <span on:document:keydown={shared_ref_scope::run(scope)}></span> }
 }
@@ -870,8 +876,10 @@ fn DocumentKey() -> impl Render {
 #[component]
 fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Render {
     let boundary = refs();
+    let save = refs();
     html! {
         <div ref={boundary}>
+            <button type="button" ref={save} disabled>"Child save"</button>
             <input aria-label="Check shared handler scope" on:change={on_change}>
             <DocumentKey />
             {children}
@@ -879,17 +887,18 @@ fn PartBoundary<'a>(on_change: Handler<'a>, children: impl Render) -> impl Rende
     }
 }
 
-#[component]
+#[component(js = SharedRefsPage)]
 fn SharedRefPart(bundle: SharedRefsPageRefs, instance: u32, replaced: bool) -> impl Patch {
     let status = if replaced { "Replacement" } else { "Original" };
-    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()}>{status} " " {instance}</p> }
+    html! { <p id={SharedRefPartId(instance)} ref={bundle.part()} on:click={js::mark(scope)}>{status} " " {instance}</p> }
 }
 
 fn shared_refs_document(req: &Req, replaced: Option<u32>) -> HtmlResult {
     req.page(html! {
         <Layout req={req} title="Shared patch refs" viewer={None} head="">
-            <SharedRefsPage instance={1} replaced={replaced == Some(1)} />
-            <SharedRefsPage instance={2} replaced={replaced == Some(2)} />
+            <a href={url::ReplaceSharedRefPart { instance: 1 }}>"Navigate with part"</a>
+            <SharedRefsPage req={req} instance={1} replaced={replaced == Some(1)} />
+            <SharedRefsPage req={req} instance={2} replaced={replaced == Some(2)} />
         </Layout>
     })
 }

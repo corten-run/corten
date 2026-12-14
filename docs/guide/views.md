@@ -182,7 +182,7 @@ component with the page in it. `corten new` writes the layout in `src/views.rs`,
 app's to change; Corten adds nothing around it.
 
 Write `<!DOCTYPE html>` before `<html>` so the browser uses standards mode rather than quirks
-mode. A document component with refs, a `scope` argument or `keep` still has one root element:
+mode. A document component with `root`, refs or `keep` still has one root element:
 the doctype is a declaration, not another root, and `data-scope` goes on `<html>`.
 
 ```rust
@@ -235,9 +235,12 @@ one `<main>`, not inside a `for`, `if` or `match`. Each part renders for the req
 So the layout costs a navigation nothing, and what the layout shows that a navigation cannot
 update (the signed-in user, from a `Caller` the handler took) is covered by the page key: when it
 changes, the runtime loads the next page in full. Keep a layout's props to what most pages set (the title,
-their head tags); a page that needs a different document uses another layout. Each layout's
-`html!` document has a key of its own (from where it is written), so a link from a page in one
-layout to a page in another loads it in full, with no `data-reload`. A prop that changes the
+their head tags); a page that needs a different document uses another layout. Give each
+layout its own `html!` document call site so a link between layouts loads the whole page,
+with no `data-reload`. One source location means one layout. A single `macro_rules!`
+invocation that generates several documents can give them the same key, even when
+their headers differ. Write each document at a separate call site instead.
+A prop that changes the
 layout around `<main>` is not seen by a navigation, unless the element it changes is marked
 `page`.
 

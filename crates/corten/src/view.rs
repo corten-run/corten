@@ -857,6 +857,10 @@ pub use corten_macros::html;
 /// let _ = html! { <Panel>"Sold out"</Panel> };
 /// ```
 ///
+/// `#[component(root)]` marks one element as the component's boundary even without
+/// refs or kept state. Its final `html! { .. }` must draw one root element. A
+/// handler using `scope` requires a boundary but never adds one; see [`crate::script`].
+///
 /// `#[component(css)]` gives the component the stylesheet named after it, next to it
 /// (`panel.css`), and `#[component(css = Panel)]` shares another component's; see
 /// [`crate::style`]. `#[component(js)]` gives it the script named after it, and
@@ -2655,6 +2659,31 @@ pub mod __private {
             i += 1;
         }
         true
+    }
+
+    /// A rooted component's final macro must actually have consumed the marker,
+    /// even if called through an alias. An arbitrary macro returning Render cannot.
+    pub struct Marked<V>(pub V);
+
+    // The scoped closure must return this rather than (), so a bare return
+    // before the marked template cannot skip the root.
+    pub struct RootDrawn(());
+
+    #[inline]
+    pub fn draw_marked<V>(view: &Marked<V>, draw: impl FnOnce(&V)) -> RootDrawn {
+        draw(&view.0);
+        RootDrawn(())
+    }
+
+    // A document draws each requested part in a separate closure. Only its
+    // generated tail expression can hand the completion token back.
+    #[inline]
+    pub fn draw_rooted_part(draw: impl FnOnce(RootDrawn) -> RootDrawn) {
+        draw(RootDrawn(()));
+    }
+
+    pub const fn with_root(shell: u64, name: &str) -> u64 {
+        crate::fnv::extend(shell, name.as_bytes())
     }
 
     /// Which `html!` document this is, from where it is written (FNV-1a): the same in every build

@@ -100,7 +100,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
 fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> TokenStream {
     let (inside, input) = inside_marker(input);
     let (scope, input) = scope_marker(input);
-    match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
+    let view = match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
         if let Some(scope) = &scope {
             mark_scope(&mut nodes, scope)?;
         }
@@ -118,16 +118,30 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             }
             let mut gen = Gen::default();
             gen.doc_nodes(&nodes);
-            let draw = render_closure(inside, Some("::corten::view::Part"), gen.finish());
+            let root = scope.as_deref().map_or_else(TokenStream::new, |name| {
+                q("let key = ::corten::view::__private::with_root(key, __A0);", &[literal(name)])
+            });
+            let mut body = gen.finish();
+            if scope.is_some() {
+                // A document can run a let-else before writing its first tag.
+                // Require the part itself to finish, not just its caller.
+                let done = TokenTree::Ident(Ident::new("__corten_done", Span::mixed_site())).into();
+                body = q("::corten::view::__private::draw_rooted_part(|__A0| { __A1 __A0 })", &[done, body]);
+            }
+            let draw = render_closure(inside, Some("::corten::view::Part"), body);
             q(
                 "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
                 }, {
-                    const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
+                    const SHELL: u64 = {
+                        let key = ::corten::view::__private::shell_id(file!(), line!(), column!());
+                        __A1
+                        key
+                    };
                     SHELL
                 }, __A0)",
-                &[draw],
+                &[draw, root],
             )
         }
         // Build the props here, not in a closure: they can borrow the handler's `req`.
@@ -206,14 +220,22 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 &[draw],
             )
         }
-        Err((span, message)) => compile_error(span, &message),
+        Err((span, message)) => return compile_error(span, &message),
+    };
+    if scope.is_some() {
+        q("::corten::view::__private::Marked(__A0)", &[view])
+    } else {
+        view
     }
 }
 
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
 fn bind_scope() -> TokenStream {
-    q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
+    q(
+        "let __A0 = ::corten::script::__private::ScopeKw::<{ corten::__CORTEN_LOCAL_ROOT }>::capture();",
+        &[scope_var(Span::call_site())],
+    )
 }
 
 fn scope_var(at: Span) -> TokenStream {
@@ -394,7 +416,7 @@ fn mark_scope(nodes: &mut [Node], scope: &str) -> Result<(), Error> {
         }
         _ => err(
             Span::call_site(),
-            "a component with refs, or with a handler that takes scope, renders one root element, which holds its refs and is its scope: wrap its markup in one element",
+            "a component with root, refs or kept state renders one root element, which holds its refs and is its scope: wrap its markup in one element",
         ),
     }
 }
@@ -2735,9 +2757,10 @@ impl Gen {
         if let Some(children) = children {
             let body = stream([self.body_in(children, false, true)]);
             let capture = if moving { "move " } else { "" };
+            // Html::child already copies and restores the construction owner.
+            // Bind it here, not by borrowing a scope local from a lent Built
+            // or forcing the closure to move the other props.
             let draw = q(&format!("{capture}|__OUT: &mut ::std::string::String| {{ __A1 __A0 }}"), &[body, bind_scope()]);
-            // Keep the closure type visible: an opaque wrapper can outlive the
-            // locals a child borrows from the enclosing markup.
             fields.extend(q(
                 "children: ::corten::view::Html::child({
                     let __corten_draw = __A0;
@@ -3222,6 +3245,7 @@ fn check_raw_text(nodes: &[Node], inside: Option<&str>) -> Result<(), Error> {
 fn first_span(tokens: &TokenStream) -> Span {
     tokens.clone().into_iter().next().map_or(Span::call_site(), |t| t.span())
 }
+
 /// True when `<main>` is among `nodes` or inside one of their elements.
 fn holds_main(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
@@ -3400,17 +3424,6 @@ fn is_keyword_at(tokens: &[TokenTree], i: usize) -> bool {
         || is_punct(next, '!')
         || matches!(next, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
     !(after_dot || used_otherwise)
-}
-
-/// True when a handler value (the `{..}` of an `on:`) passes the keyword `kw`, as `keywords`
-/// would replace it.
-pub(crate) fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(id) => id.to_string() == kw && is_keyword_at(&tokens, i),
-        TokenTree::Group(g) => passes_keyword(g.stream(), kw),
-        _ => false,
-    })
 }
 
 /// `event`, `target`, `signal` and `scope` in a handler call are the browser's: typed as the

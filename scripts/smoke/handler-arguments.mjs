@@ -35,6 +35,30 @@ export async function opaqueHandlerScope(browser) {
     check("a document key handler acts on its own root, not the surrounding component",
       (await child.locator('[data-scope="document-key"][title="Shared handler ran"]').count()) === 1 &&
       (await child.getAttribute("title")) === null);
+
+    const activate = async (stage, label) => {
+      const part = child.getByText(label, { exact: true });
+      await parent.evaluate((el) => el.removeAttribute("title"));
+      await part.click();
+      await parent.and(page.locator('[title="Owner handler ran"]')).waitFor({ timeout: 5000 });
+      check(`the part activates its owner after ${stage}`,
+        (await part.getAttribute("data-on")) === "click:shared_refs_page.mark($c/shared-refs-page)" &&
+        (await child.getAttribute("title")) === null && (await parents.first().getAttribute("title")) === null);
+    };
+    await child.getByRole("button", { name: "Check detached save" }).click();
+    await parent.and(page.locator('[title="Save handler ran"]')).waitFor({ timeout: 5000 });
+    check("a detached ref and scope both target the owner despite a child ref with the same name",
+      await child.getByRole("button", { name: "Owner save" }).isEnabled() &&
+      await child.getByRole("button", { name: "Child save" }).isDisabled());
+    await activate("initial load", "Original 2");
+    const shell = await page.locator("html").elementHandle();
+    const retained = await page.evaluate(() => "navigation" in window);
+    await page.getByRole("link", { name: "Navigate with part" }).click();
+    await parents.first().getByText("Replacement 1", { exact: true }).waitFor();
+    if (retained) check("the part was navigated to in the same shell", await shell.evaluate((el) => el.isConnected));
+    await activate("navigation", "Original 2");
+    await parent.getByRole("button", { name: "Replace part" }).click();
+    await activate("patch_or", "Replacement 2");
   } finally {
     await page.close();
   }
