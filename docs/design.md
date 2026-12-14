@@ -15268,7 +15268,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
     relays only over HTTP/1.1 served by an `App`; standalone `Server` refuses protocol switches,
-    and HTTP/2's extended `CONNECT` is not supported. On
+    and HTTP/2's extended `CONNECT` is not supported. Handing off on a `Server` is designed
+    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); until
+    a step of it lands, this Limit stands as written. On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
