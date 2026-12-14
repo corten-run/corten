@@ -4031,6 +4031,45 @@ async fn the_client_ip_is_the_peer_or_what_a_trusted_proxy_forwards() {
     server.await.unwrap().unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_unix_listener_has_no_client_ip_unless_a_trusted_proxy_forwards_one() {
+    use crate::security::Policy;
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{UnixListener, UnixStream},
+    };
+
+    let dir = Scratch::new("unix-ip");
+    std::fs::create_dir(&dir).unwrap();
+    for (name, policy, expected) in
+        [("direct", Policy::new(), "none"), ("proxy", Policy::new().proxy("127.0.0.0/8"), "198.51.100.7")]
+    {
+        let path = dir.join(name);
+        let listener = UnixListener::bind(&path).unwrap();
+        let routes = Table::new().route(
+            "/ip",
+            get(|ip: Option<crate::ClientIp>| async move { ip.map_or_else(|| "none".to_owned(), |ip| ip.0.to_string()) }),
+        );
+        let app = App::new(Routes::from(routes)).policy(policy);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(crate::app::run(vec![listener], crate::app::plain, app, async {
+            let _ = stopped.await;
+        }));
+        let mut client = UnixStream::connect(path).await.unwrap();
+        client
+            .write_all(b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 198.51.100.7\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let wait = Duration::from_secs(5);
+        let (head, body) = tokio::time::timeout(wait, read_answer(&mut client)).await.unwrap();
+        assert!(head.starts_with("http/1.1 200 "), "{head}");
+        assert_eq!(body, expected);
+        stop.send(()).unwrap();
+        tokio::time::timeout(wait, server).await.unwrap().unwrap().unwrap();
+    }
+}
+
 /// Without a connection (a test's `oneshot`), `ClientIp` is a 500 that says why and
 /// `Option<ClientIp>` is `None`; a layer that gives the request its peer gives it one.
 #[tokio::test]
