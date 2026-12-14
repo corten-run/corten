@@ -210,9 +210,14 @@ and JSDoc from its call. The script stays plain JavaScript.
   and uses at once. A views-and-handlers-only prototype entry measured 3,288 bytes against the
   runtime's 16,155 (Brotli 11, at `d0c99eda31`), but the prototype that loaded the rest on first
   use missed a form a script submitted in the same turn, and the split that loaded it eagerly
-  added one request and 1,116 bytes to the full-page fixture; a synchronous core that keeps form
-  handling is not yet measured ([#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298))
+  added one request and 1,116 bytes to the full-page fixture
   ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294)).
+  A second prototype kept navigation and form handling ready, including that same-turn submit.
+  Its core measured 11,596 bytes and the deferred module 6,066 (Brotli 11, `3402461f58`). A page
+  that needed only the core saved 4,559 bytes, but one that used both paid for another request
+  and 1,507 extra bytes. The first patch took 1.30 ms instead of 0.20 ms (medians of 20 fresh
+  loads each in Chromium 159 over loopback). So the runtime stays in one file
+  ([#3298 Measure a synchronous runtime core that defers everything but navigation and form handling](https://github.com/corten-run/corten/issues/3298)).
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it
   ([Requests and forms](docs/guide/requests-and-forms.md)).
