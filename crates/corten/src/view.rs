@@ -2681,7 +2681,11 @@ pub mod __private {
     }
 
     pub const fn with_boundary(shell: u64, child: u64) -> u64 {
-        if child == 0 { shell } else { crate::fnv::extend(shell, &child.to_le_bytes()) }
+        if child == 0 {
+            shell
+        } else {
+            crate::fnv::extend(shell, &child.to_le_bytes())
+        }
     }
 
     /// Which `html!` document this is, from where it is written (FNV-1a): the same in every build

@@ -589,7 +589,12 @@ mod deferred_scope {
             let detached = req.rendered(html! {
                 <button on:click={shared::enable(save, scope)} on:focus={shared::enable(save.closest(), scope)}></button>
             });
-            html! { <article><button ref={save}></button><Child>{detached}</Child></article> }
+            html! {
+                <article>
+                    <button ref={save}></button>
+                    <Child>{detached}</Child>
+                </article>
+            }
         }
 
         let page = request(|req| Panel { req }.to_html()).await;
@@ -944,10 +949,26 @@ fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
     let plain = SHELL.get();
     Layout {}.to_html();
     assert_ne!(SHELL.get(), plain);
-    use crate::view::__private::{boundary, with_boundary};
-    let without_toolbar = with_boundary(plain, boundary("with-header"));
-    assert_ne!(shell, without_toolbar);
-    assert_eq!(shell, with_boundary(without_toolbar, with_boundary(0, boundary("toolbar"))));
+    // Same layout sites, same tag names. Remove just the child's declaration.
+    {
+        #[component]
+        fn Toolbar() -> impl Render {
+            html! { <nav>"Cart"</nav> }
+        }
+
+        #[component]
+        fn Banner<'a>(calls: &'a Cell<u32>) -> impl Render {
+            calls.set(calls.get() + 1);
+            html! { <header><Toolbar /></header> }
+        }
+
+        layouts!();
+        WithHeader { calls: &calls }.render_part(&mut String::new(), Part::Swap);
+        assert_eq!(calls.get(), 1);
+        assert_ne!(SHELL.get(), shell);
+        Plain {}.to_html();
+        assert_eq!(SHELL.get(), plain);
+    }
 }
 
 mod explicit_imports {

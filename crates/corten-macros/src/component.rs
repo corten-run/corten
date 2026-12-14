@@ -493,11 +493,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
              __A0 const __A1: ::corten::view::__private::Boundary = ::corten::view::__private::Boundary {
                  anchor: &__A2,
              };",
-            &[
-                stream(vis.iter().cloned()),
-                TokenTree::Ident(name.clone()).into(),
-                fingerprint,
-            ],
+            &[stream(vis.iter().cloned()), TokenTree::Ident(name.clone()).into(), fingerprint],
         ));
     }
     let used = match owner {
@@ -675,12 +671,18 @@ fn local_items(body: Group) -> (Group, TokenStream, TokenStream) {
             if hash.as_char() != '#' || attr.delimiter() != Delimiter::Bracket {
                 break;
             }
-            component |= attr.stream().into_iter().take_while(|t| !matches!(t, TokenTree::Group(_))).last()
+            component |= attr
+                .stream()
+                .into_iter()
+                .take_while(|t| !matches!(t, TokenTree::Group(_)))
+                .last()
                 .is_some_and(|t| is_ident(Some(&t), "component"));
             i += 2;
         }
         if component && is_ident(tokens.get(i), "fn") {
-            if let Some(end) = tokens[i..].iter().position(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace)) {
+            if let Some(end) =
+                tokens[i..].iter().position(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Brace))
+            {
                 i += end + 1;
                 nested.extend(tokens[start..i].iter().cloned());
                 continue;
@@ -689,7 +691,7 @@ fn local_items(body: Group) -> (Group, TokenStream, TokenStream) {
         if is_ident(tokens.get(i), "use") && !is_punct(tokens.get(i + 1), '<') {
             if let Some(end) = tokens[i..].iter().position(|t| is_punct(Some(t), ';')) {
                 imports.extend(q("#[allow(unused_imports)]", &[]));
-                imports.extend(tokens[start..=i+end].iter().cloned());
+                imports.extend(tokens[start..=i + end].iter().cloned());
                 i += end;
             }
         }

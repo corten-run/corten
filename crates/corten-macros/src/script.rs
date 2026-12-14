@@ -211,14 +211,11 @@ impl Module {
         home: Option<&str>,
         shared_items: Option<TokenStream>,
     ) -> TokenStream {
-        let site = q(
-            match (&shared_items, home) {
-                (Some(_), _) => "::corten::script::__private::Shared",
-                (None, Some(_)) => "::corten::script::__private::Rooted",
-                (None, None) => "::corten::script::__private::Rootless",
-            },
-            &[],
-        );
+        let site = match (&shared_items, home) {
+            (Some(_), _) => Some("Shared"),
+            (None, Some(_)) => None,
+            (None, None) => Some("Rootless"),
+        };
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
             Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),
@@ -226,7 +223,7 @@ impl Module {
         };
         let mut fns = shared_items.unwrap_or_default();
         for g in &self.groups {
-            fns.extend(group(g, &self.file, &site));
+            fns.extend(group(g, &self.file, site));
         }
         for h in &self.handlers {
             let mut generics = TokenStream::new();
@@ -238,7 +235,7 @@ impl Module {
                 let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
                 let arg: TokenStream = TokenTree::Ident(rust_ident(name, i)).into();
                 let path = param_path(param);
-                let bound = q("::corten::script::__private::Argument<__A0, __A1>", &[path.clone(), site.clone()]);
+                let bound = argument_bound(param, site);
                 generics.extend(q("__A0: __A1", &[ty.clone(), bound]));
                 // A refused type: a call does not compile, and says why (`#[deprecated]` below).
                 if let Param::Refused(_) = param {
@@ -314,6 +311,20 @@ fn tree(items: &[TokenStream], both: &str) -> TokenStream {
 }
 
 /// The Rust type a parameter's argument is checked against.
+fn argument_bound(param: &Param, site: Option<&str>) -> TokenStream {
+    let mut bound = q("::corten::script::Arg<__A0>", &[param_path(param)]);
+    // An HTMLElement fits these three JSDoc types. A rooted owner can
+    // always supply it. Else check the argument at the resolved call site.
+    if let Some(site) = site {
+        if matches!(param, Param::Any | Param::Unreadable(_) | Param::Refused(_))
+            || matches!(param, Param::Checked(p) if p == "el::HTMLElement" || p == "el::Element")
+        {
+            bound.extend(q(&format!("+ ::corten::script::__private::Accepted<::corten::script::__private::{site}>"), &[]));
+        }
+    }
+    bound
+}
+
 fn param_path(param: &Param) -> TokenStream {
     match param {
         Param::Checked(path) => format!("::corten::script::{path}").parse().expect("a type path parses"),
@@ -331,7 +342,7 @@ fn param_path(param: &Param) -> TokenStream {
 
 /// A group: `pub struct Selection<A0: Arg<..>, ..> { pub rows: A0, .. }`, a marker type its
 /// handlers' parameters name, and how it is written: `{rows:*row,all:@all}`.
-fn group(g: &ArgGroup, file: &str, site: &TokenStream) -> TokenStream {
+fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     let name: TokenStream = TokenTree::Ident(Ident::new(&g.name, Span::call_site())).into();
     let marker = param_path(&Param::Group(g.name.clone()));
     let mut bounded = TokenStream::new();
@@ -342,12 +353,12 @@ fn group(g: &ArgGroup, file: &str, site: &TokenStream) -> TokenStream {
         let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
         let path = param_path(param);
         let ident: TokenStream = TokenTree::Ident(rust_ident(field, i)).into();
-        bounded.extend(q("__A0: ::corten::script::__private::Argument<__A1, __A2>,", &[ty.clone(), path.clone(), site.clone()]));
+        bounded.extend(q("__A0: __A1,", &[ty.clone(), argument_bound(param, site)]));
         plain.extend(q("__A0,", std::slice::from_ref(&ty)));
         fields.extend(q("pub __A0: __A1,", &[ident.clone(), ty.clone()]));
         writes.extend(q(
-            "::corten::script::__private::group_field::<__A0, __A1, __A5>(__A2, __A3, &self.__A4, ctx, out);",
-            &[ty, path, q(if i == 0 { "true" } else { "false" }, &[]), literal(field), ident, site.clone()],
+            "::corten::script::__private::group_field::<__A0, __A1>(__A2, __A3, &self.__A4, ctx, out);",
+            &[ty, path, q(if i == 0 { "true" } else { "false" }, &[]), literal(field), ident],
         ));
     }
     let doc =
@@ -356,7 +367,6 @@ fn group(g: &ArgGroup, file: &str, site: &TokenStream) -> TokenStream {
         "#[doc = __A0] #[derive(Clone, Copy)] pub struct __A1<__A2> { __A3 }
         #[doc(hidden)] pub enum __A4 {}
         impl<__A2> ::corten::script::Arg<__A4> for __A1<__A5> {
-            type Requirement = ::corten::script::NoRoot;
             fn write_arg(&self, ctx: &::corten::script::__private::Ctx, out: &mut ::std::string::String) {
                 out.push('{');
                 __A6
