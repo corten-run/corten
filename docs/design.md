@@ -14602,8 +14602,9 @@ rules something out.
     root and a handler, `fa21a248b4` to `f1c1214e0a` saved 53.9 and 55.7 respectively,
     and about 50 per render of the component alone. A separate page without a root saved
     4.0 and 5.0. Card Market's item page includes a rooted listing sorter: it saved
-    518.3 and 506.7. These are differences of medians over six alternating Callgrind
-    pairs on x86-64 Linux. The ranges were disjoint and allocation counts unchanged.
+    518.3 and 506.7. We subtracted the unrounded medians of six alternating Callgrind
+    pairs on x86-64 Linux, then rounded the savings. The ranges were disjoint and
+    allocation counts unchanged.
     These are instruction counts, not latency measurements.
 
     Stands on: measured (the rooted and rootless renders above); reasoned (a token scan sees a quoted
