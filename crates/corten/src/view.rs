@@ -2657,6 +2657,29 @@ pub mod __private {
         true
     }
 
+    /// A rooted component's final macro must actually have consumed the marker,
+    /// even if called through an alias. An arbitrary macro returning Render cannot.
+    pub struct Marked<V>(pub V);
+
+    #[inline]
+    pub fn marked<V>(view: &Marked<V>) -> &V {
+        &view.0
+    }
+
+    /// The declaration beside a component with no assets. A component with
+    /// assets already has a Component constant with these two fields.
+    pub struct Boundary {
+        pub name: &'static str,
+        pub anchor: &'static u8,
+    }
+
+    pub const fn with_boundary(shell: u64, name: &str, rooted: u8) -> u64 {
+        if rooted == 0 {
+            return shell;
+        }
+        crate::fnv::extend(crate::fnv::extend(shell, &[0]), name.as_bytes())
+    }
+
     /// Which `html!` document this is, from where it is written (FNV-1a): the same in every build
     /// of the same source, so every instance of a deploy gives a layout the same key.
     pub const fn shell_id(file: &str, line: u32, column: u32) -> u64 {

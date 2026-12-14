@@ -99,7 +99,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
 fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> TokenStream {
     let (inside, input) = inside_marker(input);
     let (scope, input) = scope_marker(input);
-    match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
+    let view = match Cursor::new(input).nodes(None, false).and_then(|mut nodes| {
         if let Some(scope) = &scope {
             mark_scope(&mut nodes, scope)?;
         }
@@ -117,16 +117,25 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
             }
             let mut gen = Gen::default();
             gen.doc_nodes(&nodes);
+            let mut boundaries = TokenStream::new();
+            if let Some(name) = &scope {
+                boundaries.extend(q("let key = ::corten::view::__private::with_boundary(key, __A0, 1);", &[literal(name)]));
+            }
+            retained(&nodes, &mut boundaries);
             let draw = render_closure(inside, Some("::corten::view::Part"), gen.finish());
             q(
                 "::corten::view::DocHtml::new({
                     static SIZE: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);
                     &SIZE
                 }, {
-                    const SHELL: u64 = ::corten::view::__private::shell_id(file!(), line!(), column!());
+                    const SHELL: u64 = {
+                        let key = ::corten::view::__private::shell_id(file!(), line!(), column!());
+                        __A1
+                        key
+                    };
                     SHELL
                 }, __A0)",
-                &[draw],
+                &[draw, boundaries],
             )
         }
         // Build the props here, not in a closure: they can borrow the handler's `req`.
@@ -205,7 +214,12 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
                 &[draw],
             )
         }
-        Err((span, message)) => compile_error(span, &message),
+        Err((span, message)) => return compile_error(span, &message),
+    };
+    if scope.is_some() {
+        q("::corten::view::__private::Marked(__A0)", &[view])
+    } else {
+        view
     }
 }
 
@@ -3163,6 +3177,30 @@ fn check_raw_text(nodes: &[Node], inside: Option<&str>) -> Result<(), Error> {
 fn first_span(tokens: &TokenStream) -> Span {
     tokens.clone().into_iter().next().map_or(Span::call_site(), |t| t.span())
 }
+/// Fold the declarations of retained tags into the same constant for a full
+/// document and a navigation. No props, conditions or child views are evaluated.
+fn retained(nodes: &[Node], out: &mut TokenStream) {
+    for node in nodes {
+        match node {
+            Node::Element { name, attrs, children } if name != "main" && name != "head"
+                && !attrs.iter().any(|a| matches!(a, Attr::Page(_))) => retained(children, out),
+            Node::Component { path, children, .. } => {
+                out.extend(q("let key = ::corten::view::__private::with_boundary(key, __A0.name, *__A0.anchor);",
+                    std::slice::from_ref(path)));
+                if let Some(children) = children {
+                    retained(children, out);
+                }
+            }
+            Node::Block { bodies, .. } => {
+                for body in bodies {
+                    retained(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// True when `<main>` is among `nodes` or inside one of their elements.
 fn holds_main(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {

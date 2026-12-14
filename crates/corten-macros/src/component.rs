@@ -431,7 +431,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     };
     if has_constant {
         let names: Vec<_> = guarded.iter().map(|(what, n, v)| (*what, n.as_str(), *v)).collect();
-        items.extend(crate::id::guards(&name.to_string(), &names));
+        items.extend(crate::id::component_guards(&name.to_string(), &names, scoped));
         let some = |t: Option<TokenStream>| match t {
             Some(t) => q("::core::option::Option::Some(__A0)", &[t]),
             None => q("::core::option::Option::None", &[]),
@@ -463,6 +463,17 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
                 some(view),
                 crate::id::anchor(&name.to_string()),
             ],
+        ));
+    } else {
+        // A tag resolves to its declaration in the value namespace too, even
+        // across imports and aliases and without knowing the props' types.
+        items.extend(q(
+            "#[doc(hidden)] #[allow(non_upper_case_globals, dead_code)]
+             __A0 const __A1: ::corten::view::__private::Boundary = ::corten::view::__private::Boundary {
+                 name: __A2, anchor: &__A3,
+             };",
+            &[stream(vis.iter().cloned()), TokenTree::Ident(name.clone()).into(), literal(&scope_name),
+              q(if scoped { "1" } else { "0" }, &[])],
         ));
     }
     let used = match owner {
@@ -516,7 +527,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     let render_fn = if returns_patch { "::corten::view::__private::render_patch" } else { "::corten::view::Render::render" };
     let draw = if scoped {
         q(
-            &format!("::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {render_fn}(&__A0, __corten_component_out));"),
+            &format!("::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {render_fn}(::corten::view::__private::marked(&__A0), __corten_component_out));"),
             &[TokenTree::Group(body).into(), literal(&scope_name)],
         )
     } else {
@@ -544,6 +555,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     if returns_doc {
         let draw = "::corten::view::Document::render_part(&__A0, __corten_component_out, __corten_part)";
         let draw = if scoped {
+            let draw = "::corten::view::Document::render_part(::corten::view::__private::marked(&__A0), __corten_component_out, __corten_part)";
             q(
                 &format!(
                     "::corten::script::__private::scoped_into(&::core::option::Option::Some(__A1), __corten_component_out, |__corten_component_out| {draw});"

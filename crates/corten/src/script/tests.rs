@@ -674,7 +674,7 @@ mod deferred_scope {
     }
 
     #[tokio::test]
-    async fn serializing_before_placement_keeps_addresses_relative_to_the_original_root() {
+    async fn serializing_before_placement_names_the_owner_in_the_new_buffer() {
         #[component]
         fn First<'a>(req: &'a Req) -> impl Render {
             let f = refs();
@@ -684,7 +684,7 @@ mod deferred_scope {
 
         let page = request(|req| First { req }.to_html()).await;
         assert!(page.contains(r#"<section data-scope="pane" data-ref="p"><aside>"#), "{page}");
-        assert_eq!(page.matches("shared.run($c)").count(), 2, "{page}");
+        assert_eq!(page.matches("shared.run($c/first)").count(), 2, "{page}");
     }
 
     #[tokio::test]

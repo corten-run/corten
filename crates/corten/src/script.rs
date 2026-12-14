@@ -3052,12 +3052,13 @@ const fn less(a: &str, b: &str) -> bool {
 struct Scopes {
     /// The nearest root in the output, for refs and handler qualification.
     rendering: __private::Owner,
+    into: usize,
     /// The owner of the view building markup, which may differ from the nearest root.
     building: __private::Owner,
 }
 
 thread_local! {
-    static SCOPES: Cell<Scopes> = const { Cell::new(Scopes { rendering: &None, building: &None }) };
+    static SCOPES: Cell<Scopes> = const { Cell::new(Scopes { rendering: &None, into: 0, building: &None }) };
     /// The script modules the page's handlers use, while a page renders.
     static MODULES: RefCell<Option<Vec<&'static str>>> = const { RefCell::new(None) };
 }
@@ -3453,6 +3454,14 @@ pub mod __private {
         *SCOPES.get().rendering
     }
 
+    // Materializing a nested view (including Req::rendered) opens a different
+    // destination. The active component still owns the call, not that buffer.
+    #[inline]
+    fn nearest(out: &String) -> Option<&'static str> {
+        let scopes = SCOPES.get();
+        if scopes.into == buffer(out) { *scopes.rendering } else { None }
+    }
+
     /// The macro supplies a promoted constant. A snapshot, including the absence of an
     /// owner, takes one non-null pointer rather than a full string slice.
     pub type Owner = &'static Option<&'static str>;
@@ -3497,7 +3506,7 @@ pub mod __private {
             out.push('.');
             out.push_str(self.name);
             out.push('(');
-            let current = current_scope();
+            let current = nearest(out);
             self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
@@ -3520,22 +3529,22 @@ pub mod __private {
 
     /// [`scoped`] for a component's render into `out`, which `f` is given: debug builds count the
     /// keys of its refs' elements written into `out`, not those of a view its markup renders into a
-    /// string of its own (`html! { .. }.to_html()` in an attribute). In a release build it is
-    /// [`scoped`].
+    /// string of its own (`html! { .. }.to_html()` in an attribute). The same buffer
+    /// identity decides whether a handler can use a relative address in all builds.
     #[inline]
     pub fn scoped_into<T>(scope: Owner, out: &mut String, f: impl FnOnce(&mut String) -> T) -> T {
         let into = buffer(out);
         scoped_at(scope, Some(into), || f(out))
     }
 
-    /// The string `out` by its address, which debug builds compare and release builds ignore.
+    /// The string `out` by its address, stable during the exclusive borrow.
     #[inline]
     fn buffer(out: &String) -> usize {
         std::ptr::from_ref(out) as usize
     }
 
     #[inline]
-    fn scoped_at<T>(scope: Owner, _into: Option<usize>, f: impl FnOnce() -> T) -> T {
+    fn scoped_at<T>(scope: Owner, into: Option<usize>, f: impl FnOnce() -> T) -> T {
         struct Restore(Scopes);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -3545,8 +3554,8 @@ pub mod __private {
             }
         }
         #[cfg(debug_assertions)]
-        keys::enter(scope.expect("a component scope has a name"), _into);
-        let _restore = Restore(SCOPES.replace(Scopes { rendering: scope, building: scope }));
+        keys::enter(scope.expect("a component scope has a name"), into);
+        let _restore = Restore(SCOPES.replace(Scopes { rendering: scope, into: into.unwrap_or_default(), building: scope }));
         f()
     }
 
@@ -3594,7 +3603,7 @@ pub mod __private {
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
         out.push_str(" data-ref=\"");
-        qualified(out, r.scope, if EXPORTED { None } else { current_scope() });
+        qualified(out, r.scope, if EXPORTED { None } else { nearest(out) });
         out.push_str(r.name);
         out.push('"');
         K::written(r.scope, r.name);

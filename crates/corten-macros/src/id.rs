@@ -100,6 +100,12 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
 /// (E0428), which `cargo check` and an editor report, at both sites, before any code is generated:
 /// the static's clash appears only in a build, naming one site and a mangled symbol (#696).
 pub fn guards(item: &str, names: &[(&str, &str, bool)]) -> TokenStream {
+    component_guards(item, names, false)
+}
+
+/// The address still pulls in this component's guards. Its byte also records
+/// the declaration for a layout that retains this component without drawing it.
+pub fn component_guards(item: &str, names: &[(&str, &str, bool)], rooted: bool) -> TokenStream {
     let mut items = String::new();
     let mut symbols = Vec::new();
     for (what, name, versioned) in names {
@@ -129,7 +135,7 @@ pub fn guards(item: &str, names: &[(&str, &str, bool)]) -> TokenStream {
     args.extend(symbols);
     q(
         &format!(
-            "#[doc(hidden)] #[allow(non_snake_case, dead_code)] pub(crate) mod __A0 {{ {items} pub static ANCHOR: u8 = 0; }}"
+            "#[doc(hidden)] #[allow(non_snake_case, dead_code)] pub(crate) mod __A0 {{ {items} pub static ANCHOR: u8 = {rooted} as u8; }}"
         ),
         &args,
     )
