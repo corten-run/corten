@@ -7,8 +7,8 @@ import { runInNewContext } from "node:vm";
 import childProcess, { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { retainLoadEvidence, validateLoadExecution } from "./load-evidence.mjs";
-import { containerReceipt, imageReceipt, sourceTree, k6Image, nodeImage, validateLocaleCounters } from "./raw-contract.mjs";
-import { acceptEncoding, appUpstreamSysctls, cpuSettings, readLoadSummary, readOutcome } from "./run-contract.mjs";
+import { containerReceipt, imageReceipt, loadEnvironment, sourceTree, k6Image, nodeImage, validateLocaleCounters } from "./raw-contract.mjs";
+import { acceptEncoding, appUpstreamSysctls, cpuSettings, loadPhases, readLoadSummary, readOutcome, timedProfiles } from "./run-contract.mjs";
 
 import { inspect } from "node:util";
 import { EventEmitter } from "node:events";
@@ -62,6 +62,17 @@ test("every page and JSON request offers a browser's Accept-Encoding", () => {
     assert.ok(!Object.keys(load.headers[0]).some((name) => /^if-/i.test(name)), "no validators");
   }
   assert.throws(() => producer({ TARGET: "json", ACCEPT_ENCODING: "" }), /ACCEPT_ENCODING/);
+});
+
+test("the Docker receipt keeps every k6 control run.mjs compares, for every profile and phase", () => {
+  const s = { options: { warmup: 10, duration: 15, rate: 150 } };
+  for (const profile of timedProfiles) for (const phase of loadPhases) {
+    const expected = loadEnvironment(s, profile, phase, "marketplace-w1-app");
+    const inspected = { Id: "k6", Name: "/k6", Image: "sha256:k6", Config: { Image: k6Image, Cmd: null, Entrypoint: ["k6"], Labels: {},
+      Env: [...Object.entries(expected).map(([key, value]) => `${key}=${value}`), "PATH=/usr/bin", "K6_UNRELATED=1"] },
+      State: {}, HostConfig: {}, Mounts: [] };
+    assert.deepEqual(containerReceipt(inspected).env, expected, `${profile.key} ${phase}`);
+  }
 });
 
 test("real producer callback and copy path retain k6 engine elapsed, including graceful completion and sub-ms clocks", async (t) => {

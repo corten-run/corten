@@ -10,7 +10,7 @@ export const maxStatsSamples = 1000;
 export const ownerLabel = "run.corten.marketplace";
 export const nodeImage = "node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818";
 export { k6Image } from "../load-tool.mjs";
-const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "DURATION", "MODE", "RATE", "VUS"];
+const environment = ["MARKETPLACE_SOURCE", "MARKETPLACE_FIXTURE_PATH", "API_BASE", "PORT", "HOSTS", "PROFILE", "MAX_CONNECTIONS", "LOCALE", "BASE", "TARGET", "ACCEPT_ENCODING", "DURATION", "MODE", "RATE", "VUS"];
 
 // Keep only the benchmark's explicit controls, never arbitrary image environment values.
 export function containerReceipt(i) {
