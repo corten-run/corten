@@ -1,0 +1,1 @@
+- A `#[component(view)]` parameter marked `#[state]` (`#[state] selected: bool`) keeps its property but stays out of `fill`, `keyOf` and a row's data, so a selection no longer sits on every row model: a new row shows the template's value and a kept row its own. [#3340 Keep a view's state parameters off the row's data](https://github.com/corten-run/corten/pull/3340)
