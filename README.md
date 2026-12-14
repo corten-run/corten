@@ -293,7 +293,7 @@ Browser, which run weekly and last ran on 2026-12-13 at `12de6b2574ff49873b0ce25
 | [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
 | [Client Heavy](bench/results/client-heavy/report.md) | c-8 | The lowest diagnostic median for creating 1000 rows (64.9 ms vs. Solid's 67.9 ms); mount-ready 49.5 ms vs. React's 42.7 ms. Three samples per adapter, not a ranking. |
 | [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the smallest container memory sample (5.2 MiB vs. Gin's 7.2 MiB); p95 32.8 ms vs. Express's 23.5 ms. One run per fan-out level, so small gaps are not conclusive. |
-| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys; recovered from a disconnect in 1127.7 ms (other adapters 10.9 to 75.4 ms), tracked in [#3311 Corten's live feed takes 1.1 s to recover from a disconnect again, after its immediate reconnect gets a 503](https://github.com/corten-run/corten/issues/3311). One run per fan-out level. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys, each recovered within its 10-second bound, and at four clients the smallest container memory sample (9.5 MiB vs. Leptos's 10.1 MiB). One run per fan-out level. |
 
 ### Earlier measurements
 

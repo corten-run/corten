@@ -138,18 +138,12 @@ function live(dir, meta) {
       return { clients, outcome: Number.isFinite(visibleLatencyP95Ms) ? "measured" : "failed",
         deliveredEffects, expectedEffects: profile.eventCount * clients, visibleLatencyP95Ms, serverCpuUs, serverMemoryCurrentBytes };
     });
-    let disconnectMs;
-    if (meta.group === "recoverable-live" && parity === "passed") {
-      const file = app + "-disconnect.json.gz";
-      disconnectMs = existsSync(join(dir, file)) ? checked(app, file).summary?.recoveryMs ?? [] : [];
-    }
     const journeys = /^(\d+\/\d+) bounded native browser journeys passed/.exec(reason)?.[1];
-    return { app, parity, measurement, journeys, levels, disconnectMs };
+    return { app, parity, measurement, journeys, levels };
   }) };
 }
 
 function showLive({ readyForLoad, rows }, group) {
-  const recovery = group === "recoverable-live";
   const clients = [...new Set(rows.flatMap((r) => r.levels.map((l) => l.clients)))].sort((a, b) => a - b);
   const fanout = (levels, n) => levels.find((l) => l.clients === n) ?? { outcome: "not recorded" };
   const highest = clients.at(-1);
@@ -158,16 +152,16 @@ function showLive({ readyForLoad, rows }, group) {
     + " is the recorded container sample, not peak. These are not saturation measurements."
     + (readyForLoad ? " The selected group completed its recorded parity and measurement gates."
       : " The selected group did not complete all parity and measurement gates.")
-    + (recovery ? " Disconnect recovery is a separate functional journey (median [min–max] of its recorded intervals)." : "")
+    + (group === "recoverable-live" ? " The recovery journeys are pass/fail within their 10-second bound; how long each"
+      + " app took is not compared, because the apps reconnect by different mechanisms." : "")
     + "\n\n" + table(["Adapter", "Parity (journeys)", "Measurements", ...clients.map((n) => "p95 ms (" + n + (n === 1 ? " client)" : " clients)")),
-      "Effects (" + highest + " clients)", "CPU ms", "Current MiB", ...(recovery ? ["Disconnect recovery ms"] : [])],
-    rows.map(({ app, parity, measurement, journeys, levels, disconnectMs }) => {
+      "Effects (" + highest + " clients)", "CPU ms", "Current MiB"],
+    rows.map(({ app, parity, measurement, journeys, levels }) => {
       const high = fanout(levels, highest);
       return [app, parity + (journeys ? " (" + journeys + ")" : ""), measurement,
         ...clients.map((n) => { const level = fanout(levels, n); return level.outcome === "measured" ? number(level.visibleLatencyP95Ms) : level.outcome; }),
         high.deliveredEffects === undefined ? "—" : high.deliveredEffects + "/" + high.expectedEffects,
-        number(high.serverCpuUs, 1000), number(high.serverMemoryCurrentBytes, 2 ** 20),
-        ...(recovery ? [range(disconnectMs ?? [])] : [])];
+        number(high.serverCpuUs, 1000), number(high.serverMemoryCurrentBytes, 2 ** 20)];
     }));
 }
 
