@@ -5320,6 +5320,38 @@ async fn repeated_cookie_heads_are_parsed_once_after_the_first_read_grows() {
     own.stop().await;
 }
 
+/// The same for heads longer than hyper's first read (8 KiB), as HttpArena's `redos-headers`
+/// sends them: after the first, each is read whole in one read and parsed once, with no move,
+/// as hyper's read buffer, grown by the first, reads it. (Restarting at 8 KiB, each took two
+/// reads, a move and two parses.) A shorter head after them is still answered and gives the room
+/// back to a first read's when the connection next waits.
+#[tokio::test]
+async fn heads_longer_than_hypers_first_read_are_parsed_once_after_the_first() {
+    use crate::h1::{HELD, KEPT_READ, MOVED, PARSED};
+    let own = Served::start(App::new(Routes::from(Table::new().route("/", get(|| async { "hi" })))), true).await;
+    let mut client = TcpStream::connect(own.addr).await.unwrap();
+    let run = "a".repeat(4_000);
+    let ranges = vec!["0-0"; 1_000].join(",");
+    let long = format!(
+        "GET / HTTP/1.1\r\n{HOST}accept: text/html,{run} ;q=0\r\ncontent-disposition: form-data; name=\"x\"; filename=\"{run}\r\nrange: bytes={ranges}\r\nconnection: keep-alive\r\n\r\n"
+    );
+    assert!((KEPT_READ + 1..16_384).contains(&long.len()), "{}", long.len());
+    HELD.set(0);
+    client.write_all(long.as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    assert!(HELD.get() > KEPT_READ, "the read buffer grew to {}", HELD.get());
+    PARSED.set(0);
+    MOVED.set((0, 0));
+    for _ in 0..8 {
+        client.write_all(long.as_bytes()).await.unwrap();
+        assert_eq!(statuses(&one(&mut client).await), [200]);
+    }
+    assert_eq!((PARSED.get(), MOVED.get()), (8, (0, 0)), "parses, and moves with the bytes moved");
+    client.write_all(format!("GET / HTTP/1.1\r\n{HOST}\r\n").as_bytes()).await.unwrap();
+    assert_eq!(statuses(&one(&mut client).await), [200]);
+    own.stop().await;
+}
+
 /// A head can exceed the first read without growing past what an empty wait keeps. The next
 /// head starts in the space left by the first, even when that means another read and move.
 #[tokio::test]
@@ -5361,6 +5393,31 @@ async fn one_byte_after_a_long_head_keeps_the_larger_first_read_while_waiting() 
     inbox.settle();
     assert_eq!(inbox.room(), 0);
     assert_eq!(paused_room(inbox).await, 8_192);
+    // A head longer than 8 KiB is held in the power of two that holds it, up to `READ_MOST`.
+    for (length, room) in [(8_192, 8_192), (8_193, 16_384), (12_050, 16_384), (16_384, 16_384), (300_000, 262_144)] {
+        let mut inbox = Inbox::new();
+        let head = vec![b'h'; length];
+        let mut sent = &head[..];
+        while !sent.is_empty() {
+            std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, usize::MAX)).await.unwrap();
+        }
+        drop(inbox.take_head(length));
+        inbox.settle();
+        assert_eq!(inbox.room(), 0, "{length}");
+        assert_eq!(paused_room(inbox).await, room, "{length}");
+    }
+    // And no larger than the head limit leaves.
+    let mut inbox = Inbox::new();
+    let head = [b'h'; 9_000];
+    let mut sent = &head[..];
+    while !sent.is_empty() {
+        std::future::poll_fn(|cx| inbox.poll_fill(&mut sent, cx, 10_000)).await.unwrap();
+    }
+    drop(inbox.take_head(head.len()));
+    inbox.settle();
+    let mut next = &b"G"[..];
+    assert_eq!(std::future::poll_fn(|cx| inbox.poll_fill(&mut next, cx, 10_000)).await.unwrap(), 1);
+    assert_eq!(inbox.room(), 10_000);
 }
 
 /// Once a buffer grows past what an empty wait keeps, the larger first read lasts while the
@@ -5467,6 +5524,59 @@ async fn a_connection_after_long_heads_answers_as_hypers() {
     let at = 4_000;
     assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
     assert!(FIRST < at && at < KEPT_READ);
+    refused[at] = 0;
+    let mut answers = Vec::new();
+    for own in BOTH {
+        let served = Served::start(App::new(routes()), own).await;
+        let mut client = TcpStream::connect(served.addr).await.unwrap();
+        let mut got = Vec::new();
+        for (step, count) in &steps {
+            client.write_all(step.as_bytes()).await.unwrap();
+            let answer = several(&mut client, *count).await;
+            assert_eq!(statuses(&answer), vec![200; *count], "own: {own}: {step:.40}");
+            got.push(dateless(&answer));
+        }
+        client.write_all(&refused).await.unwrap();
+        let (answer, closed) = read(&mut client, SOON).await;
+        assert!(closed && statuses(&answer) == [400], "own: {own}: {answer}");
+        got.push(dateless(&answer));
+        answers.push(got);
+        served.stop().await;
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// The same with heads longer than hyper's first read (8 KiB), which the connection reads in one
+/// read after the first: pipelines of them with long and short heads, a body behind one, short
+/// heads again, and last one with a byte no value may have past 8 KiB, inside the room the heads
+/// before it left, which both refuse alike and close on.
+#[tokio::test]
+async fn a_connection_after_heads_longer_than_hypers_first_read_answers_as_hypers() {
+    use crate::h1::KEPT_READ;
+    let cookie = format!("cookie: {}\r\n", "a=1; ".repeat(1_300));
+    let longer = format!("cookie: {}\r\n", "a=1; ".repeat(2_400));
+    let long = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{cookie}\r\n");
+    let longest = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}{longer}\r\n");
+    let short = |path: &str| format!("GET {path} HTTP/1.1\r\n{HOST}\r\n");
+    let post = |extra: &str| format!("POST /read HTTP/1.1\r\n{HOST}{extra}content-length: 100000\r\n\r\n{}", "b".repeat(100_000));
+    assert!(longest("/").len() > KEPT_READ && longest("/").len() < 16_384);
+    let steps = [
+        (longest("/"), 1),
+        (longest("/"), 1),
+        (longest("/json") + &longest("/") + &short("/json"), 3),
+        (longest("/"), 1),
+        (long("/") + &longest("/json"), 2),
+        (longest("/") + &long("/json"), 2),
+        (short("/") + &longest("/json"), 2),
+        (post(&longer), 1),
+        (longest("/"), 1),
+        (post(""), 1),
+        (short("/json"), 1),
+        (longest("/"), 1),
+    ];
+    let mut refused = longest("/").into_bytes();
+    let at = 10_000;
+    assert!(refused[at - 8..at + 8].iter().all(|byte| b"a=1; ".contains(byte)), "inside the cookie's value");
     refused[at] = 0;
     let mut answers = Vec::new();
     for own in BOTH {
