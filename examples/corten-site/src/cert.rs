@@ -127,7 +127,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
         run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "6/6 journeys, each recovered within its 10-second bound, and at four clients the smallest container memory sample (9.5 MiB against Leptos's 10.1 MiB). One run per fan-out level.",
+        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (9.5 MiB against Leptos's 10.1 MiB). One run per fan-out level.",
     },
 ];
 
