@@ -24,6 +24,9 @@ on:
       - crates/**
       - Cargo.toml
       - Cargo.lock
+      # The one file outside them the served site embeds: its newest heading names the release. The
+      # README, docs and result reports it reads are read by its tests alone, so they ship nothing.
+      - CHANGELOG.md
       - .github/workflows/site.yml
   workflow_dispatch:
 
