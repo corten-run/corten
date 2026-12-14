@@ -1331,7 +1331,7 @@ pub(crate) struct WirePolicies {
 }
 
 impl WirePolicies {
-    fn push(&mut self, bytes: Vec<u8>, document: bool) -> PolicyIndex {
+    fn push(&mut self, bytes: Vec<u8>) -> PolicyIndex {
         // Tag the table once at startup. A slot can be in bounds in two different apps.
         #[cfg(debug_assertions)]
         if self.entries.is_empty() {
@@ -1339,7 +1339,7 @@ impl WirePolicies {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             self.issuer = NEXT.fetch_add(1, Ordering::Relaxed);
         }
-        self.entries.push(DeferredPolicy { lines: bytes.into_boxed_slice(), document });
+        self.entries.push(DeferredPolicy(bytes.into_boxed_slice()));
         PolicyIndex {
             slot: std::num::NonZeroUsize::new(self.entries.len()).expect("just added a policy"),
             #[cfg(debug_assertions)]
@@ -1354,41 +1354,17 @@ impl WirePolicies {
     }
 }
 
-pub(crate) struct DeferredPolicy {
-    lines: Box<[u8]>,
-    /// A page document's ([`Wire::document`]): it follows the fields of the page's own that
-    /// [`document_field`] names, not only its Content-Type.
-    document: bool,
-}
+pub(crate) struct DeferredPolicy(Box<[u8]>);
 
 impl DeferredPolicy {
     pub(crate) fn as_bytes(&self) -> &[u8] {
-        &self.lines
-    }
-
-    #[inline]
-    pub(crate) fn follows_document_fields(&self) -> bool {
-        self.document
+        &self.0
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(lines: &[u8], document: bool) -> Self {
-        DeferredPolicy { lines: lines.into(), document }
+    pub(crate) fn for_test(lines: &[u8]) -> Self {
+        DeferredPolicy(lines.into())
     }
-}
-
-/// A field a page's document can bring after its Content-Type and still have its lines deferred
-/// ([`Applied::defer_document`]); the native writer puts them before the lines, as the stages do.
-#[inline]
-pub(crate) fn document_field(name: &HeaderName) -> bool {
-    matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER
-}
-
-/// Whether `res` starts as a page does, with its type: the first of [`Applied::defer_document`]'s
-/// checks, made where it is called so that another answer declines without the call.
-#[inline]
-pub(crate) fn starts_as_page(res: &Response) -> bool {
-    res.headers().iter().next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
 }
 
 // Kept apart from the body so the writer can detect a later stage losing the policy.
@@ -1430,7 +1406,7 @@ impl Wire {
         while let Some((name, value)) = fields.next() {
             if name == header::CACHE_CONTROL {
                 return (!wire.is_empty() && fields.next().is_none())
-                    .then(|| Self { run: policies.push(wire, false), cache: value.clone() });
+                    .then(|| Self { run: policies.push(wire), cache: value.clone() });
             }
             if !matches!(
                 *name,
@@ -1484,7 +1460,7 @@ impl Wire {
             wire.extend_from_slice(value.as_bytes());
             wire.extend_from_slice(b"\r\n");
         }
-        (!wire.is_empty()).then(|| policies.push(wire, true))
+        (!wire.is_empty()).then(|| policies.push(wire))
     }
 }
 
@@ -1776,7 +1752,8 @@ impl Applied {
         }
         let mut fields = res.headers().iter();
         if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
-            || !fields.all(|(name, _)| document_field(name))
+            || !fields
+                .all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
             || !res.body_mut().defer_policy(run)
         {
             return false;

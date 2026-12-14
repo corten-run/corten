@@ -775,20 +775,6 @@ impl Output<'_> {
     }
 }
 
-/// Writes the fields a page's document brought after its Content-Type
-/// (`crate::security::document_field`), which go before its deferred policy, taking them from
-/// `fields`. Apart from `write`, which an API's or a lane's answer takes without them.
-#[inline(never)]
-fn document_fields(out: &mut Vec<u8>, headers: &HeaderMap, fields: &mut http::header::Iter<'_, HeaderValue>) {
-    let own = headers.iter().skip(1).take_while(|(name, _)| crate::security::document_field(name)).count();
-    for (name, value) in fields.take(own) {
-        out.extend_from_slice(name.as_str().as_bytes());
-        out.extend_from_slice(b": ");
-        out.extend_from_slice(value.as_bytes());
-        out.extend_from_slice(b"\r\n");
-    }
-}
-
 /// Writes the head of an answer to `out`, emptying `headers`, and returns how its body is
 /// written and whether the connection closes after it.
 ///
@@ -833,7 +819,7 @@ pub(crate) fn write(
         // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
-    let policy = policy.filter(|_| sent == status);
+    let mut policy = policy.filter(|_| sent == status);
     let status = sent;
     out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
@@ -859,22 +845,16 @@ pub(crate) fn write(
         };
     }
     // A deferred policy goes where the stages put theirs: after every field the answer brought
-    // and before every one a later stage (`Cache-Control` first, then an `ETag` or a new `Vary`)
-    // or this writer (a `Connection`) added. An API's or a lane's answer brought only its
-    // Content-Type; a page's document also its own `Vary`, `Content-Language` and shell key,
-    // whose values come together, a later stage's `Vary` with the page's, as the stages send them.
+    // and before the first one a later stage or this writer added. The stages add
+    // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; this writer adds
+    // only a `Connection`. Such an answer's first field is its Content-Type, written here
+    // without the search below.
     let mut fields = headers.iter();
-    if let Some(policy) = policy {
-        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
-            let (_, kind) = fields.next().expect("first field was Content-Type");
-            out.extend_from_slice(b"content-type: ");
-            out.extend_from_slice(kind.as_bytes());
-            out.extend_from_slice(b"\r\n");
-            if policy.follows_document_fields() {
-                document_fields(out, headers, &mut fields);
-            }
-        }
-        out.extend_from_slice(policy.as_bytes());
+    if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+        let (_, kind) = fields.next().expect("first field was Content-Type");
+        out.extend_from_slice(b"content-type: ");
+        out.extend_from_slice(kind.as_bytes());
+        out.extend_from_slice(b"\r\n");
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {
@@ -979,6 +959,9 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if let Some(policy) = policy.take() {
+                    out.extend_from_slice(policy.as_bytes());
+                }
                 if !asked.http11 && !keep_alive {
                     let tokens = connection_tokens(value.as_bytes());
                     // Leave an unfiltered field's bytes alone, including its spacing.
@@ -1019,7 +1002,12 @@ pub(crate) fn write(
             header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
             header::REFERRER_POLICY => b"referrer-policy: ",
             header::X_FRAME_OPTIONS => b"x-frame-options: ",
-            header::CACHE_CONTROL => b"cache-control: ",
+            header::CACHE_CONTROL => {
+                if let Some(policy) = policy.take() {
+                    out.extend_from_slice(policy.as_bytes());
+                }
+                b"cache-control: "
+            }
             header::VARY => b"vary: ",
             _ => {
                 out.extend_from_slice(name.as_str().as_bytes());
@@ -1032,6 +1020,10 @@ pub(crate) fn write(
     }
     if joined.is_some() {
         end_joined!();
+    }
+    // An answer with neither still gets its policy, after its own fields.
+    if let Some(policy) = policy {
+        out.extend_from_slice(policy.as_bytes());
     }
     headers.clear();
     if !wrote_len {
