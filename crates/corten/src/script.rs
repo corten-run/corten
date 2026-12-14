@@ -3602,14 +3602,14 @@ pub mod __private {
             out.push('.');
             out.push_str(self.name);
             out.push('(');
-            let current = current_scope();
+            let current = nearest(out);
             self.args.write_args(&Ctx { current, home: self.home, declared_home: self.declared_home }, out);
             out.push(')');
             // A parent's handler on a child's element: `/form` names the component it belongs to,
             // whose state `keep` gives it (the element's nearest root is the child's). Only a
             // script that keeps state needs it.
             if let (true, Some(home)) = (self.keeps, self.home) {
-                if nearest(out) != Some(home) {
+                if current != Some(home) {
                     out.push('/');
                     out.push_str(home);
                 }
@@ -3874,6 +3874,7 @@ pub mod __private {
     // Capture before deferring the view. LOCAL is the supplying component's
     // declaration, not a guess from the owner's name or the current output.
     impl ScopeValue {
+        #[inline]
         pub fn capture() -> Self {
             Self(*markup_scope())
         }
@@ -4010,7 +4011,7 @@ pub mod __private {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };
             if let Some(home) = home {
-                if nearest(out) != Some(home) {
+                if ctx.current != Some(home) {
                     out.push('/');
                     out.push_str(home);
                 }

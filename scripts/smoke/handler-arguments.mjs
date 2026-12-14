@@ -45,6 +45,11 @@ export async function opaqueHandlerScope(browser) {
         (await part.getAttribute("data-on")) === "click:shared_refs_page.mark($c/shared-refs-page)" &&
         (await child.getAttribute("title")) === null && (await parents.first().getAttribute("title")) === null);
     };
+    await child.getByRole("button", { name: "Check detached save" }).click();
+    await parent.and(page.locator('[title="Save handler ran"]')).waitFor({ timeout: 5000 });
+    check("a detached ref and scope both target the owner despite a child ref with the same name",
+      await parent.getByRole("button", { name: "Owner save" }).isEnabled() &&
+      await child.getByRole("button", { name: "Child save" }).isDisabled());
     await activate("initial load", "Original 2");
     const shell = await page.locator("html").elementHandle();
     const retained = await page.evaluate(() => "navigation" in window);

@@ -575,6 +575,29 @@ mod deferred_scope {
         answer.text().to_owned()
     }
 
+    #[tokio::test]
+    async fn detached_ref_closest_and_scope_name_the_same_owner() {
+        #[component]
+        fn Child(children: impl Render) -> impl Render {
+            let save = refs();
+            html! { <section><button ref={save}></button>{children}</section> }
+        }
+
+        #[component]
+        fn Panel<'a>(req: &'a Req) -> impl Render {
+            let save = refs();
+            let detached = req.rendered(html! {
+                <button on:click={shared::enable(save, scope)} on:focus={shared::enable(save.closest(), scope)}></button>
+            });
+            html! { <article><button ref={save}></button><Child>{detached}</Child></article> }
+        }
+
+        let page = request(|req| Panel { req }.to_html()).await;
+        assert_eq!(page.matches(r#"data-ref="save""#).count(), 2, "{page}");
+        assert!(page.contains("shared.enable(@panel/save,$c/panel)"), "{page}");
+        assert!(page.contains("shared.enable(^panel/save,$c/panel)"), "{page}");
+    }
+
     #[test]
     fn a_single_component_keeps_its_construction_scope_with_or_without_a_binding() {
         #[component]
