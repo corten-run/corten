@@ -545,6 +545,22 @@ mod deferred_scope {
         html! { <button on:click={shared::run(scope)}></button> }
     }
 
+    #[test]
+    fn unwinding_a_nested_root_restores_the_output_as_well_as_the_owner() {
+        use script::__private::scoped_into;
+
+        scoped_into(X, &mut String::new(), |outer| {
+            let error = std::panic::catch_unwind(|| {
+                scoped_into(&Some("inner"), &mut String::new(), |_| panic!("inner render"));
+            });
+            assert_eq!(error.unwrap_err().downcast_ref::<&str>(), Some(&"inner render"));
+            button().render(outer);
+            assert!(outer.contains("shared.run($c)"), "{outer}");
+            let detached = button().to_html();
+            assert!(detached.contains("shared.run($c/x)"), "{detached}");
+        });
+    }
+
     fn pair() -> impl Render {
         html! {
             <aside>

@@ -4020,6 +4020,8 @@ pub mod __private {
     }
     /// ` data-on='click:m.f(..) input:m.g(..)'`, or nothing when no handler is there. Single-quoted,
     /// so the JSON in its arguments keeps its quotes as they are (`docs/design.md#choice-data-on-single-quoted`).
+    // At the call site the slice length and usually the handler are known.
+    // In particular a single binding needs neither a loop nor a virtual present() call.
     #[inline(always)]
     pub fn data_on(out: &mut String, binds: &[(&str, &dyn Bind)]) {
         let mut first = true;
