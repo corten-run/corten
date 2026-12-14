@@ -212,7 +212,10 @@ fn expand_with_loss(input: TokenStream, record_loss: impl FnOnce(&str)) -> Token
 // A handler prop can be a closure, or contain one. Bind its explicit `scope`
 // in the supplying markup, not when the receiver eventually calls it.
 fn bind_scope() -> TokenStream {
-    q("let __A0 = ::corten::script::__private::ScopeKw::capture();", &[scope_var(Span::call_site())])
+    q("let __A0 = {
+        use ::corten::script::__private::FreeBoundary as _;
+        (&&::corten::script::__private::Boundary).__corten_scope()
+    };", &[scope_var(Span::call_site())])
 }
 
 fn scope_var(at: Span) -> TokenStream {
@@ -393,7 +396,7 @@ fn mark_scope(nodes: &mut [Node], scope: &str) -> Result<(), Error> {
         }
         _ => err(
             Span::call_site(),
-            "a component with refs, or with a handler that takes scope, renders one root element, which holds its refs and is its scope: wrap its markup in one element",
+            "a component with root, refs or kept state renders one root element, which holds its refs and is its scope: wrap its markup in one element",
         ),
     }
 }
@@ -3341,17 +3344,6 @@ fn is_keyword_at(tokens: &[TokenTree], i: usize) -> bool {
         || is_punct(next, '!')
         || matches!(next, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
     !(after_dot || used_otherwise)
-}
-
-/// True when a handler value (the `{..}` of an `on:`) passes the keyword `kw`, as `keywords`
-/// would replace it.
-pub(crate) fn passes_keyword(tokens: TokenStream, kw: &str) -> bool {
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    tokens.iter().enumerate().any(|(i, token)| match token {
-        TokenTree::Ident(id) => id.to_string() == kw && is_keyword_at(&tokens, i),
-        TokenTree::Group(g) => passes_keyword(g.stream(), kw),
-        _ => false,
-    })
 }
 
 /// `event`, `target`, `signal` and `scope` in a handler call are the browser's: typed as the

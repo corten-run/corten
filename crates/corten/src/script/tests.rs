@@ -480,7 +480,7 @@ fn children_build_markup_in_the_callers_scope() {
         html! { <section ref={pane}>{children} {button()}</section> }
     }
 
-    #[component]
+    #[component(root)]
     fn Inside() -> impl Render {
         html! { <button on:click={shared::run(scope)}></button> }
     }
@@ -805,18 +805,33 @@ mod deferred_scope {
     }
 }
 
+#[test]
+fn mixed_handlers_use_the_declared_script_or_the_local_boundary() {
+    use corten::html as markup;
+
+    #[component(js = Tally, root)]
+    fn Choice(borrow: bool) -> impl Render {
+        let run: fn(_) -> _ = if borrow { js::bump } else { shared::run };
+        markup! { <div><button on:sl-change={run(scope)}></button><span></span></div> }
+    }
+    let owned = Choice { borrow: true }.to_html();
+    let local = Choice { borrow: false }.to_html();
+    assert!(owned.contains("tally.bump($c/tally)/tally"), "{owned}");
+    assert!(local.contains("shared.run($c)"), "{local}");
+}
+
 mod handler_roots {
     use super::{shared as js, Live};
     use crate::prelude::*;
 
     #[test]
-    fn compound_names_classify_roots_and_owners_like_click() {
+    fn compound_names_use_the_same_declarations_as_click() {
         // Use the same component names in every expansion so only the event bytes can differ.
         macro_rules! render {
             ($($on:tt)+) => {{
                 #[component]
                 fn Outer() -> impl Render {
-                    #[component]
+                    #[component(root)]
                     fn Child() -> impl Render {
                         html! { <form method="post" action={Live} data-patch enctype="multipart/form-data" $($on)+ = {js::run(scope)}></form> }
                     }
@@ -855,12 +870,13 @@ mod handler_roots {
         }
 
         let click = render!(on:click);
-        assert!(click[0].starts_with(r#"<section data-scope="outer"><form data-scope="child""#));
-        assert!(!click[1].contains("data-scope"));
-        for part in &click[2..5] {
-            assert!(part.contains("data-scope"));
+        assert!(click[0].starts_with(r#"<section><form data-scope="child""#));
+        for part in &click[1..5] {
+            assert_eq!(part, &click[1]);
+            assert!(!part.contains("data-scope"));
+            assert!(part.contains("tally.bump($c/tally)"));
         }
-        assert_eq!(click[5], r#"<div data-scope="quoted"></div>"#);
+        assert_eq!(click[5], "<div></div>");
         for (event, actual) in [
             ("document.keydown", render!(on:document:keydown)),
             ("corten:error", render!(on:corten:error)),
@@ -872,7 +888,7 @@ mod handler_roots {
         }
     }
 
-    #[component]
+    #[component(root)]
     fn DocumentKey() -> impl Render {
         html! { <div on:document:keydown={js::run(scope)}></div> }
     }
@@ -885,7 +901,7 @@ mod handler_roots {
         );
     }
 
-    #[component]
+    #[component(root)]
     fn FormError() -> impl Render {
         html! { <form method="post" action={Live} data-patch on:corten:error={js::run(scope)}></form> }
     }
@@ -898,7 +914,7 @@ mod handler_roots {
         );
     }
 
-    #[component]
+    #[component(root)]
     fn Upload() -> impl Render {
         html! {
             <form method="post" action={Live} data-patch enctype="multipart/form-data" on:corten:progress={js::run(scope)}></form>
@@ -916,7 +932,7 @@ mod handler_roots {
         );
     }
 
-    #[component]
+    #[component(root)]
     fn Notice() -> impl Render {
         html! { <div on:document:corten:notice={js::run(scope)}></div> }
     }
@@ -926,7 +942,7 @@ mod handler_roots {
         assert_eq!(Notice {}.to_html(), r#"<div data-scope="notice" data-on='document.corten:notice:shared.run($c)'></div>"#);
     }
 
-    #[component]
+    #[component(root)]
     fn Dashed() -> impl Render {
         html! { <div on:x-y={js::run(scope)}></div> }
     }
@@ -936,7 +952,7 @@ mod handler_roots {
         assert_eq!(Dashed {}.to_html(), r#"<div data-scope="dashed" data-on='x-y:shared.run($c)'></div>"#);
     }
 
-    #[component]
+    #[component(root)]
     fn Outer() -> impl Render {
         html! { <section on:click={js::run(scope)}><DocumentKey /></section> }
     }
@@ -976,7 +992,7 @@ mod handler_roots {
         }
 
         let click = render!(data-on:click);
-        assert_eq!(click, r#"<div data-scope="attribute" data-on:click="value"></div>"#);
+        assert_eq!(click, r#"<div data-on:click="value"></div>"#);
         assert_eq!(render!(data-on:x-y), click.replace("click", "x-y"));
         assert_eq!(render!(data-on:1), r#"<div data-on:1="value"></div>"#);
     }
@@ -992,7 +1008,7 @@ mod handler_roots {
         }
         macro_rules! render {
             ($($on:tt)+) => {{
-                #[component]
+                #[component(root)]
                 fn Panel() -> impl Render {
                     html! { <section>{control!(("Save"): $($on)+ = {shared::run(scope)})}</section> }
                 }

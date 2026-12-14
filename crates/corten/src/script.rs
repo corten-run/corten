@@ -3407,13 +3407,13 @@ pub mod __private {
     /// One field of a group (a JSDoc `@typedef` the markup builds as a Rust struct):
     /// `name:` and the argument, after a comma unless it is the first.
     #[inline]
-    pub fn group_field<A: Arg<P>, P>(first: bool, name: &str, arg: &A, ctx: &Ctx, out: &mut String) {
+    pub fn group_field<A: Argument<P, Site>, P, Site>(first: bool, name: &str, arg: &A, ctx: &Ctx, out: &mut String) {
         if !first {
             out.push(',');
         }
         out.push_str(name);
         out.push(':');
-        arg.write_arg(ctx, out);
+        arg.write_checked(ctx, out);
     }
 
     /// A call of one handler: `module.name(args)`.
@@ -3765,16 +3765,69 @@ pub mod __private {
     /// `signal`: aborts when the element with the `on:` leaves the page.
     #[derive(Clone, Copy)]
     pub struct SignalKw;
-    /// `scope`: the root element of the component that made the handler.
-    #[derive(Clone, Copy)]
-    pub struct ScopeKw(Option<&'static str>);
-
-    impl ScopeKw {
-        #[inline]
-        pub fn capture() -> Self {
-            Self(*markup_scope())
-        }
+    pub struct Boundary;
+    pub trait LocalBoundary {
+        fn __corten_scope(self) -> ScopeKw<true>;
     }
+    pub trait NoBoundary {
+        fn __corten_scope(self) -> ScopeKw<false>;
+    }
+    pub trait FreeBoundary {
+        fn __corten_scope(self) -> ScopeKw<true>;
+    }
+    impl LocalBoundary for &&Boundary {
+        fn __corten_scope(self) -> ScopeKw<true> { ScopeKw(ScopeValue(*markup_scope())) }
+    }
+    impl NoBoundary for &&Boundary {
+        fn __corten_scope(self) -> ScopeKw<false> { ScopeKw(ScopeValue(None)) }
+    }
+    impl FreeBoundary for &Boundary {
+        fn __corten_scope(self) -> ScopeKw<true> { ScopeKw(ScopeValue(*markup_scope())) }
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct ScopeKw<const LOCAL: bool>(ScopeValue);
+    #[derive(Clone, Copy)]
+    pub struct ScopeValue(Option<&'static str>);
+    pub enum Shared {}
+    pub enum Rooted {}
+    pub enum Rootless {}
+
+    #[diagnostic::on_unimplemented(
+        message = "argument {Self} does not fit {P} for {Site}",
+        note = "scope requires #[component(root)] on the script owner or, for a shared handler, on the supplying component"
+    )]
+    pub trait Argument<P, Site> {
+        type Value: Arg<P>;
+        fn checked(self) -> Self::Value;
+        fn write_checked(&self, ctx: &Ctx, out: &mut String);
+    }
+    impl<A: Arg<P>, P, Site> Argument<P, Site> for A {
+        type Value = A;
+        fn checked(self) -> A { self }
+        fn write_checked(&self, ctx: &Ctx, out: &mut String) { self.write_arg(ctx, out) }
+    }
+    macro_rules! scope_argument {
+        ($p:ty, $site:ty, $local:literal) => {
+            impl Argument<$p, $site> for ScopeKw<$local> {
+                type Value = ScopeValue;
+                fn checked(self) -> ScopeValue { self.0 }
+                fn write_checked(&self, ctx: &Ctx, out: &mut String) {
+                    <ScopeValue as Arg<$p>>::write_arg(&self.0, ctx, out)
+                }
+            }
+        };
+    }
+    macro_rules! scope_arguments {
+        ($p:ty) => {
+            scope_argument!($p, Rooted, true);
+            scope_argument!($p, Rooted, false);
+            scope_argument!($p, Shared, true);
+        };
+    }
+    scope_arguments!(el::HTMLElement);
+    scope_arguments!(el::Element);
+    scope_arguments!(ts::Any);
 
     /// What a parameter type gets for a ref of an `T` that holds `V`, whose elements give values
     /// of kind `W` and have keys or not (`K`): the first element (`@`), every one (`*`), every one
@@ -3847,7 +3900,7 @@ pub mod __private {
             out.push_str("$t");
         }
     }
-    impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeKw {
+    impl<P: OneParam<el::HTMLElement>> Arg<P> for ScopeValue {
         fn write_arg(&self, ctx: &Ctx, out: &mut String) {
             out.push_str("$c");
             let home = if ctx.declared_home { ctx.home } else { self.0.or(ctx.home) };

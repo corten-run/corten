@@ -210,7 +210,13 @@ impl Module {
         owner: TokenStream,
         home: Option<&str>,
         items: TokenStream,
+        component: bool,
     ) -> TokenStream {
+        let site = q(match (component, home) {
+            (false, _) => "::corten::script::__private::Shared",
+            (true, Some(_)) => "::corten::script::__private::Rooted",
+            (true, None) => "::corten::script::__private::Rootless",
+        }, &[]);
         let declared_home = q(if home.is_some() { "true" } else { "false" }, &[]);
         let home = match home {
             Some(scope) => q("::core::option::Option::Some(__A0)", &[literal(scope)]),
@@ -218,7 +224,7 @@ impl Module {
         };
         let mut fns = items;
         for g in &self.groups {
-            fns.extend(group(g, &self.file));
+            fns.extend(group(g, &self.file, &site));
         }
         for h in &self.handlers {
             let mut generics = TokenStream::new();
@@ -230,17 +236,18 @@ impl Module {
                 let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
                 let arg: TokenStream = TokenTree::Ident(rust_ident(name, i)).into();
                 let path = param_path(param);
-                generics.extend(q("__A0: ::corten::script::Arg<__A1>", &[ty.clone(), path.clone()]));
+                let bound = q("::corten::script::__private::Argument<__A0, __A1>", &[path.clone(), site.clone()]);
+                generics.extend(q("__A0: __A1", &[ty.clone(), bound.clone()]));
                 // A refused type: a call does not compile, and says why (`#[deprecated]` below).
                 if let Param::Refused(_) = param {
                     generics.extend(q("+ ::corten::script::Refused", &[]));
                 }
                 generics.extend(q(",", &[]));
                 each_arg.push(q(
-                    "::corten::script::__private::Typed::<__A0, __A1>::new(__A2)",
-                    &[ty.clone(), path.clone(), arg.clone()],
+                    "::corten::script::__private::Typed::<__A0, __A1>::new(__A2.checked())",
+                    &[q("<__A0 as __A1>::Value", &[ty.clone(), bound.clone()]), path.clone(), arg.clone()],
                 ));
-                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[ty.clone(), path]));
+                each_out.push(q("::corten::script::__private::Typed<__A0, __A1>", &[q("<__A0 as __A1>::Value", &[ty.clone(), bound]), path]));
                 params.extend(q("__A0: __A1,", &[arg, ty]));
             }
             let args = tree(&each_arg, "::corten::script::__private::Both(__A0, __A1)");
@@ -322,7 +329,7 @@ fn param_path(param: &Param) -> TokenStream {
 
 /// A group: `pub struct Selection<A0: Arg<..>, ..> { pub rows: A0, .. }`, a marker type its
 /// handlers' parameters name, and how it is written: `{rows:*row,all:@all}`.
-fn group(g: &ArgGroup, file: &str) -> TokenStream {
+fn group(g: &ArgGroup, file: &str, site: &TokenStream) -> TokenStream {
     let name: TokenStream = TokenTree::Ident(Ident::new(&g.name, Span::call_site())).into();
     let marker = param_path(&Param::Group(g.name.clone()));
     let mut bounded = TokenStream::new();
@@ -333,12 +340,12 @@ fn group(g: &ArgGroup, file: &str) -> TokenStream {
         let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
         let path = param_path(param);
         let ident: TokenStream = TokenTree::Ident(rust_ident(field, i)).into();
-        bounded.extend(q("__A0: ::corten::script::Arg<__A1>,", &[ty.clone(), path.clone()]));
+        bounded.extend(q("__A0: ::corten::script::__private::Argument<__A1, __A2>,", &[ty.clone(), path.clone(), site.clone()]));
         plain.extend(q("__A0,", std::slice::from_ref(&ty)));
         fields.extend(q("pub __A0: __A1,", &[ident.clone(), ty.clone()]));
         writes.extend(q(
-            "::corten::script::__private::group_field::<__A0, __A1>(__A2, __A3, &self.__A4, ctx, out);",
-            &[ty, path, q(if i == 0 { "true" } else { "false" }, &[]), literal(field), ident],
+            "::corten::script::__private::group_field::<__A0, __A1, __A5>(__A2, __A3, &self.__A4, ctx, out);",
+            &[ty, path, q(if i == 0 { "true" } else { "false" }, &[]), literal(field), ident, site.clone()],
         ));
     }
     let doc =
@@ -2055,7 +2062,7 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     );
     // Served at `scripts/{name}.js`, as a component's script is: two with one name fail to build.
     items.extend(crate::id::guards(&name.to_string(), &[("two_scripts_are", &module.name, true)]));
-    Ok(module.module(vis, name.clone(), q("::core::option::Option::Some(&COMPONENT)", &[]), None, items))
+    Ok(module.module(vis, name.clone(), q("::core::option::Option::Some(&COMPONENT)", &[]), None, items, false))
 }
 
 #[cfg(test)]
