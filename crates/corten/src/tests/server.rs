@@ -5916,7 +5916,7 @@ async fn a_staged_reader_gives_the_request_s_maps_back() {
         let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
         // The first request is decoded in a new map, which grows to less than an answer's room.
         let first = ask(&mut conn, path).await;
-        assert!(first.0.starts_with("HTTP/1.1 200"), "{path}: {first:?}");
+        assert!(first.0.starts_with("http/1.1 200"), "{path}: {first:?}");
         let (headers, extensions) = kept();
         for at in 1..=3 {
             assert_eq!(ask(&mut conn, path).await, first, "{path}");
