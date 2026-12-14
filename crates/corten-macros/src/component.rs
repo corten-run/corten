@@ -298,16 +298,37 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         Some(prefix) => format!("{prefix}-{}", crate::names::kebab(&name.to_string())),
         None => crate::names::kebab(&name.to_string()),
     };
+    let css = args.css;
+    let css_owner = match &css {
+        Some(CssArg::Of { path, owner, .. }) => Some((path.clone(), owner.clone())),
+        _ => None,
+    };
+    let (css, own_css) = match &css {
+        None => (None, false),
+        Some(CssArg::Own(span)) => (Some(Css::read(&name, *span)?), true),
+        Some(CssArg::Of { owner, sheet, .. }) => {
+            if owner.to_string() == name.to_string() {
+                return err(owner.span(), "css = names another component; for this component's own stylesheet write css");
+            }
+            let Some(sheet) = sheet else { unreachable!("expand asks the owner's module for its sheet first") };
+            (Some(Css::read_at(owner, std::path::PathBuf::from(sheet), owner.span())?), false)
+        }
+    };
     let view = match args.view {
-        Some(span) => Some(crate::html::view_of(&body, &name.to_string(), &typed, span)?),
+        Some(span) => Some(crate::html::view_of(&body, &name.to_string(), &typed, css.as_ref(), span)?),
         None => None,
     };
     // A view's number property is a JavaScript number in the page: debug builds stop a value it
     // cannot hold exactly (a u64 past 2^53), as for a handler's number argument.
     for field in view.iter().flat_map(|v| &v.numbers) {
+        // `r#loop` is the field `r#loop` in Rust and the property `loop` in the page.
+        let (ident, shown) = match field.strip_prefix("r#") {
+            Some(plain) => (Ident::new_raw(plain, Span::call_site()), plain),
+            None => (Ident::new(field, Span::call_site()), field.as_str()),
+        };
         lets.extend(q(
             "::corten::script::__private::ViewNumber::check(&self.__A0, __A1);",
-            &[TokenTree::Ident(Ident::new(field, Span::call_site())).into(), literal(field)],
+            &[TokenTree::Ident(ident).into(), literal(shown)],
         ));
     }
     let (script, js_owner) = match args.js {
@@ -339,22 +360,6 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     }
     let body = if scoped { mark_root(&body, &scope_name)? } else { body };
 
-    let css = args.css;
-    let css_owner = match &css {
-        Some(CssArg::Of { path, owner, .. }) => Some((path.clone(), owner.clone())),
-        _ => None,
-    };
-    let (css, own_css) = match &css {
-        None => (None, false),
-        Some(CssArg::Own(span)) => (Some(Css::read(&name, *span)?), true),
-        Some(CssArg::Of { owner, sheet, .. }) => {
-            if owner.to_string() == name.to_string() {
-                return err(owner.span(), "css = names another component; for this component's own stylesheet write css");
-            }
-            let Some(sheet) = sheet else { unreachable!("expand asks the owner's module for its sheet first") };
-            (Some(Css::read_at(owner, std::path::PathBuf::from(sheet), owner.span())?), false)
-        }
-    };
     let mut used = Vec::new();
     let body = match &css {
         Some(css) => {

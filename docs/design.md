@@ -119,6 +119,12 @@ rules something out.
    markup calls with the elements it uses, run by one delegated listener per event type; there
    is no component instance, lifecycle class or hydration in the browser. Rows a script changes
    often are views: generated classes that read and write the server-rendered elements.
+   A boolean can switch one class with `class={selected.then_some(Selected)}`. The compiler
+   resolves `Selected` to [the stylesheet's](#choice-plain-css) class for both the server's
+   markup and the generated view, whatever else has that name there. A fixed outside
+   name (`selected.then_some("danger")`) has no component constant to check, so the markup
+   names it once. The handler still sees only a boolean. No writable class string or inline
+   style crosses that boundary.
    One replaceable branch can use `view(host, View, template)`: a DOM operation beside `rows`,
    not another component model. Its server-rendered root id identifies the branch; existing
    `keep`, typed events and `signal` still own state, communication and cleanup.
@@ -152,7 +158,9 @@ rules something out.
    measures takeover again
    ([#1222 Taking over 1,000 server-rendered rows rose from 6.0 to 10.2 ms in round browser-4 while Solid's, Svelte's, Vue's and React's fell](https://github.com/corten-run/corten/issues/1222)));
    reasoned (nested branches need the same typed-template check and CSP custom-property
-   application as rows; centralizing those does not require tracking application state); value
+   application as rows; centralizing those does not require tracking application state);
+   platform (`classList.contains` and forced `toggle` let a view read and change one token
+   without replacing the others; a data attribute alone cannot select an outside rule); value
    (one way to give an element behavior, Values 5).
 
    Revisit when: a client framework takes over server-rendered rows as fast as views in the
@@ -161,7 +169,8 @@ rules something out.
    handlers keep repeating state that crosses components, which a framework would hold once. The
    nested deck preview exercises that boundary: draft data stays in its owner, while `view` owns
    only adoption and cloning. Revisit that split if more screens need another state/lifecycle
-   mechanism, or if its root-id identity cannot express their branches.
+   mechanism, or if its root-id identity cannot express their branches. Revisit the single-class
+   binding if handlers still have to edit class lists by hand to reflect a boolean.
 
    Last checked: 2026-11-11, the client-heavy table, round browser-4 on a Xeon Platinum 8358, on
    `3fb4b1ac`; 2026-10-23, round browser-3 on a Xeon Platinum 8280, on `77002fe`; 2026-10-23,
@@ -169,7 +178,8 @@ rules something out.
    2026-11-11, an A/B of `3fb4b1ac` against `77002fe` with `bench/browser/ssr.mjs` on an Intel
    Core i9-10885H laptop, Chromium 156.0.8078.4; 2026-11-11, paired runs of `8c2a1b71` against
    `8c9e84fd` (the startup change), the same laptop and Chromium; 2026-11-06, nested deck preview
-   and connected-tree measurements on `fc09b98d`.
+   and connected-tree measurements on `fc09b98d`. Class binding: 2026-12-13, the watchlist
+   generated-view smoke for server-rendered, retained and cloned rows and a named form control.
 
 5. <a id="choice-handlers-checked-where-called"></a>**Handlers are checked where they are called.** The compiler reads each script's JSDoc, so a
    call with a ref on the wrong element, an event of the wrong type, a value of the wrong type or

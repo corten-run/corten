@@ -1863,6 +1863,93 @@ fn Order(id: u64) -> impl Render {
     html! { <b>{id}</b> }
 }
 
+#[test]
+fn a_view_binds_one_class_to_a_boolean_not_a_writable_class_name() {
+    #[component(view)]
+    fn Choice<'a>(id: u32, selected: bool, other: &'a str, warm: bool) -> impl Render {
+        html! {
+            <tr key={id} class={selected.then_some("danger")}>
+                <td class={other}>{id}</td>
+                // A class read at run time is not a property: a script could not tell which
+                // name it switches.
+                <td class={warm.then_some(other)}></td>
+            </tr>
+        }
+    }
+    let view = Choice.view.unwrap();
+    assert!(view.ts.contains("selected: boolean;"), "{}", view.ts);
+    assert!(!view.ts.contains("other:"), "{}", view.ts);
+    assert!(!view.ts.contains("warm:"), "{}", view.ts);
+    assert!(view.js.contains(r#"this.el.classList.contains("danger")"#), "{}", view.js);
+    // Clearing the last class removes the attribute, as the server leaves it out.
+    let set =
+        r#"{ const e = this.el; const c = e.classList; if (!c.toggle("danger", v) && !c.length) e.removeAttribute("class"); }"#;
+    assert!(view.js.contains(set), "{}", view.js);
+    assert!(view.js.contains(r#"if (!c.toggle("danger", data.selected) && !c.length)"#), "{}", view.js);
+    assert_eq!(
+        Choice { id: 1, selected: true, other: "cell", warm: true }.to_html(),
+        r#"<tr data-key="1" class="danger"><td class="cell">1</td><td class="cell"></td></tr>"#
+    );
+    assert_eq!(
+        Choice { id: 1, selected: false, other: "cell", warm: false }.to_html(),
+        r#"<tr data-key="1"><td class="cell">1</td><td></td></tr>"#
+    );
+}
+
+#[test]
+fn a_views_class_switch_is_the_sheets_class_on_the_server_and_in_the_page() {
+    #[component(view, css)]
+    fn ShadowedChoice(id: u32, hot: bool) -> impl Render {
+        // An item named like the sheet's class, where the markup is: the switch is still `.hot`,
+        // the class the view's script reads and switches.
+        #[allow(dead_code, non_upper_case_globals)]
+        const Hot: crate::style::Class = crate::style::Class::__new("elsewhere");
+        html! { <li key={id} class={hot.then_some(Hot)}>{id}</li> }
+    }
+    let view = ShadowedChoice.view.unwrap();
+    assert!(view.js.contains(r#"this.el.classList.contains("shadowed-choice__hot")"#), "{}", view.js);
+    assert!(view.js.contains(r#"c.toggle("shadowed-choice__hot", data.hot)"#), "{}", view.js);
+    assert_eq!(ShadowedChoice { id: 1, hot: true }.to_html(), r#"<li data-key="1" class="shadowed-choice__hot">1</li>"#);
+    assert_eq!(ShadowedChoice { id: 1, hot: false }.to_html(), r#"<li data-key="1">1</li>"#);
+}
+
+#[test]
+fn only_the_class_attribute_switches_a_sheets_class_not_one_ending_in_class() {
+    #[component(css)]
+    fn DataClassBeside(hot: bool) -> impl Render {
+        // `data-class` keeps whatever `Hot` names where the markup is.
+        #[allow(non_upper_case_globals)]
+        const Hot: &str = "priority";
+        html! { <p class={hot.then_some(Hot)} data-class={hot.then_some(Hot)}>"x"</p> }
+    }
+    assert_eq!(DataClassBeside { hot: true }.to_html(), r#"<p class="data-class-beside__hot" data-class="priority">x</p>"#);
+    assert_eq!(DataClassBeside { hot: false }.to_html(), "<p>x</p>");
+}
+
+#[test]
+fn a_view_property_named_by_a_raw_identifier_is_its_plain_name_in_the_page() {
+    #[component(view)]
+    fn Keyword<'a>(r#type: &'a str, r#loop: u32, r#async: bool) -> impl Render {
+        html! {
+            <p key={r#loop} data-type={r#type} class={r#async.then_some("busy")}>
+                <b>{r#loop}</b>
+            </p>
+        }
+    }
+    let view = Keyword.view.unwrap();
+    assert!(!view.js.contains("r#") && !view.ts.contains("r#"), "{}\n{}", view.js, view.ts);
+    for part in ["get type() {", "set loop(v) {", "get async() {", "String(data.loop)", "data.type", "data.async"] {
+        assert!(view.js.contains(part), "{part}: {}", view.js);
+    }
+    for part in ["type: string;", "loop: number;", "async: boolean;"] {
+        assert!(view.ts.contains(part), "{part}: {}", view.ts);
+    }
+    assert_eq!(
+        Keyword { r#type: "t", r#loop: 7, r#async: true }.to_html(),
+        r#"<p data-key="7" data-type="t" class="busy"><b>7</b></p>"#
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "view property id = 18446744073709551615 is beyond what a JavaScript number holds exactly")]

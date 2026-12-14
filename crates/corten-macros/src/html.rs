@@ -8,6 +8,7 @@ use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 mod nesting;
 
+use crate::style::Css;
 use crate::tokens::{
     compile_error, err, escape, is_ident, is_punct, literal, literal_text, parens, q, stream, string_value, Error,
 };
@@ -440,12 +441,18 @@ impl Kind {
     }
 }
 
-/// Where a parameter is shown: an element's whole text, or one attribute's whole value. `path` is
+enum Target {
+    Text,
+    Attribute(String),
+    Class(String),
+}
+
+/// Where a parameter is shown: an element's whole text, a whole attribute or one class. `path` is
 /// the way to the element from the root, one step to a first child or a next sibling at a time.
 struct Hole {
     param: usize,
     path: Vec<Step>,
-    attr: Option<String>,
+    target: Target,
     /// The element's tag: an `<input>`'s `value` and `checked` are what it shows now, which
     /// the user changes, so a view reads and writes them as properties.
     tag: String,
@@ -464,9 +471,10 @@ impl Hole {
     /// The `<input>` property this hole is, when a script should read what the user changed:
     /// `value` (text or a number) or `checked` (a bool).
     fn live(&self, kind: Kind) -> Option<&'static str> {
-        match (self.tag.as_str(), self.attr.as_deref(), kind) {
-            ("input", Some("value"), Kind::Number | Kind::Text) => Some("value"),
-            ("input", Some("checked"), Kind::Bool) => Some("checked"),
+        let Target::Attribute(attr) = &self.target else { return None };
+        match (self.tag.as_str(), attr.as_str(), kind) {
+            ("input", "value", Kind::Number | Kind::Text) => Some("value"),
+            ("input", "checked", Kind::Bool) => Some("checked"),
             _ => None,
         }
     }
@@ -476,11 +484,17 @@ impl Hole {
 /// `body` ends with: the JavaScript (`export class Row { .. }`) and its TypeScript declaration.
 ///
 /// A parameter is a property when every use of it in the markup is a hole: `{label}` as the only
-/// child of an element, or an attribute's whole value (`data-selected={selected}`), on elements
+/// child of an element, an attribute's whole value or one class (`selected.then_some(Selected)`), on elements
 /// whose place is fixed (no loop, condition, expression or component before them among their
 /// siblings). The property's getter reads its first hole and its setter writes all of them. A root
 /// with `key={id}` keys the view, for `rows()`.
-pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], span: Span) -> Result<View, Error> {
+pub fn view_of(
+    body: &Group,
+    class: &str,
+    params: &[(String, Vec<TokenTree>)],
+    css: Option<&Css>,
+    span: Span,
+) -> Result<View, Error> {
     let tokens: Vec<TokenTree> = body.stream().into_iter().collect();
     let n = tokens.len();
     let markup = match tokens.last() {
@@ -507,7 +521,7 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     };
     let names: Vec<&str> = params.iter().map(|(name, _)| name.as_str()).collect();
     let mut holes = Vec::new();
-    find_holes(root, &mut Vec::new(), &names, &mut holes);
+    find_holes(root, &mut Vec::new(), &names, css, &mut holes)?;
     let mut uses = vec![0; params.len()];
     count_uses(&nodes, &names, &mut uses);
     // The properties: parameters shown only in holes, of a type the page can hold.
@@ -515,21 +529,28 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     for (i, (_, ty)) in params.iter().enumerate() {
         let shown: Vec<&Hole> = holes.iter().filter(|h| h.param == i).collect();
         let Some(kind) = Kind::of(ty) else { continue };
-        let fits = shown.iter().all(|h| h.attr.is_some() || kind != Kind::Bool);
+        let fits = shown.iter().all(|h| match h.target {
+            Target::Text => kind != Kind::Bool,
+            Target::Class(_) => kind == Kind::Bool,
+            Target::Attribute(_) => true,
+        });
         if !shown.is_empty() && shown.len() == uses[i] && fits {
             props.push((i, kind));
         }
     }
-    if let Some(&(i, _)) = props.iter().find(|&&(i, _)| matches!(params[i].0.as_str(), "el" | "constructor")) {
+    if let Some(&(i, _)) = props.iter().find(|&&(i, _)| matches!(js_name(&params[i].0), "el" | "constructor")) {
         return err(
             span,
-            format!("a view's property cannot be named {}: its root element is el, and a class has a constructor", params[i].0),
+            format!(
+                "a view's property cannot be named {}: its root element is el, and a class has a constructor",
+                js_name(&params[i].0)
+            ),
         );
     }
     if props.is_empty() {
         return err(
             span,
-            "a view needs a hole a script can write: a parameter that is the whole text of an element (<a>{label}</a>) or an attribute's whole value (data-selected={selected})",
+            "a view needs a hole a script can write: a parameter that is the whole text of an element (<a>{label}</a>), an attribute's whole value (data-selected={selected}) or a class switch (class={selected.then_some(Selected)})",
         );
     }
     let Node::Element { attrs: root_attrs, .. } = root else { unreachable!() };
@@ -580,6 +601,13 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
             format!("{at}.{method}({args})")
         }
     };
+    let classes = |at: &str, tag: &str| {
+        if tag == "form" {
+            format!("Reflect.get(Element.prototype, \"classList\", {at})")
+        } else {
+            format!("{at}.classList")
+        }
+    };
     let mut js = format!("export class {class} {{\n  constructor(el) {{ this.el = el; }}\n");
     let Node::Element { name: root_tag, .. } = root else { unreachable!() };
     let root_el = crate::dom::element(root_tag);
@@ -591,22 +619,23 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     // row when making 10,000 rows.
     let mut fill = Vec::new();
     for &(i, kind) in &props {
-        let name = &params[i].0;
+        let name = js_name(&params[i].0);
         let shown: Vec<&Hole> = holes.iter().filter(|h| h.param == i).collect();
         let first = shown[0];
         let at = access("this.el", &first.path);
-        let get = match (first.live(kind), &first.attr, kind) {
+        let get = match (first.live(kind), &first.target, kind) {
             (Some(prop), _, Kind::Number) => format!("Number({at}.{prop})"),
             (Some(prop), ..) => format!("{at}.{prop}"),
-            (None, None, Kind::Number) => format!("Number({})", text_of(&at, &first.tag)),
-            (None, None, _) => text_of(&at, &first.tag),
-            (None, Some(attr), Kind::Number) => {
+            (None, Target::Text, Kind::Number) => format!("Number({})", text_of(&at, &first.tag)),
+            (None, Target::Text, _) => text_of(&at, &first.tag),
+            (None, Target::Class(token), _) => format!("{}.contains({token:?})", classes(&at, &first.tag)),
+            (None, Target::Attribute(attr), Kind::Number) => {
                 format!("Number({})", attr_call(&at, &first.tag, "getAttribute", &format!("{attr:?}")))
             }
-            (None, Some(attr), Kind::Text) => {
+            (None, Target::Attribute(attr), Kind::Text) => {
                 format!("{} ?? \"\"", attr_call(&at, &first.tag, "getAttribute", &format!("{attr:?}")))
             }
-            (None, Some(attr), Kind::Bool) => attr_call(&at, &first.tag, "hasAttribute", &format!("{attr:?}")),
+            (None, Target::Attribute(attr), Kind::Bool) => attr_call(&at, &first.tag, "hasAttribute", &format!("{attr:?}")),
         };
         // Writes every hole of the element `base` from `value`. `fill` (`many`) checks a
         // boolean attribute before toggling it: hasAttribute is about half the cost of a
@@ -616,20 +645,27 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
                 .iter()
                 .map(|h| {
                     let at = access(base, &h.path);
-                    match (h.live(kind), &h.attr, kind) {
+                    match (h.live(kind), &h.target, kind) {
                         // `value(..)` and `checked(..)` write the property (what is shown, even
                         // after the user typed) and the attribute (what a form reset goes back to).
                         (Some(prop), ..) => format!("{prop}({at}, {value});"),
-                        (None, None, _) => format!("text({at}, {value});"),
-                        (None, Some(attr), Kind::Bool) if many => format!(
+                        (None, Target::Text, _) => format!("text({at}, {value});"),
+                        // The server leaves out an empty class attribute, so clearing the last
+                        // class removes it too: the page matches a fresh render.
+                        (None, Target::Class(token), _) => format!(
+                            "{{ const e = {at}; const c = {}; if (!c.toggle({token:?}, {value}) && !c.length) {}; }}",
+                            classes("e", &h.tag),
+                            attr_call("e", &h.tag, "removeAttribute", "\"class\"")
+                        ),
+                        (None, Target::Attribute(attr), Kind::Bool) if many => format!(
                             "if ({} !== {value}) {};",
                             attr_call(&at, &h.tag, "hasAttribute", &format!("{attr:?}")),
                             attr_call(&at, &h.tag, "toggleAttribute", &format!("{attr:?}, {value}"))
                         ),
-                        (None, Some(attr), Kind::Bool) => {
+                        (None, Target::Attribute(attr), Kind::Bool) => {
                             format!("{};", attr_call(&at, &h.tag, "toggleAttribute", &format!("{attr:?}, {value}")))
                         }
-                        (None, Some(attr), _) => {
+                        (None, Target::Attribute(attr), _) => {
                             format!("{};", attr_call(&at, &h.tag, "setAttribute", &format!("{attr:?}, {value}")))
                         }
                     }
@@ -654,7 +690,7 @@ pub fn view_of(body: &Group, class: &str, params: &[(String, Vec<TokenTree>)], s
     let data = format!("{{ {} }}", data.join("; "));
     ts.push_str(&format!("    /** Writes every hole of `el` (a {class}'s root) from `data`. */\n    static fill(el: Element, data: {data}): void;\n"));
     if let Some(i) = key {
-        let key = &params[i].0;
+        let key = js_name(&params[i].0);
         // Through Element's own when the row is a form, whose controls' names shadow its members.
         js.push_str(&format!(
             "  static key(el) {{ return {} ?? \"\"; }}\n",
@@ -684,14 +720,36 @@ pub struct View {
     pub numbers: Vec<String>,
 }
 
+/// Only `class={flag.then_some(Name)}` or the same with one fixed outside name.
+/// A script cannot recover a parameter from an arbitrary class list.
+fn class_hole(expr: &TokenStream, names: &[&str], css: Option<&Css>) -> Result<Option<(usize, Target)>, Error> {
+    let Some(TokenTree::Group(g)) = expr.clone().into_iter().next() else { return Ok(None) };
+    let tokens: Vec<_> = g.stream().into_iter().collect();
+    let Some((flag, value)) = crate::style::class_switch(&tokens) else { return Ok(None) };
+    let Some(param) = names.iter().position(|name| flag.to_string() == *name) else { return Ok(None) };
+    Ok(Css::view_class(css, &value)?.map(|name| (param, Target::Class(name))))
+}
+
+/// A parameter's name in the page: `r#type` is the property `type` (any name is one in
+/// JavaScript), as a field's name is in JSON.
+fn js_name(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
 /// The holes under `node` (an element at `path`): its attributes whose value is a parameter, its
 /// text when that is a parameter alone, and those of its child elements whose place is fixed.
-fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec<Hole>) {
-    let Node::Element { name, attrs, children } = node else { return };
+fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], css: Option<&Css>, holes: &mut Vec<Hole>) -> Result<(), Error> {
+    let Node::Element { name, attrs, children } = node else { return Ok(()) };
     for attr in attrs {
         if let Attr::Expr(attr, expr) = attr {
-            if let (false, Some(param)) = (attr == "class" || attr == "style", param_of(expr, names)) {
-                holes.push(Hole { param, path: path.clone(), attr: Some(attr.clone()), tag: name.clone() });
+            let hole = match attr.as_str() {
+                "class" => class_hole(expr, names, css)?,
+                "style" => None,
+                _ if attr.eq_ignore_ascii_case("class") => None,
+                _ => param_of(expr, names).map(|i| (i, Target::Attribute(attr.clone()))),
+            };
+            if let Some((param, target)) = hole {
+                holes.push(Hole { param, path: path.clone(), target, tag: name.clone() });
             }
         }
     }
@@ -699,7 +757,7 @@ fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec
     if let ([Node::Expr(expr)], false) = (content.as_slice(), VOID.contains(&name.as_str()) || RAW_TEXT.contains(&name.as_str()))
     {
         if let Some(param) = param_of(expr, names) {
-            holes.push(Hole { param, path: path.clone(), attr: None, tag: name.clone() });
+            holes.push(Hole { param, path: path.clone(), target: Target::Text, tag: name.clone() });
         }
     }
     // The tags of the child elements before the one looked at: its path steps past each.
@@ -710,7 +768,7 @@ fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec
                 let depth = path.len();
                 path.push(Step { next: false, from_form: name == "form" });
                 path.extend(before.iter().map(|&t| Step { next: true, from_form: t == "form" }));
-                find_holes(child, path, names, holes);
+                find_holes(child, path, names, css, holes)?;
                 path.truncate(depth);
                 before.push(tag);
             }
@@ -719,6 +777,7 @@ fn find_holes(node: &Node, path: &mut Vec<Step>, names: &[&str], holes: &mut Vec
             _ => break,
         }
     }
+    Ok(())
 }
 
 /// The parameter an expression is, when it is one alone (`label`, or `(label)` as an attribute
