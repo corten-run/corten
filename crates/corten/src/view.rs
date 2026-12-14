@@ -1146,9 +1146,8 @@ impl<F: FnOnce(&mut String, Part)> DocHtml<F> {
 }
 
 thread_local! {
-    /// The `shell` of the last [`DocHtml`] rendered on this thread: the layout of the page being
-    /// rendered, part of its shell key, so a client navigation to a page in another layout loads
-    /// it in full.
+    /// The last [`DocHtml`] to finish drawing on this thread. The page reads its layout
+    /// key after rendering, when the enclosing document has finished last.
     pub(crate) static SHELL: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -1169,8 +1168,9 @@ impl<F: FnOnce(&mut String, Part)> Render for DocHtml<F> {
 impl<F: FnOnce(&mut String, Part)> Document for DocHtml<F> {
     #[inline]
     fn render_part(&self, out: &mut String, part: Part) {
-        SHELL.set(self.shell);
         self.render.draw(|render| render(out, part));
+        // A header may itself render another document's title.
+        SHELL.set(self.shell);
     }
 }
 

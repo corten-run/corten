@@ -238,9 +238,10 @@ changes, the runtime loads the next page in full. Keep a layout's props to what 
 their head tags); a page that needs a different document uses another layout. Each
 `html!` document gets its own key, even when one `macro_rules!` invocation generates
 several layouts. A link between them loads the whole page without `data-reload`.
-Changing the children of one layout does not change its key. A prop that changes
-the layout around `<main>` is not seen by a navigation unless the element it changes
-is marked `page`.
+Different type arguments to the same generic layout share its key, so a page can
+pass different kinds of children. If a type argument changes the retained header,
+use separate `html!` documents or mark the changing element `page`. A navigation
+does not see changes to layout props outside `<main>` and those elements.
 
 A part of the layout that depends on the page, such as a section's nav beside `<main>` that lists
 the section's pages, is marked `page`:

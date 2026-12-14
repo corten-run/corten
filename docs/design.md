@@ -555,10 +555,14 @@ rules something out.
    the source location and declared root. A single `macro_rules!` repetition can give
    several documents the same location, but each still declares a different type.
    The type is local, not the render closure's: changing the type of the page passed
-   as children must not change the layout key. The hash need only agree across copies
-   of one binary, not Rust releases. A document component draws its whole page through
-   `render_part(Part::Full)` so the whole page and a swap use one expansion. A
-   navigation still skips the retained markup.
+   as children must not change the layout key. All instantiations of one generic
+   document share that key. If a type parameter changes a retained header, use
+   separate document expansions or mark the changing element `page`.
+   The hash need only agree across copies of one binary, not Rust releases.
+   A document component draws its whole page through `render_part(Part::Full)` so
+   the whole page and a swap use one expansion. Publish the key after drawing:
+   a header can render another document's title without giving the page that
+   document's key. A navigation still skips the retained markup.
 
    Hash the executable once at the first `App` and mix it into the existing key base.
    Linux reads the running image through `/proc/self/exe`; elsewhere a replacement at
