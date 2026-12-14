@@ -551,16 +551,24 @@ rules something out.
    to the shell key: a key would turn every link across sections into a full load, and a layout
    per section would repeat one document for each.
 
+   A new application build invalidates the retained layout even if the document stayed at
+   the same source location and no asset changed. Corten hashes the executable once per
+   process and mixes that value into the existing key base. Equal bytes work across replicas;
+   different builds during a rollout can cost full loads. If the executable is unreadable,
+   a random process-local value trades sharing across restarts and replicas for freshness.
+
    Stands on: measured (`render_cost` on the item page, eight alternating runs on Windows: a full
    document about 7% faster than with the shell, median 57.5 to 53.8 µs, and a navigation within
    noise, the same bytes); reasoned (a shell key per section would turn every link across sections
-   into a full load); value (one way to change the document, Values 5).
+   into a full load; neither asset versions nor a document location identifies Rust markup
+   in a called component); value (one way to change the document, Values 5).
 
    Revisit when: `render_cost` shows a navigation paying for layout it does not send, or apps keep
    adding a flag per page to their layout ([Rule 9](#rule-layout-props)) where elements marked `page` were meant to
-   cover it.
+   cover it, or executable reads at startup become a deployment bottleneck.
 
-   Last checked: 2026-10-25, the eight runs, recorded at `80c4493b`.
+   Last checked: 2026-12-14, the build-only key regression in `tests/pages.rs`; the eight
+   rendering runs were recorded at `80c4493b`.
 
 11. <a id="choice-corten-request-header"></a>**A request says what it is with a `corten` header, not `Accept` or `Sec-Fetch-*`.** A
    navigation and an action both answer HTML, so no registered media type tells them apart, and

@@ -107,7 +107,10 @@ loads and on a write's own page ([the document](views.md#the-document)), not on 
 caller its handler read (if any; by value, so a rule that holds only another caller keys as that
 one does), the deploy and its layout, and when a navigation answers with a different key
 (sign-in, a new release, a page in another layout) the runtime loads the whole document instead, so the layout is
-never stale.
+never stale. The deploy includes the application executable as well as the runtime, assets
+and configured head. Corten hashes the executable once per process, so even a Rust-only
+layout change invalidates the old key. If it cannot read the executable, the key is local
+to the process: a restart or a switch between replicas can also cause a full load.
 
 For an action write, the page uses the mode and drawing preference in the request as middleware
 leaves it. Removing the preference, replacing it with `corten-draws=main`, or forwarding the

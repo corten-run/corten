@@ -228,7 +228,10 @@ head tags and `<main>`'s children. Every page carries a key hashed from the
 caller its handler read (if any), the deploy and the layout that rendered it (where its `html!`
 document is written), and when a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
-document, so the layout is never stale.
+document, so the layout is never stale. The deploy includes the application executable as well as the runtime, assets
+and configured head. Corten hashes the executable once per process, so even a Rust-only
+layout change invalidates the old key. If it cannot read the executable, the key is local
+to the process: a restart or a switch between replicas can also cause a full load.
 
 ## Corten's own connection
 

@@ -1,0 +1,1 @@
+- An open page now reloads the whole document on navigation to a different application build, even when only Rust markup changed. [#3303 A release that changes only Rust markup keeps the old shell key, so an open page keeps the previous layout](https://github.com/corten-run/corten/issues/3303)

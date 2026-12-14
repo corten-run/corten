@@ -1635,8 +1635,7 @@ pub(crate) struct Shared {
     /// Extra `<head>` tags from the app's configuration (manifest link, theme color, service
     /// worker), rendered once.
     pub head_extra: String,
-    /// Hash of what the page around `<main>` shows that a navigation cannot update: runtime and
-    /// asset versions.
+    /// The application build and the client code, assets and head shared by its pages.
     pub key_base: u64,
     /// The PWA's offline page path; Corten answers it when the app has no route for it.
     pub offline: Option<String>,
@@ -1684,8 +1683,48 @@ pub(crate) struct Shared {
     pub kept: Option<crate::kept::Answers>,
 }
 
+// A Rust-only layout change need not move the document or change any asset.
+// Read the running image once, not once per App or on the navigation path.
+fn application_build() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+
+    static BUILD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BUILD.get_or_init(|| executable_hash().unwrap_or_else(|_| RandomState::new().hash_one(())))
+}
+
+fn executable_hash() -> std::io::Result<u64> {
+    use std::io::Read;
+
+    // On Linux the link still opens this process's image after a replacement.
+    #[cfg(target_os = "linux")]
+    let mut file = std::fs::File::open("/proc/self/exe")?;
+    #[cfg(not(target_os = "linux"))]
+    let mut file = std::fs::File::open(std::env::current_exe()?)?;
+
+    let mut remaining = file.metadata()?.len();
+    let mut bytes = [0; 16 * 1024];
+    let mut hash = std::hash::DefaultHasher::new();
+    // Give the hasher identical writes even when the OS returns short reads.
+    while remaining != 0 {
+        let n = remaining.min(bytes.len() as u64) as usize;
+        file.read_exact(&mut bytes[..n])?;
+        hash.write(&bytes[..n]);
+        remaining -= n as u64;
+    }
+    Ok(hash.finish())
+}
+
 impl Shared {
     pub(crate) fn new(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String) -> Self {
+        Self::with_build(error_page, assets, head_extra, application_build())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn key_for_build(build: u64) -> u64 {
+        Self::with_build(error_page_fn(default_error_page, ()), None, String::new(), build).key_base
+    }
+
+    fn with_build(error_page: Box<ErrorPage>, assets: Option<Arc<Assets>>, head_extra: String, build: u64) -> Self {
         let scripts_dir = assets.as_ref().map_or_else(|| "/assets/scripts/".to_string(), |a| a.scripts_dir().to_string());
         let import_map = crate::import_map(
             assets.as_ref().and_then(|a| a.events()).as_deref(),
@@ -1693,6 +1732,7 @@ impl Shared {
             &assets.as_ref().map(|a| a.imported()).unwrap_or_default(),
         );
         let mut hasher = std::hash::DefaultHasher::new();
+        build.hash(&mut hasher);
         crate::runtime_version().hash(&mut hasher);
         scripts_dir.hash(&mut hasher);
         import_map.hash(&mut hasher);

@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn a_new_application_build_changes_the_shell_even_without_assets() {
+    use crate::page::Shared;
+
+    assert_eq!(Shared::key_for_build(17), Shared::key_for_build(17));
+    assert_ne!(Shared::key_for_build(17), Shared::key_for_build(18));
+}
+
 #[tokio::test]
 async fn a_builtin_error_request_with_no_language_readers_does_not_keep_the_header() {
     let route = get(|req: Request| async move {
