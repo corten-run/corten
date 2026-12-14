@@ -2032,6 +2032,59 @@ async fn http_1_0_does_not_advertise_keep_alive_after_it_observes_eof() {
     }
 }
 
+/// A deferred policy goes where the stages put a scope's lines: after every line the answer
+/// brought, before the `Cache-Control` they add after them, and after the answer's lines where
+/// it has none.
+#[test]
+fn a_deferred_policy_is_written_before_cache_control_or_after_the_answer_s_lines() {
+    use crate::h1::head::{self, Asked, Known};
+    use crate::security::DeferredPolicy;
+    let policy = DeferredPolicy::for_test(b"x-policy: 1\r\n");
+    let names = |lines: &[(&'static str, &'static str)], policy: Option<&DeferredPolicy>, keep_alive: bool| {
+        let mut headers = HeaderMap::new();
+        for (name, value) in lines {
+            headers.append(*name, HeaderValue::from_static(value));
+        }
+        let mut bytes = Vec::new();
+        let asked = Asked { head: false, http11: true, keep_alive };
+        head::write(&mut bytes, StatusCode::OK, ::http::Version::HTTP_11, &mut headers, Known::Exactly(2), asked, policy)
+            .unwrap();
+        let head = String::from_utf8(bytes).unwrap();
+        let names: Vec<String> = head
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| !matches!(name.as_str(), "date" | "content-length"))
+            .collect();
+        assert_eq!(head.matches("x-policy: 1\r\n").count(), usize::from(policy.is_some()), "{head}");
+        names
+    };
+    let kind = ("content-type", "text/html; charset=utf-8");
+    let cache = ("cache-control", "private, no-cache");
+    let shell = ("corten-shell", "0");
+    let (vary, coding) = (("vary", "corten, accept"), ("vary", "accept-encoding"));
+    for (lines, expected) in [
+        (&[kind, cache][..], &["content-type", "x-policy", "cache-control"][..]),
+        (
+            &[kind, vary, coding, shell, cache, ("etag", "\"a\"")],
+            &["content-type", "vary", "vary", "corten-shell", "x-policy", "cache-control", "etag"],
+        ),
+        (&[kind, vary, shell], &["content-type", "vary", "corten-shell", "x-policy"]),
+        (&[cache], &["x-policy", "cache-control"]),
+        (&[], &["x-policy"]),
+        (&[kind, ("connection", "close")], &["content-type", "x-policy", "connection"]),
+    ] {
+        assert_eq!(names(lines, Some(&policy), true), expected, "{lines:?}");
+        let without: Vec<&str> = expected.iter().copied().filter(|name| *name != "x-policy").collect();
+        assert_eq!(names(lines, None, true), without, "{lines:?}");
+    }
+    // The Connection this writer adds to a closing answer comes after the policy too.
+    assert_eq!(names(&[kind], Some(&policy), false), ["content-type", "x-policy", "connection"]);
+    assert_eq!(names(&[kind], None, false), ["content-type", "connection"]);
+    assert_eq!(names(&[kind, cache], Some(&policy), false), ["content-type", "x-policy", "cache-control", "connection"]);
+}
+
 #[test]
 fn http_1_0_removes_keep_alive_beside_an_opaque_connection_member() {
     use crate::h1::head::{self, Asked, Coding, Known};

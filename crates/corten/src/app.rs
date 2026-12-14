@@ -3757,7 +3757,7 @@ impl NotPages {
 struct At<S, const PLANNED: bool> {
     layer: Arc<Layer<S>>,
     scope: Option<Arc<Scope>>,
-    wire: Option<crate::security::Wire>,
+    wire: Option<crate::security::Deferral>,
 }
 
 /// A scope and answer type with no response reader after the handler. Only the private native service
@@ -3876,7 +3876,7 @@ pub(crate) struct ReadPlans {
 }
 
 impl ReadPlans {
-    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, wire: Option<&crate::security::Wire>) -> Option<Self> {
+    fn for_scope<S: Steps>(layer: &Arc<Layer<S>>, scope: &Arc<Scope>, wire: Option<&crate::security::Deferral>) -> Option<Self> {
         let mount = scope.mount.as_ref()?;
         if layer.shared.dev || !mount.origins().is_empty() || S::has_middleware(&layer.steps.scope(scope)) {
             return None;
@@ -4442,9 +4442,17 @@ fn staged<S: Steps>(
 ) -> Router {
     let layer = Arc::new(layer);
     let mut at = |scope: Option<&Arc<Scope>>| {
-        let wire = scope
-            .filter(|s| direct && s.mount.as_ref().is_some_and(|m| m.origins().is_empty()))
-            .and_then(|s| crate::security::Wire::of(&s.lines, &mut policies));
+        let wire = scope.filter(|_| direct).and_then(|s| match &s.mount {
+            Some(mount) if mount.origins().is_empty() => {
+                crate::security::Wire::of(&s.lines, &mut policies).map(crate::security::Deferral::Api)
+            }
+            Some(_) => None,
+            // A page scope's documents, not Corten's own routes, outside `corten dev`.
+            None if !s.own && !layer.shared.dev => {
+                crate::security::Wire::document(&layer.policy, &s.csp, &mut policies).map(crate::security::Deferral::Document)
+            }
+            None => None,
+        });
         Arc::new(At::<S, false> { layer: layer.clone(), scope: scope.cloned(), wire })
     };
     // One for each scope, which all its routes share.
@@ -4611,10 +4619,18 @@ impl<S: Steps> Layer<S> {
         route: Route,
         accepts_coding: bool,
         scope: Option<&Scope>,
-        wire: Option<&crate::security::Wire>,
+        wire: Option<&crate::security::Deferral>,
     ) -> Secured {
         let req = pending.get();
-        let wire = wire.filter(|_| !accepts_coding && matches!(*req.method(), http::Method::GET | http::Method::POST));
+        // An API's answer to a GET or a POST; a page's to a GET, whose `HEAD` drops the policy.
+        let wire = wire.filter(|wire| {
+            !accepts_coding
+                && match *req.method() {
+                    http::Method::GET => true,
+                    http::Method::POST => wire.api().is_some(),
+                    _ => false,
+                }
+        });
         let headers = req.headers();
         let mut origin = Origin::new(headers);
         // A request for another name (a DNS-rebound page), or one HTTP does not allow, runs
@@ -4782,8 +4798,20 @@ impl<S: Steps> Layer<S> {
         // An answer that brings none of its scope's lines is given them all in one pass; any
         // other has each inserted.
         let wire = wire.filter(|_| !drew_key && !caller && asset.is_none() && res.status() == http::StatusCode::OK);
-        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire);
-        if !ready {
+        let ready = self.policy.ready(&mut res, &scope.lines, page.nonce.as_ref(), csp, caller, wire.and_then(|w| w.api()));
+        // A page's document, to a request for one, can leave its scope's document lines to the
+        // native writer when no tag stage follows: a request that names no tag, so its answer is
+        // not replaced by a `304`.
+        // An answer with a mark of any kind (a public or kept page's) is told apart here, without
+        // a call.
+        let deferred = !ready
+            && has.is_none()
+            && mode == Mode::Document
+            && res.extensions().is_empty()
+            && wire
+                .and_then(crate::security::Deferral::document)
+                .is_some_and(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run));
+        if !ready && !deferred {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
             if mount.is_none() {

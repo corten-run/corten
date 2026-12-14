@@ -1266,13 +1266,16 @@ fn names(line: &[u8], key: &[u8]) -> bool {
     false
 }
 
+/// The type Corten's own pages send ([`crate::page::html_response`]).
+const PAGE_TYPE: &[u8] = b"text/html; charset=utf-8";
+
 /// Whether a `Content-Type` is a document a browser may run scripts in: HTML, or any XML (XHTML,
 /// SVG, `text/xml`, a `+xml` type), which runs an XHTML `<script>` in it; the media type is
 /// compared without case (RFC 9110 8.3.1).
 #[inline]
 fn html(kind: &[u8]) -> bool {
     // What Corten's own pages send, compared first.
-    if kind == b"text/html; charset=utf-8" {
+    if kind == PAGE_TYPE {
         return true;
     }
     let essence = kind.split(|&b| b == b';').next().unwrap_or(b"").trim_ascii();
@@ -1371,12 +1374,44 @@ impl DeferredPolicy {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(lines: &[u8]) -> Self {
+        DeferredPolicy(lines.into())
+    }
 }
 
 // Kept apart from the body so the writer can detect a later stage losing the policy.
 #[cfg(any(debug_assertions, test))]
 #[derive(Clone)]
 pub(crate) struct PolicyOwed(pub(crate) PolicyIndex);
+
+/// What the native writer of one scope's answers may write from bytes compiled at startup: an
+/// API's fixed policy lines ([`Wire::of`]), or the lines a page scope gives a document
+/// ([`Wire::document`]).
+#[derive(Clone)]
+pub(crate) enum Deferral {
+    Api(Wire),
+    Document(PolicyIndex),
+}
+
+impl Deferral {
+    #[inline]
+    pub(crate) fn api(&self) -> Option<&Wire> {
+        match self {
+            Deferral::Api(wire) => Some(wire),
+            Deferral::Document(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn document(&self) -> Option<PolicyIndex> {
+        match self {
+            Deferral::Document(run) => Some(*run),
+            Deferral::Api(_) => None,
+        }
+    }
+}
 
 impl Wire {
     pub(crate) fn of(lines: &Lines, policies: &mut WirePolicies) -> Option<Self> {
@@ -1405,6 +1440,41 @@ impl Wire {
             wire.extend_from_slice(b"\r\n");
         }
         None
+    }
+
+    /// The lines [`Applied::headers`] and [`Applied::document`] give a page scope's document
+    /// ([`Applied::defer_document`] says which), compiled in their order. They are what those two
+    /// give such an answer under `csp`, made once here, not a second list of them. `None` where
+    /// one of them is a line the writer does not take from compiled bytes.
+    pub(crate) fn document(applied: &Applied, csp: &Csp, policies: &mut WirePolicies) -> Option<PolicyIndex> {
+        let mut res =
+            crate::page::html_response(StatusCode::OK, String::new(), None, HeaderValue::from_static(crate::page::VARY));
+        res.headers_mut().insert(crate::page::SHELL_HEADER, HeaderValue::from_static("0"));
+        let own = res.headers().len();
+        applied.headers(&mut res, Some(&NonceSlot::default()), csp, true);
+        applied.document(&mut res, csp, false);
+        let mut wire = Vec::new();
+        for (name, value) in res.headers().iter().skip(own) {
+            if !matches!(
+                *name,
+                header::CONTENT_SECURITY_POLICY
+                    | header::CONTENT_SECURITY_POLICY_REPORT_ONLY
+                    | header::X_CONTENT_TYPE_OPTIONS
+                    | header::REFERRER_POLICY
+                    | header::X_FRAME_OPTIONS
+                    | header::STRICT_TRANSPORT_SECURITY
+            ) && name != PERMISSIONS_POLICY
+                && name != REPORTING_ENDPOINTS
+                && name.as_str() != "cross-origin-opener-policy"
+            {
+                return None;
+            }
+            wire.extend_from_slice(name.as_str().as_bytes());
+            wire.extend_from_slice(b": ");
+            wire.extend_from_slice(value.as_bytes());
+            wire.extend_from_slice(b"\r\n");
+        }
+        (!wire.is_empty()).then(|| policies.push(wire))
     }
 }
 
@@ -1676,6 +1746,34 @@ impl Applied {
         if caller {
             res.extensions_mut().insert(crate::cache::Personal);
         }
+        true
+    }
+
+    /// Hands a page scope's document its compiled lines ([`Wire::document`]) for the native
+    /// writer, in place of [`Applied::headers`] and [`Applied::document`], where those would
+    /// give it exactly those lines in the same place: a page's answer, its type first as
+    /// [`crate::page::html_response`] writes it and then only `Vary`, `Content-Language` and the
+    /// shell key, on a request that took no nonce, with no mark of any kind (a style block, a
+    /// cache mark, a relayed upstream), and a plain whole buffered body
+    /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
+    /// thought. The writer puts the compiled lines before `Cache-Control`, which
+    /// [`crate::cache::settle`] adds after them. Returns whether it did; `res` is untouched when
+    /// not. The caller refuses a marked answer first, as this does.
+    #[inline(never)]
+    pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> bool {
+        if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {
+            return false;
+        }
+        let mut fields = res.headers().iter();
+        if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
+            || !fields
+                .all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
+            || !res.body_mut().defer_policy(run)
+        {
+            return false;
+        }
+        #[cfg(any(debug_assertions, test))]
+        res.extensions_mut().insert(PolicyOwed(run));
         true
     }
 

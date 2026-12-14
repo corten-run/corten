@@ -819,7 +819,7 @@ pub(crate) fn write(
         // A final 101 ends HTTP, with or without a committed switch.
         last = true;
     }
-    let policy = policy.filter(|_| sent == status);
+    let mut policy = policy.filter(|_| sent == status);
     let status = sent;
     out.reserve(30 + headers.len() * 30 + policy.map_or(0, |p| p.as_bytes().len()));
     if version != Version::HTTP_10 && status == StatusCode::OK {
@@ -844,18 +844,18 @@ pub(crate) fn write(
             out.extend_from_slice(if adds_chunked { b", chunked\r\n".as_slice() } else { b"\r\n" });
         };
     }
-    // The sole field a deferred response could bring was its Content-Type; every field a
-    // later stage added (Cache-Control first, then Vary) follows the scope's policy, or an
-    // unstaged route's lines (`crate::route::Lane`).
+    // A deferred policy goes where the stages put theirs: after every field the answer brought
+    // and before the first one a later stage or this writer added. The stages add
+    // `Cache-Control` first (`cache::settle`), then an `ETag` or a new `Vary`; this writer adds
+    // only a `Connection`. Such an answer's first field is its Content-Type, written here
+    // without the search below. An unstaged route's lines (`crate::route::Lane`) take the
+    // same place.
     let mut fields = headers.iter();
-    if let Some(policy) = policy {
-        if headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
-            let (_, kind) = fields.next().expect("first field was Content-Type");
-            out.extend_from_slice(b"content-type: ");
-            out.extend_from_slice(kind.as_bytes());
-            out.extend_from_slice(b"\r\n");
-        }
-        out.extend_from_slice(policy.as_bytes());
+    if policy.is_some() && headers.iter().next().is_some_and(|(name, _)| name == header::CONTENT_TYPE) {
+        let (_, kind) = fields.next().expect("first field was Content-Type");
+        out.extend_from_slice(b"content-type: ");
+        out.extend_from_slice(kind.as_bytes());
+        out.extend_from_slice(b"\r\n");
     }
     // Like drain, iter visits each name's values together, in the map's order.
     for (name, value) in fields {
@@ -960,6 +960,9 @@ pub(crate) fn write(
                 continue;
             }
             header::CONNECTION => {
+                if let Some(policy) = policy.take() {
+                    out.extend_from_slice(policy.as_bytes());
+                }
                 if !asked.http11 && !keep_alive {
                     let tokens = connection_tokens(value.as_bytes());
                     // Leave an unfiltered field's bytes alone, including its spacing.
@@ -1000,7 +1003,12 @@ pub(crate) fn write(
             header::X_CONTENT_TYPE_OPTIONS => b"x-content-type-options: ",
             header::REFERRER_POLICY => b"referrer-policy: ",
             header::X_FRAME_OPTIONS => b"x-frame-options: ",
-            header::CACHE_CONTROL => b"cache-control: ",
+            header::CACHE_CONTROL => {
+                if let Some(policy) = policy.take() {
+                    out.extend_from_slice(policy.as_bytes());
+                }
+                b"cache-control: "
+            }
             header::VARY => b"vary: ",
             _ => {
                 out.extend_from_slice(name.as_str().as_bytes());
@@ -1013,6 +1021,10 @@ pub(crate) fn write(
     }
     if joined.is_some() {
         end_joined!();
+    }
+    // An answer with neither still gets its policy, after its own fields.
+    if let Some(policy) = policy {
+        out.extend_from_slice(policy.as_bytes());
     }
     headers.clear();
     if !wrote_len {
