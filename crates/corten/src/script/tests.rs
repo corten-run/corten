@@ -584,23 +584,27 @@ mod deferred_scope {
         }
 
         #[component]
-        fn Panel<'a>(req: &'a Req) -> impl Render {
+        fn Panel<'a>(req: &'a Req, inside: bool) -> impl Render {
             let save = refs();
             let detached = req.rendered(html! {
+                if inside { <button ref={save}></button> }
                 <button on:click={shared::enable(save, scope)} on:focus={shared::enable(save.closest(), scope)}></button>
             });
             html! {
                 <article>
-                    <button ref={save}></button>
+                    if !inside { <button ref={save}></button> }
                     <Child>{detached}</Child>
                 </article>
             }
         }
 
-        let page = request(|req| Panel { req }.to_html()).await;
-        assert_eq!(page.matches(r#"data-ref="save""#).count(), 2, "{page}");
-        assert!(page.contains("shared.enable(@panel/save,$c/panel)"), "{page}");
-        assert!(page.contains("shared.enable(^panel/save,$c/panel)"), "{page}");
+        for inside in [false, true] {
+            let page = request(|req| Panel { req, inside }.to_html()).await;
+            assert_eq!(page.matches(r#"data-ref="save""#).count(), if inside { 1 } else { 2 }, "{page}");
+            assert_eq!(page.contains(r#"data-ref="panel/save""#), inside, "{page}");
+            assert!(page.contains("shared.enable(@panel/save,$c/panel)"), "{page}");
+            assert!(page.contains("shared.enable(^panel/save,$c/panel)"), "{page}");
+        }
     }
 
     #[test]
@@ -1005,6 +1009,32 @@ fn mixed_handlers_use_the_declared_script_or_the_local_boundary() {
 mod handler_roots {
     use super::{shared as js, Live};
     use crate::prelude::*;
+
+    #[test]
+    fn nested_components_see_their_sibling_items() {
+        fn label() -> &'static str {
+            "outside"
+        }
+
+        #[component]
+        fn Parent() -> impl Render {
+            fn label() -> &'static str {
+                "inside"
+            }
+
+            #[component(root)]
+            fn Child() -> impl Render {
+                html! { <button on:click={js::run(scope)}>{label()}</button> }
+            }
+            html! { <div>{label()}<Child /></div> }
+        }
+
+        assert_eq!(label(), "outside");
+        assert_eq!(
+            Parent {}.to_html(),
+            r#"<div>inside<button data-scope="child" data-on='click:shared.run($c)'>inside</button></div>"#
+        );
+    }
 
     #[test]
     fn compound_names_use_the_same_declarations_as_click() {
