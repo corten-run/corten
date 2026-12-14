@@ -353,6 +353,11 @@ and the guarded check commands in bash; only the probe test also needs GNU `time
 host without bash skips the shell tests, and one without GNU `timeout` skips only the probe test,
 each with its reason; hosted CI always runs them.
 
+The Gin, Drogon, Topcoat and Leptos parity jobs set `net.ipv6.conf.default.disable_ipv6=1`
+before starting containers. This keeps new Docker interfaces from acquiring IPv6 link-local
+addresses. On the host network, Chromium can abort requests with `ERR_NETWORK_CHANGED`
+about two seconds after an address changes. Existing host interfaces keep IPv6.
+
 The harness adds Google's Docker Hub cache to its hosted runner's Docker daemon before starting
 the browser container. Docker-backed checks in that container use the runner's socket, so their
 pinned pulls try the cache before Docker Hub. The shared mirror helper checks the reload within
