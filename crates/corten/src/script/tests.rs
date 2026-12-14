@@ -809,6 +809,43 @@ mod deferred_scope {
 }
 
 #[test]
+fn an_erased_choice_changes_the_button_not_either_boundary() {
+    fn select<'a>(show: bool, first: &'a dyn Render, second: &'a dyn Render) -> &'a dyn Render {
+        if show {
+            first
+        } else {
+            second
+        }
+    }
+
+    #[component(root)]
+    fn Port<'a>(content: &'a dyn Render) -> impl Render {
+        html! { <section>{content}<button on:click={shared::run(scope)}></button></section> }
+    }
+
+    #[component(root)]
+    fn Parent(show: bool) -> impl Render {
+        let button = html! { <button on:click={shared::run(scope)}></button> };
+        let plain = html! { <button></button> };
+        html! { <article><Port content={select(show, &button, &plain)} /></article> }
+    }
+
+    for show in [false, true] {
+        let binding = if show { " data-on='click:shared.run($c/parent)'" } else { "" };
+        assert_eq!(
+            Parent { show }.to_html(),
+            format!(
+                concat!(
+                    r#"<article data-scope="parent"><section data-scope="port"><button{}></button>"#,
+                    r#"<button data-on='click:shared.run($c)'></button></section></article>"#
+                ),
+                binding
+            )
+        );
+    }
+}
+
+#[test]
 fn retained_boundaries_are_in_the_shell_even_when_the_header_is_skipped() {
     use crate::view::{Part, SHELL};
     use std::cell::Cell;

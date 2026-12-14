@@ -318,6 +318,10 @@
 //!     }
 //!     html! { <StockGrid /> }
 //! }
+//! # fn main() {
+//! # let html = CartLine {}.to_html();
+//! # assert!(html.starts_with(r#"<li><div data-scope="stock-grid""#), "{html}");
+//! # }
 //! ```
 //!
 //! A shared handler needs a root **here**, even in a nested definition, through a
@@ -343,6 +347,7 @@
 //!
 //! ```compile_fail,E0277
 //! use corten::prelude::*;
+//! # struct Options;
 //! corten::script::script!(mod shared = "script/shared.js");
 //! #[component(js, root)]
 //! fn CartLine() -> impl Render { html! { <li></li> } }
@@ -351,6 +356,7 @@
 //!     let run: fn(_) -> _ = if own { js::remove } else { shared::run };
 //!     html! { <button on:click={run(scope)}></button> }
 //! }
+//! # fn main() {}
 //! ```
 //!
 //! The owner stays marked even when its own button is absent. The replacement
@@ -3864,6 +3870,9 @@ pub mod __private {
     /// `signal`: aborts when the element with the `on:` leaves the page.
     #[derive(Clone, Copy)]
     pub struct SignalKw;
+
+    // Capture before deferring the view. LOCAL is the supplying component's
+    // declaration, not a guess from the owner's name or the current output.
     impl ScopeValue {
         pub fn capture() -> Self {
             Self(*markup_scope())
@@ -3886,6 +3895,8 @@ pub mod __private {
         note = "scope requires #[component(root)] on the script owner or, for a shared handler, on the supplying component"
     )]
     pub trait Argument<P, Site> {
+        // Erase the proof, not the address, after checking it. The resulting
+        // Call has the same type for either arm of a mixed function pointer.
         type Value: Arg<P>;
         fn checked(self) -> Self::Value;
         fn write_checked(&self, ctx: &Ctx, out: &mut String);

@@ -14496,18 +14496,18 @@ rules something out.
     key at compile time. A navigation must not draw the header to learn its boundary
     ([Choice 10](#choice-app-owns-document)). Expressions remain opaque.
 
-    Stands on: reasoned (correctness before convenience). A token scan sees a quoted
+    Stands on: reasoned (a token scan sees a quoted
     call and misses a macro expansion. The same erased view type can carry either
     handler, and a button missing on the initial page can be patched in later. Neither
     type nor one render proves the absence of a boundary. A sole child is not an
     implicit delegate: its tag can be an alias, and a detached part cannot inspect
-    the child. This costs a source migration for owners that relied on inference.
+    the child); value (correctness before convenience, even at the cost of a source migration).
 
     Revisit when: Rust can check the caller of a free view factory without changing
     how views are passed, or an app needs one-hop delegation and the child's rooted
     identity can be proved without evaluating the child or guessing from its spelling.
 
-    Last checked: 2026-12-13, the paired programs in
+    Last checked: 2026-12-13 at `b5c57baef9`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
 ## Rules
