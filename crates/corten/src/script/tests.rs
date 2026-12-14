@@ -1922,10 +1922,7 @@ fn only_the_class_attribute_switches_a_sheets_class_not_one_ending_in_class() {
         const Hot: &str = "priority";
         html! { <p class={hot.then_some(Hot)} data-class={hot.then_some(Hot)}>"x"</p> }
     }
-    assert_eq!(
-        DataClassBeside { hot: true }.to_html(),
-        r#"<p class="data-class-beside__hot" data-class="priority">x</p>"#
-    );
+    assert_eq!(DataClassBeside { hot: true }.to_html(), r#"<p class="data-class-beside__hot" data-class="priority">x</p>"#);
     assert_eq!(DataClassBeside { hot: false }.to_html(), "<p>x</p>");
 }
 
