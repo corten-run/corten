@@ -465,11 +465,7 @@ pub(crate) fn build(
     if framing != Framing::None {
         *body = Some(Said { framing, expects, switches: may_switch });
     }
-    // Taken before the parts are made: a call between making them and filling them in, which
-    // could unwind, would keep their defaults made and dropped.
-    let extensions = spare_extensions();
     let (mut parts, ()) = http::Request::new(()).into_parts();
-    parts.extensions = extensions;
     parts.method = method;
     parts.uri = uri;
     parts.version = if http11 {
@@ -508,9 +504,9 @@ std::thread_local! {
 }
 
 /// The thread's spare extension map, or a new one, which allocates nothing until it is used.
-/// Kept out of line: inlined into `build`, the thread-local's access left two of the field loop's
-/// values on the stack, about three instructions a field read.
-#[inline(never)]
+/// Taken by the connection once [`build`] has made the head, not inside it: there, inlined or
+/// not, it left values of the field loop on the stack, about two to three instructions a field.
+#[inline]
 pub(crate) fn spare_extensions() -> http::Extensions {
     SPARE_EXTENSIONS.try_with(std::cell::Cell::take).unwrap_or_default()
 }
