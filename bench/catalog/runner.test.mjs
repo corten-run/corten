@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -420,7 +420,11 @@ test("an existing catalog results directory is reserved, including a failed or c
         env: { ...process.env, BENCH_APPS: "corten", BENCH_TIER: "matched" },
       });
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /EEXIST/, "full native inventory remains available despite legacy tier/subset environment");
+      if (extra.length === 0 || cpus().length >= 2) {
+        assert.match(result.stderr, /EEXIST/, "full native inventory remains available despite legacy tier/subset environment");
+      } else {
+        assert.match(result.stderr, /2 upstream workers need at least 2 logical CPUs; this host has 1/);
+      }
     }
     assert.equal(readFileSync(sentinel, "utf8"), "do not overwrite");
     assert.equal(existsSync(join(dir, "summary.json")), false);
@@ -429,6 +433,16 @@ test("an existing catalog results directory is reserved, including a failed or c
     rmSync(dir, { recursive: true, force: true });
   }
 });
+test("Catalog Page refuses a narrow upstream pin before creating results or starting Docker", () => {
+  // Deny writes and subprocesses so even a regression cannot reserve a round or start a container.
+  const result = spawnSync(process.execPath, ["--permission", "--allow-fs-read=*", join(here, "run.mjs"),
+    "c1", "--group", "catalog-page", "--build"], {
+    cwd: repo, encoding: "utf8", windowsHide: true, timeout: 10000, env: { CATALOG_API_CPUS: "0" },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /CATALOG_API_CPUS must name at least 2 logical CPUs/);
+});
+
 test("runner rejects marketplace/matched/unsafe rounds before any Docker commands", () => {
   for (const round of ["r1", "m1", "../c1", "c0"]) {
     const result = spawnSync(process.execPath, [join(here, "run.mjs"), round], { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 10000 });

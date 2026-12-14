@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, platform, release } from "node:os";
+import { availableParallelism, cpus as hostCpus, hostname, platform, release } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogPeers } from "../fullstack/inventory.mjs";
@@ -46,7 +46,10 @@ assert.ok(options.checkOnly || options.build, "measurement requires --build");
 const plan = options.checkOnly ? [] : timingPlan(options);
 const loadLayout = process.env.CATALOG_LOAD_LAYOUT;
 if (loadLayout !== undefined) assert.equal(options.group, "catalog-page", "generator qualification requires the catalog-page group");
-const cpus = cpuSettings(process.env, loadLayout);
+// Docker uses the host's online CPUs, not the runner's possibly narrower affinity.
+const cpus = cpuSettings(process.env, loadLayout, {
+  hostCpus: hostCpus().length || availableParallelism(), workers: group ? apparatus.workers : 1,
+});
 const probeCpus = probeCpu({ cpus, loadLayout });
 const runId = `catalog-${options.round}-${randomBytes(5).toString("hex")}`;
 const network = `${runId}-net`;
