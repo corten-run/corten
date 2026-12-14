@@ -216,6 +216,7 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
         i += 1;
     };
 
+    check_corten_bindings(body.stream())?;
     let mut fields = TokenStream::new();
     let mut lets = TokenStream::new();
     let mut elided = false;
@@ -628,6 +629,49 @@ pub fn build(item: TokenStream, args: Args) -> Result<TokenStream, Error> {
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, render))]);
     out.extend(items);
     Ok(out)
+}
+
+// The leading segment of corten::__CORTEN_LOCAL_ROOT is in the type
+// namespace. A local variable or function named corten cannot redirect it.
+fn check_corten_bindings(body: TokenStream) -> Result<(), Error> {
+    let tokens: Vec<_> = body.into_iter().collect();
+    let mut names = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let id = match token {
+            TokenTree::Group(g) => {
+                check_corten_bindings(g.stream())?;
+                continue;
+            }
+            TokenTree::Ident(id) => id,
+            _ => continue,
+        };
+        let rest = &tokens[i + 1..];
+        let tree = match id.to_string().as_str() {
+            "use" => rest,
+            "extern" if is_ident(rest.first(), "crate") => &rest[1..],
+            "mod" | "struct" | "enum" | "union" | "type" | "trait" => {
+                if let Some(TokenTree::Ident(name)) = rest.first() {
+                    names.push(name.clone());
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        // Not an SVG <use> or an impl Trait's use<...> capture list.
+        let end = tree.iter().position(|t| match t {
+            TokenTree::Ident(_) => false,
+            TokenTree::Group(g) => g.delimiter() != Delimiter::Brace,
+            TokenTree::Punct(p) => !matches!(p.as_char(), ':' | '*'),
+            TokenTree::Literal(_) => true,
+        });
+        if let Some(end) = end.filter(|&end| is_punct(tree.get(end), ';')) {
+            crate::tokens::use_tree(&tree[..end], None, &mut names);
+        }
+    }
+    if let Some(name) = names.iter().find(|name| matches!(name.to_string().as_str(), "corten" | "r#corten")) {
+        return err(name.span(), "a component body cannot rebind `corten`; use `::corten::...` or rename the import or type");
+    }
+    Ok(())
 }
 
 /// True for the parameter attribute `#[prop]` (no longer supported).

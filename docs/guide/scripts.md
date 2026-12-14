@@ -408,6 +408,13 @@ event or the call. A pointer that might call either script needs both roots.
 A nested component declares its own. Quoting a handler, for example in
 `stringify!`, declares nothing.
 
+Inside a component, leave the name `corten` available for the root check.
+Instead of `use ::corten;`, write `::corten::html!` directly or import under
+another name, as in `use ::corten as framework;`. Local variables and functions
+named `corten` are fine. The component checks the tokens it receives, not later
+macro expansions. A macro that generates a `use` rebinding `corten` can bypass
+the check, so keep those imports out of generated code too.
+
 A free helper returning `impl Render` can use a shared handler with `scope`.
 It keeps the root where the view was built, or uses the nearest root where
 it is rendered if built outside one. This can compile **with no eventual

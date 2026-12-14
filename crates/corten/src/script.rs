@@ -393,16 +393,81 @@
 //! }
 //! ```
 //!
-//! Importing the crate inside a component does not supply a root:
+//! A component body cannot rebind `corten`. Use `::corten::...` or rename the import:
 //!
-//! ```compile_fail,E0277
+//! ```compile_fail
 //! use corten::prelude::*;
 //! corten::script::script!(mod shared = "cart_line.js");
 //! #[component]
 //! fn Panel() -> impl Render {
-//!     use ::corten;
+//!     use ::corten; // error: a component body cannot rebind `corten`
 //!     corten::html! { <button on:click={shared::remove(scope)}></button> }
 //! }
+//! ```
+//!
+//! The same applies to grouped imports and aliases in nested blocks:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     { use ::corten::{{self}, Render}; }
+//!     ::corten::html! { <button></button> }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     { use std::{fmt, io as corten}; }
+//!     ::corten::html! { <button></button> }
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     extern crate core as corten;
+//!     "Panel"
+//! }
+//! ```
+//!
+//! A module or type with that name would redirect the same path:
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     mod corten {}
+//!     "Panel"
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     struct corten;
+//!     "Panel"
+//! }
+//! ```
+//!
+//! Absolute paths, renamed imports and value names do not hide the component's declaration:
+//!
+//! ```
+//! use corten::prelude::*;
+//! #[component]
+//! fn Panel() -> impl Render {
+//!     use ::corten::{self as framework, html as markup};
+//!     fn corten() -> &'static str { "Save" }
+//!     let corten = corten();
+//!     let label = markup! { <span>{corten}</span> };
+//!     let button = framework::html! { <button>{label}</button> };
+//!     ::corten::html! { <section>{button}</section> }
+//! }
+//! assert_eq!(Panel {}.to_html(), "<section><button><span>Save</span></button></section>");
 //! ```
 //!
 //! Both alternatives of a function pointer must accept the argument. The owner's
