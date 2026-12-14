@@ -1169,7 +1169,7 @@ See [#3147 A burst of new connections stalls in-flight requests on per_core() wo
   [#2392 Editing only the Catalog guide schedules 19 unrelated adapter parity jobs](https://github.com/corten-run/corten/issues/2392)
 
 - Replace raw hyper upgrades with `Upgrade::websocket` or `Upgrade::switch`; tunnels use `App::connect` and `corten::upgrade::tunnel`.
-  The `Upgrade` extractor refuses a malformed offer with `400`, a `Connection: upgrade` added by middleware makes no offer, and a `101` drops a body or framing headers middleware gave it.
+  The `Upgrade` extractor refuses a malformed offer with `400`, and work starts only for a valid final `101`. A `Connection: upgrade` added by middleware makes no offer, and a `101` drops a body or framing headers middleware gave it.
   [#2394 Switch protocols on Corten's own HTTP/1.1 connection (App::own_http1)](https://github.com/corten-run/corten/pull/2394).
 
 - A WebSocket `101` with a `Sec-WebSocket-Protocol` that is not exactly one value the client offered, including case, becomes an empty `500` and the connection closes. [#2394 Switch protocols on Corten's own HTTP/1.1 connection (App::own_http1)](https://github.com/corten-run/corten/pull/2394), [app guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#websockets-and-relays).
