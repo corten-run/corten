@@ -959,6 +959,27 @@ export async function formSubmission(browser) {
     const by = r.headers()["corten"] === "action" ? " (runtime)" : "";
     return `${r.method()} ${url.pathname}${url.search} ${r.postData() ?? ""}`.trim() + by;
   };
+  // No mutation observer or module load can run between insertion and submission.
+  const immediate = await firstSent("", () =>
+    forms.evaluate(() => {
+      const form = document.createElement("form");
+      form.setAttribute("data-patch", "");
+      const key = document.createElement("input");
+      key.type = "hidden";
+      key.name = "key";
+      key.setAttribute("data-submit", "");
+      const button = document.createElement("button");
+      button.formMethod = "post";
+      button.formAction = "/watch";
+      button.name = "seen";
+      form.addEventListener("submit", () => (button.value = key.value));
+      form.append(key, button);
+      document.body.append(form);
+      form.requestSubmit(button);
+      key.value = "too late";
+    }),
+  );
+  check("a form submitted as it joins the page sends the key its handler saw", /^POST \/watch key=([0-9a-f-]{36})&seen=\1 \(runtime\)$/.test(immediate));
   // A data-patch form reads its button as the browser does (#196): an invalid formmethod is a GET,
   // and an empty formaction is the page's own address.
   const invalid = await firstSent(
