@@ -44,6 +44,20 @@ Exit 2 means the diagnostic completed successfully, not that the apps are
 ranked or ready for load. Exit 1 means failure. The old browser rounds used
 different fixtures and are not comparable.
 
+## Browser inputs
+
+The [2026-12-14 npm observation](../workloads/latest-stable.json) records Solid,
+`@solidjs/web` and the [compiler](https://registry.npmjs.org/@solidjs/compiler/2.0.4).
+The build uses Solid, web and the transitive Signals runtime at 2.0.5 with
+compiler 2.0.4. The [compiler checks](compiler.mjs) bind the package manifests,
+native addon and the runtime files in esbuild's production input list to the
+integrity-checked npm archives. The historical Solid 1 check still
+[requires Babel 7](../fullstack/refresh-node-runtime.md#babel-8-is-blocked).
+
+Svelte 5.60.2 was the newest stable release at least three days old.
+The registry reported 5.61.0, published on December 13, so the freshness
+check reports Svelte as behind. This changes no earlier result.
+
 ## Checks
 
 `npm run check:client-heavy` exercises the observer, comparison and cleanup.
