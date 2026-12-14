@@ -882,13 +882,23 @@ async fn a_page_in_another_layout_has_another_shell_key() {
 
 #[tokio::test]
 async fn documents_from_one_macro_invocation_have_distinct_shell_keys() {
+    #[derive(crate::Route)]
+    #[route("/account")]
+    struct Account;
+
+    fn account_title() -> String {
+        let mut title = String::new();
+        account("").render_part(&mut title, crate::view::Part::Title);
+        title
+    }
+
     macro_rules! layouts {
-        ($($name:ident => $heading:literal),*) => {$(
+        ($($name:ident($title:literal) => $heading:expr),*) => {$(
             fn $name(children: impl Render) -> impl Document {
                 html! {
                     <html>
                         <head>
-                            <title>"Title"</title>
+                            <title>{$title}</title>
                             <Corten />
                         </head>
                         <body>
@@ -900,16 +910,21 @@ async fn documents_from_one_macro_invocation_have_distinct_shell_keys() {
             }
         )*};
     }
-    layouts!(shop => "Shop", account => "Account");
+    layouts!(
+        shop("Shop") => html! { "Shop" <a href={&Account}>{account_title()}</a> },
+        account("Account") => "Account"
+    );
     let routes = Table::new()
         .route("/", get(|req: Req| async move { req.page::<ForOne>(shop("home")) }))
         .route("/item", get(|req: Req| async move { req.page::<ForOne>(shop(html! { <p>"item"</p> })) }))
         .route("/account", get(|req: Req| async move { req.page::<ForOne>(account("profile")) }));
     let router = app(routes, None);
     let (_, home, body) = call_with(router.clone(), "GET", "/", None, None).await;
-    assert!(body.contains("<header>Shop</header>"));
-    let (_, item, _) = call_with(router.clone(), "GET", "/item", Some("nav"), None).await;
-    assert_eq!(home["corten-shell"], item["corten-shell"], "different children, same layout");
+    assert!(body.contains(r#"<header>Shop<a href="/account">Account</a></header>"#), "{body}");
+    assert_eq!(meta_content(&body, "corten-shell"), home["corten-shell"]);
+    let (_, item, body) = call_with(router.clone(), "GET", "/item", Some("nav"), None).await;
+    assert!(body.contains("<p>item</p>") && !body.contains("<header>"));
+    assert_eq!(home["corten-shell"], item["corten-shell"], "the nested title must not replace Shop's key");
     let (_, other, body) = call_with(router.clone(), "GET", "/account", None, None).await;
     assert!(body.contains("<header>Account</header>"));
     let (status, nav, body) = call_with(router, "GET", "/account", Some("nav"), None).await;
