@@ -14970,6 +14970,57 @@ rules something out.
     2026-12-13 at `808e6001eb`, the paired programs in
     [#3225 The on: root classifier attributes nested components and wrapped owner calls by token shape](https://github.com/corten-run/corten/issues/3225).
 
+85. <a id="choice-worker-timer"></a>**A per-core worker keeps the waits made with `corten::time::sleep` on a
+    kernel timer of its own; Tokio's sleep stays as it is.** On a `per_core` worker
+    ([Choice 79](#choice-per-core)) `corten::time::sleep` and `sleep_until` put the wait in the
+    worker's own queue and set one Linux `timerfd`, registered with the worker's I/O driver, for
+    the earliest deadline, no sooner than 0.1 ms from now. A task on the worker ends the waits
+    that are due when the timer goes off. Anywhere else, and a wait polled on another thread, is
+    `tokio::time::sleep_until`.
+
+    Why: Tokio's timer counts whole milliseconds. It rounds a deadline up to the next one, and a
+    current-thread runtime with nothing to run parks for whole milliseconds counted from the one it
+    went idle in. Under the HttpArena `/delay/10` handler with 32 workers, a probe build
+    (`63690bb507`) timed each wait: Tokio's timer fired 1.07, 1.04 and 0.93 ms after the deadline
+    on average at 1,024, 4,096 and 16,000 connections (p99 1.7 to 1.9 ms), and the woken task then
+    waited 0.13, 0.39 and 0.79 ms more in the worker's queue behind the others the same tick woke
+    (a weighted mean of 28, 73 and 90 waits per tick). Writing the answer took 10 to 12
+    microseconds. CPU scheduling was not the cause: run-queue wait was under 0.2% of each worker's
+    time and pinning the workers to CPUs changed nothing. With the worker's own timer the same waits
+    fired 0.02, 0.04 and 0.16 ms late and waited 0.003, 0.008 and 0.15 ms in the queue. ntex,
+    which the arena's async test compares, does the same: its loop runs the due timers on each turn
+    and parks for the exact time left (`ntex-rt` 4.11.0, `Runtime::poll`).
+
+    Through the stock harness at 16,000 connections (32 server CPUs, four rounds alternated),
+    the entry with Corten's sleep served 1,494,772 requests/s against 1,272,330 with Tokio's
+    (+17.5%, 95% interval +11.5% to +23.5%), at 10.72 against 12.57 ms mean latency, and
+    17.56 against 15.86 CPU microseconds per request (+10.7%, +9.3% to +12.0%). In a direct
+    screen the CPU time per request was 23.9 against 12.9 microseconds at 1,024 connections,
+    where the workers were mostly idle and each wait woke its worker on its own. Baseline and
+    limited-conn, which do not wait, moved +0.7% and -0.8% in one round each.
+
+    Not chosen, from a first screen of three rounds (`278e54401b`): Tokio's `event_interval` at 16 or 4
+    (12.94 and 13.07 ms against 12.53 at 16,000: the woken tasks wait longer), `max_io_events` at 64
+    (12.55 ms), pinning workers (12.53 ms); a
+    sleep that ended due waits as each answer was written, with a Tokio timer behind it (slower on
+    the async test in an earlier prototype); a grain of 50 or 250 microseconds (10.59 and 10.74 ms against 10.58 at
+    16,000; 250 used 16.3 instead of 16.6 CPU microseconds per request there and 18.5 instead of
+    21.5 at 4,096); making it the only sleep (Tokio's timer cannot be replaced, so a dependency's
+    sleep and Corten's own deadlines stay on Tokio's).
+
+    Stands on: measured (the probe and the stock harness above, closed-loop loopback, not a deploy);
+    platform (Tokio 1.54.1's timer resolution and park, `timerfd` on Linux, Tokio's `AsyncFd`);
+    value (a wait the app asks for ends when it asked, Values 1, as an opt-in that costs nothing
+    to apps that do not call it).
+
+    Revisit when: Tokio's timer gains sub-millisecond resolution or can be replaced on a runtime;
+    a deploy shows the extra wakes cost more than the waits gain; or the workers' I/O driver
+    changes (io_uring) so the `timerfd` is no longer read with the sockets.
+
+    Last checked: 2026-12-15, the first screen (`278e54401b`), the probe screen (three rounds,
+    `248c6e9059`, `63690bb507`) and the
+    stock-harness A/B (`248c6e9059` against `9630370145`) on a 64-vCPU cloud VM (AMD EPYC),
+    server on 32 CPUs and the load generator on the other 32.
 ## Rules
 
 1. <a id="rule-html-macro"></a>Markup is written in `html!`, never built from strings in a script. A script makes new

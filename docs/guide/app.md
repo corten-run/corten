@@ -1426,6 +1426,20 @@ warning and sets the same timer on each worker. Any worker still running can enf
 limit. If all workers are blocked, the caller waits until one can run again. Connections and
 tasks on a blocked worker can outlive their limits; an async timer cannot interrupt synchronous code.
 
+A handler that waits a set time on a worker can use `corten::time::sleep` or
+`sleep_until` in place of Tokio's. Tokio's timer counts whole milliseconds: it rounds a
+deadline up to the next one, and an idle worker sleeps whole milliseconds counted from the one it
+went idle in. On a busy worker the waits due in the same millisecond all end at once and then run
+one after another. Corten's waits are kept by the worker and end on a kernel timer (`timerfd`)
+set for the earliest, on an idle worker within 0.1 ms of the deadline and on a busy one at the
+worker's next look at its I/O. Neither ends early. With 32 workers each answering after a 10 ms
+wait, a closed-loop client's mean response took 11.36 ms with Tokio's timer and 10.06 ms with
+Corten's at 1,024 connections, and 12.64 and 10.58 ms at 16,000 (measured on Linux, three rounds,
+`248c6e9059` against `9630370145`). The price is a wake for each wait not due with another: the
+server's CPU time per request went from 12.9 to 23.9 microseconds at 1,024 connections, where the
+workers were mostly idle, and from 14.6 to 16.6 at 16,000. Off these workers, and off Linux,
+Corten's `sleep` is Tokio's; a wait that moves to another runtime finishes on Tokio's timer there.
+
 `tokio::task::block_in_place` panics on these runtimes, including when a dependency calls it.
 Corten turns an unwinding handler panic into a 500; a build with `panic = "abort"` exits instead.
 Move blocking work to `spawn_blocking`, and bound it across workers: each has its own blocking
